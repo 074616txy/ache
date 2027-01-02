@@ -1043,6 +1043,7 @@ let mut sym_ty = [0]
 let mut sym_tname = [""]
 let mut sym_mut = [0]
 let mut sym_id = [0]
+let mut sym_mangled = [""]
 let mut sym_prev = [0]
 let mut nsyms = 0
 
@@ -1319,6 +1320,7 @@ fn sym_add(name: string, ty: int, tname: string, mut_flag: int) {
         push(sym_tname, tname)
         push(sym_mut, mut_flag)
         push(sym_id, 0)
+        push(sym_mangled, "")
         push(sym_prev, prev)
         push(sym_saved_gen, saved_gen)
         push(sym_saved_epoch, saved_epoch)
@@ -1328,6 +1330,7 @@ fn sym_add(name: string, ty: int, tname: string, mut_flag: int) {
         sym_tname[nsyms] = tname
         sym_mut[nsyms] = mut_flag
         sym_id[nsyms] = 0
+        sym_mangled[nsyms] = ""
         sym_prev[nsyms] = prev
         sym_saved_gen[nsyms] = saved_gen
         sym_saved_epoch[nsyms] = saved_epoch
@@ -5124,7 +5127,6 @@ fn check_program(prog: int) {
 // and printed once at the end, so an error leaves stdout empty,
 // matching the seed emit-c buffering.
 let mut out_chunks = [""]
-let mut out_big = [""]
 let mut gen_name_seq = 0
 let mut const_val = 0
 let mut const_bool_val = false
@@ -5132,18 +5134,53 @@ let mut gen_skip_sym = -1
 let mut gen_in_main = 0
 let mut gen_snap_depth = 0
 
+// Piece writers: w2..w5 push each piece separately so call sites
+// never build a concatenated intermediate string; all pieces are
+// joined once at flush. Always call them as wN(a, b, ...) so every
+// piece evaluates before any push, exactly like the old
+// w(a + b + ...) form. Pieces must stay pure (no gen_* calls,
+// which emit through w themselves). Groups over five pieces split
+// into w5 + wN only when the later pieces are pure lookups.
 fn w(s: string) {
     push(out_chunks, s)
-    if len(out_chunks) > 256 {
-        push(out_big, join(out_chunks, ""))
-        out_chunks = [""]
-    }
+}
+
+fn w2(a: string, b: string) {
+    push(out_chunks, a)
+    push(out_chunks, b)
+}
+
+fn w3(a: string, b: string, c: string) {
+    push(out_chunks, a)
+    push(out_chunks, b)
+    push(out_chunks, c)
+}
+
+fn w4(a: string, b: string, c: string, d: string) {
+    push(out_chunks, a)
+    push(out_chunks, b)
+    push(out_chunks, c)
+    push(out_chunks, d)
+}
+
+fn w5(a: string, b: string, c: string, d: string, e: string) {
+    push(out_chunks, a)
+    push(out_chunks, b)
+    push(out_chunks, c)
+    push(out_chunks, d)
+    push(out_chunks, e)
 }
 
 fn flush_out() {
-    push(out_big, join(out_chunks, ""))
-    let all = join(out_big, "")
-    print(slice(all, 0, len(all) - 1))
+    let mut last = len(out_chunks) - 1
+    while last > 0 && len(out_chunks[last]) == 0 {
+        last -= 1
+    }
+    let tail = out_chunks[last]
+    if len(tail) > 0 && byte_at(tail, len(tail) - 1) == 10 {
+        out_chunks[last] = slice(tail, 0, len(tail) - 1)
+    }
+    print(join(out_chunks, ""))
 }
 
 fn cg_die(msg: string, idx: int) {
@@ -5202,10 +5239,34 @@ fn shadow_id(name: string) -> int {
 // literal name like x_1.
 fn w_sym_name(name: string, id: int) {
     if id != 0 {
-        w("ache_v_" + str(id) + "_" + name)
+        w4("ache_v_", str(id), "_", name)
     } else {
-        w("ache_v_" + name)
+        w2("ache_v_", name)
     }
+}
+
+// The mangled spelling is built once per declaration and cached
+// in sym_mangled (parallel to sym_id): every reference then
+// pushes one output piece instead of two, or four plus a str()
+// allocation for a shadowing declaration. sym_add clears the
+// slot, so a reused slot can never serve a stale spelling, and
+// gen registrations go through sym_add_gen so a live local
+// always has its spelling cached. The ident site falls back to
+// w_sym_name on an empty cache, so a future binder that forgets
+// sym_add_gen still emits the right name. Globals keep the
+// two-piece form.
+fn mangle_sym(name: string, id: int) -> string {
+    if id != 0 {
+        return "ache_v_" + str(id) + "_" + name
+    }
+    return "ache_v_" + name
+}
+
+fn sym_add_gen(name: string, ty: int, tname: string, id: int,
+               mangled: string) {
+    sym_add(name, ty, tname, 0)
+    sym_id[nsyms] = id
+    sym_mangled[nsyms] = mangled
 }
 
 fn reset_locals() {
@@ -5347,6 +5408,19 @@ fn args_need_seq(first: int) -> bool {
     return observable >= 2 && effect
 }
 
+let a_temp_tab = ["_a0", "_a1", "_a2", "_a3", "_a4", "_a5", "_a6", "_a7",
+                  "_a8", "_a9", "_a10", "_a11", "_a12", "_a13", "_a14",
+                  "_a15", "_a16", "_a17", "_a18", "_a19", "_a20", "_a21",
+                  "_a22", "_a23", "_a24", "_a25", "_a26", "_a27", "_a28",
+                  "_a29", "_a30", "_a31"]
+
+fn a_temp_name(i: int) -> string {
+    if i < 32 {
+        return a_temp_tab[i]
+    }
+    return "_a" + str(i)
+}
+
 fn gen_temp_decl(expr: int, name: string) {
     let ty = infer(expr)
     if ty == 4 {
@@ -5357,9 +5431,9 @@ fn gen_temp_decl(expr: int, name: string) {
         if tn == "" {
             cg_die("argument without known type", expr)
         }
-        w("ache_u_" + tn + " " + name + " = ")
+        w5("ache_u_", tn, " ", name, " = ")
     } else {
-        w(c_type(ty) + " " + name + " = ")
+        w4(c_type(ty), " ", name, " = ")
     }
     gen_expr(expr)
     w("; ")
@@ -5378,7 +5452,7 @@ fn gen_arg_temps(first: int) -> bool {
     let mut i = 0
     let mut a = first
     while a >= 0 {
-        gen_temp_decl(a, "_a" + str(i))
+        gen_temp_decl(a, a_temp_name(i))
         i += 1
         a = nnext[a]
     }
@@ -5394,7 +5468,7 @@ fn gen_arg_refs(first: int, seq: bool) {
             w(", ")
         }
         if seq {
-            w("_a" + str(i))
+            w(a_temp_name(i))
         } else {
             gen_expr(a)
         }
@@ -5752,7 +5826,7 @@ fn gen_const_int(v: int) {
     if v < -9223372036854775807 {
         w("INT64_MIN")
     } else {
-        w(str(v) + "LL")
+        w2(str(v), "LL")
     }
 }
 
@@ -5886,13 +5960,13 @@ fn gen_expr(idx: int) {
         let li = local_find(text)
         if li > 0 && sym_id[li] <= -2 {
             w("_env->ache_u_" + text)
-            return
+        } else if li > 0 && sym_mangled[li] != "" {
+            w(sym_mangled[li])
+        } else if li > 0 {
+            w_sym_name(text, sym_id[li])
+        } else {
+            w2("ache_v_", text)
         }
-        let mut id = 0
-        if li > 0 {
-            id = sym_id[li]
-        }
-        w_sym_name(text, id)
         return
     }
     if kind == "nil" {
@@ -5907,7 +5981,7 @@ fn gen_expr(idx: int) {
             gen_expr(nchild[idx])
             w(")))")
         } else {
-            w("(" + text)
+            w2("(", text)
             gen_expr(nchild[idx])
             w(")")
         }
@@ -5961,7 +6035,7 @@ fn gen_expr(idx: int) {
             c = nnext[c]
         }
         let seq = gen_arg_temps(nchild[idx])
-        w("ache_arr_of(" + str(n))
+        w2("ache_arr_of(", str(n))
         c = nchild[idx]
         let mut i = 0
         while c >= 0 {
@@ -5971,7 +6045,7 @@ fn gen_expr(idx: int) {
                 w(", (int64_t)(uintptr_t)(")
             }
             if seq {
-                w("_a" + str(i))
+                w(a_temp_name(i))
             } else {
                 gen_expr(c)
             }
@@ -5993,7 +6067,7 @@ fn gen_expr(idx: int) {
               str(variant_tag(ntext[base], text)) + ", {.i = 0}})")
         } else {
             gen_expr(base)
-            w(".ache_u_" + text)
+            w2(".ache_u_", text)
         }
         return
     }
@@ -6081,7 +6155,7 @@ fn gen_match(idx: int) {
         if rety == "" {
             cg_die("match result without known type", idx)
         }
-        w("ache_u_" + rety + " _r = {0}; ")
+        w3("ache_u_", rety, " _r = {0}; ")
     } else {
         w("int64_t _r = 0; ")
     }
@@ -6091,7 +6165,7 @@ fn gen_match(idx: int) {
         if en == "" {
             cg_die("match on enum without known type", idx)
         }
-        w("ache_u_" + en + " _m = ")
+        w3("ache_u_", en, " _m = ")
         gen_expr(subj)
         w("; ")
     } else if sty == 14 || sty == 15 {
@@ -6138,7 +6212,7 @@ fn gen_match(idx: int) {
                 if ntext[nchild[pat]] == "Err" {
                     tag = 0
                 }
-                w("_m.tag == " + str(tag))
+                w2("_m.tag == ", str(tag))
             } else if nkind[pat] == "field" || nkind[pat] == "call" {
                 let mut pf = pat
                 if nkind[pat] == "call" {
@@ -6177,8 +6251,8 @@ fn gen_match(idx: int) {
                     pt = variant_payload(ntext[nchild[pf]], ntext[pf])
                 }
                 let id = shadow_id(ntext[bind])
-                sym_add(ntext[bind], pt, "", 0)
-                sym_id[nsyms] = id
+                let mangled = mangle_sym(ntext[bind], id)
+                sym_add_gen(ntext[bind], pt, "", id, mangled)
                 bound = true
                 if pt == 1 {
                     w("double ")
@@ -6191,7 +6265,7 @@ fn gen_match(idx: int) {
                 } else {
                     w("int64_t ")
                 }
-                w_sym_name(ntext[bind], id)
+                w(mangled)
                 if ctor_pat {
                     if pt == 1 {
                         w(" = ache_i2f(_m.v); ")
@@ -6212,7 +6286,7 @@ fn gen_match(idx: int) {
                     w(" = _m.v.i; ")
                 }
                 w("(void)")
-                w_sym_name(ntext[bind], id)
+                w(mangled)
                 w("; ")
             }
         }
@@ -6301,13 +6375,13 @@ fn gen_concat_chain(idx: int) -> bool {
                 continue
             }
             if nkind[leaves[j]] != "string" {
-                gen_temp_decl(leaves[j], "_a" + str(part))
+                gen_temp_decl(leaves[j], a_temp_name(part))
             }
             part += 1
             j += 1
         }
     }
-    w("ache_concat(" + str(parts) + ", (const char*[]){")
+    w3("ache_concat(", str(parts), ", (const char*[]){")
     let mut part = 0
     let mut j = 0
     while j < len(leaves) {
@@ -6322,7 +6396,7 @@ fn gen_concat_chain(idx: int) -> bool {
             w(", ")
         }
         if seq && !literal {
-            w("_a" + str(part))
+            w(a_temp_name(part))
         } else {
             gen_expr(leaves[j])
         }
@@ -6391,9 +6465,9 @@ fn gen_bin(idx: int, lt: string, rety: string) {
             cg_die("enum comparison without known type", idx)
         }
         if op == "!=" {
-            w("(!ache_eq_" + tn + "(")
+            w3("(!ache_eq_", tn, "(")
         } else {
-            w("(ache_eq_" + tn + "(")
+            w3("(ache_eq_", tn, "(")
         }
         gen_operand(a, lt)
         w(", ")
@@ -6527,7 +6601,7 @@ fn gen_bin(idx: int, lt: string, rety: string) {
         gen_operand(a, lt)
         if (op == "/=" || op == "%=") && rety == "" && const_int(b) &&
            const_val != 0 && const_val != -1 {
-            w("; _v = (_v " + slice(op, 0, 1) + " ")
+            w3("; _v = (_v ", slice(op, 0, 1), " ")
             gen_const_int(const_val)
             w("); ")
         } else {
@@ -6551,7 +6625,7 @@ fn gen_bin(idx: int, lt: string, rety: string) {
        infer(a) == 1 {
         w("({ double _v = ")
         gen_operand(a, lt)
-        w("; _v = _v " + slice(op, 0, 1) + " ")
+        w3("; _v = _v ", slice(op, 0, 1), " ")
         if infer(b) == 0 {
             w("(double)(")
         }
@@ -6570,7 +6644,7 @@ fn gen_bin(idx: int, lt: string, rety: string) {
        (op == "+" || op == "-" || op == "*" || op == "^") {
         w("((int64_t)((uint64_t)(")
         gen_operand(a, lt)
-        w(") " + op + " (uint64_t)(")
+        w3(") ", op, " (uint64_t)(")
         gen_operand(b, rety)
         w(")))")
         return
@@ -6584,7 +6658,7 @@ fn gen_bin(idx: int, lt: string, rety: string) {
             let dv = const_val
             w("(")
             gen_expr(a)
-            w(" " + op + " ")
+            w3(" ", op, " ")
             gen_const_int(dv)
             w(")")
         } else {
@@ -6634,7 +6708,7 @@ fn gen_bin(idx: int, lt: string, rety: string) {
     }
     w("(")
     gen_operand(a, lt)
-    w(" " + op + " ")
+    w3(" ", op, " ")
     gen_operand(b, rety)
     w(")")
 }
@@ -6697,7 +6771,7 @@ fn gen_call(idx: int) {
         if ntext[f] == "Err" {
             tag = 0
         }
-        w("((AcheOpt){" + str(tag) + ", ")
+        w3("((AcheOpt){", str(tag), ", ")
         if infer(argi) == 1 {
             w("ache_f2i(")
             gen_expr(argi)
@@ -6738,7 +6812,7 @@ fn gen_call(idx: int) {
         if ty == 1 {
             fmt = "%s"
         }
-        w("printf(\"" + fmt + "\\n\", ")
+        w3("printf(\"", fmt, "\\n\", ")
         if ty == 1 {
             w("ache_str_float(")
         }
@@ -6771,7 +6845,7 @@ fn gen_call(idx: int) {
         } else if ty == 3 {
             fn_name = "ache_copy_string"
         }
-        w(fn_name + "(")
+        w2(fn_name, "(")
         gen_expr(argi)
         w(")")
         return
@@ -6923,7 +6997,7 @@ fn gen_call(idx: int) {
         if infer(nnext[f]) == 1 {
             suffix = "float"
         }
-        w("ache_" + ntext[f] + "_" + suffix + "(")
+        w5("ache_", ntext[f], "_", suffix, "(")
         gen_arg_refs(nnext[f], seq)
         w(")")
         if seq {
@@ -6939,7 +7013,7 @@ fn gen_call(idx: int) {
             fn_name = "ache_slice_array"
         }
         let seq = gen_arg_temps(a0)
-        w(fn_name + "(")
+        w2(fn_name, "(")
         gen_arg_refs(a0, seq)
         w(")")
         if seq {
@@ -6960,7 +7034,7 @@ fn gen_call(idx: int) {
        (infer(nnext[f]) == 6 || infer(nnext[f]) == 9) {
         let a = nnext[f]
         let seq = gen_arg_temps(a)
-        w("ache_arr_" + ntext[f] + "(")
+        w3("ache_arr_", ntext[f], "(")
         if seq {
             w("_a0, (int64_t)(uintptr_t)(_a1), ")
         } else {
@@ -6992,7 +7066,7 @@ fn gen_call(idx: int) {
     }
     if nkind[f] == "ident" && is_passthrough_builtin(ntext[f]) {
         let seq = gen_arg_temps(nnext[f])
-        w("ache_" + ntext[f] + "(")
+        w3("ache_", ntext[f], "(")
         gen_arg_refs(nnext[f], seq)
         w(")")
         if seq {
@@ -7020,7 +7094,7 @@ fn gen_call(idx: int) {
         if ty == 3 || ty == 1 {
             ety = "const char*"
         }
-        w("({ " + ety + " _ache_eprint_v = ")
+        w3("({ ", ety, " _ache_eprint_v = ")
         if ty == 1 {
             w("ache_str_float(")
         } else if ty != 3 {
@@ -7030,7 +7104,7 @@ fn gen_call(idx: int) {
         if ty != 3 {
             w(")")
         }
-        w("; fflush(stdout); fprintf(stderr, \"" + fmt + "\\n\", _ache_eprint_v); })")
+        w3("; fflush(stdout); fprintf(stderr, \"", fmt, "\\n\", _ache_eprint_v); })")
         return
     }
     if nkind[f] == "field" {
@@ -7053,7 +7127,7 @@ fn gen_call(idx: int) {
     }
     if nkind[f] == "ident" && is_struct(ntext[f]) {
         let seq = gen_arg_temps(nnext[f])
-        w("((ache_u_" + ntext[f] + "){")
+        w3("((ache_u_", ntext[f], "){")
         gen_arg_refs(nnext[f], seq)
         w("})")
         if seq {
@@ -7086,7 +7160,7 @@ fn gen_call(idx: int) {
     }
     if nkind[f] == "ident" {
         let seq = gen_arg_temps(nnext[f])
-        w("ache_u_" + ntext[f] + "(")
+        w3("ache_u_", ntext[f], "(")
         gen_arg_refs(nnext[f], seq)
         w(")")
         if seq {
@@ -7103,7 +7177,7 @@ fn gen_call(idx: int) {
 fn gen_free_snaps() {
     let mut d = gen_snap_depth - 1
     while d >= 0 {
-        w("free(_a" + str(d) + "->data); free(_a" + str(d) + "); ")
+        w5("free(_a", str(d), "->data); free(_a", str(d), "); ")
         d -= 1
     }
 }
@@ -7191,24 +7265,24 @@ fn gen_stmt(idx: int) {
             tn = annotation_spelling(nnext[nchild[idx]])
         }
         let id = shadow_id(ntext[idx])
+        let mangled = mangle_sym(ntext[idx], id)
         if ty == 7 || ty == 10 {
             if tn == "" {
                 cg_die("struct value without known type", idx)
             }
-            w("ache_u_" + tn + " ")
+            w3("ache_u_", tn, " ")
         } else {
-            w(c_type(ty) + " ")
+            w2(c_type(ty), " ")
         }
-        w_sym_name(ntext[idx], id)
+        w(mangled)
         w(" = ")
         // The new name is not in scope in its own initializer:
         // let E = E.B reads the enum, not the variable. Register
         // it only after generating the initializer.
         gen_expr(nchild[idx])
-        sym_add(ntext[idx], ty, tn, 0)
-        sym_id[nsyms] = id
+        sym_add_gen(ntext[idx], ty, tn, id, mangled)
         w("; (void)")
-        w_sym_name(ntext[idx], id)
+        w(mangled)
         w(";\n")
         return
     }
@@ -7249,13 +7323,13 @@ fn gen_for(idx: int) {
         let saved = nsyms
         let elem = array_elem_ty(infer(range))
         let id = shadow_id(ntext[idx])
+        let mangled = mangle_sym(ntext[idx], id)
         let snap = gen_snap_depth
         gen_snap_depth += 1
-        w("{ AcheArray* _a" + str(snap) + " = ache_arr_snapshot(")
+        w3("{ AcheArray* _a", str(snap), " = ache_arr_snapshot(")
         gen_expr(range)
-        sym_add(ntext[idx], elem, "", 0)
-        sym_id[nsyms] = id
-        w("); int64_t _n" + str(snap) + " = _a" + str(snap) + "->len;\n")
+        sym_add_gen(ntext[idx], elem, "", id, mangled)
+        w5("); int64_t _n", str(snap), " = _a", str(snap), "->len;\n")
         if elem == 3 {
             w("for (int64_t _i" + str(snap) + " = 0; _i" + str(snap) +
               " < _n" + str(snap) + "; _i" + str(snap) +
@@ -7273,18 +7347,18 @@ fn gen_for(idx: int) {
               " < _n" + str(snap) + "; _i" + str(snap) +
               "++) { int64_t ")
         }
-        w_sym_name(ntext[idx], id)
+        w(mangled)
         if elem == 3 {
             w(" = (const char*)(uintptr_t)_a" + str(snap) +
               "->data[_i" + str(snap) + "]; (void)")
         } else if elem == 1 {
-            w(" = ache_i2f(_a" + str(snap) + "->data[_i" + str(snap) + "]); (void)")
+            w5(" = ache_i2f(_a", str(snap), "->data[_i", str(snap), "]); (void)")
         } else if elem == 2 {
-            w(" = (bool)_a" + str(snap) + "->data[_i" + str(snap) + "]; (void)")
+            w5(" = (bool)_a", str(snap), "->data[_i", str(snap), "]; (void)")
         } else {
-            w(" = _a" + str(snap) + "->data[_i" + str(snap) + "]; (void)")
+            w5(" = _a", str(snap), "->data[_i", str(snap), "]; (void)")
         }
-        w_sym_name(ntext[idx], id)
+        w(mangled)
         w(";\n")
         let blk = child_at(idx, 1)
         let saved2 = nsyms
@@ -7295,7 +7369,7 @@ fn gen_for(idx: int) {
         }
         locals_truncate(saved2)
         gen_snap_depth -= 1
-        w("} free(_a" + str(snap) + "->data); free(_a" + str(snap) + "); }\n")
+        w5("} free(_a", str(snap), "->data); free(_a", str(snap), "); }\n")
         locals_truncate(saved)
         return
     }
@@ -7304,19 +7378,19 @@ fn gen_for(idx: int) {
     }
     let saved = nsyms
     let id = shadow_id(ntext[idx])
+    let mangled = mangle_sym(ntext[idx], id)
     w("{ int64_t _lo = ")
     gen_expr(nchild[range])
     w("; int64_t _end = ")
     gen_expr(nnext[nchild[range]])
     w(";\nfor (int64_t ")
-    w_sym_name(ntext[idx], id)
+    w(mangled)
     w(" = _lo")
-    sym_add(ntext[idx], 0, "", 0)
-    sym_id[nsyms] = id
+    sym_add_gen(ntext[idx], 0, "", id, mangled)
     w("; ")
-    w_sym_name(ntext[idx], id)
+    w(mangled)
     w(" < _end; ")
-    w_sym_name(ntext[idx], id)
+    w(mangled)
     w("++) ")
     gen_block(child_at(idx, 1))
     w("}\n")
@@ -7513,7 +7587,7 @@ fn gen_typedefs(prog: int) {
                 }
                 f = nnext[f]
             }
-            w("} ache_u_" + ntext[c] + ";\n")
+            w3("} ache_u_", ntext[c], ";\n")
         }
     }
 }
@@ -7538,9 +7612,9 @@ fn w_fn_header(c: int) {
     }
     let ret = fn_ret_ty(name)
     if ret == 7 || ret == 10 {
-        w("ache_u_" + fn_ret_tname(name) + " ache_u_" + name + "(")
+        w5("ache_u_", fn_ret_tname(name), " ache_u_", name, "(")
     } else {
-        w(c_type(ret) + " ache_u_" + name + "(")
+        w4(c_type(ret), " ache_u_", name, "(")
     }
 }
 
@@ -7568,9 +7642,9 @@ fn gen_program(prog: int) {
                 tn = g_tname[gi]
             }
             if (ty == 7 || ty == 10) && tn != "" {
-                w("ache_u_" + tn + " ache_v_" + ntext[c] + ";\n")
+                w5("ache_u_", tn, " ache_v_", ntext[c], ";\n")
             } else {
-                w(c_type(ty) + " ache_v_" + ntext[c] + ";\n")
+                w4(c_type(ty), " ache_v_", ntext[c], ";\n")
             }
         }
         c = nnext[c]
@@ -7623,7 +7697,7 @@ fn gen_program(prog: int) {
                     }
                     let ty = param_ty(p)
                     if ty == 7 || ty == 10 {
-                        w("ache_u_" + ntext[nchild[p]])
+                        w2("ache_u_", ntext[nchild[p]])
                     } else {
                         w(c_type(ty))
                     }
@@ -7719,18 +7793,18 @@ fn gen_program(prog: int) {
                 if (ty == 14 || ty == 15 || ty == 16) && nchild[p] >= 0 {
                     tname = type_node_name(nchild[p])
                 }
-                sym_add(ntext[p], ty, tname, 0)
-                sym_id[nsyms] = id
+                let mangled = mangle_sym(ntext[p], id)
+                sym_add_gen(ntext[p], ty, tname, id, mangled)
                 if !first {
                     w(", ")
                 }
                 w("__attribute__((unused)) ")
                 if ty == 7 || ty == 10 {
-                    w("ache_u_" + ntext[nchild[p]] + " ")
+                    w3("ache_u_", ntext[nchild[p]], " ")
                 } else {
-                    w(c_type(ty) + " ")
+                    w2(c_type(ty), " ")
                 }
-                w_sym_name(ntext[p], id)
+                w(mangled)
                 first = false
             }
             p = nnext[p]
@@ -7741,7 +7815,7 @@ fn gen_program(prog: int) {
             let mut g = nchild[prog]
             while g >= 0 {
                 if nkind[g] == "let" {
-                    w("ache_v_" + ntext[g] + " = ")
+                    w3("ache_v_", ntext[g], " = ")
                     gen_expr(nchild[g])
                     w(";\n")
                 }
@@ -8151,9 +8225,11 @@ fn emit_prelude() {
     w("  static const char* cs[64]; static uint64_t ch[64];\n")
     w("  size_t slot = (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 58);\n")
     w("  if (s == cs[slot]) return ch[slot];\n")
-    w("  uint64_t h = 14695981039346656037ULL ^ ache_hash_seed();\n")
+    w("  size_t n = strlen(s);\n")
+    w("  uint64_t h = (14695981039346656037ULL ^ ache_hash_seed()) ^ (uint64_t)n * 0x9e3779b97f4a7c15ULL;\n")
     w("  const char* p = s;\n")
-    w("  while (*p) { h ^= (unsigned char)*p++; h *= 1099511628211ULL; }\n")
+    w("  while (n >= 8) { uint64_t w; memcpy(&w, p, 8); h = (h ^ w) * 1099511628211ULL; h = (h << 27) | (h >> 37); p += 8; n -= 8; }\n")
+    w("  if (n) { uint64_t w = 0; memcpy(&w, p, n); h = (h ^ w) * 1099511628211ULL; }\n")
     w("  h ^= h >> 33; h *= 0xff51afd7ed558ccdULL;\n")
     w("  h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ULL;\n")
     w("  h ^= h >> 33;\n")

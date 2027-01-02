@@ -391,9 +391,11 @@ static uint64_t ache_hash(const char* s) {
   static const char* cs[64]; static uint64_t ch[64];
   size_t slot = (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 58);
   if (s == cs[slot]) return ch[slot];
-  uint64_t h = 14695981039346656037ULL ^ ache_hash_seed();
+  size_t n = strlen(s);
+  uint64_t h = (14695981039346656037ULL ^ ache_hash_seed()) ^ (uint64_t)n * 0x9e3779b97f4a7c15ULL;
   const char* p = s;
-  while (*p) { h ^= (unsigned char)*p++; h *= 1099511628211ULL; }
+  while (n >= 8) { uint64_t w; memcpy(&w, p, 8); h = (h ^ w) * 1099511628211ULL; h = (h << 27) | (h >> 37); p += 8; n -= 8; }
+  if (n) { uint64_t w = 0; memcpy(&w, p, n); h = (h ^ w) * 1099511628211ULL; }
   h ^= h >> 33; h *= 0xff51afd7ed558ccdULL;
   h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ULL;
   h ^= h >> 33;
