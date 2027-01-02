@@ -123,30 +123,45 @@ fn test_hex_digit(n: int) -> string {
 }
 
 fn test_escape(s: string) -> string {
-    let mut out = ""
+    // Parts plus one join, with plain bytes coalesced into
+    // runs: appending byte by byte copies the whole output
+    // each step, which is quadratic in time and memory for
+    // a long failure message or test name.
+    let mut parts = [""]
+    let mut run = 0
     let mut i = 0
     while i < len(s) {
         let b = byte_at(s, i)
+        let mut esc = ""
         if b == 92 {
-            out += "\\\\"
+            esc = "\\\\"
         } else if b == 34 {
-            out += "\\\""
+            esc = "\\\""
         } else if b == 10 {
-            out += "\\n"
+            esc = "\\n"
         } else if b == 9 {
-            out += "\\t"
+            esc = "\\t"
         } else if b == 13 {
-            out += "\\r"
+            esc = "\\r"
         } else if b == 93 {
-            out += "\\x5d"
+            esc = "\\x5d"
         } else if b < 32 || b == 127 {
-            out += "\\x" + test_hex_digit(b / 16) + test_hex_digit(b % 16)
-        } else {
-            out += slice(s, i, i + 1)
+            esc = "\\x" + test_hex_digit(b / 16) +
+                test_hex_digit(b % 16)
+        }
+        if esc != "" {
+            if i > run {
+                push(parts, slice(s, run, i))
+            }
+            push(parts, esc)
+            run = i + 1
         }
         i += 1
     }
-    return out
+    if len(s) > run {
+        push(parts, slice(s, run, len(s)))
+    }
+    return join(parts, "")
 }
 
 fn test_display(s: string) -> string {
