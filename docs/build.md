@@ -287,16 +287,17 @@ See the bootstrap contract below.)
   `tools/ache-pkg`, are still Python, as are the MCP
   server and its converters under `tools/ache-mcp/`
   (including the `.py` sample libraries, which are
-  conversion inputs, not drivers). Two Python test
-  drivers remain in this area: `tools/ache-mcp/
+  conversion inputs, not drivers). One Python test
+  driver remains in this area: `tools/ache-mcp/
   test_mcp.py`, a large conversion corpus whose cases
   are embedded source programs in five languages with
-  per-section assertions, and
-  `editors/vscode/test/check_grammar.py`, whose
-  simplified TextMate engine needs the lookahead
-  patterns in the grammar (`(?=...)`, `(?<!...)`);
-  `std/regex.ache` now supports those and offset search,
-  which removes that blocker for a port.
+  per-section assertions. The VS Code grammar checker
+  is `tests/grammarcheck.ache`, built by concatenation
+  over `std/json.ache` (whose `json_parse_strict`
+  rejects duplicate keys in the manifests) and
+  `std/regex.ache`, with an explicit scanner around
+  the regex engine for the grammar's lookahead and
+  lookbehind patterns (`(?=...)`, `(?<!...)`).
 
 The shadows drive child processes through the
 `proc_run` builtin, dispatched on five targets:
