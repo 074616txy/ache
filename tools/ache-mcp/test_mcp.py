@@ -459,6 +459,10 @@ def main():
     # closures, map order, match guards, Debug format, threads,
     # print! without a newline, checked arithmetic.
     rust_bad = [
+        ("fn main() { let mut x: usize = 5; x += 1; }\n",
+         "unsupported", 1),
+        ("fn main() { let xs = [1, 2, 3]; let n = xs.len();\n"
+         "    println!(\"{}\", n - 5); }\n", "unsupported", 2),
         ("trait Shape {\n    fn area(&self) -> f64;\n}\n"
          "fn main() {}\n", "unsupported-type", 1),
         ("fn id<T>(x: T) -> T { x }\nfn main() {}\n",
