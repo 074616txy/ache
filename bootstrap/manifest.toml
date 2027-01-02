@@ -42,5 +42,5 @@ minimum_direct_rev = "e3dc4b3cdbe805954825c85c24012169a28b8580"
 # keeping the bootstrap suite green: the historical chain
 # must still reach the compiler stage0 builds.
 stage0_file = "bootstrap/ache-linux-x86_64"
-stage0_sha256 = "b5557ea9c4a4f4a1df8890eafe026039645165be365e65e4f063c1fb8383014b"
-stage0_source_rev = "fcd694af2ddc789071b459c16a700b643fd2ca37"
+stage0_sha256 = "64b86cf55ac6faf267270cece369d3156f097926bee635f892dda7eaf0073150"
+stage0_source_rev = "b12d3f1a449d580f0be9a43b3d11920889bf196d"
