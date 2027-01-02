@@ -6824,6 +6824,15 @@ fn main() {
     let root = json_parse("{\"x\":[10,20]}")
     print(json_int(json_child(json_get(root, "x"), 1)))
     print(json_stringify(obj))
+    let dup = json_new_object()
+    json_set(dup, "a", json_new_int(1))
+    let moved = json_new_array()
+    json_push(moved, json_new_int(2))
+    print(json_set(dup, "a", moved))
+    print(json_push(moved, json_new_int(3)))
+    print(json_stringify(dup))
+    print(json_len(json_get(dup, "a")))
+    print(json_stringify(moved))
     json_reset()
     let fresh = json_parse("[1]")
     print(json_stringify(fresh))
@@ -6848,6 +6857,11 @@ name
 null
 20
 {"name":"ache","n":43,"items":[true,null,2.5]}
+1
+0
+{"a":[2]}
+1
+null
 [1]
 -1
 1
