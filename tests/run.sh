@@ -1963,7 +1963,6 @@ for src in \
     printf '%s\n' "$src" > "$T/ache-lambda-bad.ache"
     expect_fail 1 "bad lambda program accepted: $src" "$SEED" check "$T/ache-lambda-bad.ache" 2>/dev/null
     check_diff "$T/ache-lambda-bad.ache"
-    emit_diff "$T/ache-lambda-bad.ache"
 done
 for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
          "$T/ache-diag-wordenum.ache" "$T/ache-diag-wordfield.ache" \

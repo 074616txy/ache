@@ -2214,6 +2214,7 @@ fn check_check_diff_corpus() {
     check_diff_map_eval()
     check_diff_named_early()
     check_diff_named_types()
+    check_emit_lambda_bad()
     check_diff_generics()
     check_diff_named_traits()
     check_diff_patterns()
@@ -2711,6 +2712,43 @@ fn check_diff_named_types() {
     expect_rc("diag-nomain", 1,
         check_diff_source("diag-nomain", ""))
     print("PASS check_diff/emit_diff named types corpus (proc_run)")
+}
+
+fn check_emit_lambda_bad() {
+    // The lambda-bad reject list from run.sh, in shell
+    // order. Only its emit_diff line moves here; the
+    // expect_fail and check_diff lines stay in the
+    // shell, and the reject verdict is pinned.
+    let bad = [
+        "fn main() { let f = |x| x + 1 print(f(1)) }\n",
+        "fn main() { let f = |x: int, x: int| -> int { return x } print(f(1, 2)) }\n",
+        "fn main() { let f = |x: int| -> int { return x } print(f(1, 2)) }\n",
+        "fn main() { let f = |x: int| -> int { return x } print(f(\"s\")) }\n",
+        "fn main() { let f: fn(string) -> int = |x: int| -> int { return x } print(f(\"s\")) }\n",
+        "fn main() { let xs = [1] let f = |x: int| -> int { return x + xs[0] } print(f(1)) }\n",
+        "fn main() { let mut n = 1 let f = |x: int| -> int { n = 2 return x } print(f(1)) }\n",
+        "fn main() { let f = |x: int| -> string { return x } print(f(1)) }\n",
+        "fn main() { let f = |x: [int]| -> int { return x[0] } print(f([1])) }\n",
+        "fn apply(f: fn(int) -> int) -> int { return f(\"s\") } fn main() { print(apply(|x: int| -> int { return x })) }\n",
+        "fn main() { let f = |x: int| -> int { return nope } print(f(1)) }\n",
+        "fn main() { let f = |print: int| -> int { return print } print(f(1)) }\n",
+        "fn main() { print(|x: int| -> int { return x }) }\n",
+        "fn main() { let mut f = |x: int| -> int { return x } f = |s: string| -> int { return len(s) } print(f(1)) }\n",
+        "fn main() { let f = |x: int| -> int { return x } print(f == f) }\n",
+        "fn main() { let f = |x: int| -> int { return x } print(f != f) }\n",
+        "struct S { f: fn(int) -> int } fn main() { let s = S(|s: string| -> int { return len(s) }) print(1) }\n",
+        "enum E { F(fn(int) -> int), N } fn main() { let e = E.F(|x: int| -> int { return x }) print(1) }\n",
+        "fn main() { let f = match 1 { 1 => |x: int| -> int { return x }, _ => |s: string| -> int { return len(s) } } print(f(1)) }\n",
+        "struct S { x: int } fn main() { let f = |x: int| -> S { return S(x) } print(f(1).x) }\n"
+    ]
+    let mut i = 0
+    while i < len(bad) {
+        let label = "lambda-bad " + str(i + 1)
+        expect_rc(label, 1,
+            emit_diff_source(label, bad[i]))
+        i += 1
+    }
+    print("PASS emit_diff lambda-bad corpus (proc_run)")
 }
 
 fn check_diff_generics() {
