@@ -67,6 +67,7 @@ class Z3:
 
 
 HEADER = """
+(set-option :timeout 10000)
 (set-logic QF_BV)
 (declare-const a (_ BitVec 64))
 (declare-const b (_ BitVec 64))
@@ -228,6 +229,14 @@ def prove_branches(obl, compiler, work):
             blob = compile_fixture(compiler, work,
                                    "branch%d_%d" % (i, negated), src)
             cc = decode_branch(blob)
+            # Redundant oracle: plain guard cc, negated is its complement.
+            expect = {"==": 5, "!=": 4, "<": 13, ">=": 12,
+                      "<=": 15, ">": 14}[op]
+            if negated:
+                expect ^= 1
+            if cc != expect:
+                raise ProofError("branch %s cc=%s, expected %s"
+                                 % (guard, hex(cc), hex(expect)))
             obl.prove("branch %s cc=%s" % (guard, hex(cc)),
                       branch_query(op, negated, cc),
                       branch_query(op, negated, cc ^ 1))
@@ -444,11 +453,13 @@ def prove_div_mod(obl, compiler, work):
         smt = HEADER + ("(assert %s)\n"
                         "(assert (distinct %s (%s a b)))\n"
                         "(check-sat)\n" % (guard, result, model))
-        # Negative control: unsigned division differs on negative inputs.
-        unsigned = "bvudiv" if not modulo else "bvurem"
+        # Negative control: an off-by-one result must be refutable.
+        # (Unsigned division as control bit-blasts a second divider
+        # and times out on some libz3 versions.)
         control = HEADER + ("(assert %s)\n"
-                            "(assert (distinct %s (%s a b)))\n"
-                            "(check-sat)\n" % (guard, result, unsigned))
+                            "(assert (distinct %s (bvadd (%s a b) %s)))\n"
+                            "(check-sat)\n"
+                            % (guard, result, model, bv(1)))
         obl.prove("checked a %s b" % op, smt, control)
         # Guard completeness: the excluded cases are exactly the
         # idiv-undefined ones.
