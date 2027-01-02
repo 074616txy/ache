@@ -9294,6 +9294,9 @@ fn main() {
     print(proc_run(["/usr/bin/env"], "", "env3.txt", "", "",
                    ["ACHE_ONLY=1"], 0, 1))
     print(trim(read_file("env3.txt")) == "ACHE_ONLY=1")
+    print(proc_run(["/usr/bin/env"], "", "env5.txt", "", "",
+                   ["A" + chr(1) + "B=v"], 0, 1))
+    print(trim(read_file("env5.txt")) == "A" + chr(1) + "B=v")
     print(env_unset("ACHE_PROC_OUTER"))
     print(proc_run(["/bin/sh", "-c", "echo [$ACHE_PROC_OUTER]"],
                    "", "env4.txt", "", "", [], 0, 0))
@@ -9361,6 +9364,8 @@ cat >"$tmp/expected.out" <<'EOF'
 0
 1
 127
+1
+0
 1
 0
 1
