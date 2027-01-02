@@ -1,7 +1,7 @@
 # Expected PASS groups and corpus sizes for the test wrappers.
 # Deleting a whole PASS group (checks plus its PASS line) or a
 # corpus entry must fail loudly, not silently shrink coverage:
-# tests/pass-manifest.sh checks this file at the start of
+# tests/pass-manifest.ache checks this file at the start of
 # tests/run.sh and tests/native.sh (every listed PASS line must
 # still exist in its source, no unlisted PASS line may appear,
 # every corpus count must match exactly) and again at the end

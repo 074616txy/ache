@@ -38,11 +38,69 @@ trap 'exit 143' TERM
 # PASS manifest guard: a deleted PASS group or corpus
 # entry fails here instead of silently shrinking the
 # suite; the runtime half at the end requires every
-# required PASS line to have actually been printed.
-. "$root/tests/pass-manifest.sh"
+# required PASS line to have actually been printed. The
+# guard itself is tests/pass-manifest.ache, built with
+# the seed below; all that stays in shell is this echo
+# recorder, which logs every PASS/SKIP line this shell
+# prints to the suite's stdout for the runtime half.
+# Only the first line of the first argument can be
+# recorded: a multi-line blob echoed at once (captured
+# subprocess output, say) must not forge the PASS lines
+# embedded after its first line. A line printed into a
+# pipe, a command substitution, or a redirected group or
+# function call never reaches the suite's stdout, so it
+# is not recorded either: the recorder compares stdout's
+# identity (via /proc, where present) with the identity
+# captured here. Where /proc is unavailable (stock
+# macOS) the identity is empty and recording falls back
+# to the guard's static redirection/pipe ban alone. The
+# pid is captured before the command substitution:
+# inside it, fd 1 is the capture pipe, not the suite's
+# stdout, and /proc/self would name the readlink process.
+_pm_pid=${BASHPID:-$$}
+_PASS_MANIFEST_STDOUT_ID=$(readlink /proc/$_pm_pid/fd/1 2>/dev/null || true)
+echo() {
+    builtin echo "$@"
+    if [ -n "${PASS_MANIFEST_LOG:-}" ]; then
+        _pm_line=${1:-}
+        _pm_line=${_pm_line%%$'\n'*}
+        case "$_pm_line" in
+            PASS*|SKIP*|ALL\ *\ PASS)
+                if [ -n "$_PASS_MANIFEST_STDOUT_ID" ]; then
+                    _pm_pid=${BASHPID:-$$}
+                    if [ "$(readlink /proc/$_pm_pid/fd/1 2>/dev/null || true)" \
+                         != "$_PASS_MANIFEST_STDOUT_ID" ]; then
+                        return 0
+                    fi
+                fi
+                printf '%s\n' "$_pm_line" >> "$PASS_MANIFEST_LOG" ;;
+        esac
+    fi
+}
 PASS_MANIFEST_LOG="$tmp/pass-manifest.log"
 : > "$PASS_MANIFEST_LOG"
-pass_manifest_static "$root" || exit 1
+# stage0 is the checked-in bootstrap compiler. Its hash is the
+# trust root: tests refuse a different binary, and stage0 must
+# rebuild the compiler sources to a byte-identical generation.
+for key in stage0_file stage0_sha256; do
+    [[ $(grep -Ec "^[[:space:]]*\"?$key\"?[[:space:]]*=" \
+        bootstrap/manifest.toml || true) == 1 ]] \
+        || { echo "FAIL manifest duplicate or missing $key"; exit 1; }
+done
+stage0_file=$(sed -n 's/^stage0_file = "\([^"]*\)"$/\1/p' bootstrap/manifest.toml)
+stage0_hash=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' bootstrap/manifest.toml)
+[[ $(sha256sum "$stage0_file" | awk '{print $1}') == "$stage0_hash" ]]
+cp "$stage0_file" "$tmp/seed"
+chmod 755 "$tmp/seed"
+# The manifest guard needs no builtin newer than the
+# seed, so it is built and run before anything else: a
+# deleted PASS group fails here, not an hour in. The pin
+# file carries the manifest hash to the runtime checks.
+"$tmp/seed" build "$root/tests/pass-manifest.ache" \
+    -o "$tmp/pass-manifest" \
+    || { echo "FAIL tests/pass-manifest.ache build"; exit 1; }
+"$tmp/pass-manifest" static "$root" \
+    "$tmp/pass-manifest.pin" || exit 1
 w=$tmp/work
 mkdir "$w"
 # The entry marker must occur exactly once, with main right
@@ -69,19 +127,6 @@ cp compiler/lex.ache compiler/parse.ache compiler/check.ache \
 # differential coverage only; it is not runnable and must never
 # collide with the real examples/hello.ache staged above.
 cp examples/vision/hello.ache "$w/vision-hello.ache"
-# stage0 is the checked-in bootstrap compiler. Its hash is the
-# trust root: tests refuse a different binary, and stage0 must
-# rebuild the compiler sources to a byte-identical generation.
-for key in stage0_file stage0_sha256; do
-    [[ $(grep -Ec "^[[:space:]]*\"?$key\"?[[:space:]]*=" \
-        bootstrap/manifest.toml || true) == 1 ]] \
-        || { echo "FAIL manifest duplicate or missing $key"; exit 1; }
-done
-stage0_file=$(sed -n 's/^stage0_file = "\([^"]*\)"$/\1/p' bootstrap/manifest.toml)
-stage0_hash=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' bootstrap/manifest.toml)
-[[ $(sha256sum "$stage0_file" | awk '{print $1}') == "$stage0_hash" ]]
-cp "$stage0_file" "$tmp/seed"
-chmod 755 "$tmp/seed"
 "$tmp/seed" build "$w/native.ache" -o "$tmp/N0"
 cd "$w"
 "$tmp/N0" build native.ache -o N1
@@ -153,8 +198,9 @@ timeout 600 "$tmp/native-runner" "$root" "$tmp/seed" "$tmp/native-proc" \
 cat "$tmp/native-runner.out"
 grep -Fxq 'PASS tests/native.ache shadow checks' "$tmp/native-runner.out" \
     || { echo "FAIL tests/native.ache (no PASS line)"; exit 1; }
-pass_manifest_runtime "$root" tests/native.ache \
-    "$tmp/native-runner.out" || exit 1
+"$tmp/pass-manifest" runtime "$root" tests/native.ache \
+    "$tmp/native-runner.out" "$tmp/pass-manifest.pin" \
+    || exit 1
 # Optional translation validation: Z3 obligations over decoded
 # integer codegen templates (branches, constant folding, shifts,
 # checked division/modulo), each with a negative control. Skips
@@ -2029,6 +2075,7 @@ echo "PASS native long-literal compile is not quadratic"
 # The proc_run, umask_set, symlink/fifo,
 # field-chain and compiler-sources groups live in
 # tests/native.ache, run above.
-pass_manifest_runtime "$root" tests/native.sh \
-    "$PASS_MANIFEST_LOG" || exit 1
+"$tmp/pass-manifest" runtime "$root" tests/native.sh \
+    "$PASS_MANIFEST_LOG" "$tmp/pass-manifest.pin" \
+    || exit 1
 echo "ALL NATIVE TESTS PASS"
