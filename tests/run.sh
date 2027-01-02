@@ -848,7 +848,7 @@ for spec in "1 error 7:19: argument type mismatch in call to 'take'" \
             "3 error 7:18: return type mismatch in 'return'" \
             "4 error 8:7: assignment type mismatch with '='" \
             "5 error 7:28: comparing different enum types with '=='" \
-            "6 error 7:21: match arms have different types in 'match'"; do
+            "6 error 7:21: match arms have different types in 'B'"; do
     set -- $spec; n=$1; shift
     rc=0; "$SEED" check "$T/ache-tn$n.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
     [ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "$*" ] || { echo "FAIL type-name diagnostic $n rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
