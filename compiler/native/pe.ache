@@ -426,6 +426,9 @@ fn emit_lea_indexed(reg: int, base: int, index: int,
 
 // mov [ptr + disp32], al (byte store for print buffers)
 fn emit_mov_store_byte(ptr: int, disp: int) {
+    if ptr >= 8 {
+        emit_rex(false, false, false, true)
+    }
     emit_u8(0x88)
     emit_modrm(2, rax, ptr)
     if (ptr & 7) == 4 {
@@ -1087,7 +1090,11 @@ fn build() -> bool {
     push_u32(0)
     push_u16(3)
     push_u16(0x8160)
-    push_u64(0x100000)
+    // Stack reserve 64 MiB (virtual only; commit stays
+    // one page and grows through the guard page): the
+    // 1 MiB linker default killed depth(100000) on real
+    // hardware while Linux/macOS ran it in their 8 MiB.
+    push_u64(0x4000000)
     push_u64(0x1000)
     push_u64(0x100000)
     push_u64(0x1000)

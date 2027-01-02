@@ -6569,7 +6569,7 @@ fn check_call(idx: int) {
             if !type_accepts(pt, a) {
                 check_die("argument type mismatch in call to", ntext[f])
             }
-            if pt == 7 || pt == 10 || pt == 14 || pt == 15 || pt == 16 {
+            if pt == 7 || pt == 8 || pt == 10 || pt == 14 || pt == 15 || pt == 16 {
                 check_same_type_name(a,
                     fn_param_tnames[fn_param_start[fi] + ai],
                     "argument type mismatch in call to", ntext[f])

@@ -9106,7 +9106,7 @@ int64_t ache_v_pt = ({ AcheArray* _a0 = ache_v_fn_params; int64_t _a1 = ({ int64
 if ((!ache_u_type_accepts(ache_v_pt, ache_v_a))) {
 (void)(ache_u_check_die("argument type mismatch in call to", ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_f))));
 }
-if ((((((ache_v_pt == 7LL) || (ache_v_pt == 10LL)) || (ache_v_pt == 14LL)) || (ache_v_pt == 15LL)) || (ache_v_pt == 16LL))) {
+if (((((((ache_v_pt == 7LL) || (ache_v_pt == 8LL)) || (ache_v_pt == 10LL)) || (ache_v_pt == 14LL)) || (ache_v_pt == 15LL)) || (ache_v_pt == 16LL))) {
 (void)(({ int64_t _a0 = ache_v_a; const char* _a1 = ((const char*)(uintptr_t)({ AcheArray* _a0 = ache_v_fn_param_tnames; int64_t _a1 = ({ int64_t _a0 = ache_arr_get(ache_v_fn_param_start, ache_v_fi); int64_t _a1 = ache_v_ai; ((int64_t)((uint64_t)(_a0) + (uint64_t)(_a1))); }); ache_arr_get(_a0, _a1); })); const char* _a2 = "argument type mismatch in call to"; const char* _a3 = ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_f)); ache_u_check_same_type_name(_a0, _a1, _a2, _a3); }));
 }
 (void)(({ int64_t _v = ache_v_ai; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_ai = _v; _v; }));
