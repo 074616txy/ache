@@ -4133,6 +4133,22 @@ fn check_modules() {
     expect_text_eq("missing module stderr",
         read_file(dir + "/miss-self.out.err"),
         read_file(scratch + "/modtest-miss-seed.log.err"))
+    // The depth limit is nesting depth, not a count of every
+    // import ever expanded: 100 flat imports check and emit
+    // clean in both front ends.
+    let mut flat = ""
+    for i in 0..100 {
+        write_or_fail(dir + "/flat" + str(i) + ".ache",
+            "pub fn f() -> int { return " + str(i) + " }\n")
+        flat += "use \"flat" + str(i) + ".ache\" as flat" +
+            str(i) + "\n"
+    }
+    write_or_fail(dir + "/flat-main.ache",
+        flat + "fn main() { print(flat0.f() + flat99.f()) }\n")
+    expect_rc("modtest flat100 check", 0,
+        check_diff("modtest-flat100", dir + "/flat-main.ache"))
+    expect_rc("modtest flat100 emit", 0,
+        emit_diff("modtest-flat100", dir + "/flat-main.ache"))
     pass("PASS source modules (proc_run)")
 }
 
@@ -6998,11 +7014,11 @@ fn check_proc_corpus() {
     check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
-    if check_diff_count != 842
-    || emit_diff_count != 713 {
+    if check_diff_count != 843
+    || emit_diff_count != 714 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 842/713")
+            + str(emit_diff_count) + " want 843/714")
     }
 }
 
