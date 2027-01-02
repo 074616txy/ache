@@ -2703,7 +2703,7 @@ fn main() {
 EOF
 check_diff "$T/ache-chan-flow.ache"
 emit_diff "$T/ache-chan-flow.ache"
-"$SEED" emit-c "$T/ache-chan-flow.ache" > "$T/ache-chan-flow.c"
+"$T/ache-emit" "$T/ache-chan-flow.ache" > "$T/ache-chan-flow.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-chan-flow" "$T/ache-chan-flow.c"
 printf '1\n2\n3\n-1\n-1\n7\ng\n1.5\n1\n' | diff - <("$T/ache-chan-flow")
 # select: first ready arm wins and the loser keeps its value,
@@ -2753,7 +2753,7 @@ fn main() {
 EOF
 check_diff "$T/ache-chan-select.ache"
 emit_diff "$T/ache-chan-select.ache"
-"$SEED" emit-c "$T/ache-chan-select.ache" > "$T/ache-chan-select.c"
+"$T/ache-emit" "$T/ache-chan-select.ache" > "$T/ache-chan-select.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-chan-select" "$T/ache-chan-select.c"
 printf '1\n2\ndefault\nfed\n3\n4\nsent\n0\n0\ndefault\n' | diff - <("$T/ache-chan-select")
 # claiming unlinks sibling waiters (a later send is not stolen
@@ -2791,7 +2791,7 @@ fn main() {
 EOF
 check_diff "$T/ache-chan-claim.ache"
 emit_diff "$T/ache-chan-claim.ache"
-"$SEED" emit-c "$T/ache-chan-claim.ache" > "$T/ache-chan-claim.c"
+"$T/ache-emit" "$T/ache-chan-claim.ache" > "$T/ache-chan-claim.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-chan-claim" "$T/ache-chan-claim.c"
 printf '2\n1\nr1\ns2\nclosed\n-1\n' | diff - <("$T/ache-chan-claim")
 # runtime traps: send on closed, double close, a blocked
@@ -2804,7 +2804,7 @@ for spec in \
     printf '%s\n' "${spec%%|*}" > "$T/ache-chan-trap.ache"
     check_diff "$T/ache-chan-trap.ache"
     emit_diff "$T/ache-chan-trap.ache"
-    "$SEED" emit-c "$T/ache-chan-trap.ache" > "$T/ache-chan-trap.c"
+    "$T/ache-emit" "$T/ache-chan-trap.ache" > "$T/ache-chan-trap.c"
     cc -O2 -Wall -Wextra -Werror -o "$T/ache-chan-trap" "$T/ache-chan-trap.c"
     expect_fail 1 "channel trap did not fire: $spec" "$T/ache-chan-trap" 2> "$T/ache-chan-trap.err"
     grep -Fxq "${spec##*|}" "$T/ache-chan-trap.err" || { echo "FAIL channel trap message: $spec"; cat "$T/ache-chan-trap.err"; exit 1; }
@@ -2821,7 +2821,7 @@ fn main() {
 EOF
 check_diff "$T/ache-chan-trap.ache"
 emit_diff "$T/ache-chan-trap.ache"
-"$SEED" emit-c "$T/ache-chan-trap.ache" > "$T/ache-chan-trap.c"
+"$T/ache-emit" "$T/ache-chan-trap.ache" > "$T/ache-chan-trap.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-chan-trap" "$T/ache-chan-trap.c"
 expect_fail 1 "blocked sender survived close" "$T/ache-chan-trap" > "$T/ache-chan-trap.out" 2> "$T/ache-chan-trap.err"
 printf 'main\nclosed\n' | diff - "$T/ache-chan-trap.out"
