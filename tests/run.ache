@@ -813,9 +813,9 @@ fn check_reject_corpus() {
     // Exact size, so a dropped reject_cases group or
     // case fails here instead of shrinking the corpus.
     // Bump when adding cases.
-    if len(reject_labels) != 406 {
+    if len(reject_labels) != 409 {
         fail("FAIL reject corpus size "
-            + str(len(reject_labels)) + " want 406")
+            + str(len(reject_labels)) + " want 409")
     }
     let mut i = 0
     while i < len(reject_labels) {
@@ -1447,6 +1447,12 @@ fn reject_cases_4() {
         "struct H { xs: [string] } let mut g = H([\"a\"]) fn stash() { let mut c = copy(g); c.xs[0] = repeat(\"A\", 8) } fn main() { let m = arena_mark(); stash(); arena_reset(m); print(g.xs[0]) }", true)
     add_reject("arena match-wrapped copy mutates older storage",
         "struct H { xs: [string] } let mut g = H([\"a\"]) fn stash() { let mut c = match 1 { 1 => copy(g), _ => copy(g) }; push(c.xs, repeat(\"A\", 8)) } fn main() { let m = arena_mark(); stash(); arena_reset(m); print(g.xs[0]) }", true)
+    add_reject("arena copy alias mutates older storage",
+        "struct H { xs: [string] } let mut g = H([\"a\"]) fn stash() { let mut c = copy(g); let mut d = c; push(d.xs, repeat(\"A\", 8)) } fn main() { let m = arena_mark(); stash(); arena_reset(m); print(g.xs[1]) }", true)
+    add_reject("arena copy field store mutates older storage",
+        "struct H { xs: [string] } struct O { inner: H } let mut g = H([\"a\"]) fn stash() { let mut o = O(H([\"x\"])); o.inner = copy(g); push(o.inner.xs, repeat(\"A\", 8)) } fn main() { let m = arena_mark(); stash(); arena_reset(m); print(g.xs[1]) }", true)
+    add_reject("arena copy struct wrap mutates older storage",
+        "struct H { xs: [string] } struct O { inner: H } let mut g = H([\"a\"]) fn stash() { let mut c = copy(g); let mut o = O(c); push(o.inner.xs, repeat(\"A\", 8)) } fn main() { let m = arena_mark(); stash(); arena_reset(m); print(g.xs[1]) }", true)
     add_reject("arena_mark in global initializer",
         "let g = arena_mark()\nfn main() { print(g) }", true)
     add_reject("trim_chars arity",
