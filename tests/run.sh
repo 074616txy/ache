@@ -53,7 +53,7 @@ expect_fail() {
 SEED="$T/seed"
 # stage0 is the checked-in bootstrap compiler. Tests pin its
 # hash and never compile C to obtain a compiler.
-stage0_hash=2395a7e8939d65483d6a92f51bf1b26e79b47929f0e81b054e3c4b517e8e5999
+stage0_hash=1374564e243c80049dd9ab7d8abce8b98ce0133627a7325d416e524955d75941
 [ "$(sha256sum bootstrap/ache-linux-x86_64 | awk '{print $1}')" = "$stage0_hash" ] \
     || { echo "FAIL stage0 hash"; exit 1; }
 cp bootstrap/ache-linux-x86_64 "$SEED"
@@ -2798,6 +2798,34 @@ emit_diff $T/ache-initfwdassign.ache
   echo 'fn main() { print(v0) }'; } > $T/ache-initcubic.ache
 $TO "$SEED" check $T/ache-initcubic.ache > /dev/null || { echo "FAIL init walk cubic"; exit 1; }
 check_diff $T/ache-initcubic.ache
+# instance calls take the same summary-pruned path as plain calls:
+# a generic hub called from many globals used to re-walk its whole
+# body per global (2000x2000 took ~1s of check CPU, growing
+# quadratically, vs ~20ms for the same hub non-generic). The
+# leading plain global makes the instance join the fn table after
+# the first summary compute, so the table must recompute; without
+# that this shape trapped index-out-of-bounds in stage0, the
+# self-hosted checker, and the emitter alike.
+awk 'BEGIN { for (i = 0; i < 2000; i++) printf "fn h%d() -> int { return %d }\n", i, i;
+             printf "fn hub[T](x: T) -> int { let mut s = 0;";
+             for (i = 0; i < 2000; i++) printf " s += h%d();", i;
+             print " return s }";
+             print "let z = 0";
+             for (i = 0; i < 2000; i++) printf "let g%d = hub(1)\n", i;
+             print "fn main() { print(g0) }" }' > $T/ache-initghub.ache
+$TO "$SEED" check $T/ache-initghub.ache > /dev/null || { echo "FAIL init generic hub"; exit 1; }
+check_diff $T/ache-initghub.ache
+emit_diff $T/ache-initghub.ache
+# pruning an instance must not hide a later global it touches,
+# and several instances created across globals stay covered
+printf 'fn get[T](x: T) -> int { return later }\nlet a = get(1)\nlet later = 10\nfn main() { print(a) }\n' > $T/ache-initgenbad.ache
+expect_fail 1 "init generic later global" "$SEED" check $T/ache-initgenbad.ache 2>/dev/null
+check_diff $T/ache-initgenbad.ache
+emit_diff $T/ache-initgenbad.ache
+printf 'fn id[T](x: T) -> T { return x }\nlet a = id(1)\nlet b = id("hi")\nlet c = id(true)\nlet d = id(1.5)\nfn main() { print(a) }\n' > $T/ache-initgenmulti.ache
+"$SEED" check $T/ache-initgenmulti.ache > /dev/null || { echo "FAIL init generic multi"; exit 1; }
+check_diff $T/ache-initgenmulti.ache
+emit_diff $T/ache-initgenmulti.ache
 # pack must not write a module the reader calls corrupt: a left-deep
 # chain in the window past the reader's AST depth limit (but under
 # the checker's) is refused, and an existing output is left alone
