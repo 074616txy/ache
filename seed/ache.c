@@ -12364,12 +12364,56 @@ static void pattern_key_cache_free(void) {
     free(pat_cache);
     pat_cache = 0; pat_cache_cap = pat_cache_count = 0;
 }
+static int bstrset_has(BStrSet *set, const char *key, uint64_t hash) {
+    if (!set->cap) return 0;
+    size_t j = hash & (set->cap - 1);
+    while (set->slots[j]) {
+        if (set->slots[j] == key ||
+            (set->hashes[j] == hash && !strcmp(set->slots[j], key)))
+            return 1;
+        j = (j + 1) & (set->cap - 1);
+    }
+    return 0;
+}
+static int loader_subpattern_full(int bind) {
+    if (bind < 0 || nodes[bind].next >= 0)
+        corrupt_ctx("bad match pattern");
+    if (nodes[bind].kind == N_IDENT) {
+        if (!(nodes[bind].n == 1 && nodes[bind].s[0] == '_') &&
+            is_builtin_name(nodes[bind].s, nodes[bind].n))
+            corrupt_ctx("reserved builtin name");
+        return 1;
+    }
+    /* nested literal, or an or of literals: partial cover */
+    int stack[64]; int sp = 0;
+    stack[sp++] = bind;
+    while (sp > 0) {
+        int sub = stack[--sp];
+        if (nodes[sub].kind == N_BIN && nodes[sub].n == 1 &&
+            nodes[sub].s[0] == '|') {
+            if (sp + 2 > 64) corrupt_ctx("bad match pattern");
+            stack[sp++] = nodes[sub].child;
+            stack[sp++] = nodes[nodes[sub].child].next;
+            continue;
+        }
+        int lit = sub;
+        if (nodes[lit].kind == N_UN && nodes[lit].n == 1 &&
+            nodes[lit].s[0] == '-')
+            lit = nodes[lit].child;
+        if (nodes[lit].kind != N_INT && nodes[lit].kind != N_FLOAT &&
+            nodes[lit].kind != N_STRING && nodes[lit].kind != N_BOOL)
+            corrupt_ctx("bad match pattern");
+        if (lit != sub && nodes[lit].kind != N_INT &&
+            nodes[lit].kind != N_FLOAT)
+            corrupt_ctx("bad match pattern");
+    }
+    return 0;
+}
 static void validate_match_arms(int idx) {
-    /* Literal arms duplicate by value, so distinct spellings of
-       one value still meet in the canonical-key set; but the same
-       interned literal seen again is a duplicate by identity,
-       caught before pattern_key copies and hashes its whole text
-       again. Variant arms are exact by identity of both names. */
+    /* Only an unguarded arm covers: a guarded arm may repeat a
+       pattern an earlier guarded arm tried, but no arm may
+       repeat what an unguarded arm covered. A nested literal
+       is partial cover, keyed by variant plus literal. */
     BStrSet seen = {0, 0, 0, 0};
     IdSet seen_variants = {0, 0, 0};
     int narms = 0;
@@ -12377,68 +12421,85 @@ static void validate_match_arms(int idx) {
          arm = nodes[arm].next) {
         narms++;
         int pat = nodes[arm].child;
-        int wild = nodes[pat].kind == N_IDENT && nodes[pat].n == 1 &&
-                   nodes[pat].s[0] == '_';
-        int lit = pat;
-        if (nodes[lit].kind == N_UN && nodes[lit].n == 1 &&
-            nodes[lit].s[0] == '-')
-            lit = nodes[lit].child;
-        if (wild) continue; /* last-arm shape checked while reading */
-        if (nodes[lit].kind == N_INT || nodes[lit].kind == N_FLOAT ||
-            nodes[lit].kind == N_STRING || nodes[lit].kind == N_BOOL) {
-            if (lit != pat && nodes[lit].kind != N_INT &&
-                nodes[lit].kind != N_FLOAT)
+        int body = nodes[pat].next;
+        int guarded = body >= 0 && nodes[body].next >= 0;
+        int alt = nodes[pat].kind == N_ORPAT ? nodes[pat].child : pat;
+        for (; alt >= 0;
+             alt = nodes[pat].kind == N_ORPAT ? nodes[alt].next : -1) {
+            int wild = nodes[alt].kind == N_IDENT && nodes[alt].n == 1 &&
+                       nodes[alt].s[0] == '_';
+            if (wild) {
+                if (nodes[pat].kind == N_ORPAT)
+                    corrupt_ctx("bad match pattern");
+                continue;
+            }
+            int lit = alt;
+            if (nodes[lit].kind == N_UN && nodes[lit].n == 1 &&
+                nodes[lit].s[0] == '-')
+                lit = nodes[lit].child;
+            if (nodes[lit].kind == N_INT || nodes[lit].kind == N_FLOAT ||
+                nodes[lit].kind == N_STRING || nodes[lit].kind == N_BOOL) {
+                if (lit != alt && nodes[lit].kind != N_INT &&
+                    nodes[lit].kind != N_FLOAT)
+                    corrupt_ctx("bad match pattern");
+                uint64_t hash;
+                char *key = pattern_key_cached(alt, lit, &hash);
+                if (guarded) {
+                    if (bstrset_has(&seen, key, hash))
+                        corrupt_ctx("duplicate match arm");
+                } else if (bstrset_add(&seen, key, hash))
+                    corrupt_ctx("duplicate match arm");
+                continue;
+            }
+            if (nodes[alt].kind == N_IDENT &&
+                is_ctor_name(nodes[alt].s, nodes[alt].n, "None")) {
+                if (guarded) {
+                    if (idset_has(&seen_variants, nodes[alt].s, nodes[alt].s))
+                        corrupt_ctx("duplicate match arm");
+                } else if (idset_add(&seen_variants, nodes[alt].s,
+                                     nodes[alt].s))
+                    corrupt_ctx("duplicate match arm");
+                continue;
+            }
+            if (nodes[alt].kind == N_CALL &&
+                nodes[nodes[alt].child].kind == N_IDENT &&
+                (is_ctor_name(nodes[nodes[alt].child].s,
+                              nodes[nodes[alt].child].n, "Some") ||
+                 is_ctor_name(nodes[nodes[alt].child].s,
+                              nodes[nodes[alt].child].n, "Ok") ||
+                 is_ctor_name(nodes[nodes[alt].child].s,
+                              nodes[nodes[alt].child].n, "Err"))) {
+                int bind = nodes[nodes[alt].child].next;
+                int full = loader_subpattern_full(bind);
+                if (full) {
+                    if (guarded) {
+                        if (idset_has(&seen_variants, nodes[nodes[alt].child].s,
+                                      nodes[nodes[alt].child].s))
+                            corrupt_ctx("duplicate match arm");
+                    } else if (idset_add(&seen_variants,
+                                         nodes[nodes[alt].child].s,
+                                         nodes[nodes[alt].child].s))
+                        corrupt_ctx("duplicate match arm");
+                }
+                continue;
+            }
+            int pf = nodes[alt].kind == N_CALL ? nodes[alt].child : alt;
+            if (nodes[pf].kind != N_FIELD ||
+                nodes[nodes[pf].child].kind != N_IDENT)
                 corrupt_ctx("bad match pattern");
-            uint64_t hash;
-            char *key = pattern_key_cached(pat, lit, &hash);
-            if (bstrset_add(&seen, key, hash))
-                corrupt_ctx("duplicate match arm");
-            continue;
+            int full = 1;
+            if (nodes[alt].kind == N_CALL)
+                full = loader_subpattern_full(nodes[pf].next);
+            if (full) {
+                int base = nodes[pf].child;
+                if (guarded) {
+                    if (idset_has(&seen_variants, nodes[base].s, nodes[pf].s))
+                        corrupt_ctx("duplicate match arm");
+                } else if (idset_add(&seen_variants, nodes[base].s,
+                                     nodes[pf].s))
+                    corrupt_ctx("duplicate match arm");
+            }
         }
-        /* A constructor pattern is None or Some/Ok/Err(binder). */
-        if (nodes[pat].kind == N_IDENT &&
-            is_ctor_name(nodes[pat].s, nodes[pat].n, "None")) {
-            if (idset_add(&seen_variants, nodes[pat].s, nodes[pat].s))
-                corrupt_ctx("duplicate match arm");
-            continue;
-        }
-        if (nodes[pat].kind == N_CALL &&
-            nodes[nodes[pat].child].kind == N_IDENT &&
-            (is_ctor_name(nodes[nodes[pat].child].s,
-                          nodes[nodes[pat].child].n, "Some") ||
-             is_ctor_name(nodes[nodes[pat].child].s,
-                          nodes[nodes[pat].child].n, "Ok") ||
-             is_ctor_name(nodes[nodes[pat].child].s,
-                          nodes[nodes[pat].child].n, "Err"))) {
-            int bind = nodes[nodes[pat].child].next;
-            if (bind < 0 || nodes[bind].next >= 0 ||
-                nodes[bind].kind != N_IDENT)
-                corrupt_ctx("bad match pattern");
-            if (!(nodes[bind].n == 1 && nodes[bind].s[0] == '_') &&
-                is_builtin_name(nodes[bind].s, nodes[bind].n))
-                corrupt_ctx("reserved builtin name");
-            if (idset_add(&seen_variants, nodes[nodes[pat].child].s,
-                          nodes[nodes[pat].child].s))
-                corrupt_ctx("duplicate match arm");
-            continue;
-        }
-        /* A variant pattern is E.A or E.A(binder), one binder. */
-        int pf = nodes[pat].kind == N_CALL ? nodes[pat].child : pat;
-        if (nodes[pf].kind != N_FIELD ||
-            nodes[nodes[pf].child].kind != N_IDENT)
-            corrupt_ctx("bad match pattern");
-        if (nodes[pat].kind == N_CALL) {
-            int bind = nodes[pf].next;
-            if (bind < 0 || nodes[bind].next >= 0 ||
-                nodes[bind].kind != N_IDENT)
-                corrupt_ctx("bad match pattern");
-            if (!(nodes[bind].n == 1 && nodes[bind].s[0] == '_') &&
-                is_builtin_name(nodes[bind].s, nodes[bind].n))
-                corrupt_ctx("reserved builtin name");
-        }
-        int base = nodes[pf].child;
-        if (idset_add(&seen_variants, nodes[base].s, nodes[pf].s))
-            corrupt_ctx("duplicate match arm");
     }
     bstrset_free(&seen);
     idset_free(&seen_variants);
