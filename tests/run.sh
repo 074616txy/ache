@@ -12738,11 +12738,9 @@ echo "PASS http differential"
 "$SEED" build examples/wc.ache -o "$T/ache-ex-wc"
 cat std/json.ache examples/json-pretty.ache > "$T/ache-ex-json-pretty.ache"
 check_diff "$T/ache-ex-json-pretty.ache"
-emit_diff "$T/ache-ex-json-pretty.ache"
 "$SEED" build "$T/ache-ex-json-pretty.ache" -o "$T/ache-ex-json-pretty"
 cat std/csv.ache examples/csv-sum.ache > "$T/ache-ex-csv-sum.ache"
 check_diff "$T/ache-ex-csv-sum.ache"
-emit_diff "$T/ache-ex-csv-sum.ache"
 "$SEED" build "$T/ache-ex-csv-sum.ache" -o "$T/ache-ex-csv-sum"
 command -v python3 > /dev/null 2>&1 || { echo "FAIL examples differential needs python3"; exit 1; }
 command -v wc > /dev/null 2>&1 || { echo "FAIL examples differential needs wc"; exit 1; }
@@ -17075,7 +17073,6 @@ out=$("$T/ache-arrsearch") || { echo "FAIL array search (rc=$?)"; exit 1; }
 1
 2" ] || { echo "FAIL array search"; "$T/ache-arrsearch"; exit 1; }
 check_diff "$T/ache-arrsearch.ache"
-emit_diff "$T/ache-arrsearch.ache"
 reject "contains int array string value" 'fn main() { let xs = [1, 2]; print(contains(xs, "a")) }'
 check_diff "$T/ache-reject.ache"
 reject "index_of string array int value" 'fn main() { let ws = ["a"]; print(index_of(ws, 1)) }'
@@ -17170,7 +17167,6 @@ Hello
 0
 0" ] || { echo "FAIL clamp/signum/pow_int/capitalize/is_alnum"; "$T/ache-clampsign"; exit 1; }
 check_diff "$T/ache-clampsign.ache"
-emit_diff "$T/ache-clampsign.ache"
 for trap in 'print(clamp(1, 3, 2))' 'print(clamp(1.0, 3.0, 2.0))' 'print(signum(0.0 / 0.0))' 'print(pow_int(2, -1))' 'print(pow_int(2, 63))' 'print(pow_int(10, 19))' 'print(pow_int(-9223372036854775807 - 1, 2))'; do
     printf 'fn main() { %s }\n' "$trap" > "$T/ache-clampsign-trap.ache"
     "$SEED" build "$T/ache-clampsign-trap.ache" -o "$T/ache-clampsign-trap"
@@ -17222,7 +17218,6 @@ printf 'fn main() { print("[" + trim_start("  hi  ") + "]"); print("[" + trim_en
 [x]
 hi" ] || { echo "FAIL trim_start/trim_end"; "$T/ache-trimsides"; exit 1; }
 check_diff "$T/ache-trimsides.ache"
-emit_diff "$T/ache-trimsides.ache"
 reject "trim_start int arg" 'fn main() { print(trim_start(1)) }'
 check_diff "$T/ache-reject.ache"
 reject "trim_end arity" 'fn main() { print(trim_end("a", "b")) }'
@@ -17245,10 +17240,8 @@ printf 'struct G { f: float }\nlet mut g = G(1.5)\nlet mut gf = 0.5\nfn bump() -
 2.5
 3.5" ] || { echo "FAIL compound int-to-float promotion"; exit 1; }
 check_diff $T/ache-cmppromo.ache
-emit_diff $T/ache-cmppromo.ache
 printf 'fn main() { let mut x = 1; x += 1.5; print(x) }\n' > $T/ache-cmppromoneg.ache
 check_diff $T/ache-cmppromoneg.ache
-emit_diff $T/ache-cmppromoneg.ache
 # --- round-trunc regression block (rebased onto 1bd0201) ---
 # round/trunc complete the floor/ceil family without libm: round
 # is half away from zero, trunc drops the fraction toward zero,
@@ -17278,7 +17271,6 @@ printf 'fn main() { print(round(2.5)); print(round(-2.5)); print(round(2.4)); pr
 0.0
 -0.0" ] || { echo "FAIL round/trunc"; "$T/ache-roundtrunc"; exit 1; }
 check_diff "$T/ache-roundtrunc.ache"
-emit_diff "$T/ache-roundtrunc.ache"
 reject "round int arg" 'fn main() { print(round(1)) }'
 check_diff "$T/ache-reject.ache"
 reject "trunc arity" 'fn main() { print(trunc(1.0, 2.0)) }'
@@ -17302,7 +17294,6 @@ solo
 1
 y" ] || { echo "FAIL lines"; "$T/ache-lines"; exit 1; }
 check_diff "$T/ache-lines.ache"
-emit_diff "$T/ache-lines.ache"
 reject "lines int arg" 'fn main() { print(len(lines(1))) }'
 check_diff "$T/ache-reject.ache"
 reject "lines arity" 'fn main() { print(len(lines("a", "b"))) }'
@@ -17338,7 +17329,6 @@ printf 'struct G { s: int }\nlet mut g = G(29)\nlet mut n = 0\nfn idx() -> int {
 12
 3" ] || { echo "FAIL compound bitwise assignment"; exit 1; }
 check_diff "$T/ache-cmpbit.ache"
-emit_diff "$T/ache-cmpbit.ache"
 # the new operator spellings are pack output too: a packed module
 # using them must pass info/dump validation and dump back identically
 "$SEED" pack "$T/ache-cmpbit.ache" "$T/ache-cmpbit.acheb" > /dev/null
@@ -17357,15 +17347,12 @@ printf 'fn main() { let mut x = 1; x <<= 64; print(x) }\n' > $T/ache-cmpshl64.ac
 rc=0; $T/ache-cmpshl64 > $T/ache-cmpshl64.out 2> $T/ache-cmpshl64.err || rc=$?
 [ $rc -eq 1 ] && [ ! -s $T/ache-cmpshl64.out ] && grep -q "shift count out of range" $T/ache-cmpshl64.err || { echo "FAIL compound shl trap rc=$rc"; exit 1; }
 check_diff $T/ache-cmpshl64.ache
-emit_diff $T/ache-cmpshl64.ache
 printf 'fn main() { let mut f = 5.5; f &= 2.5; print(f) }\n' > $T/ache-cmpbitfloat.ache
 rc=0; "$SEED" check $T/ache-cmpbitfloat.ache 2> $T/ache-cmpbitfloat.err || rc=$?
 [ $rc -eq 1 ] && grep -qF "operator needs int operands: '&='" $T/ache-cmpbitfloat.err || { echo "FAIL float compound bitand rc=$rc"; exit 1; }
 check_diff $T/ache-cmpbitfloat.ache
-emit_diff $T/ache-cmpbitfloat.ache
 printf 'fn main() { let mut s = "a"; s <<= "b" }\n' > $T/ache-cmpbitstr.ache
 check_diff $T/ache-cmpbitstr.ache
-emit_diff $T/ache-cmpbitstr.ache
 # Input budgets: endless or oversized input is rejected with a
 # diagnostic (exit 2), never drained or grown until OOM. Source
 # cap 4 MiB (ACHE_MAX_SOURCE_BYTES overrides, 1024..16 MiB),

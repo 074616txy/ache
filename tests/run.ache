@@ -63,8 +63,11 @@
 //     in run.sh, the CR fixtures, the separator/greediness
 //     corpora, the map_get_or/readbig fixtures, and the
 //     annotation/array/Option/match/map/try/lambda type
-//     fixtures, the lambda-bad list, and the generics
-//     and traits fixtures (most share their source
+//     fixtures, the lambda-bad list, the generics
+//     and traits fixtures, and the tail sites: the
+//     json-pretty/csv-sum example concatenations and
+//     the array-search through compound-bitwise
+//     regression fixtures (most share their source
 //     with the check_diff corpus below). Exit code and
 //     stderr must match exactly, output non-empty exactly
 //     on accept, verdicts pinned. The examples/compiler
@@ -3715,7 +3718,10 @@ fn check_check_diff_tail() {
 // several seconds to a runner that already runs under
 // the suite timeout. The named-fixture, CR, separator
 // and greediness emit_diff shell lines are deleted;
-// this corpus is authoritative for them.
+// this corpus is authoritative for them. The tail
+// corpus below likewise owns the last emit_diff lines
+// of run.sh (the example concatenations and the
+// regression fixtures after the native-suite block).
 let mut ache_emit = ""
 
 fn build_ache_emit() {
@@ -3992,6 +3998,61 @@ fn check_emit_greedy() {
     print("PASS emit_diff greedy corpus (proc_run)")
 }
 
+// The tail emit_diff sites of run.sh, in shell order: the
+// json-pretty/csv-sum example concatenations and the
+// array-search, clamp/signum, trim-sides, compound
+// promotion, round/trunc, lines and compound-bitwise
+// regression fixtures. Their check_diff, build/run and
+// reject assertions stay in the shell; only the emit_diff
+// lines move here, verdicts pinned as the shell pins them
+// by building or rejecting each fixture.
+fn check_emit_tail() {
+    let pretty = scratch + "/ex-json-pretty.ache"
+    write_file(pretty, read_rel("std/json.ache")
+        + read_rel("examples/json-pretty.ache"))
+    expect_rc("emit ex-json-pretty", 0,
+        emit_diff("ex-json-pretty", pretty))
+    let csvsum = scratch + "/ex-csv-sum.ache"
+    write_file(csvsum, read_rel("std/csv.ache")
+        + read_rel("examples/csv-sum.ache"))
+    expect_rc("emit ex-csv-sum", 0,
+        emit_diff("ex-csv-sum", csvsum))
+    let labels = [
+        "arrsearch",
+        "clampsign",
+        "trimsides",
+        "cmppromo",
+        "cmppromoneg",
+        "roundtrunc",
+        "lines",
+        "cmpbit",
+        "cmpshl64",
+        "cmpbitfloat",
+        "cmpbitstr"
+    ]
+    let sources = [
+        "fn main() { let xs = [10, 20, 30, 20]; print(contains(xs, 20)); print(contains(xs, 99)); print(index_of(xs, 20)); print(last_index_of(xs, 20)); print(index_of(xs, 99)); print(last_index_of(xs, 99)); print(count(xs, 20)); print(count(xs, 99)); let ws = [\"ab\", \"cd\", \"ab\"]; print(contains(ws, \"a\" + \"b\")); print(index_of(ws, \"cd\")); print(last_index_of(ws, \"ab\")); print(count(ws, \"ab\")); print(contains(ws, \"zz\")); let mut empty = split(\"\", \",\"); print(contains(empty, \"x\")); print(index_of(empty, \"x\")); print(count(empty, \"x\")); print(contains(\"hello\", \"ell\")); print(index_of(\"hello\", \"l\")) }\n",
+        "fn main() { print(clamp(5, 1, 3)); print(clamp(-5, 1, 3)); print(clamp(2, 1, 3)); print(clamp(2.5, 0.0, 2.0)); print(clamp(-1.5, 0.0, 2.0)); print(clamp(1.5, 0.0, 2.0)); let nan = 0.0 / 0.0; print(clamp(nan, 0.0, 1.0) != clamp(nan, 0.0, 1.0)); print(clamp(0.5, nan, 1.0) != clamp(0.5, nan, 1.0)); print(clamp(0.5, 0.0, nan) != clamp(0.5, 0.0, nan)); print(str_float(clamp(-0.0, 0.0, 1.0))); print(str_float(clamp(0.0, -1.0, -0.0))); print(signum(-7)); print(signum(0)); print(signum(7)); print(signum(-2.5)); print(signum(0.0)); print(signum(-0.0)); print(signum(2.5)); print(pow_int(2, 10)); print(pow_int(2, 0)); print(pow_int(0, 0)); print(pow_int(0, 5)); print(pow_int(-2, 3)); print(pow_int(-2, 62)); print(pow_int(-2, 63)); print(pow_int(10, 18)); print(pow_int(1, 9223372036854775807)); print(pow_int(-1, 9223372036854775807)); print(capitalize(\"hello\")); print(capitalize(\"hELLO\")); print(capitalize(\"Hello\")); print(len(capitalize(\"\"))); print(capitalize(\"9lives\")); print(capitalize(\" hello\")); print(is_alnum(48)); print(is_alnum(57)); print(is_alnum(65)); print(is_alnum(122)); print(is_alnum(95)); print(is_alnum(32)); print(is_alnum(-1)); print(is_alnum(200)) }\n",
+        "fn main() { print(\"[\" + trim_start(\"  hi  \") + \"]\"); print(\"[\" + trim_end(\"  hi  \") + \"]\"); print(\"[\" + trim_start(\"\\t\\n hi x\") + \"]\"); print(\"[\" + trim_end(\"\\t hi \\n\\r\") + \"]\"); print(len(trim_start(\"   \"))); print(len(trim_end(\"   \"))); print(\"[\" + trim_start(\"\") + \"]\"); print(\"[\" + trim_end(\"x\") + \"]\"); print(trim_start(trim_end(\"  hi  \"))) }\n",
+        "struct G { f: float }\nlet mut g = G(1.5)\nlet mut gf = 0.5\nfn bump() -> int { g.f = 99.5; return 2 }\nfn main() { let mut f = 1.5; f += 1; print(f); print(f -= 1); f *= 3; print(f); f /= 3; print(f); gf += 2; print(gf); g.f += bump(); print(g.f) }\n",
+        "fn main() { let mut x = 1; x += 1.5; print(x) }\n",
+        "fn main() { print(round(2.5)); print(round(-2.5)); print(round(2.4)); print(round(-2.6)); print(round(0.5)); print(round(-0.5)); print(round(-0.4)); print(round(0.49999999999999994)); print(round(-0.49999999999999994)); print(trunc(1.9)); print(trunc(-1.9)); print(trunc(-0.5)); print(trunc(0.5)); print(trunc(-0.0)); print(round(4503599627370495.5) == 4503599627370496.0); print(round(-4503599627370495.5) == -4503599627370496.0); print(trunc(parse_float(\"1e308\"))); print(is_nan(round(0.0 / 0.0))); print(is_inf(trunc(parse_float(\"inf\")))); print(round(parse_float(\"5e-324\"))); print(round(parse_float(\"-5e-324\"))) }\n",
+        "fn main() { print(join(lines(\"a\\nb\\nc\"), \"|\")); print(join(lines(\"a\\nb\\n\"), \"|\")); print(len(lines(\"\"))); print(len(lines(\"\\n\"))); print(join(lines(\"a\\n\\n\"), \"|\")); print(join(lines(\"a\\r\\nb\\r\\n\"), \"|\")); print(len(lines(\"a\\rb\"))); print(byte_at(lines(\"a\\rb\")[0], 1)); print(join(lines(\"solo\"), \"|\")); print(len(lines(\"a\\r\"))); print(lines(\"x\\ny\")[1]) }\n",
+        "struct G { s: int }\nlet mut g = G(29)\nlet mut n = 0\nfn idx() -> int { n = n + 1; return n }\nfn bump() -> int { g.s = 99; return 1 }\nfn main() { let mut x = 12; x &= 10; print(x); x |= 3; print(x); x ^= 5; print(x); print(x <<= 2); x >>= 3; print(x); let mut y = 0 - 8; y >>= 2; print(y); let mut z = 1; z <<= 63; print(z); g.s &= 12; print(g.s); g.s <<= bump(); print(g.s); let mut xs = [10, 23, 30]; xs[idx()] &= 12; print(xs[0]); print(xs[1]); print(xs[2]); print(n); xs[0] <<= 2; print(xs[0]); xs[2] >>= 2; print(xs[2]); xs[1] |= 8; print(xs[1]); xs[1] ^= 15; print(xs[1]) }\n",
+        "fn main() { let mut x = 1; x <<= 64; print(x) }\n",
+        "fn main() { let mut f = 5.5; f &= 2.5; print(f) }\n",
+        "fn main() { let mut s = \"a\"; s <<= \"b\" }\n"
+    ]
+    let wants = [0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1]
+    let mut i = 0
+    while i < len(labels) {
+        expect_rc("emit " + labels[i], wants[i],
+            emit_diff_source(labels[i], sources[i]))
+        i += 1
+    }
+    print("PASS emit_diff tail corpus (proc_run)")
+}
+
 fn check_emit_corpus() {
     // check_check_diff_tail, run just before this, built
     // the self-hosted checker at this path.
@@ -4001,6 +4062,7 @@ fn check_emit_corpus() {
     check_emit_cr()
     check_emit_sep()
     check_emit_greedy()
+    check_emit_tail()
 }
 
 fn check_proc_corpus() {
