@@ -6182,13 +6182,13 @@ awk '/^fn call_native/{on=1} /^\/\/ Bits of a float literal/{on=0} on' \
     "$root/compiler/native/lower.ache" \
     | grep -o 'name == "[a-z_]*"' | sed 's/name == "//;s/"//' \
     | sort -u >"$tmp/dispatch.txt"
-[[ $(wc -l <"$tmp/reserved.txt") == 127 ]]
-[[ $(wc -l <"$tmp/dispatch.txt") == 127 ]]
+[[ $(wc -l <"$tmp/reserved.txt") == 130 ]]
+[[ $(wc -l <"$tmp/dispatch.txt") == 130 ]]
 comm -23 "$tmp/reserved.txt" "$tmp/dispatch.txt" >"$tmp/undispatched.txt"
 : >"$tmp/undispatched.expected"
 cmp "$tmp/undispatched.expected" "$tmp/undispatched.txt"
 [[ -z $(comm -13 "$tmp/reserved.txt" "$tmp/dispatch.txt") ]]
-echo "PASS native builtin coverage: 127 of 127 reserved names dispatched"
+echo "PASS native builtin coverage: 130 of 130 reserved names dispatched"
 # The final twelve reserved builtins, differentially against
 # the C backend: trim sides, strip affixes, split_once pair,
 # lines, map_values, round/trunc; read_bytes/remove_dir in

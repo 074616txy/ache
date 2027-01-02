@@ -3490,6 +3490,12 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         if k != 2 { fail_native("arena_promote type") }
         call_rt(77)
         return 2
+    } else if name == "send" {
+        fail_native("channel send")
+    } else if name == "recv" {
+        fail_native("channel recv")
+    } else if name == "close" {
+        fail_native("channel close")
     } else if name == "map_set" {
         check_arity(name, nargs, 3)
         check_stmt_call(name, stmt_pos)

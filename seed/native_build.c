@@ -17804,6 +17804,15 @@ if ((ache_v_k != 2LL)) {
 (void)(ache_u_call_rt(77LL));
 return 2LL;
 }
+else if ((strcmp(ache_v_name, "send") == 0)) {
+(void)(ache_u_fail_native("channel send"));
+}
+else if ((strcmp(ache_v_name, "recv") == 0)) {
+(void)(ache_u_fail_native("channel recv"));
+}
+else if ((strcmp(ache_v_name, "close") == 0)) {
+(void)(ache_u_fail_native("channel close"));
+}
 else if ((strcmp(ache_v_name, "map_set") == 0)) {
 (void)(ache_u_check_arity(ache_v_name, ache_v_nargs, 3LL));
 (void)(ache_u_check_stmt_call(ache_v_name, ache_v_stmt_pos));
