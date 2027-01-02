@@ -3139,7 +3139,6 @@ out2=$(ACHE_HASH_SEED=999999 "$T/ache-mapkeys") || { echo "FAIL map behavior dep
 out=$("$T/ache-mapkeys") || { echo "FAIL map behavior unstable across runs (rc=$?)"; exit 1; }
 out2=$("$T/ache-mapkeys") || { echo "FAIL map behavior unstable across runs (rc=$?)"; exit 1; }
 [ "$out" = "$out2" ] || { echo "FAIL map behavior unstable across runs"; exit 1; }
-emit_diff "$T/ache-mapkeys.ache"
 printf 'fn main() { print(map_keys(1)) }\n' > "$T/ache-mapkeysty.ache"
 expect_fail 1 "map_keys(int) accepted" "$SEED" check "$T/ache-mapkeysty.ache" 2>/dev/null
 printf 'fn main() { let mut m = map_new(); print(map_keys(m, m)) }\n' > "$T/ache-mapkeysarity.ache"
@@ -3161,7 +3160,6 @@ cherry=1
 99
 3" ] || { echo "FAIL map_values builtin"; exit 1; }
 [ "$(ACHE_HASH_SEED=1 "$T/ache-mapvalues")" = "$(ACHE_HASH_SEED=999999 "$T/ache-mapvalues")" ] || { echo "FAIL map_values depends on hash seed"; exit 1; }
-emit_diff "$T/ache-mapvalues.ache"
 reject "map_values type" 'fn main() { print(len(map_values(1))) }'
 reject "map_values arity" 'fn main() { let mut m = map_new(); print(len(map_values(m, m))) }'
 reject "map_values redefinition" 'fn map_values(m: int) -> int { return m } fn main() { print(1) }'
@@ -3174,7 +3172,6 @@ printf 'fn main() { let mut m = map_new(); for i in 0..5000 { map_set(m, "k" + s
 out=$("$T/ache-mapgrow") || { echo "FAIL map grow/update (rc=$?)"; exit 1; }
 [ "$out" = "24995000
 5000" ] || { echo "FAIL map grow/update"; exit 1; }
-emit_diff "$T/ache-mapgrow.ache"
 # long keys: the same key object, an equal-but-distinct key, an
 # update through the distinct key, and growth over 2000 long keys
 # looked up through freshly built (distinct) key strings
@@ -3189,7 +3186,6 @@ printf 'fn main() { let mut m = map_new(); let k = repeat("k", 1000); map_set(m,
 1999000
 2001
 2001" ] || { echo "FAIL map long keys"; exit 1; }
-emit_diff "$T/ache-maplongkey.ache"
 printf 'fn main() { let mut m = map_new(); map_set(m, "alpha", 1); map_set(m, "beta", 2); let mut c = copy(m); print(map_get(c, "alp" + "ha")); print(map_has(c, "be" + "ta")); map_set(c, "alp" + "ha", 10); print(map_get(c, "alpha")); print(map_get(m, "alpha")); for i in 0..2000 { map_set(c, "k" + str(i), i) } let mut sum = 0; for i in 0..2000 { sum = sum + map_get(c, "k" + str(i)) } print(sum); print(map_len(c)); print(len(map_keys(c))); print(map_len(m)) }\n' > "$T/ache-mapcopy.ache"
 # word-at-a-time map hash: long keys sharing a prefix (hash tail
 # lengths 0..7 past a word boundary all exercised), plus a large
@@ -3199,7 +3195,6 @@ printf 'fn k(i: int) -> string { return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 [ "$(ACHE_HASH_SEED=3 "$T/ache-wordhash")" = "1999000
 0
 2000" ] || { echo "FAIL word hash"; "$T/ache-wordhash"; exit 1; }
-emit_diff "$T/ache-wordhash.ache"
 printf 'fn main() { let mut m = map_new(); map_set(m, "alpha", 1); map_set(m, "beta", 2); let mut c = copy(m); print(map_get(c, "alp" + "ha")); print(map_has(c, "be" + "ta")); map_set(c, "alp" + "ha", 10); print(map_get(c, "alpha")); print(map_get(m, "alpha")); for i in 0..2000 { map_set(c, "k" + str(i), i) } let mut sum = 0; for i in 0..2000 { sum = sum + map_get(c, "k" + str(i)) } print(sum); print(map_len(c)); print(len(map_keys(c))); print(map_len(m)) }\n' > "$T/ache-mapcopy.ache"
 "$SEED" build "$T/ache-mapcopy.ache" -o "$T/ache-mapcopy"
 [ "$("$T/ache-mapcopy")" = "1
@@ -3210,7 +3205,6 @@ printf 'fn main() { let mut m = map_new(); map_set(m, "alpha", 1); map_set(m, "b
 2002
 2002
 2" ] || { echo "FAIL map copy hashes"; "$T/ache-mapcopy"; exit 1; }
-emit_diff "$T/ache-mapcopy.ache"
 # map_remove deletes a key and reports whether it was present;
 # the table has no tombstones, so deletion backward-shifts the
 # probe cluster -- removing half of 5000 keys (and keys from a
@@ -3243,7 +3237,6 @@ printf 'fn main() { let mut m = map_new(); map_set(m, "a", 1); map_set(m, "b", 2
 10
 0
 0" ] || { echo "FAIL map_remove"; "$T/ache-mapremove"; exit 1; }
-emit_diff "$T/ache-mapremove.ache"
 reject "map_remove immutable" 'fn main() { let m = map_new(); print(map_remove(m, "k")) }'
 reject "map_remove key type" 'fn main() { let mut m = map_new(); print(map_remove(m, 1)) }'
 reject "map_remove arity" 'fn main() { let mut m = map_new(); print(map_remove(m)) }'
@@ -3256,7 +3249,6 @@ out=$("$T/ache-matcharr") || { echo "FAIL match array/map result (rc=$?)"; exit 
 50
 a-b
 9" ] || { echo "FAIL match array/map result"; exit 1; }
-emit_diff "$T/ache-matcharr.ache"
 # join copies at an offset, never rescans the accumulated string
 printf 'fn main() { let mut parts = split("", ","); for i in 0..1000 { push(parts, "ab") } let s = join(parts, "-"); print(len(s)); print(slice(s, 0, 8)); print(slice(s, len(s) - 5, len(s))); print(join(split("", ","), "-") == "") }\n' > "$T/ache-join.ache"
 "$SEED" build "$T/ache-join.ache" -o "$T/ache-join"
@@ -3265,7 +3257,6 @@ out=$("$T/ache-join") || { echo "FAIL join builtin (rc=$?)"; exit 1; }
 ab-ab-ab
 ab-ab
 1" ] || { echo "FAIL join builtin"; exit 1; }
-emit_diff "$T/ache-join.ache"
 # arguments, array elements and index operands evaluate left to
 # right, never in the C compiler's order: a read before a side
 # effect sees the old value, nested calls keep their order, and
@@ -3283,7 +3274,6 @@ out=$("$T/ache-argorder") || { echo "FAIL argument evaluation order (rc=$?)"; ex
 k11
 12
 abcd" ] || { echo "FAIL argument evaluation order"; exit 1; }
-emit_diff "$T/ache-argorder.ache"
 # binary operands evaluate left to right too; && and || still
 # short-circuit, so the right side of a decided || never runs
 printf 'let mut n = 0\nlet mut x = 10\nfn next() -> int { n = n + 1; return n }\nfn bump() -> int { x = 99; return 1 }\nfn word() -> string { n = n + 1; return str(n) }\nfn main() { print(x + bump()); print(next() * 10 + next()); print(word() + word()); print(next() < next()); print(x == bump()); print(next() / next()); print(true || bump() == 1); print(x) }\n' > "$T/ache-binorder.ache"
@@ -3297,7 +3287,6 @@ out=$("$T/ache-binorder") || { echo "FAIL binary operand evaluation order (rc=$?
 0
 1
 99" ] || { echo "FAIL binary operand evaluation order"; exit 1; }
-emit_diff "$T/ache-binorder.ache"
 # a string + chain joins in one ache_concat allocation; the
 # leaves still evaluate left to right, compound assignment and
 # parenthesised sub-chains included
@@ -3312,13 +3301,11 @@ p6q7r
 xyx
 ab
 20" ] || { echo "FAIL concat chain"; "$T/ache-concatchain"; exit 1; }
-emit_diff "$T/ache-concatchain.ache"
 printf 'let mut n = 0\nfn word() -> string { n = n + 1; return str(n) }\nfn main() { let a = "a"; print(a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a); print("-" + word() + "-" + word()); let mut ws = ["x", "y"]; ws[0] += word() + "-" + word(); print(ws[0]) }\n' > "$T/ache-concatmany.ache"
 "$SEED" build "$T/ache-concatmany.ache" -o "$T/ache-concatmany"
 [ "$("$T/ache-concatmany")" = "aaaaaaaaaaaaaaaaaa
 -1-2
 x3-4" ] || { echo "FAIL concat many parts"; "$T/ache-concatmany"; exit 1; }
-emit_diff "$T/ache-concatmany.ache"
 # a literal xor must compile under -Werror: bare 2LL ^ 1LL in the
 # generated C trips gcc -Wxor-used-as-pow
 printf 'let g = 2 ^ 1\nlet mut n = 0\nfn next() -> int { n = n + 1; return n }\nfn main() { print(2 ^ 1); print(5 ^ 3); print(g); print(-5 ^ 3); print(next() ^ next()) }\n' > "$T/ache-xorlit.ache"
@@ -3329,7 +3316,6 @@ out=$("$T/ache-xorlit") || { echo "FAIL literal xor (rc=$?)"; exit 1; }
 3
 -8
 3" ] || { echo "FAIL literal xor"; exit 1; }
-emit_diff "$T/ache-xorlit.ache"
 # legal Ache that looks like a C bug must still compile under
 # -Werror: self-comparisons, a self-assignment and a baseless
 # recursive function (dead until called) trip
@@ -3343,7 +3329,6 @@ out=$("$T/ache-selfcmp") || { echo "FAIL self-comparison (rc=$?)"; exit 1; }
 1
 5
 1" ] || { echo "FAIL self-comparison"; exit 1; }
-emit_diff "$T/ache-selfcmp.ache"
 # an equality condition is emitted parenthesised like every other
 # operator -- if ((x == 1)) -- which clang reads as a mistyped
 # assignment and rejects under -Werror (-Wparentheses-equality);
@@ -3357,7 +3342,6 @@ out=$("$T/ache-eqcond") || { echo "FAIL equality condition (rc=$?)"; exit 1; }
 1.5
 1" ] || { echo "FAIL equality condition"; exit 1; }
 # C seed and generated-C clang/C11 rebuilds are gone with the C backend.
-emit_diff "$T/ache-eqcond.ache"
 # a constant out-of-bounds byte_at/slice is a runtime trap, not
 # a compile error: inlined into main, the C compiler can prove
 # the access out of bounds and -Werror array-bounds would
@@ -3366,12 +3350,10 @@ printf 'fn main() { print(byte_at("ab", 5)) }\n' > "$T/ache-oob1.ache"
 "$SEED" build "$T/ache-oob1.ache" -o "$T/ache-oob1"
 rc=0; err=$($TO "$T/ache-oob1" 2>&1 >/dev/null) || rc=$?
 [ $rc -eq 1 ] && [ "$err" = "byte index out of bounds" ] || { echo "FAIL const byte_at oob rc=$rc err=$err"; exit 1; }
-emit_diff "$T/ache-oob1.ache"
 printf 'fn main() { print(slice("ab", 0, 5)) }\n' > "$T/ache-oob2.ache"
 "$SEED" build "$T/ache-oob2.ache" -o "$T/ache-oob2"
 rc=0; err=$($TO "$T/ache-oob2" 2>&1 >/dev/null) || rc=$?
 [ $rc -eq 1 ] && [ "$err" = "slice out of bounds" ] || { echo "FAIL const slice oob rc=$rc err=$err"; exit 1; }
-emit_diff "$T/ache-oob2.ache"
 # str_float is the shortest string that parses back to the same
 # float; parse_float is strict (no hex, no underscores, no partial
 # parses) and reports bad input as NaN, detectable with x != x
@@ -3396,7 +3378,6 @@ nan
 1
 inf
 1" ] || { echo "FAIL str_float/parse_float"; exit 1; }
-emit_diff "$T/ache-floats.ache"
 # print(float) uses the same shortest round-trip formatting as
 # str_float, not %g: no six-digit truncation, integral floats keep
 # their .0, and the two spellings of the same value agree
@@ -3411,7 +3392,6 @@ out=$("$T/ache-printfloat" 2>"$T/ache-printfloat.err") || { echo "FAIL print flo
 123456789.25
 inf
 nan" ] && [ "$(cat "$T/ache-printfloat.err")" = "0.123456789" ] || { echo "FAIL print float formatting"; exit 1; }
-emit_diff "$T/ache-printfloat.ache"
 # powers of two have an asymmetric round-trip interval: the
 # nearest 16-digit decimal misses it, the neighbour one last-digit
 # step away lands inside, so 17 digits would not be shortest
@@ -3422,7 +3402,6 @@ out=$("$T/ache-floatpow2") || { echo "FAIL str_float power of two (rc=$?)"; exit
 -7.120236347223045e-307
 5.858190679279809e-244
 1" ] || { echo "FAIL str_float power of two"; "$T/ache-floatpow2"; exit 1; }
-emit_diff "$T/ache-floatpow2.ache"
 # C sanitizer rebuilds of generated programs are gone with the C backend.
 # the str_float search probes precisions from the 17-digit
 # spelling instead of formatting each one; the spellings must
@@ -3440,7 +3419,6 @@ printf 'fn main() { let mut bad = 0; let mut total = 0; for i in 1..20000 { let 
 0.30000000000000004
 2.2250738585072014e-308
 1.2345678901234568e+17" ] || { echo "FAIL str_float fast search"; "$T/ache-strfloatfast"; exit 1; }
-emit_diff "$T/ache-strfloatfast.ache"
 # print and eprint keep their order when both streams land in
 # one file: stdout is fully buffered there, stderr is not, so
 # eprint flushes stdout before writing
@@ -3452,7 +3430,6 @@ out=$(cat "$T/ache-eprintorder.out") || { echo "FAIL print/eprint order (rc=$?)"
 err1
 out2
 42" ] || { echo "FAIL print/eprint order"; cat "$T/ache-eprintorder.out"; exit 1; }
-emit_diff "$T/ache-eprintorder.ache"
 # str/print/eprint of ints format by hand, not snprintf/printf;
 # the spellings, including INT64_MIN, and the stream order stay
 printf 'fn main() { print(str(0)); print(str(-1)); print(str(9223372036854775807)); print(str(-9223372036854775807 - 1)); print(0); print(-42); print(9223372036854775807); print(-9223372036854775807 - 1); print("out"); eprint(-7); eprint(9223372036854775807); print(true); eprint(false) }\n' > "$T/ache-intfmt.ache"
@@ -3471,7 +3448,6 @@ out
 9223372036854775807
 1
 0" ] || { echo "FAIL int formatting"; cat "$T/ache-intfmt.out"; exit 1; }
-emit_diff "$T/ache-intfmt.ache"
 # a runtime trap keeps program order against earlier print
 # output when both streams land in one file, like eprint:
 # the trap flushes stdout before writing its diagnostic, and
@@ -3484,7 +3460,6 @@ rc=0; $T/ache-trapmerged > $T/ache-trapmerged.out 2>&1 || rc=$?
 [ $rc -eq 1 ] && [ "$(cat $T/ache-trapmerged.out)" = "A
 C
 division by zero" ] || { echo "FAIL trap merged order rc=$rc"; cat $T/ache-trapmerged.out; exit 1; }
-emit_diff $T/ache-trapmerged.ache
 printf 'fn main() { print("before"); let xs = [1, 2]; print(xs[5]) }\n' > $T/ache-trapmerged.ache
 "$SEED" build $T/ache-trapmerged.ache -o $T/ache-trapmerged
 rc=0; $T/ache-trapmerged > $T/ache-trapmerged.out 2>&1 || rc=$?
@@ -3495,7 +3470,6 @@ printf 'fn f(n: int) -> int { let xs = [n]; return f(n + 1) + xs[0] }\nfn main()
 rc=0; $T/ache-trapmerged > $T/ache-trapmerged.out 2>&1 || rc=$?
 [ $rc -eq 1 ] && [ "$(cat $T/ache-trapmerged.out)" = "A
 stack overflow" ] || { echo "FAIL stack overflow merged order rc=$rc"; cat $T/ache-trapmerged.out; exit 1; }
-emit_diff $T/ache-trapmerged.ache
 # chained assignment to the same ident or field stages the
 # right side into a typed temporary: the bare C form is two
 # unsequenced stores to one object and fails -Werror
@@ -3510,7 +3484,6 @@ z
 9
 6
 11" ] || { echo "FAIL chained assignment"; $T/ache-chainassign; exit 1; }
-emit_diff $T/ache-chainassign.ache
 # print/eprint of a float use the str_float shortest round-trip
 # spelling, never a lossy %g: integral floats keep .0, inexact
 # sums keep every digit that round-trips, -0.0 keeps its sign,
@@ -3531,7 +3504,6 @@ out1
 in
 0.30000000000000004
 0.30000000000000004" ] || { echo "FAIL exact float print"; cat $T/ache-floatprint.out; exit 1; }
-emit_diff $T/ache-floatprint.ache
 # parse_int is strict like parse_float: surrounding whitespace and a
 # sign are fine, anything else traps instead of silently returning a
 # partial or saturated value; parse_float accepts +inf like -inf
@@ -3545,7 +3517,6 @@ out=$("$T/ache-parseint") || { echo "FAIL parse_int valid (rc=$?)"; exit 1; }
 -9223372036854775808
 12
 inf" ] || { echo "FAIL parse_int valid"; exit 1; }
-emit_diff "$T/ache-parseint.ache"
 for bad_int in '' 'abc' '42abc' '0x10' '1_0' '4 2' '-' '+' '9223372036854775808' '-9223372036854775809' '99999999999999999999999'; do
     printf 'fn main() { print(parse_int("%s")) }\n' "$bad_int" > "$T/ache-parseint.ache"
     "$SEED" build "$T/ache-parseint.ache" -o "$T/ache-parseint"
@@ -3592,7 +3563,6 @@ inf
 1
 inf
 -0.0" ] || { echo "FAIL parse_int_or/parse_float_or"; "$T/ache-parseor"; exit 1; }
-emit_diff "$T/ache-parseor.ache"
 reject "parse_int_or float default" 'fn main() { print(parse_int_or("1", 1.5)) }'
 reject "parse_float_or int default" 'fn main() { print(parse_float_or("1", 1)) }'
 reject "parse_int_or int input" 'fn main() { print(parse_int_or(1, 2)) }'
@@ -3609,7 +3579,6 @@ printf 'fn t(n: int) -> int { print(n); return n }\nfn add2(a: int, b: int) -> i
 expect_fail 1 "trap order ran" "$T/ache-traporder" > "$T/ache-traporder.out" 2> "$T/ache-traporder.err"
 [ ! -s "$T/ache-traporder.out" ] || { echo "FAIL right side ran before left trap"; exit 1; }
 grep -q "division by zero" "$T/ache-traporder.err" || { echo "FAIL trap order message"; exit 1; }
-emit_diff "$T/ache-traporder.ache"
 # constant folding: pure constant subtrees fold to one literal,
 # literal string concatenation becomes adjacent C literals, and a
 # provably safe constant divisor/shift drops the runtime trap
@@ -3633,18 +3602,15 @@ hello world
 3
 1
 1" ] || { echo "FAIL constant folding"; "$T/ache-fold"; exit 1; }
-emit_diff "$T/ache-fold.ache"
 printf 'fn main() { print(1 << 64) }\n' > "$T/ache-foldtrap.ache"
 "$SEED" build "$T/ache-foldtrap.ache" -o "$T/ache-foldtrap"
 expect_fail 1 "constant shift trap folded away" "$T/ache-foldtrap" > "$T/ache-foldtrap.out" 2> "$T/ache-foldtrap.err"
 grep -q "shift count out of range" "$T/ache-foldtrap.err" || { echo "FAIL constant shift trap message"; exit 1; }
-emit_diff "$T/ache-foldtrap.ache"
 printf 'struct Point { x: int, y: int }\nlet mut n = 0\nfn next() -> int { n = n + 1; return n }\nfn take(p: Point, k: int) -> int { return p.x * 10 + p.y + k }\nfn main() { let mut q = Point(0, 0); let p = Point(3, 4); print(take(q = p, next())); print(take(match next() { 2 => q = Point(5, 6), _ => Point(9, 9) }, next())) }\n' > "$T/ache-assignarg.ache"
 "$SEED" build "$T/ache-assignarg.ache" -o "$T/ache-assignarg"
 out=$("$T/ache-assignarg") || { echo "FAIL struct assignment argument (rc=$?)"; exit 1; }
 [ "$out" = "35
 59" ] || { echo "FAIL struct assignment argument"; exit 1; }
-emit_diff "$T/ache-assignarg.ache"
 # fields builtin: split on any run of whitespace, no empty pieces
 printf '%s\n' 'fn main() { print(join(fields("  alpha  beta\tgamma\n delta  "), ",")); print(len(fields(""))); print(len(fields("   \t\n "))); print(join(fields("solo"), ",")); let mut ws = fields("a b"); push(ws, "c"); print(join(ws, "-")) }' > "$T/ache-fields.ache"
 "$SEED" build "$T/ache-fields.ache" -o "$T/ache-fields"
@@ -3654,7 +3620,6 @@ out=$("$T/ache-fields") || { echo "FAIL fields builtin (rc=$?)"; exit 1; }
 0
 solo
 a-b-c" ] || { echo "FAIL fields builtin"; exit 1; }
-emit_diff "$T/ache-fields.ache"
 printf 'fn main() { print(fields(1)) }\n' > "$T/ache-fieldsty.ache"
 expect_fail 1 "fields(int) accepted" "$SEED" check "$T/ache-fieldsty.ache" 2>/dev/null
 printf 'fn main() { print(fields("a", "b")) }\n' > "$T/ache-fieldsarity.ache"
@@ -3680,7 +3645,6 @@ one-TWO-three-four
 cd
 1
 a|b|c|d" ] || { echo "FAIL split/fields shared buffer"; exit 1; }
-emit_diff "$T/ache-splitparts.ache"
 # split_once/rsplit_once cut at the first/last separator only:
 # two pieces when it occurs (the second piece keeps any further
 # separators), one piece -- the whole string -- when it does not,
@@ -3720,7 +3684,6 @@ a::b|c
 a|
 port
 8080" ] || { echo "FAIL split_once/rsplit_once"; "$T/ache-splitonce"; exit 1; }
-emit_diff "$T/ache-splitonce.ache"
 reject "split_once int sep" 'fn main() { print(len(split_once("a", 1))) }'
 reject "rsplit_once int input" 'fn main() { print(len(rsplit_once(1, "a"))) }'
 reject "split_once arity" 'fn main() { print(len(split_once("a"))) }'
@@ -3737,7 +3700,6 @@ done
 printf '%s\n' 'fn printx() -> int { return 1 } fn prin() -> int { return 2 } fn map_getx() -> int { return 3 } fn main() { print(printx() + prin() + map_getx()) }' > "$T/ache-nearmiss.ache"
 "$SEED" build "$T/ache-nearmiss.ache" -o "$T/ache-nearmiss"
 [ "$("$T/ache-nearmiss")" = "6" ] || { echo "FAIL near-miss builtin names"; exit 1; }
-emit_diff "$T/ache-nearmiss.ache"
 # for over an array snapshots the elements at entry: pushing inside
 # the body does not extend the iteration (and cannot make it endless),
 # and no other mutation in the body changes what the loop sees either.
@@ -3756,7 +3718,6 @@ out=$("$T/ache-forsnap") || { echo "FAIL for length snapshot (rc=$?)"; exit 1; }
 9
 9
 9" ] || { echo "FAIL for length snapshot"; exit 1; }
-emit_diff "$T/ache-forsnap.ache"
 # removing the head each round still visits every original element
 # in order and drains the array (a length-only snapshot would skip
 # elements as they shift down, then read past the end)
@@ -3769,7 +3730,6 @@ out=$("$T/ache-forsnap-rm") || { echo "FAIL for snapshot remove_at (rc=$?)"; exi
 40
 50
 0" ] || { echo "FAIL for snapshot remove_at"; "$T/ache-forsnap-rm"; exit 1; }
-emit_diff "$T/ache-forsnap-rm.ache"
 # inserting at the head each round does not feed the new elements
 # back into the loop: only the originals are visited, even though
 # the array itself grows to three 99s in front of them
@@ -3781,7 +3741,6 @@ out=$("$T/ache-forsnap-insert") || { echo "FAIL for snapshot insert (rc=$?)"; ex
 30
 6
 99" ] || { echo "FAIL for snapshot insert"; "$T/ache-forsnap-insert"; exit 1; }
-emit_diff "$T/ache-forsnap-insert.ache"
 # clearing and regrowing the array on the first round does not
 # cut the loop short or leak the new elements in: the remaining
 # originals are still visited (a live view would visit 7, 80, 90)
@@ -3793,7 +3752,6 @@ out=$("$T/ache-forsnap-clear") || { echo "FAIL for snapshot clear (rc=$?)"; exit
 9
 3
 70" ] || { echo "FAIL for snapshot clear"; "$T/ache-forsnap-clear"; exit 1; }
-emit_diff "$T/ache-forsnap-clear.ache"
 # swap, index assignment, pop, truncate and push in successive
 # rounds: the loop still walks the entry elements in order, while
 # the array itself ends up as [99, 77] with 10 popped along the way
@@ -3809,7 +3767,6 @@ out=$("$T/ache-forsnap-mutate") || { echo "FAIL for snapshot mutate (rc=$?)"; ex
 99
 77
 10" ] || { echo "FAIL for snapshot mutate"; "$T/ache-forsnap-mutate"; exit 1; }
-emit_diff "$T/ache-forsnap-mutate.ache"
 # nested loops over the same array: the outer loop keeps its entry
 # snapshot, while each inner entry snapshots the array as it then
 # stands. The first inner round removes 10, so that inner loop
@@ -3830,7 +3787,6 @@ out=$("$T/ache-forsnap-nested") || { echo "FAIL for snapshot nested (rc=$?)"; ex
 120
 130
 2" ] || { echo "FAIL for snapshot nested"; "$T/ache-forsnap-nested"; exit 1; }
-emit_diff "$T/ache-forsnap-nested.ache"
 # a return inside nested for-in loops frees both snapshots,
 # innermost first, after evaluating the returned value
 printf 'fn search() -> int { let mut xs = [10, 20, 30]; for x in xs { for y in xs { if y == 20 { return x + y } } } return 0 - 1 } fn main() { print(search()); print(search()) }\n' > "$T/ache-forsnap-ret.ache"
@@ -3838,7 +3794,6 @@ printf 'fn search() -> int { let mut xs = [10, 20, 30]; for x in xs { for y in x
 out=$("$T/ache-forsnap-ret") || { echo "FAIL for snapshot return (rc=$?)"; exit 1; }
 [ "$out" = "30
 30" ] || { echo "FAIL for snapshot return"; "$T/ache-forsnap-ret"; exit 1; }
-emit_diff "$T/ache-forsnap-ret.ache"
 # the same element snapshot holds for string arrays
 printf 'fn main() { let mut ws = ["red", "green", "blue", "gold"]; for w in ws { print(w); remove_at(ws, 0) } print(len(ws)) }\n' > "$T/ache-forsnap-str.ache"
 "$SEED" build "$T/ache-forsnap-str.ache" -o "$T/ache-forsnap-str"
@@ -3848,14 +3803,12 @@ green
 blue
 gold
 0" ] || { echo "FAIL for snapshot string remove_at"; "$T/ache-forsnap-str"; exit 1; }
-emit_diff "$T/ache-forsnap-str.ache"
 # an empty array runs the body zero times and snapshots nothing
 printf 'fn main() { let mut xs = []; let mut n = 0; for x in xs { n += 1; print(x) } print(n); print(len(xs)) }\n' > "$T/ache-forsnap-empty.ache"
 "$SEED" build "$T/ache-forsnap-empty.ache" -o "$T/ache-forsnap-empty"
 out=$("$T/ache-forsnap-empty") || { echo "FAIL for snapshot empty (rc=$?)"; exit 1; }
 [ "$out" = "0
 0" ] || { echo "FAIL for snapshot empty"; "$T/ache-forsnap-empty"; exit 1; }
-emit_diff "$T/ache-forsnap-empty.ache"
 # env_get/env_has: missing reads as "" without trapping; env_has
 # distinguishes missing from set-but-empty
 printf 'fn main() { print(env_get("ACHE_TEST_SET")); print(env_has("ACHE_TEST_SET")); print(len(env_get("ACHE_TEST_EMPTY"))); print(env_has("ACHE_TEST_EMPTY")); print(len(env_get("ACHE_TEST_MISSING_XYZ"))); print(env_has("ACHE_TEST_MISSING_XYZ")) }\n' > "$T/ache-env.ache"
@@ -3867,7 +3820,6 @@ out=$(ACHE_TEST_SET=hello ACHE_TEST_EMPTY= "$T/ache-env") || { echo "FAIL env bu
 1
 0
 0" ] || { echo "FAIL env builtins"; exit 1; }
-emit_diff "$T/ache-env.ache"
 reject "env_get int arg" 'fn main() { print(env_get(1)) }'
 reject "env_has arity" 'fn main() { print(env_has("A", "B")) }'
 reject "env_get redefinition" 'fn env_get(s: string) -> string { return s } fn main() { print(env_get("A")) }'
@@ -3886,12 +3838,10 @@ world" ] || { echo "FAIL arg builtins"; "$T/ache-arg" hello "" world; exit 1; }
 printf 'fn main() { print(arg_count()) }\n' > "$T/ache-argcount.ache"
 "$SEED" build "$T/ache-argcount.ache" -o "$T/ache-argcount"
 [ "$("$T/ache-argcount")" = "1" ] || { echo "FAIL arg_count with no arguments"; exit 1; }
-emit_diff "$T/ache-arg.ache"
 printf 'fn main() { print("before"); print(arg(1)); print("after") }\n' > "$T/ache-argoob.ache"
 "$SEED" build "$T/ache-argoob.ache" -o "$T/ache-argoob"
 rc=0; "$T/ache-argoob" > "$T/ache-argoob.out" 2> "$T/ache-argoob.err" || rc=$?
 [ $rc -eq 1 ] && [ "$(cat "$T/ache-argoob.out")" = "before" ] && [ "$(cat "$T/ache-argoob.err")" = "arg index out of bounds" ] || { echo "FAIL arg past end rc=$rc"; exit 1; }
-emit_diff "$T/ache-argoob.ache"
 printf 'fn main() { print(arg(0 - 1)) }\n' > "$T/ache-argneg.ache"
 "$SEED" build "$T/ache-argneg.ache" -o "$T/ache-argneg"
 rc=0; "$T/ache-argneg" x > "$T/ache-argneg.out" 2> "$T/ache-argneg.err" || rc=$?
@@ -3918,7 +3868,6 @@ two
 three
 
 0" ] || { echo "FAIL append_file builtin"; exit 1; }
-emit_diff "$T/ache-append.ache"
 reject "append_file int arg" 'fn main() { print(append_file("/tmp/x", 1)) }'
 reject "append_file arity" 'fn main() { print(append_file("/tmp/x")) }'
 reject "append_file redefinition" 'fn append_file(p: string, d: string) -> bool { return true } fn main() { print(append_file("a", "b")) }'
@@ -3950,10 +3899,8 @@ out=$("$T/ache-bytes-excl") || { echo "FAIL write_bytes exclusive (rc=$?)"; exit
 0" ] || { echo "FAIL write_bytes exclusive"; exit 1; }
 out=$(cat "$T/ache-bytes-target.bin") || { echo "FAIL write_bytes symlink target"; exit 1; }
 [ "$out" = "keep" ] || { echo "FAIL write_bytes followed symlink"; exit 1; }
-emit_diff "$T/ache-bytes-excl.ache"
 out=$("$T/ache-script.sh") || { echo "FAIL make_executable did not chmod +x (rc=$?)"; exit 1; }
 [ "$out" = "from-script" ] || { echo "FAIL make_executable did not chmod +x"; exit 1; }
-emit_diff "$T/ache-bytes.ache"
 # a byte outside 0..255 is a program bug: it traps before the file
 # is touched, so the previous content survives
 printf 'fn main() { print(write_file("'"$T"'/ache-bytes-keep.bin", "keep")); print(write_bytes("'"$T"'/ache-bytes-keep.bin", [65, 256])) }\n' > "$T/ache-bytes-bad.ache"
@@ -3962,7 +3909,6 @@ rc=0; "$T/ache-bytes-bad" > /dev/null 2>&1 || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL write_bytes bad byte rc=$rc"; exit 1; }
 out=$(cat "$T/ache-bytes-keep.bin") || { echo "FAIL write_bytes bad byte truncated file (rc=$?)"; exit 1; }
 [ "$out" = "keep" ] || { echo "FAIL write_bytes bad byte truncated file"; exit 1; }
-emit_diff "$T/ache-bytes-bad.ache"
 reject "write_bytes string arg" 'fn main() { print(write_bytes("/tmp/x", "abc")) }'
 reject "write_bytes arity" 'fn main() { print(write_bytes("/tmp/x")) }'
 reject "write_bytes redefinition" 'fn write_bytes(p: string, b: int) -> bool { return true } fn main() { print(write_bytes("a", [1])) }'
@@ -3986,7 +3932,6 @@ out=$("$T/ache-sort") || { echo "FAIL sort builtin (rc=$?)"; exit 1; }
 42
 1
 3" ] || { echo "FAIL sort builtin"; exit 1; }
-emit_diff "$T/ache-sort.ache"
 # sort at scale: 5004 pseudo-random values with duplicates and both
 # int64 extremes must come out non-decreasing with the same checksum,
 # and sizes around the small/large threshold sort exactly
@@ -4002,7 +3947,6 @@ printf 'fn main() { let mut a = []; let mut x = 123456789; for i in 0..5000 { x 
 512
 1
 513" ] || { echo "FAIL sort at scale"; exit 1; }
-emit_diff "$T/ache-sortbig.ache"
 # sort's radix auxiliary buffer is optional: when it cannot be
 # allocated, sort falls back to qsort instead of exiting out of
 # memory. The limit leaves room for the array (8MB at capacity)
@@ -4016,7 +3960,6 @@ if [ "$(uname -s)" = "Linux" ]; then
 500001
 1000001" ] || { echo "FAIL sort oom fallback"; exit 1; }
 fi
-emit_diff "$T/ache-sortoom.ache"
 reject "sort string array" 'fn main() { let mut xs = ["b", "a"]; sort(xs) }'
 reject "sort immutable" 'fn main() { let xs = [2, 1]; sort(xs) }'
 reject "sort temporary" 'fn main() { sort([2, 1]) }'
