@@ -64,6 +64,11 @@ cp examples/vision/hello.ache "$w/vision-hello.ache"
 # stage0 is the checked-in bootstrap compiler. Its hash is the
 # trust root: tests refuse a different binary, and stage0 must
 # rebuild the compiler sources to a byte-identical generation.
+for key in stage0_file stage0_sha256; do
+    [[ $(grep -Ec "^[[:space:]]*\"?$key\"?[[:space:]]*=" \
+        bootstrap/manifest.toml || true) == 1 ]] \
+        || { echo "FAIL manifest duplicate or missing $key"; exit 1; }
+done
 stage0_file=$(sed -n 's/^stage0_file = "\([^"]*\)"$/\1/p' bootstrap/manifest.toml)
 stage0_hash=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' bootstrap/manifest.toml)
 [[ $(sha256sum "$stage0_file" | awk '{print $1}') == "$stage0_hash" ]]

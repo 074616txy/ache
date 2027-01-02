@@ -7,6 +7,7 @@ path deps and file:// git repos built under scratch, proxy vars
 stripped so any network attempt fails loudly.
 """
 import os
+import re
 import subprocess
 import sys
 
@@ -372,6 +373,69 @@ def main():
     r = pkg("tree", cwd=app_l, want=1)
     check("Traceback" not in r.stderr, "lock malformed clean",
           r.stderr)
+
+    # Duplicate keys are rejected everywhere, never
+    # first- or last-wins: ache.toml via tomllib (duplicate
+    # name, duplicate inline-table key), ache.lock and the
+    # vendor marker via strict JSON (a bogus checksum first
+    # and the real one last must not verify, and vice versa
+    # a first-wins reader would disagree).
+    app_d = os.path.join(ROOT, "appdup")
+    write(os.path.join(app_d, "ache.toml"),
+          manifest("appdup", "0.1.0", "src/main.ache",
+                   'liba = { path = "../liba" }\n'))
+    write(os.path.join(app_d, "src/main.ache"),
+          "fn main() -> int { return 0 }\n")
+    pkg("fetch", cwd=app_d)
+    pkg("verify", cwd=app_d)
+    lock_path = os.path.join(app_d, "ache.lock")
+    lock_text = open(lock_path).read()
+    dup_lock = lock_text.replace(
+        '"lock_version": 1',
+        '"lock_version": 999, "lock_version": 1', 1)
+    check(dup_lock != lock_text, "dup lock fixture differs")
+    write(lock_path, dup_lock)
+    r = pkg("verify", cwd=app_d, want=1)
+    check("duplicate key" in r.stderr, "dup lock key named",
+          r.stderr)
+    pkg("tree", cwd=app_d, want=1)
+    # Nested duplicate: bogus checksum before the real one.
+    dup_nested = re.sub(
+        r'"checksum": "(sha256:[0-9a-f]+)"',
+        '"checksum": "sha256:' + "0" * 64
+        + '", "checksum": "\\1"', lock_text, count=1)
+    check(dup_nested != lock_text, "dup nested fixture differs")
+    write(lock_path, dup_nested)
+    r = pkg("verify", cwd=app_d, want=1)
+    check("duplicate key" in r.stderr,
+          "dup nested lock key named", r.stderr)
+    write(lock_path, lock_text)
+    pkg("verify", cwd=app_d)
+    marker_path = os.path.join(
+        app_d, ".ache-deps/liba/.ache-vendor.json")
+    marker_text = open(marker_path).read()
+    dup_marker = re.sub(
+        r'"checksum": "(sha256:[0-9a-f]+)"',
+        '"checksum": "sha256:' + "0" * 64
+        + '", "checksum": "\\1"', marker_text, count=1)
+    check(dup_marker != marker_text,
+          "dup marker fixture differs")
+    write(marker_path, dup_marker)
+    r = pkg("verify", cwd=app_d, want=1)
+    check("corrupt vendor marker" in r.stderr,
+          "dup marker key rejected", r.stderr)
+    write(marker_path, marker_text)
+    pkg("verify", cwd=app_d)
+    # Duplicate keys in ache.toml itself.
+    write(os.path.join(app_d, "ache.toml"),
+          '[package]\nname = "appdup"\nname = "evil"\n'
+          'version = "0.1.0"\n')
+    pkg("tree", cwd=app_d, want=1)
+    write(os.path.join(app_d, "ache.toml"),
+          manifest("appdup", "0.1.0", "src/main.ache",
+                   'liba = { path = "../liba", '
+                   'path = "../evil" }\n'))
+    pkg("tree", cwd=app_d, want=1)
 
     print("PASS pkg manifest, vendor, lockfile, git, verify, "
           "cycle/conflict/injection rejection")

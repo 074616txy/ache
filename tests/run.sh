@@ -53,6 +53,14 @@ expect_fail() {
 SEED="$T/seed"
 # stage0 is the checked-in bootstrap compiler. Tests pin its
 # hash and never compile C to obtain a compiler.
+# Exactly one pin per key, in any spelling: sed below would
+# otherwise print both duplicates and fail only by accident
+# (a multiline hash), while the Ache readers took the first.
+for key in stage0_file stage0_sha256; do
+    [ "$(grep -Ec "^[[:space:]]*\"?$key\"?[[:space:]]*=" \
+        bootstrap/manifest.toml || true)" = 1 ] \
+        || { echo "FAIL manifest duplicate or missing $key"; exit 1; }
+done
 stage0_file=$(sed -n 's/^stage0_file = "\([^"]*\)"$/\1/p' bootstrap/manifest.toml)
 stage0_hash=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' bootstrap/manifest.toml)
 [ "$(sha256sum "$stage0_file" | awk '{print $1}')" = "$stage0_hash" ] \
