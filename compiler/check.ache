@@ -2864,6 +2864,8 @@ let mut arena_unsafe_fns = map_new()
 let mut arena_unsafe_ready = 0
 let mut arena_rev_callee = [0]
 let mut arena_rev_caller = [0]
+let mut arena_alias_sym = [0]
+let mut arena_alias_of = [0]
 let mut loop_depth = 0
 let mut in_defer = 0
 let mut range_ok = 0
@@ -3007,8 +3009,111 @@ fn arena_pre_mark(name: string) -> bool {
     return global_lookup(name) > 0
 }
 
+fn arena_alias_target(sym: int) -> int {
+    let mut i = len(arena_alias_sym) - 1
+    while i >= 1 {
+        if arena_alias_sym[i] == sym {
+            return arena_alias_of[i]
+        }
+        i -= 1
+    }
+    return -2
+}
+
+fn arena_alias_old(name: string) -> bool {
+    if arena_depth == 0 {
+        return false
+    }
+    let mut cur = local_find(name)
+    if cur == 0 {
+        return global_lookup(name) > 0
+    }
+    let mut hops = 0
+    while hops < 64 {
+        let of = arena_alias_target(cur)
+        if of == -2 {
+            return cur <= arena_thresh[arena_depth]
+        }
+        if of <= 0 {
+            return true
+        }
+        cur = of
+        hops += 1
+    }
+    return true
+}
+
+fn arena_clear_alias(sym: int) {
+    let mut w = 1
+    let mut i = 1
+    while i < len(arena_alias_sym) {
+        if arena_alias_sym[i] != sym {
+            arena_alias_sym[w] = arena_alias_sym[i]
+            arena_alias_of[w] = arena_alias_of[i]
+            w += 1
+        }
+        i += 1
+    }
+    truncate(arena_alias_sym, w)
+    truncate(arena_alias_of, w)
+}
+
+// A binding initialized from an existing container may alias
+// it: let mut ys = xs, ys = xs, or extraction ys = box.items.
+// Mutation through such an alias writes into the older
+// container even though the alias binding is younger than the
+// mark, so record the provenance and let the mutate/store
+// checks follow it. A call or match result that mentions an
+// older container is recorded as unknown provenance.
+fn arena_expr_mentions_old(idx: int, depth: int) -> bool {
+    if idx < 0 || depth > 64 {
+        return false
+    }
+    if nkind[idx] == "ident" && arena_alias_old(ntext[idx]) {
+        return true
+    }
+    let mut c = nchild[idx]
+    while c >= 0 {
+        if arena_expr_mentions_old(c, depth + 1) {
+            return true
+        }
+        c = nnext[c]
+    }
+    return false
+}
+
+fn arena_record_alias(sym: int, init: int) {
+    arena_clear_alias(sym)
+    if arena_depth == 0 || sym <= 0 || init < 0 {
+        return
+    }
+    if !arena_ptr_ty(sym_ty[sym]) {
+        return
+    }
+    let root = arena_root(init)
+    if root >= 0 && (nkind[init] == "ident" ||
+                     nkind[init] == "field" ||
+                     nkind[init] == "index") {
+        let of = local_find(ntext[root])
+        if of > 0 {
+            push(arena_alias_sym, sym)
+            push(arena_alias_of, of)
+        } else if global_lookup(ntext[root]) > 0 {
+            push(arena_alias_sym, sym)
+            push(arena_alias_of, 0)
+        }
+        return
+    }
+    if (nkind[init] == "call" || nkind[init] == "match" ||
+        nkind[init] == "if") &&
+       arena_expr_mentions_old(init, 0) {
+        push(arena_alias_sym, sym)
+        push(arena_alias_of, -1)
+    }
+}
+
 fn arena_check_store(root: int, ty: int, rhs: int,
-                     compound: bool) {
+                     compound: bool, place: bool) {
     if arena_program == 0 || root < 0 {
         return
     }
@@ -3036,6 +3141,10 @@ fn arena_check_store(root: int, ty: int, rhs: int,
         check_node = root
         check_die("value may escape the arena into", name)
     }
+    if place && arena_alias_old(name) {
+        check_node = root
+        check_die("value may escape the arena into", name)
+    }
     if local_find(name) == 0 && global_lookup(name) > 0 {
         check_node = root
         check_die("value may escape the arena into", name)
@@ -3059,6 +3168,10 @@ fn arena_check_mutate(a0: int) {
         check_node = root
         check_die("value may escape the arena into", name)
     }
+    if arena_alias_old(name) {
+        check_node = root
+        check_die("value may escape the arena into", name)
+    }
 }
 
 fn arena_check_user_args(f: int) {
@@ -3069,7 +3182,8 @@ fn arena_check_user_args(f: int) {
     while a >= 0 {
         if arena_ptr_ty(infer(a)) {
             let root = arena_root(a)
-            if root >= 0 && arena_pre_mark(ntext[root]) {
+            if root >= 0 && (arena_pre_mark(ntext[root]) ||
+                             arena_alias_old(ntext[root])) {
                 check_node = root
                 check_die("value may escape the arena into",
                           ntext[root])
@@ -3124,6 +3238,18 @@ fn arena_clear_above(saved: int) {
         i += 1
     }
     truncate(arena_safe, w)
+    w = 1
+    i = 1
+    while i < len(arena_alias_sym) {
+        if arena_alias_sym[i] <= saved {
+            arena_alias_sym[w] = arena_alias_sym[i]
+            arena_alias_of[w] = arena_alias_of[i]
+            w += 1
+        }
+        i += 1
+    }
+    truncate(arena_alias_sym, w)
+    truncate(arena_alias_of, w)
 }
 
 // Reassigning a promoted binding with an ordinary value ends
@@ -3150,7 +3276,8 @@ fn arena_unsafe_sym(sym: int) {
 // rejects calls to them while a mark is live.
 fn arena_seed_builtin(name: string) -> bool {
     return name == "env_set" || name == "env_unset" ||
-           name == "proc_run" || name == "parse_float" ||
+           name == "proc_run" || name == "sleep_ms" ||
+           name == "parse_float" ||
            name == "parse_float_or" || name == "str_float"
 }
 
@@ -6355,6 +6482,7 @@ fn check_stmt(idx: int) {
             tname = annotation_spelling(nnext[nchild[idx]])
         }
         sym_add(ntext[idx], ty, tname, nflag[idx])
+        arena_record_alias(nsyms, nchild[idx])
         if is_reserved("arena_mark") &&
            arena_is_call(nchild[idx], "arena_mark") {
             if arena_depth >= 64 {
@@ -7512,6 +7640,14 @@ fn check_call(idx: int) {
                   name)
     }
     if infer(f) == 16 {
+        // A fn-typed binding (a lambda made before the mark,
+        // or a fn parameter) has no body the unsafe scan can
+        // see; it could reach env, proc, sleep or float state.
+        if arena_depth > 0 {
+            check_node = f
+            check_die("indirect call while an arena mark " +
+                      "is live in", name)
+        }
         let sp = expr_type_name(f)
         if fn_spelling_arity(sp) != nargs {
             check_die("wrong argument count for", name)
@@ -7597,6 +7733,13 @@ fn check_call(idx: int) {
     // parent retain pointers into) memory a reset reclaims.
     if arena_depth > 0 && name == "proc_run" {
         check_die("proc_run while an arena mark is live in",
+                  name)
+    }
+    // sleep_ms suspends the task like yield: another task
+    // may allocate inside this region, and the reset would
+    // reclaim its live values.
+    if arena_depth > 0 && name == "sleep_ms" {
+        check_die("sleep_ms while an arena mark is live in",
                   name)
     }
     // send and recv may suspend the task, letting another
@@ -9004,7 +9147,8 @@ fn check_expr_inner(idx: int) {
                 check_same_type_name(b, expr_type_name(a),
                                      "assignment type mismatch with", op)
             }
-            arena_check_store(arena_root(a), ta, b, op != "=")
+            arena_check_store(arena_root(a), ta, b, op != "=",
+                              nkind[a] != "ident")
             if nkind[a] == "ident" && local_find(ntext[a]) > 0 {
                 if op == "=" && arena_is_call(b, "arena_promote") {
                     if !arena_in(arena_safe,
@@ -9013,6 +9157,9 @@ fn check_expr_inner(idx: int) {
                     }
                 } else {
                     arena_unsafe_sym(local_find(ntext[a]))
+                }
+                if op == "=" {
+                    arena_record_alias(local_find(ntext[a]), b)
                 }
             }
         } else {
@@ -10061,6 +10208,8 @@ fn check_program(prog: int) {
     arena_unsafe_fns = map_new()
     truncate(arena_poison, 1)
     truncate(arena_safe, 1)
+    truncate(arena_alias_sym, 1)
+    truncate(arena_alias_of, 1)
     let mut scan = 0
     while scan < len(nkind) {
         if is_reserved("arena_mark") &&

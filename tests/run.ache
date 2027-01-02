@@ -1293,6 +1293,22 @@ fn reject_cases_4() {
         "fn arena_mark() -> int { return 0 } fn main() { }", true)
     add_reject("let shadows arena_reset",
         "fn main() { let arena_reset = 1; print(arena_reset) }", true)
+    add_reject("arena alias push into older array",
+        "fn main() { let mut xs = [\"a\"]; let m = arena_mark(); let mut ys = xs; push(ys, repeat(\"x\", 2)); arena_reset(m); print(xs[1]) }", true)
+    add_reject("arena alias index store",
+        "fn main() { let mut xs = [\"a\"]; let m = arena_mark(); let mut ys = xs; ys[0] = repeat(\"x\", 2); arena_reset(m); print(xs[0]) }", true)
+    add_reject("arena alias of global container",
+        "let mut g = [\"a\"]\nfn main() { let m = arena_mark(); let mut ys = g; push(ys, repeat(\"x\", 2)); arena_reset(m); print(g[1]) }", true)
+    add_reject("arena alias assigned after mark",
+        "fn main() { let mut xs = [\"a\"]; let m = arena_mark(); let mut ys = [\"b\"]; ys = xs; push(ys, repeat(\"x\", 2)); arena_reset(m); print(xs[1]) }", true)
+    add_reject("arena map alias escape",
+        "fn main() { let mut mp = map_new(); let m = arena_mark(); let mut mq = mp; map_set(mq, repeat(\"k\", 2), 1); arena_reset(m); print(map_len(mp)) }", true)
+    add_reject("arena sleep while live",
+        "fn main() { let m = arena_mark(); sleep_ms(1); arena_reset(m) }", true)
+    add_reject("arena sleep through helper",
+        "fn helper() { sleep_ms(1) } fn main() { let m = arena_mark(); helper(); arena_reset(m) }", true)
+    add_reject("arena indirect call while live",
+        "fn main() { let f = |x: int| env_set(\"A\", \"b\"); let m = arena_mark(); print(f(1)); arena_reset(m) }", true)
     add_reject("arena_mark in global initializer",
         "let g = arena_mark()\nfn main() { print(g) }", true)
     add_reject("trim_chars arity",
