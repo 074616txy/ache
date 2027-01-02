@@ -60,15 +60,15 @@ stage0_hash=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' bootstrap/manife
 cp "$stage0_file" "$SEED"
 chmod 755 "$SEED"
 # Shadow test runner: tests/run.ache reimplements the pure
-# checks below and later in this file (sync guards, builtin
-# documentation, VS Code files, no C sources) plus a proc_run
-# corpus (examples, fixtures, pack/dump, the full reject
-# corpus with check_diff parity, accept and CLI cases) in
-# Ache, on shared runtime helpers. It runs in addition to
-# the shell originals, which stay
-# authoritative until the shadow has proven itself; delete
-# nothing yet. proc_run postdates the stage0 seed, so the
-# runner is built with the unified current compiler.
+# checks (sync guards, builtin documentation, VS Code files,
+# no C sources) plus a proc_run corpus (examples, fixtures,
+# pack/dump, the full reject corpus with check_diff parity,
+# accept and CLI cases) in Ache, on shared runtime helpers.
+# The pure checks are authoritative there now: their shell
+# originals are deleted, so a mismatch fails the suite here.
+# The proc_run corpus still runs in addition to its shell
+# originals below. proc_run postdates the stage0 seed, so
+# the runner is built with the unified current compiler.
 "$SEED" build tools/assemble-build.ache -o "$T/assemble-build" \
     || { echo "FAIL assemble-build build"; exit 1; }
 $TO "$T/assemble-build" > "$T/ache-build.ache" \
@@ -105,49 +105,6 @@ cat "$T/platform-real.out"
 grep -Fxq 'PASS tests/platform-real.ache shadow checks' \
     "$T/platform-real.out" \
     || { echo "FAIL tests/platform-real.ache (no PASS line)"; exit 1; }
-# Sync guard: the builtin name set is written in is_reserved in
-# check.ache and emit.ache, plus each subset driver. The native
-# compiler runs the checker, so lower.ache keeps no copy. Adding
-# a builtin to fewer than all copies must fail here.
-awk '/fn is_reserved\(name: string\)/,/^}/' compiler/check.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-check.txt"
-awk '/fn is_reserved\(name: string\)/,/^}/' compiler/emit.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-emit.txt"
-diff "$T/ache-names-check.txt" "$T/ache-names-emit.txt" || { echo "FAIL builtin names drift: check vs emit.ache"; exit 1; }
-out=$(uniq -d "$T/ache-names-check.txt") || { echo "FAIL duplicate builtin name (rc=$?)"; exit 1; }
-[ -z "$out" ] || { echo "FAIL duplicate builtin name"; exit 1; }
-# The subset target drivers each keep their own is_reserved
-# copy (builtin names plus the reserved type words): a name
-# the checker reserves must reject on every target too, even
-# where the driver does not dispatch that builtin.
-for d in win mac linux wasi riscv freebsd android; do
-    awk '/fn is_reserved/,/^}/' "compiler/native/$d.ache" | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort -u | grep -vx -e array -e bool -e float -e int -e map -e never -e string -e void > "$T/ache-names-$d.txt"
-    diff "$T/ache-names-check.txt" "$T/ache-names-$d.txt" || { echo "FAIL builtin names drift: check vs $d.ache"; exit 1; }
-done
-# Same drift guard for the reserved words held for the type
-# foundation (seed, check.ache, emit.ache, native lower) and
-# the reserved type names (seed, check.ache, emit.ache): a
-# name reserved in fewer than all of them is a front end that
-# accepts a declaration the others reject.
-awk '/fn is_reserved_word/,/^}/' compiler/check.ache | grep -o '"[A-Za-z_][A-Za-z0-9_]*"' | tr -d '"' | sort > "$T/ache-words-check.txt"
-awk '/fn is_reserved_word/,/^}/' compiler/emit.ache | grep -o '"[A-Za-z_][A-Za-z0-9_]*"' | tr -d '"' | sort > "$T/ache-words-emit.txt"
-awk '/fn check_reserved_word/,/^}/' compiler/native/lower.ache | grep -o '"[A-Za-z_][A-Za-z0-9_]*"' | tr -d '"' | sort > "$T/ache-words-lower.txt"
-for f in check emit lower; do
-    diff "$T/ache-words-check.txt" "$T/ache-words-"$f.txt || { echo "FAIL reserved words drift: check vs $f"; exit 1; }
-done
-awk '/fn is_reserved_type_name/,/^}/' compiler/check.ache | grep -o '"[A-Za-z_][A-Za-z0-9_]*"' | tr -d '"' | sort > "$T/ache-types-check.txt"
-awk '/fn is_reserved_type_name/,/^}/' compiler/emit.ache | grep -o '"[A-Za-z_][A-Za-z0-9_]*"' | tr -d '"' | sort > "$T/ache-types-emit.txt"
-for f in check emit; do
-    diff "$T/ache-types-check.txt" "$T/ache-types-"$f.txt || { echo "FAIL reserved type names drift: check vs $f"; exit 1; }
-done
-# Same drift guard for the global-initializer walk depth limit, which
-# is also written three times (seed, check.ache, emit.ache): a long
-# call chain from a global initializer must hit the same limit in all
-# three, or emit rejects programs check accepts.
-for f in compiler/check.ache compiler/emit.ache; do
-    grep -Eo 'init_depth > [0-9]+' "$f"
-done > "$T/ache-init-depth.txt"
-out=$(sort -u "$T/ache-init-depth.txt" | wc -l) || { echo "FAIL init_depth limit drift (rc=$?)"; exit 1; }
-out2=$(wc -l < "$T/ache-init-depth.txt") || { echo "FAIL init_depth limit drift (rc=$?)"; exit 1; }
-[ "$out" -eq 1 ] && [ "$out2" -eq 2 ] || { echo "FAIL init_depth limit drift"; cat "$T/ache-init-depth.txt"; exit 1; }
 # Same drift guard for the .acheb format constants: FORMAT.md is
 # the specification independent readers are written from, so its
 # kind table, magic, version, CRC/FNV parameters and caps must
@@ -13397,12 +13354,6 @@ with open(os.path.join(out, "manifest"), "w") as f:
     f.write("\n".join(manifest) + "\n")
 print("docs snippets: %d extracted" % len(manifest))
 PYEOF
-# The builtin list in docs/language.md must name every builtin:
-# a new builtin that is not documented fails here.
-while read -r docs_name; do
-    grep -q "\`$docs_name(" docs/language.md \
-        || { echo "FAIL builtin $docs_name not documented in docs/language.md"; exit 1; }
-done < "$T/ache-names-check.txt"
 mkdir -p "$T/docs-sh/bootstrap" "$T/docs-sh/examples"
 cp "$stage0_file" "$T/docs-sh/bootstrap/"
 chmod 755 "$T/docs-sh/bootstrap/ache-linux-x86_64"
@@ -18058,21 +18009,10 @@ else
     python3 tests/pkg_driver.py "$SEED" "$T" \
         || { echo "FAIL pkg driver"; exit 1; }
 fi
-# VS Code extension: manifest paths exist, JSON is strict, and the
-# TextMate grammar tokenizes its fixtures to the asserted scopes.
-# python3/node checks are guarded like the pty check above; the
-# file checks run everywhere.
-for f in editors/vscode/package.json \
-         editors/vscode/extension.js \
-         editors/vscode/language-configuration.json \
-         editors/vscode/syntaxes/ache.tmLanguage.json \
-         editors/vscode/snippets/ache.json; do
-    [ -f "$f" ] || { echo "FAIL vscode extension missing $f"; exit 1; }
-done
-grep -Fq '"id": "ache"' editors/vscode/package.json \
-    || { echo "FAIL vscode extension language id"; exit 1; }
-grep -Fq '"path": "./syntaxes/ache.tmLanguage.json"' editors/vscode/package.json \
-    || { echo "FAIL vscode extension grammar path"; exit 1; }
+# VS Code extension: JSON is strict, and the TextMate grammar
+# tokenizes its fixtures to the asserted scopes. The manifest
+# file/id/path checks live in tests/run.ache. python3/node
+# checks are guarded like the pty check above.
 if command -v python3 > /dev/null 2>&1; then
     $TO python3 editors/vscode/test/check_grammar.py \
         || { echo "FAIL vscode grammar"; exit 1; }
@@ -18092,13 +18032,9 @@ if command -v python3 > /dev/null 2>&1 && command -v bwrap > /dev/null 2>&1; the
 else
     echo "SKIP mcp server (needs python3 and bubblewrap)"
 fi
-# Segment 2 goals: no C sources remain, the compiler stays
-# within the size budget, and a cold self-compile finishes
-# inside the time budget on this machine.
-c_left=$(find . \( -name '*.c' -o -name '*.h' \) ! -path './.git/*' ! -path './tools/ache-mcp/samples/*' || true)
-[ -z "$c_left" ] || { echo "FAIL C sources remain:"; echo "$c_left"; exit 1; }
-[ ! -e seed/ache.c ] && [ ! -e seed/native_build.c ] || { echo "FAIL seed C remains"; exit 1; }
-echo "PASS no C sources outside tools/ache-mcp/samples"
+# Segment 2 goals: the compiler stays within the size budget,
+# and a cold self-compile finishes inside the time budget on
+# this machine. (No C sources is checked in tests/run.ache.)
 {
     awk '/^fn main\(\)/{exit} {print}' compiler/check.ache
     awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/elf.ache
