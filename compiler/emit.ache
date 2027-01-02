@@ -7053,6 +7053,12 @@ fn check_call(idx: int) {
                 }
                 return
             }
+            // A field that exists but holds no function is
+            // not an unknown method; name it like the
+            // non-function variable report below.
+            if owner != "" && fld_find(owner, ntext[f]) > 0 {
+                check_die("cannot call non-function field", ntext[f])
+            }
             if owner != "" {
                 check_die("unknown method in '" + owner + "':", ntext[f])
             }

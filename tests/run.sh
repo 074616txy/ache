@@ -2075,7 +2075,7 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-fnfield-ok" "$T/ache-fnfield-ok.c"
 42
 7" ] || { echo "FAIL fn field call output"; $TO "$T/ache-fnfield-ok"; exit 1; }
 for spec in \
-  "unknown method in 'S': 'n'|struct S { n: int } fn main() { let s = S(3); print(s.n(1)) }" \
+  "cannot call non-function field 'n'|struct S { n: int } fn main() { let s = S(3); print(s.n(1)) }" \
   "argument type mismatch in call to 'f'|struct S { f: fn(int) -> int } fn main() { let s = S(|x: int| -> int { return x }); print(s.f(\"hi\")) }" \
   "wrong argument count for 'f'|struct S { f: fn(int) -> int } fn main() { let s = S(|x: int| -> int { return x }); print(s.f(1, 2)) }" \
   "unknown method in 'S': 'nope'|struct S { f: fn(int) -> int } fn main() { let s = S(|x: int| -> int { return x }); print(s.nope(1)) }"; do
