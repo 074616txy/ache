@@ -1993,7 +1993,7 @@ printf 'fn f(xs: [string]) -> int { return len(xs) }\nfn main() { print(f([1])) 
 diag_golden arrarg 2:19 "$T/ache-diag-arrarg.ache"
 printf 'fn f() -> [string] { return [1] }\nfn main() { print(len(f())) }\n' > "$T/ache-diag-arrret.ache"
 diag_golden arrret 1:22 "$T/ache-diag-arrret.ache"
-printf 'struct Bag { xs: [string] }\nfn main() { let b = Bag([1]) print(len(b.xs)) }\n' > "$T/ache-diag-arrctor.ache"
+printf 'struct Bag { xs: [string] }\nfn main() { let b = Bag([1]); print(len(b.xs)) }\n' > "$T/ache-diag-arrctor.ache"
 diag_golden arrctor 2:21 "$T/ache-diag-arrctor.ache"
 printf 'enum E { V([string]), N }\nfn main() { let e = E.V([1]) print(0) }\n' > "$T/ache-diag-arrvariant.ache"
 diag_golden arrvariant 2:23 "$T/ache-diag-arrvariant.ache"

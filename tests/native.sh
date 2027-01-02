@@ -6541,7 +6541,6 @@ done <<'EOF'
 operator % on float|fn main() -> int { print(1.5 % 1.0); return 0 }
 operand types for ==|fn main() -> int { print(1.0 == 1); return 0 }
 operand types for +|fn main() -> int { print(true + 1.5); return 0 }
-array element type|fn main() -> int { let a = [1.5, 2.5]; print(len(a)); return 0 }
 assignment type|fn main() -> int { let mut x = 1.0; x = 2; print(x); return 0 }
 assignment type|fn main() -> int { let mut x = 1; x = 2.0; print(x); return 0 }
 return type|fn f() -> float { return 1 } fn main() -> int { print(f()); return 0 }
@@ -6555,6 +6554,11 @@ if condition type|fn main() -> int { if 1.5 { print(1) } return 0 }
 unary operand type|fn main() -> int { print(~1.5); return 0 }
 main return type|fn main() -> float { return 1.5 }
 EOF
+printf '%s\n' 'fn main() -> int { let a = [1.5, 2.5]; print(len(a)); return 0 }' >floatbad.ache
+status=0
+timeout 30 env -i PATH=/none ./N3 build floatbad.ache -o floatbad.unsupported >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 && ! -e floatbad.unsupported ]]
+grep -qF 'native subset: array element type' "$tmp/err"
 echo "PASS native float rejections"
 # A bare int literal past the signed 64-bit range rejects like
 # the checker, decimal and hex alike; only a unary minus may
