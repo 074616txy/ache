@@ -1556,8 +1556,9 @@ static int args_need_seq(int first) {
     for (int a = first; a >= 0; a = nodes[a].next) {
         /* a trapping literal expression like 1 / 0 reads nothing,
            but which trap fires first is still observable */
-        if (expr_observable(a) || expr_has_effect(a)) observable++;
-        if (expr_has_effect(a)) effect = 1;
+        int eff = expr_has_effect(a);
+        if (expr_observable(a) || eff) observable++;
+        if (eff) effect = 1;
     }
     return observable >= 2 && effect;
 }
@@ -5987,13 +5988,13 @@ static void gen_program(int prog) {
            "   cache is sound; the s[n] check keeps it honest\n"
            "   even if an address were ever reused. Without it, a\n"
            "   byte_at loop over one string is quadratic (strlen per\n"
-           "   call) -- the self-hosted lexer hit exactly that. 64\n"
+           "   call) -- the self-hosted lexer hit exactly that. 1024\n"
            "   direct-mapped slots, because one entry thrashes as\n"
            "   soon as two long strings alternate (len(slice(...))\n"
            "   in a scan, byte_at over two buffers). */\n"
-           "static const char* ache_len_cs[64]; static int64_t ache_len_cn[64];\n"
+           "static const char* ache_len_cs[1024]; static int64_t ache_len_cn[1024];\n"
            "static size_t ache_len_slot(const char* s) {\n"
-           "  return (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 58);\n"
+           "  return (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 54);\n"
            "}\n"
            "/* Producers that already know the length they just built\n"
            "   record it here, so the next len/byte_at/strcat on the\n"
@@ -6109,15 +6110,15 @@ static void gen_program(int prog) {
            "   loop, and map_has immediately followed by map_get\n"
            "   with the same string. Strings are immutable\n"
            "   and never freed, so a pointer-keyed cache is sound\n"
-           "   for the same reason the length cache above is: 64\n"
+           "   for the same reason the length cache above is: 1024\n"
            "   direct-mapped slots, because a few hot keys alternate.\n"
            "   Each map also stores its keys' hashes, so growing\n"
            "   never rehashes a key and a probe only strcmp's a\n"
            "   slot whose hash matches (or the identical string\n"
            "   object, which needs no comparison at all). */\n"
            "static uint64_t ache_hash(const char* s) {\n"
-           "  static const char* cs[64]; static uint64_t ch[64];\n"
-           "  size_t slot = (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 58);\n"
+           "  static const char* cs[1024]; static uint64_t ch[1024];\n"
+           "  size_t slot = (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 54);\n"
            "  if (s == cs[slot]) return ch[slot];\n"
            "  size_t n = strlen(s);\n"
            "  uint64_t h = (14695981039346656037ULL ^ ache_hash_seed()) ^ (uint64_t)n * 0x9e3779b97f4a7c15ULL;\n"
@@ -7223,10 +7224,21 @@ static void gen_program(int prog) {
            "static __attribute__((unused)) double ache_i2f(int64_t v) {\n"
            "  double r; memcpy(&r, &v, sizeof r); return r;\n"
            "}\n"
+           "static void ache_arr_grow(AcheArray* a) {\n"
+           "  int64_t ncap = a->cap ? a->cap * 2 : 4;\n"
+           "  if (a->data == (int64_t*)(a + 1)) {\n"
+           "    int64_t* nd = malloc(sizeof(int64_t) * (size_t)ncap);\n"
+           "    memcpy(nd, a->data, sizeof(int64_t) * (size_t)a->len);\n"
+           "    a->data = nd;\n"
+           "  } else {\n"
+           "    a->data = realloc(a->data, sizeof(int64_t) * (size_t)ncap);\n"
+           "  }\n"
+           "  a->cap = ncap;\n"
+           "}\n"
            "static __attribute__((unused)) AcheArray* ache_arr_of(int n, ...) {\n"
-           "  AcheArray* a = malloc(sizeof(AcheArray));\n"
-           "  a->cap = n > 4 ? n : 4; a->len = n;\n"
-           "  a->data = malloc(sizeof(int64_t) * a->cap);\n"
+           "  int64_t cap = n > 4 ? n : 4;\n"
+           "  AcheArray* a = malloc(sizeof(AcheArray) + sizeof(int64_t) * (size_t)cap);\n"
+           "  a->cap = cap; a->len = n; a->data = (int64_t*)(a + 1);\n"
            "  va_list ap; va_start(ap, n);\n"
            "  for (int i = 0; i < n; i++) a->data[i] = va_arg(ap, int64_t);\n"
            "  va_end(ap); return a;\n"
@@ -7248,7 +7260,7 @@ static void gen_program(int prog) {
            "  return a->data[i];\n"
            "}\n"
            "static __attribute__((unused)) void ache_arr_push(AcheArray* a, int64_t v) {\n"
-           "  if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n"
+           "  if (a->len == a->cap) ache_arr_grow(a);\n"
            "  a->data[a->len++] = v;\n"
            "}\n"
            "/* pop removes and returns the last element; an empty\n"
@@ -7271,7 +7283,7 @@ static void gen_program(int prog) {
            "   huge constant index stays -Werror clean in the C. */\n"
            "static __attribute__((unused)) void ache_arr_insert(AcheArray* a, int64_t i, int64_t v) {\n"
            "  if (i < 0 || (uint64_t)i > (uint64_t)a->len) { fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
-           "  if (a->len == a->cap) { a->cap = a->cap ? a->cap * 2 : 4; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n"
+           "  if (a->len == a->cap) ache_arr_grow(a);\n"
            "  memmove(a->data + i + 1, a->data + i, sizeof(int64_t) * (size_t)(a->len - i));\n"
            "  a->data[i] = v; a->len++;\n"
            "}\n"
@@ -8182,7 +8194,7 @@ static void bvarint(Bytes *b, uint64_t v) {
     } while (v);
 }
 /* string interning */
-typedef struct { const char *s; size_t n; } StrEnt;
+typedef struct { const char *s; size_t n; uint64_t h; } StrEnt;
 static StrEnt *strtab; static int nstrtab, strtab_cap;
 static int *intern_tab; static int intern_cap;
 static uint64_t fnv(const char *s, size_t n) {
@@ -8199,16 +8211,18 @@ static int intern(const char *s, size_t n) {
         intern_tab = calloc(intern_cap, sizeof(int));
         for (int i = 0; i < ocap; i++) if (otab[i]) {
             int id = otab[i] - 1;
-            uint64_t h = fnv(strtab[id].s, strtab[id].n) & (intern_cap - 1);
+            uint64_t h = strtab[id].h & (intern_cap - 1);
             while (intern_tab[h]) h = (h + 1) & (intern_cap - 1);
             intern_tab[h] = id + 1;
         }
         free(otab);
     }
-    uint64_t h = fnv(s, n) & (intern_cap - 1);
+    uint64_t full = fnv(s, n);
+    uint64_t h = full & (intern_cap - 1);
     while (intern_tab[h]) {
         int id = intern_tab[h] - 1;
-        if (strtab[id].n == n && !strncmp(strtab[id].s, s, n)) return id + 1;
+        if (strtab[id].h == full && strtab[id].n == n &&
+            !strncmp(strtab[id].s, s, n)) return id + 1;
         h = (h + 1) & (intern_cap - 1);
     }
     if (nstrtab == strtab_cap) {
@@ -8216,7 +8230,7 @@ static int intern(const char *s, size_t n) {
         strtab = realloc(strtab, strtab_cap * sizeof(StrEnt));
         if (!strtab) exit(1);
     }
-    strtab[nstrtab] = (StrEnt){s, n};
+    strtab[nstrtab] = (StrEnt){s, n, full};
     intern_tab[h] = nstrtab + 1;
     return ++nstrtab;
 }
@@ -8957,7 +8971,7 @@ static int load_module(const char *path, int dump_ast) {
             uint64_t n = rvarint(&r);
             char *text = aalloc(n + 1);
             memcpy(text, r.p + r.at, n); text[n] = 0; r.at += n;
-            loaded_strs[s] = (StrEnt){text, (size_t)n};
+            loaded_strs[s] = (StrEnt){text, (size_t)n, 0};
         }
     }
     /* Meta is exactly a u64 source hash and a node-count varint. */

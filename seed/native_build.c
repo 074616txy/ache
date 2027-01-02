@@ -265,13 +265,13 @@ static __attribute__((unused)) int64_t ache_pid(void) {
    cache is sound; the s[n] check keeps it honest
    even if an address were ever reused. Without it, a
    byte_at loop over one string is quadratic (strlen per
-   call) -- the self-hosted lexer hit exactly that. 64
+   call) -- the self-hosted lexer hit exactly that. 1024
    direct-mapped slots, because one entry thrashes as
    soon as two long strings alternate (len(slice(...))
    in a scan, byte_at over two buffers). */
-static const char* ache_len_cs[64]; static int64_t ache_len_cn[64];
+static const char* ache_len_cs[1024]; static int64_t ache_len_cn[1024];
 static size_t ache_len_slot(const char* s) {
-  return (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 58);
+  return (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 54);
 }
 /* Producers that already know the length they just built
    record it here, so the next len/byte_at/strcat on the
@@ -387,15 +387,15 @@ static uint64_t ache_hash_seed(void) {
    loop, and map_has immediately followed by map_get
    with the same string. Strings are immutable
    and never freed, so a pointer-keyed cache is sound
-   for the same reason the length cache above is: 64
+   for the same reason the length cache above is: 1024
    direct-mapped slots, because a few hot keys alternate.
    Each map also stores its keys' hashes, so growing
    never rehashes a key and a probe only strcmp's a
    slot whose hash matches (or the identical string
    object, which needs no comparison at all). */
 static uint64_t ache_hash(const char* s) {
-  static const char* cs[64]; static uint64_t ch[64];
-  size_t slot = (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 58);
+  static const char* cs[1024]; static uint64_t ch[1024];
+  size_t slot = (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 54);
   if (s == cs[slot]) return ch[slot];
   size_t n = strlen(s);
   uint64_t h = (14695981039346656037ULL ^ ache_hash_seed()) ^ (uint64_t)n * 0x9e3779b97f4a7c15ULL;
@@ -1501,10 +1501,21 @@ static __attribute__((unused)) int64_t ache_f2i(double v) {
 static __attribute__((unused)) double ache_i2f(int64_t v) {
   double r; memcpy(&r, &v, sizeof r); return r;
 }
+static void ache_arr_grow(AcheArray* a) {
+  int64_t ncap = a->cap ? a->cap * 2 : 4;
+  if (a->data == (int64_t*)(a + 1)) {
+    int64_t* nd = malloc(sizeof(int64_t) * (size_t)ncap);
+    memcpy(nd, a->data, sizeof(int64_t) * (size_t)a->len);
+    a->data = nd;
+  } else {
+    a->data = realloc(a->data, sizeof(int64_t) * (size_t)ncap);
+  }
+  a->cap = ncap;
+}
 static __attribute__((unused)) AcheArray* ache_arr_of(int n, ...) {
-  AcheArray* a = malloc(sizeof(AcheArray));
-  a->cap = n > 4 ? n : 4; a->len = n;
-  a->data = malloc(sizeof(int64_t) * a->cap);
+  int64_t cap = n > 4 ? n : 4;
+  AcheArray* a = malloc(sizeof(AcheArray) + sizeof(int64_t) * (size_t)cap);
+  a->cap = cap; a->len = n; a->data = (int64_t*)(a + 1);
   va_list ap; va_start(ap, n);
   for (int i = 0; i < n; i++) a->data[i] = va_arg(ap, int64_t);
   va_end(ap); return a;
@@ -1526,7 +1537,7 @@ static __attribute__((unused)) int64_t ache_arr_get(AcheArray* a, int64_t i) {
   return a->data[i];
 }
 static __attribute__((unused)) void ache_arr_push(AcheArray* a, int64_t v) {
-  if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }
+  if (a->len == a->cap) ache_arr_grow(a);
   a->data[a->len++] = v;
 }
 /* pop removes and returns the last element; an empty
@@ -1549,7 +1560,7 @@ static __attribute__((unused)) int64_t ache_arr_remove_at(AcheArray* a, int64_t 
    huge constant index stays -Werror clean in the C. */
 static __attribute__((unused)) void ache_arr_insert(AcheArray* a, int64_t i, int64_t v) {
   if (i < 0 || (uint64_t)i > (uint64_t)a->len) { fprintf(stderr, "index out of bounds: %lld (len %lld)\n", (long long)i, (long long)a->len); exit(1); }
-  if (a->len == a->cap) { a->cap = a->cap ? a->cap * 2 : 4; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }
+  if (a->len == a->cap) ache_arr_grow(a);
   memmove(a->data + i + 1, a->data + i, sizeof(int64_t) * (size_t)(a->len - i));
   a->data[i] = v; a->len++;
 }
