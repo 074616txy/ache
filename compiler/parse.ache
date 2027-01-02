@@ -1282,7 +1282,24 @@ fn parse_type_params(node: int) {
         let line = tline[tp]
         let col = tcol[tp]
         let name = expect_ident()
-        add_child(node, new_node_at("tparam", name, line, col))
+        let tp_node = new_node_at("tparam", name, line, col)
+        add_child(node, tp_node)
+        if is_op(":") {
+            tp += 1
+            let mut bmore = true
+            while bmore {
+                let bline = tline[tp]
+                let bcol = tcol[tp]
+                let bname = expect_ident()
+                add_child(tp_node,
+                          new_node_at("ident", bname, bline, bcol))
+                if is_op("+") {
+                    tp += 1
+                } else {
+                    bmore = false
+                }
+            }
+        }
         if is_op(",") {
             tp += 1
         } else {
@@ -1411,6 +1428,53 @@ fn parse_block() -> int {
     return node
 }
 
+
+// A trait method signature or impl method: fn name(params)
+// [-> type] with a body only in an impl. The checker rejects a
+// body in a trait and a missing body in an impl, so the parser
+// accepts both shapes in both places.
+fn parse_method(pub_flag: int) -> int {
+    tp += 1
+    let name = expect_ident()
+    let node = new_node("fn", name)
+    nflag[node] = pub_flag
+    parse_type_params(node)
+    expect_op("(")
+    if !is_op(")") {
+        let mut more = true
+        while more {
+            let param = new_node("param", expect_ident())
+            if is_op(":") {
+                tp += 1
+                add_child(param, parse_type_node())
+            }
+            add_child(node, param)
+            if is_op(",") {
+                tp += 1
+            } else {
+                more = false
+            }
+        }
+    }
+    expect_op(")")
+    if is_op("->") {
+        let aline = tline[tp]
+        let acol = tcol[tp]
+        tp += 1
+        let ret = new_node_at("param", "->", aline, acol)
+        add_child(ret, parse_type_node())
+        add_child(node, ret)
+    }
+    if is_op("{") {
+        add_child(node, parse_block())
+    }
+    return node
+}
+
+fn is_contextual(w: string) -> bool {
+    return cur_kind() == "IDENT" && cur_text() == w
+}
+
 fn parse_program() -> int {
     let prog = new_node("program", "")
     while cur_kind() != "EOF" {
@@ -1504,6 +1568,44 @@ fn parse_program() -> int {
             }
             tp += 1
             add_child(prog, node)
+        } else if is_contextual("trait") {
+            tp += 1
+            let name = expect_ident()
+            let node = new_node("trait", name)
+            nflag[node] = pub_flag
+            expect_op("{")
+            while !is_op("}") {
+                if !is_kw("fn") {
+                    die("fn")
+                }
+                add_child(node, parse_method(0))
+            }
+            tp += 1
+            add_child(prog, node)
+        } else if is_contextual("impl") {
+            let kline = tline[tp]
+            let kcol = tcol[tp]
+            tp += 1
+            let tr = expect_ident()
+            if !is_kw("for") {
+                die("for")
+            }
+            tp += 1
+            let tline2 = tline[tp]
+            let tcol2 = tcol[tp]
+            let target = expect_ident()
+            let node = new_node_at("impl", tr, kline, kcol)
+            nflag[node] = pub_flag
+            add_child(node, new_node_at("ident", target, tline2, tcol2))
+            expect_op("{")
+            while !is_op("}") {
+                if !is_kw("fn") {
+                    die("fn")
+                }
+                add_child(node, parse_method(0))
+            }
+            tp += 1
+            add_child(prog, node)
         } else if is_kw("let") {
             tp += 1
             let mut mut_flag = 0
@@ -1522,7 +1624,7 @@ fn parse_program() -> int {
             }
             add_child(prog, node)
         } else {
-            die("pub, use, fn, struct, enum or let")
+            die("pub, use, fn, struct, enum, trait, impl or let")
         }
         require_sep()
     }
@@ -1890,29 +1992,43 @@ fn rw_walk(node: int) {
 
 fn expand_module(prog: int, path: string, prefix: string,
                  is_entry: bool) -> int {
-    // Fast path: an entry program with no imports needs no
-    // renaming, only pub flags stripped. Building the export
-    // sets below is quadratic string growth on huge programs.
-    if is_entry {
-        let mut scan = nchild[prog]
-        let mut any_use = false
+    let mut has_string_use = false
+    let mut scan = nchild[prog]
+    while scan >= 0 {
+        if nkind[scan] == "use" && nchild[scan] >= 0 &&
+           nkind[nchild[scan]] == "string" {
+            has_string_use = true
+        }
+        scan = nnext[scan]
+    }
+    if !is_entry || has_string_use {
+        scan = nchild[prog]
         while scan >= 0 {
-            if nkind[scan] == "use" && nchild[scan] >= 0 &&
-               nkind[nchild[scan]] == "string" {
-                any_use = true
+            if nkind[scan] == "trait" || nkind[scan] == "impl" {
+                mod_die(scan, "traits are not supported in modules:",
+                        ntext[scan])
             }
             scan = nnext[scan]
         }
-        if !any_use {
-            let mut d = nchild[prog]
-            while d >= 0 {
-                if nflag[d] >= 2 {
-                    nflag[d] -= 2
+    } else {
+        // Fast path: an entry program with no imports needs no
+        // renaming, only pub flags stripped. Building the export
+        // sets below is quadratic string growth on huge programs.
+        scan = nchild[prog]
+        while scan >= 0 {
+            if (nkind[scan] == "trait" || nkind[scan] == "impl") &&
+               nflag[scan] >= 2 {
+                if nkind[scan] == "trait" {
+                    mod_die(scan, "pub trait is not supported", "trait")
                 }
-                d = nnext[d]
+                mod_die(scan, "pub impl is not supported", "impl")
             }
-            return prog
+            if nflag[scan] >= 2 {
+                nflag[scan] -= 2
+            }
+            scan = nnext[scan]
         }
+        return prog
     }
     // Own declarations and their canonical names.
     let mut own_names = [""]

@@ -846,6 +846,7 @@ for f in examples/arrays.ache examples/enums.ache examples/fib.ache \
          examples/maps.ache \
          examples/match.ache examples/strings.ache examples/structs.ache \
          examples/types.ache examples/lambdas.ache examples/generics.ache \
+         examples/traits.ache \
          compiler/lex.ache compiler/parse.ache; do
     "$SEED" check "$f" > /dev/null
 done
@@ -2380,6 +2381,132 @@ for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
     "$T/ache-parse" "$f" > "$T/ache-self.ast"
     diff "$T/ache-seed.ast" "$T/ache-self.ast"
 done
+# traits foundation: trait declarations, impls for plain structs,
+# one bound type parameter, and monomorphized method dispatch.
+# Declaration order does not matter; Self may stand alone in a
+# parameter or return type; trait and impl stay ordinary names
+# outside top-level declaration position.
+check_diff examples/traits.ache
+emit_diff examples/traits.ache
+"$SEED" parse examples/traits.ache > "$T/ache-seed.ast"
+"$T/ache-parse" examples/traits.ache > "$T/ache-self.ast"
+diff "$T/ache-seed.ast" "$T/ache-self.ast"
+"$SEED" pack examples/traits.ache "$T/ache-traits.acheb" > /dev/null
+"$SEED" info "$T/ache-traits.acheb" > /dev/null
+"$SEED" dump "$T/ache-traits.acheb" > "$T/ache-traits.dump"
+diff "$T/ache-seed.ast" "$T/ache-traits.dump"
+grep -qF '(trait' "$T/ache-traits.dump" || { echo "FAIL trait node lost in pack"; exit 1; }
+grep -qF '(impl' "$T/ache-traits.dump" || { echo "FAIL impl node lost in pack"; exit 1; }
+grep -A2 -F '(tparam T' "$T/ache-traits.dump" | grep -qF '(ident Area)' || { echo "FAIL trait bound lost in pack"; exit 1; }
+printf '%s\n' 'fn show[T: Area](v: T) -> int { return v.area() }' \
+  'impl Area for Point { fn area(self: Point) -> int { return self.x * self.y } fn scaled(self: Point, k: int) -> int { return self.area() * k } }' \
+  'struct Point { x: int, y: int }' \
+  'trait Area { fn area(self: Self) -> int fn scaled(self: Self, k: int) -> int }' \
+  'trait Shape { fn bigger(self: Self, other: Self) -> bool fn clone(self: Self) -> Self fn tag(self: Self) }' \
+  'impl Shape for Point { fn bigger(self: Point, other: Point) -> bool { return self.x > other.x } fn clone(self: Point) -> Point { return Point(self.x + 1, self.y) } fn tag(self: Point) { print(self.x) } }' \
+  'trait Marker { }' \
+  'struct Square { s: int }' \
+  'impl Marker for Square { }' \
+  'fn mark[T: Marker](v: T) -> int { return 9 }' \
+  'enum Kind { Box(int), Dot }' \
+  'fn get_point() -> Point { print(1); return Point(2, 3) }' \
+  'fn next_k() -> int { print(2); return 10 }' \
+  'fn main() {' \
+  '    print(show(Point(3, 4)))' \
+  '    print(Point(3, 4).bigger(Point(2, 9)))' \
+  '    print(Point(3, 4).clone().x)' \
+  '    Point(5, 6).tag()' \
+  '    print(mark(Square(1)))' \
+  '    let kind = Kind.Box(7)' \
+  '    print(match kind { Kind.Box(v) => v, _ => 0 })' \
+  '    print(get_point().scaled(next_k()))' \
+  '    let trait = 3' \
+  '    let impl = 4' \
+  '    print(trait + impl)' \
+  '}' > "$T/ache-traits-ok.ache"
+check_diff "$T/ache-traits-ok.ache"
+emit_diff "$T/ache-traits-ok.ache"
+"$SEED" parse "$T/ache-traits-ok.ache" > "$T/ache-seed.ast"
+"$T/ache-parse" "$T/ache-traits-ok.ache" > "$T/ache-self.ast"
+diff "$T/ache-seed.ast" "$T/ache-self.ast"
+"$SEED" emit-c "$T/ache-traits-ok.ache" > "$T/ache-traits-ok.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-traits-ok" "$T/ache-traits-ok.c"
+[ "$($TO "$T/ache-traits-ok")" = "12
+1
+4
+5
+9
+7
+1
+2
+60
+7" ] || { echo "FAIL traits output"; $TO "$T/ache-traits-ok"; exit 1; }
+# traits are single-file in this cut: an imported trait or impl,
+# and a trait or impl beside a string use, reject in every front end
+rm -rf "$T/ache-traittest"
+mkdir -p "$T/ache-traittest"
+printf '%s\n' 'trait Area { fn area(self: Self) -> int }' \
+  'pub struct Point { x: int }' > "$T/ache-traittest"/lib.ache
+printf '%s\n' 'use "lib.ache" as lib' \
+  'fn main() { print(lib.Point(1).x) }' > "$T/ache-traittest"/main.ache
+printf '%s\n' 'pub struct Point { x: int }' > "$T/ache-traittest"/plain.ache
+printf '%s\n' 'use "plain.ache" as plain' \
+  'trait Area { fn area(self: Self) -> int }' \
+  'fn main() { print(plain.Point(1).x) }' > "$T/ache-traittest"/entry.ache
+for f in main entry; do
+    expect_fail 1 "traits in modules accepted: $f" "$SEED" check "$T/ache-traittest"/$f.ache 2>/dev/null
+    check_diff "$T/ache-traittest"/$f.ache
+    emit_diff "$T/ache-traittest"/$f.ache
+done
+for src in \
+  'trait A { fn m(self: Self) -> int } trait A { fn m(self: Self) -> int } fn main() { print(1) }' \
+  'trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } impl A for P { fn m(self: P) -> int { return 2 } } fn main() { print(1) }' \
+  'trait A { fn m(self: Self) -> int fn m(self: Self) -> int } fn main() { print(1) }' \
+  'trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } fn m(self: P) -> int { return 2 } } fn main() { print(1) }' \
+  'trait A { fn m(self: Self) -> int fn n(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn main() { print(1) }' \
+  'trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } fn n(self: P) -> int { return 2 } } fn main() { print(1) }' \
+  'trait A { fn m(self: Self, k: int) -> int } struct P { x: int } impl A for P { fn m(self: P, k: string) -> int { return 1 } } fn main() { print(1) }' \
+  'trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> string { return "x" } } fn main() { print(1) }' \
+  'trait A { fn m(self: Self, k: int) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn main() { print(1) }' \
+  'trait A { fn m(self: Self) -> int { return 1 } } fn main() { print(1) }' \
+  'trait A { fn m[T](self: Self, x: T) -> int } fn main() { print(1) }' \
+  'trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m[T](self: P) -> int { return 1 } } fn main() { print(1) }' \
+  'trait A { fn m(x: int) -> int } fn main() { print(1) }' \
+  'trait A { fn m(self: int) -> int } fn main() { print(1) }' \
+  'trait A { fn m(self: Self) -> int } struct P { x: int } struct Q { x: int } impl A for P { fn m(self: Q) -> int { return 1 } } fn main() { print(1) }' \
+  'trait A { fn m(self: Self, xs: [Self]) -> int } fn main() { print(1) }' \
+  'trait A { fn m(self: Self) -> int } enum E { X } impl A for E { fn m(self: E) -> int { return 1 } } fn main() { print(1) }' \
+  'trait A { fn m(self: Self) -> int } impl A for int { fn m(self: int) -> int { return 1 } } fn main() { print(1) }' \
+  'trait A { fn m(self: Self) -> int } struct Box[T] { v: T } impl A for Box { fn m(self: Box) -> int { return 1 } } fn main() { print(1) }' \
+  'trait A { fn m(self: Self) -> int } impl A for Nope { fn m(self: Nope) -> int { return 1 } } fn main() { print(1) }' \
+  'struct P { x: int } fn f[T: Nope](v: T) -> int { return 1 } fn main() { print(f(P(1))) }' \
+  'trait A { fn m(self: Self) -> int } struct Box[T: A] { v: T } fn main() { print(1) }' \
+  'trait A { fn m(self: Self) -> int } fn f[T: A, U](v: T, u: U) -> int { return 1 } fn main() { print(1) }' \
+  'trait A { fn m(self: Self) -> int } trait B { fn n(self: Self) -> int } struct P { x: int } fn f[T: A + B](v: T) -> int { return 1 } fn main() { print(f(P(1))) }' \
+  'trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } struct Box[T] { v: T } fn f[T: A](b: Box[T]) -> int { return 1 } fn main() { print(1) }' \
+  'trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn show[T: A](v: T) -> int { return v.m() } fn main() { print(show(1)) }' \
+  'trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn show[T: A](v: T) -> int { return v.m() } fn main() { print(show([1])) }' \
+  'trait A { fn m(self: Self) -> int } struct P { x: int } struct Q { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn show[T: A](v: T) -> int { return v.m() } fn main() { print(show(Q(1))) }' \
+  'trait A { fn m(self: Self) -> int } struct P { x: int } struct Q { x: int } impl A for P { fn m(self: P) -> int { return 1 } } impl A for Q { fn m(self: Q) -> int { return 2 } } fn same[T: A](a: T, b: T) -> int { return a.m() } fn main() { print(same(P(1), Q(2))) }' \
+  'trait A { fn m(self: Self) -> int } fn f(v: A) -> int { return 1 } fn main() { print(1) }' \
+  'trait A { fn x(self: Self) -> int } struct P { x: int } impl A for P { fn x(self: P) -> int { return self.x } } fn main() { print(P(1).x()) }' \
+  'trait A { fn m(self: Self) -> int } trait B { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } impl B for P { fn m(self: P) -> int { return 2 } } fn main() { print(P(1).m()) }' \
+  'pub trait A { fn m(self: Self) -> int } fn main() { print(1) }' \
+  'trait A { fn m(self: Self) -> int } struct P { x: int } pub impl A for P { fn m(self: P) -> int { return 1 } } fn main() { print(1) }' \
+  'trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn main() { let p = P(1) print(p.m) }' \
+  'struct S { f: fn(int) -> int } fn main() { let s = S(|x: int| -> int { return x + 1 }) print(s.f(1)) }' \
+  'trait A { fn set(self: Self, v: int) } struct P { x: int } impl A for P { fn set(self: P, v: int) { self.x = v } } fn main() { let p = P(1) p.set(2) print(p.x) }' \
+  'trait A { fn get(self: Self) -> [int] } struct Bag { xs: [int] } impl A for Bag { fn get(self: Bag) -> [int] { return self.xs } } fn main() { let bag = Bag([1]) let mut ys = bag.get() push(ys, 2) print(len(bag.xs)) }' \
+  'trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return later } } let a = P(1).m() let later = 2 fn main() { print(a) }' \
+  'trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn get[T: A](v: T) -> int { return later } let a = get(P(1)) let later = 2 fn main() { print(a) }'; do
+    printf '%s\n' "$src" > "$T/ache-traits-bad.ache"
+    expect_fail 1 "bad traits program accepted: $src" "$SEED" check "$T/ache-traits-bad.ache" 2>/dev/null
+    check_diff "$T/ache-traits-bad.ache"
+    emit_diff "$T/ache-traits-bad.ache"
+done
+printf 'trait Area { fn area(self: Self) -> int }\nstruct Other { x: int }\nfn show[T: Area](v: T) -> int { return v.area() }\nfn main() {\n    print(show(Other(1)))\n}\n' > "$T/ache-diag-traits.ache"
+diag_golden traits 5:15 "$T/ache-diag-traits.ache"
+
 # source modules: use "path.ache" as alias, pub visibility,
 # alias.member access, transitive and diamond imports flattened
 # once in dependency order, cycles rejected. Fixtures live in a
