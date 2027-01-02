@@ -4353,6 +4353,109 @@ fn inline_leaf(i: int, name: string, nargs: int) -> int {
     return 1
 }
 
+// Direct argument staging: a register argument that is a
+// plain variable load or a literal needs no snapshot slot.
+// Its load is deferred until every other argument has run
+// and then goes straight into its argument register, saving
+// the store and reload the snapshot round trip costs. The
+// parallel move is safe by construction: no source is an
+// argument register -- a variable lives in a callee-saved
+// register, a frame slot or a global slot, and a literal is
+// an immediate or a rip-relative address -- so loading the
+// argument registers in any order, permutations like f(b, a)
+// included, cannot clobber a source a later load still
+// needs. Deferral is the part that needs proof, since the
+// load now happens after arguments that follow it: a
+// literal cannot change, a local binding cannot be written
+// by a callee, and a global can, so a deferred variable
+// load is allowed only when no later argument assigns that
+// name and, for a global, no later argument contains a
+// call. Struct, enum and option/result values keep the
+// snapshot path, where emit_copy_value runs at staging
+// time; everything else is the same single word the
+// snapshot would have carried.
+fn direct_arg_kind(node: int) -> int {
+    let k = nkind[node]
+    if k == "int" {
+        return 1 }
+    if k == "float" {
+        return 8 }
+    if k == "string" {
+        return 2 }
+    if k == "bool" {
+        return 6 }
+    if k == "un" && ntext[node] == "-" &&
+       nkind[nchild[node]] == "int" {
+        return 1 }
+    if k == "ident" && name_is_var(ntext[node]) {
+        let kind = ident_kind(native_find(ntext[node]))
+        if kind < 100 && !is_optres_kind(kind) {
+            return kind }
+    }
+    return -1
+}
+
+fn arg_contains_call(node: int) -> int {
+    if node < 0 {
+        return 0 }
+    defer_visits += 1
+    if defer_visits > 512 {
+        return 1 }
+    if nkind[node] == "call" {
+        return 1 }
+    let mut c = nchild[node]
+    while c >= 0 {
+        if arg_contains_call(c) == 1 {
+            return 1 }
+        c = nnext[c]
+    }
+    return 0
+}
+
+// Whether the direct load of argument j may move after the
+// arguments that follow it. Only a variable load can observe
+// a difference, and only through a write to that binding:
+// an assignment to the name in a later argument, or, for a
+// global, any call a later argument makes. The scans are
+// budgeted and answer yes, unsafe, over budget.
+fn direct_arg_safe(nodes: [int], j: int) -> int {
+    let node = nodes[j]
+    if nkind[node] != "ident" {
+        return 1 }
+    let id = native_find(ntext[node])
+    let mut q = j + 1
+    while q < len(nodes) {
+        defer_visits = 0
+        if assigns_name(nodes[q], ntext[node]) == 1 {
+            return 0 }
+        if id < 0 {
+            defer_visits = 0
+            if arg_contains_call(nodes[q]) == 1 {
+                return 0 }
+        }
+        q += 1
+    }
+    return 1
+}
+
+fn emit_direct_arg(node: int, reg: int) {
+    let k = nkind[node]
+    if k == "ident" {
+        load_ident(reg, native_find(ntext[node]))
+    } else if k == "int" {
+        emit_mov_imm(reg, as_int(ntext[node]))
+    } else if k == "float" {
+        emit_mov_imm(reg, float_literal_bits(ntext[node], false))
+    } else if k == "string" {
+        emit_lea_rip(reg, pool(literal_bytes(ntext[node])))
+    } else if k == "bool" {
+        if ntext[node] == "true" { emit_mov_imm32(reg, 1) }
+        else { emit_mov_imm32(reg, 0) }
+    } else {
+        emit_mov_imm(reg, match_int_value(node))
+    }
+}
+
 fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     let f = nchild[i]
     if nkind[f] == "field" {
@@ -4378,50 +4481,86 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     let inl = inline_leaf(i, name, nargs)
     if inl >= 0 {
         return inl }
-    // Arguments before the last are snapshotted in slots, since
-    // evaluating a later argument clobbers every register. The
-    // last argument is already in rax with nothing left to
+    // Arguments that are not plain loads are snapshotted in
+    // slots, since evaluating a later argument clobbers every
+    // register. The last such argument, when it has a
+    // register, is already in rax with nothing left to
     // evaluate, so it moves straight to its argument register:
-    // no slot, no store, no reload. Loading the earlier
-    // arguments afterwards touches neither rax nor that
-    // register, so dispatch sees the same registers as before.
+    // no slot, no store, no reload. A plain load or literal
+    // among the first six arguments skips the slot entirely
+    // and loads straight into its register once every other
+    // argument has run (see direct_arg_kind); its slot is not
+    // reserved either, so a call staging nothing but direct
+    // arguments leaves the frame as it found it. Snapshot
+    // slots are handed out compactly in argument order, and
+    // slot_at records each argument's slot or -1.
     // Two dispatches still read the snapshot slots after calls
     // have clobbered the registers -- copy reloads its source
     // array each element, float clamp reloads its bounds -- so
-    // those keep the last argument's slot as well. A call with
-    // more than six arguments keeps every slot too: the first
-    // six reload into registers below, the rest are pushed
-    // onto the stack at the user-call dispatch, and the last
-    // argument has no register to move straight into.
-    let snapshot = name == "copy" || name == "clamp"
-    let first = next_slot
-    if nargs > 6 { next_slot += nargs }
-    else if snapshot { next_slot += nargs }
-    else if nargs > 0 { next_slot += nargs - 1 }
-    if next_slot > frame_slots { frame_slots = next_slot }
-    let mut j = 0
+    // those keep every argument's slot, and proc_run reads its
+    // seventh and eighth arguments from their slots, so it
+    // stages the old way too. A call with more than six
+    // arguments keeps a slot for every argument past the
+    // sixth: those are pushed onto the stack at the user-call
+    // dispatch, and none of them has a register to move
+    // straight into.
+    let snapshot = name == "copy" || name == "clamp" ||
+                   name == "proc_run"
+    let mut nodes: [int] = []
+    q = p
+    while q >= 0 { push(nodes, q); q = nnext[q] }
     let mut kinds = [0, 0, 0, 0, 0, 0]
     while len(kinds) < nargs { push(kinds, 0) }
-    while p >= 0 {
-        kinds[j] = expr_native(p)
-        // Copy a struct/enum argument now, before later
-        // arguments run and can mutate the source object.
-        emit_copy_value(kinds[j])
-        if j == nargs - 1 && j < 6 && !snapshot {
-            emit_mov_rr(arg_reg(j), rax)
+    let mut direct: [int] = []
+    let mut slot_at: [int] = []
+    let mut j = 0
+    let mut nslots = 0
+    while j < nargs {
+        let mut d = 0
+        if !snapshot && j < 6 {
+            let dk = direct_arg_kind(nodes[j])
+            if dk >= 0 && direct_arg_safe(nodes, j) == 1 {
+                d = 1
+                kinds[j] = dk
+            }
+        }
+        push(direct, d)
+        if d == 1 || (j == nargs - 1 && j < 6 && !snapshot) {
+            push(slot_at, -1)
         } else {
-            emit_mov_store_rbp(slot_disp(first + j), rax)
+            push(slot_at, nslots)
+            nslots += 1
         }
         j += 1
-        p = nnext[p]
+    }
+    let first = next_slot
+    next_slot += nslots
+    if next_slot > frame_slots { frame_slots = next_slot }
+    j = 0
+    while j < nargs {
+        if direct[j] == 0 {
+            kinds[j] = expr_native(nodes[j])
+            // Copy a struct/enum argument now, before later
+            // arguments run and can mutate the source object.
+            emit_copy_value(kinds[j])
+            if slot_at[j] < 0 {
+                emit_mov_rr(arg_reg(j), rax)
+            } else {
+                emit_mov_store_rbp(slot_disp(first + slot_at[j]),
+                                   rax)
+            }
+        }
+        j += 1
     }
     let k = kinds[0]
-    let mut loadn = nargs - 1
-    if nargs > 6 { loadn = 6 }
-    else if snapshot { loadn = nargs }
     j = 0
-    while j < loadn {
-        emit_mov_load_rbp(arg_reg(j), slot_disp(first + j))
+    while j < nargs && j < 6 {
+        if direct[j] == 1 {
+            emit_direct_arg(nodes[j], arg_reg(j))
+        } else if slot_at[j] >= 0 {
+            emit_mov_load_rbp(arg_reg(j),
+                              slot_disp(first + slot_at[j]))
+        }
         j += 1
     }
     if name == "len" {
@@ -5546,12 +5685,11 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
             let mut pad = 0
             if (nargs - 6) % 2 == 1 {
                 pad = 8
-                emit_sub_rsp(8)
+                emit_push(rax)
             }
             j = nargs - 1
             while j >= 6 {
-                emit_mov_load_rbp(rax, slot_disp(first + j))
-                emit_push(rax)
+                emit_push_rbp(slot_disp(first + slot_at[j]))
                 j -= 1
             }
             emit_call(fn_labels[id])
