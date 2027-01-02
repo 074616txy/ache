@@ -66,8 +66,8 @@ PY_BUILTINS = {
     "property", "staticmethod", "classmethod", "slice", "Ellipsis",
     "NotImplemented", "True", "False", "None",
 }
-# Builtins that are types, so subscripting/unioning them in an
-# evaluated annotation is a safe generic alias / types.UnionType.
+# Builtins that are types, so naming or unioning them in an
+# evaluated annotation cannot raise.
 PY_TYPE_BUILTINS = {
     "int", "float", "str", "bool", "list", "dict", "set", "tuple",
     "frozenset", "bytes", "bytearray", "complex", "object", "type",
