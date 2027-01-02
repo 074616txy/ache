@@ -1600,21 +1600,21 @@ done
 printf 'fn f() -> int {\n return\n 5\n}\nfn main() { print(f()) }\n' > $T/ache-sep1.ache
 printf 'fn g() {\n return\n print(99)\n}\nfn main() { g(); print(2) }\n' > $T/ache-sep2.ache
 printf 'fn f() -> int { return 5 }\nfn main() { print(f()) }\n' > $T/ache-sep3.ache
-printf 'fn main() { let x = 1 let y = 2; print(x) }\n' > $T/ache-sep4.ache
-printf 'fn main() { print(1) print(2) }\n' > $T/ache-sep5.ache
+printf 'fn main() { let x = 1; let y = 2; print(x) }\n' > $T/ache-sep4.ache
+printf 'fn main() { print(1); print(2) }\n' > $T/ache-sep5.ache
 printf 'fn main() { print(1); print(2); }\n' > $T/ache-sep6.ache
 printf 'fn a() {} fn main() { if true { print(1) } print(2) }\n' > $T/ache-sep7.ache
 printf 'fn main() { if true { print(1) }; print(2) }\n' > $T/ache-sep8.ache
 printf 'fn main() { print(1);; print(2) }\n' > $T/ache-sep9.ache
 printf 'fn main() { if false { print(1) }; else { print(2) } }\n' > $T/ache-sep10.ache
 printf 'fn main() {\n if false { print(1) }\n else { print(2) }\n}\n' > $T/ache-sep11.ache
-printf 'let x = 1 fn main() { print(x) }\n' > $T/ache-sep12.ache
+printf 'let x = 1; fn main() { print(x) }\n' > $T/ache-sep12.ache
 printf 'let x = 1; fn main() { print(x) }\n' > $T/ache-sep13.ache
 printf 'fn main() { let x = match 1 { 1 => 10 2 => 20 _ => 30 }\n print(x) }\n' > $T/ache-sep14.ache
 printf 'fn main() { let x = match 1 { 1 => 10, 2 => 20, _ => 30 }\n print(x) }\n' > $T/ache-sep15.ache
 printf 'struct P { x: int y: int }\nfn main() { print(1) }\n' > $T/ache-sep16.ache
 printf 'enum E { A(int) B }\nfn main() { print(1) }\n' > $T/ache-sep17.ache
-printf 'fn main() { while true { break print(1) } }\n' > $T/ache-sep18.ache
+printf 'fn main() { while true { break; print(1) } }\n' > $T/ache-sep18.ache
 printf 'fn g() {\n return\n let x = 5\n print(x)\n}\nfn main() { g() }\n' > $T/ache-sep19.ache
 printf 'fn main() { print(1) // hi\n print(2) }\n' > $T/ache-sep20.ache
 printf 'fn main() { return' > $T/ache-sep21.ache
@@ -6036,40 +6036,40 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-arrayalias" "$T/ache-arrayalias.c"
 a-b-c
 4
 5" ] || { echo "FAIL array aliasing output"; "$T/ache-arrayalias"; exit 1; }
-reject "push array parameter" 'fn f(xs: [int]) -> int { push(xs, 2) return len(xs) } fn main() { print(f([1])) }'
+reject "push array parameter" 'fn f(xs: [int]) -> int { push(xs, 2); return len(xs) } fn main() { print(f([1])) }'
 check_diff "$T/ache-reject.ache"
 emit_diff "$T/ache-reject.ache"
-reject "assign through array parameter" 'fn f(xs: [int]) -> int { xs[0] = 2 return xs[0] } fn main() { print(f([1])) }'
+reject "assign through array parameter" 'fn f(xs: [int]) -> int { xs[0] = 2; return xs[0] } fn main() { print(f([1])) }'
 check_diff "$T/ache-reject.ache"
 emit_diff "$T/ache-reject.ache"
-reject "mutable alias parameter" 'fn f(xs: [int]) -> int { let mut ys = xs push(ys, 2) return len(ys) } fn main() { print(f([1])) }'
+reject "mutable alias parameter" 'fn f(xs: [int]) -> int { let mut ys = xs; push(ys, 2); return len(ys) } fn main() { print(f([1])) }'
 check_diff "$T/ache-reject.ache"
 emit_diff "$T/ache-reject.ache"
-reject "mutable alias call result" 'fn make() -> [int] { return [1] } fn main() { let mut xs = make() push(xs, 2) }'
+reject "mutable alias call result" 'fn make() -> [int] { return [1] } fn main() { let mut xs = make(); push(xs, 2) }'
 check_diff "$T/ache-reject.ache"
 emit_diff "$T/ache-reject.ache"
-reject "mutable alias returned parameter" 'fn id(xs: [int]) -> [int] { return xs } fn main() { let a = [1] let mut b = id(a) push(b, 2) }'
+reject "mutable alias returned parameter" 'fn id(xs: [int]) -> [int] { return xs } fn main() { let a = [1]; let mut b = id(a); push(b, 2) }'
 check_diff "$T/ache-reject.ache"
 emit_diff "$T/ache-reject.ache"
-reject "mutable alias struct construction" 'struct Bag { xs: [int] } fn main() { let a = [1] let mut b = Bag(a) push(b.xs, 2) }'
+reject "mutable alias struct construction" 'struct Bag { xs: [int] } fn main() { let a = [1]; let mut b = Bag(a); push(b.xs, 2) }'
 check_diff "$T/ache-reject.ache"
 emit_diff "$T/ache-reject.ache"
-reject "mutable alias nested construction" 'struct Inner { xs: [int] } struct Outer { inner: Inner } fn main() { let a = [1] let mut o = Outer(Inner(a)) push(o.inner.xs, 2) }'
+reject "mutable alias nested construction" 'struct Inner { xs: [int] } struct Outer { inner: Inner } fn main() { let a = [1]; let mut o = Outer(Inner(a)); push(o.inner.xs, 2) }'
 check_diff "$T/ache-reject.ache"
 emit_diff "$T/ache-reject.ache"
-reject "mutable alias field assignment" 'struct Bag { xs: [int] } fn main() { let a = [1] let mut b = Bag([0]) b.xs = a push(b.xs, 2) }'
+reject "mutable alias field assignment" 'struct Bag { xs: [int] } fn main() { let a = [1]; let mut b = Bag([0]); b.xs = a; push(b.xs, 2) }'
 check_diff "$T/ache-reject.ache"
 emit_diff "$T/ache-reject.ache"
-reject "mutable alias payload construction" 'enum E { V([int]), N } fn main() { let a = [1] let mut e = E.V(a) print(0) }'
+reject "mutable alias payload construction" 'enum E { V([int]), N } fn main() { let a = [1]; let mut e = E.V(a); print(0) }'
 check_diff "$T/ache-reject.ache"
 emit_diff "$T/ache-reject.ache"
-reject "mutable alias field extraction" 'struct Bag { xs: [int] } fn main() { let mut b = Bag([1]) let mut xs = b.xs push(xs, 2) }'
+reject "mutable alias field extraction" 'struct Bag { xs: [int] } fn main() { let mut b = Bag([1]); let mut xs = b.xs; push(xs, 2) }'
 check_diff "$T/ache-reject.ache"
 emit_diff "$T/ache-reject.ache"
-reject "mutable alias match binder" 'enum E { V([int]), N } fn main() { let e = E.V([1]) let mut xs = match e { E.V(ys) => ys, E.N => [0] } push(xs, 2) }'
+reject "mutable alias match binder" 'enum E { V([int]), N } fn main() { let e = E.V([1]); let mut xs = match e { E.V(ys) => ys, E.N => [0] } push(xs, 2) }'
 check_diff "$T/ache-reject.ache"
 emit_diff "$T/ache-reject.ache"
-reject "mutable alias call assignment" 'fn make() -> [int] { return [1] } fn main() { let mut xs = [0] xs = make() push(xs, 2) }'
+reject "mutable alias call assignment" 'fn make() -> [int] { return [1] } fn main() { let mut xs = [0]; xs = make(); push(xs, 2) }'
 check_diff "$T/ache-reject.ache"
 emit_diff "$T/ache-reject.ache"
 # native backend: compiler/elf.ache encodes x86-64 itself (labels
@@ -11996,22 +11996,22 @@ done
 # and a pre-existing --force output is left unchanged.
 printf 'sentinel' > "$T/ache-win-keep.exe"
 for src in \
-    'fn main() { let xs = [1.5] print(1) }' \
+    'fn main() { let xs = [1.5]; print(1) }' \
     'fn main() { print(1.5 % 2.0) }' \
     'fn main() { print(1 == 1.0) }' \
-    'fn main() { let mut f = 1.5 f %= 2.0 }' \
-    'fn main() { let mut f = 1.5 f += 1 }' \
+    'fn main() { let mut f = 1.5; f %= 2.0 }' \
+    'fn main() { let mut f = 1.5; f += 1 }' \
     'fn main() { print(1e999) }' \
     'fn main() { print(floor(1)) }' \
     'fn main() { print(min(1, 1.5)) }' \
-    'struct S { x: int } fn main() { let s = S(1) s.x = 2 }' \
-    'struct S { x: int } fn main() { let s = S(1) print(s.y) }' \
-    'struct S { x: int } fn main() { let s = S(1, 2) print(1) }' \
+    'struct S { x: int } fn main() { let s = S(1); s.x = 2 }' \
+    'struct S { x: int } fn main() { let s = S(1); print(s.y) }' \
+    'struct S { x: int } fn main() { let s = S(1, 2); print(1) }' \
     'struct S { x: int, x: int } fn main() { print(1) }' \
     'struct S { s: S } fn main() { print(1) }' \
     'struct A { b: B } struct B { a: A } fn main() { print(1) }' \
-    'enum E { A(int) } fn main() { let e = E.A print(1) }' \
-    'enum E { A } fn main() { let e = E.A(1) print(1) }' \
+    'enum E { A(int) } fn main() { let e = E.A; print(1) }' \
+    'enum E { A } fn main() { let e = E.A(1); print(1) }' \
     'enum E { A, B } fn main() { print(match E.A { E.A => 1 }) }' \
     'fn main() { print(match 1 { 1 => 2 }) }' \
     'fn main() { print(match 1 { _ => 2, 1 => 3 }) }' \
@@ -12020,55 +12020,55 @@ for src in \
     'struct S { x: int } fn main() { print(S(1)) }' \
     'fn main() { print(match true { true => 1 }) }' \
     'struct S { x: Nope } fn main() { print(1) }' \
-    'fn main() { let xs = [true] print(xs[0]) }' \
-    'fn main() { let xs = [[1]] print(xs[0]) }' \
-    'fn main() { let xs = [1, "a"] print(xs[0]) }' \
-    'fn main() { let xs = [1] push(xs, 2) }' \
+    'fn main() { let xs = [true]; print(xs[0]) }' \
+    'fn main() { let xs = [[1]]; print(xs[0]) }' \
+    'fn main() { let xs = [1, "a"]; print(xs[0]) }' \
+    'fn main() { let xs = [1]; push(xs, 2) }' \
     'fn main() { push([1], 2) }' \
-    'fn main() { let mut xs = [1] push(xs, "a") }' \
-    'fn main() { let xs = [1] xs[0] = 2 }' \
-    'fn main() { let xs = [1] let mut ys = xs print(ys[0]) }' \
-    'fn main() { let xs = [1] let mut ys = match 1 { 1 => xs, _ => xs } print(ys[0]) }' \
-    'fn main() { let xs = [1] print(xs) }' \
-    'fn main() { let xs = [1] let ys = [1] print(xs == ys) }' \
-    'fn main() { let mut xs = [1] print(pop(xs)) }' \
-    'fn main() { let xs = [1] let ys = copy(xs) print(ys[0]) }' \
-    'let xs = [1, 2] fn main() { print(xs[0]) }' \
-    'fn main() { let xs = ["a", 1] print(xs[0]) }' \
-    'fn main() { let xs = [["a"]] print(xs[0]) }' \
-    'fn main() { let mut xs = [] push(xs, "a") }' \
-    'fn main() { let mut xs = ["a"] push(xs, 1) }' \
-    'fn main() { let mut xs = ["a"] xs[0] = 1 }' \
-    'fn main() { let xs = ["a"] let ys = ["a"] print(xs == ys) }' \
-    'fn main() { let xs = ["a"] print(xs) }' \
-    'fn main() { let xs = ["a"] let mut ys = xs print(ys[0]) }' \
-    'let xs = ["a"] fn main() { print(xs[0]) }' \
+    'fn main() { let mut xs = [1]; push(xs, "a") }' \
+    'fn main() { let xs = [1]; xs[0] = 2 }' \
+    'fn main() { let xs = [1]; let mut ys = xs; print(ys[0]) }' \
+    'fn main() { let xs = [1]; let mut ys = match 1 { 1 => xs, _ => xs } print(ys[0]) }' \
+    'fn main() { let xs = [1]; print(xs) }' \
+    'fn main() { let xs = [1]; let ys = [1]; print(xs == ys) }' \
+    'fn main() { let mut xs = [1]; print(pop(xs)) }' \
+    'fn main() { let xs = [1]; let ys = copy(xs); print(ys[0]) }' \
+    'let xs = [1, 2]; fn main() { print(xs[0]) }' \
+    'fn main() { let xs = ["a", 1]; print(xs[0]) }' \
+    'fn main() { let xs = [["a"]]; print(xs[0]) }' \
+    'fn main() { let mut xs = []; push(xs, "a") }' \
+    'fn main() { let mut xs = ["a"]; push(xs, 1) }' \
+    'fn main() { let mut xs = ["a"]; xs[0] = 1 }' \
+    'fn main() { let xs = ["a"]; let ys = ["a"]; print(xs == ys) }' \
+    'fn main() { let xs = ["a"]; print(xs) }' \
+    'fn main() { let xs = ["a"]; let mut ys = xs; print(ys[0]) }' \
+    'let xs = ["a"]; fn main() { print(xs[0]) }' \
     'fn main() { print("a" + 1) }' \
     'fn main() { print("a" < "b") }' \
-    'fn main() { let s = "ab" print(s[0]) }' \
+    'fn main() { let s = "ab"; print(s[0]) }' \
     'fn main() { for c in "ab" { print(c) } }' \
     'fn main() { print(slice("a", 1)) }' \
     'fn main() { print(byte_at("a", "b")) }' \
     'fn main() { print(chr("a")) }' \
-    'fn main() { let m = map_new() map_set(m, "a", 1) }' \
+    'fn main() { let m = map_new(); map_set(m, "a", 1) }' \
     'fn main() { map_set(map_new(), "a", 1) }' \
-    'let g = map_new() fn main() { map_set(g, "a", 1) }' \
-    'fn main() { let m = map_new() let mut n = m map_set(n, "a", 1) }' \
-    'let g = map_new() fn main() { let mut n = g map_set(n, "a", 1) }' \
-    'fn main() { let mut m = map_new() print(m) }' \
-    'fn main() { let mut m = map_new() let n = map_new() print(m == n) }' \
-    'fn main() { let mut m = map_new() print(len(m)) }' \
-    'fn main() { let mut m = map_new() print(m["a"]) }' \
-    'fn main() { let mut m = map_new() for k in m { print(k) } }' \
-    'fn main() { let mut m = map_new() print(map_get(m, 1)) }' \
-    'fn main() { let mut m = map_new() print(map_get(m)) }' \
-    'fn main() { let mut m = map_new() map_set(m, "a", "b") }' \
+    'let g = map_new(); fn main() { map_set(g, "a", 1) }' \
+    'fn main() { let m = map_new(); let mut n = m; map_set(n, "a", 1) }' \
+    'let g = map_new(); fn main() { let mut n = g; map_set(n, "a", 1) }' \
+    'fn main() { let mut m = map_new(); print(m) }' \
+    'fn main() { let mut m = map_new(); let n = map_new(); print(m == n) }' \
+    'fn main() { let mut m = map_new(); print(len(m)) }' \
+    'fn main() { let mut m = map_new(); print(m["a"]) }' \
+    'fn main() { let mut m = map_new(); for k in m { print(k) } }' \
+    'fn main() { let mut m = map_new(); print(map_get(m, 1)) }' \
+    'fn main() { let mut m = map_new(); print(map_get(m)) }' \
+    'fn main() { let mut m = map_new(); map_set(m, "a", "b") }' \
     'fn main() { print(map_keys(1)) }' \
-    'fn main() { let mut xs = [1] map_set(xs, "a", 1) }' \
-    'fn main() { let mut m = map_new() print(map_set(m, "a", 1)) }' \
-    'fn main() { let mut s = "a" s += 1 print(s) }' \
-    'fn main() { let xs = ["a"] push(xs, "b") }' \
-    'fn main() { let xs = ["a"] xs[0] = "b" }' \
+    'fn main() { let mut xs = [1]; map_set(xs, "a", 1) }' \
+    'fn main() { let mut m = map_new(); print(map_set(m, "a", 1)) }' \
+    'fn main() { let mut s = "a"; s += 1; print(s) }' \
+    'fn main() { let xs = ["a"]; push(xs, "b") }' \
+    'fn main() { let xs = ["a"]; xs[0] = "b" }' \
     'fn main() { print(len(1)) }' \
     'fn main() { for i in 0..3 { print(i) } }' \
     'fn main() { print(nope) }' \
@@ -12622,22 +12622,22 @@ done
 [ ! -e "$T/ache-mac-x" ] || { echo "FAIL mac cli wrote output"; exit 1; }
 printf 'sentinel' > "$T/ache-mac-keep"
 for src in \
-    'fn main() { let xs = [1.5] print(1) }' \
+    'fn main() { let xs = [1.5]; print(1) }' \
     'fn main() { print(1.5 % 2.0) }' \
     'fn main() { print(1 == 1.0) }' \
-    'fn main() { let mut f = 1.5 f %= 2.0 }' \
-    'fn main() { let mut f = 1.5 f += 1 }' \
+    'fn main() { let mut f = 1.5; f %= 2.0 }' \
+    'fn main() { let mut f = 1.5; f += 1 }' \
     'fn main() { print(1e999) }' \
     'fn main() { print(floor(1)) }' \
     'fn main() { print(min(1, 1.5)) }' \
-    'struct S { x: int } fn main() { let s = S(1) s.x = 2 }' \
-    'struct S { x: int } fn main() { let s = S(1) print(s.y) }' \
-    'struct S { x: int } fn main() { let s = S(1, 2) print(1) }' \
+    'struct S { x: int } fn main() { let s = S(1); s.x = 2 }' \
+    'struct S { x: int } fn main() { let s = S(1); print(s.y) }' \
+    'struct S { x: int } fn main() { let s = S(1, 2); print(1) }' \
     'struct S { x: int, x: int } fn main() { print(1) }' \
     'struct S { s: S } fn main() { print(1) }' \
     'struct A { b: B } struct B { a: A } fn main() { print(1) }' \
-    'enum E { A(int) } fn main() { let e = E.A print(1) }' \
-    'enum E { A } fn main() { let e = E.A(1) print(1) }' \
+    'enum E { A(int) } fn main() { let e = E.A; print(1) }' \
+    'enum E { A } fn main() { let e = E.A(1); print(1) }' \
     'enum E { A, B } fn main() { print(match E.A { E.A => 1 }) }' \
     'fn main() { print(match 1 { 1 => 2 }) }' \
     'fn main() { print(match 1 { _ => 2, 1 => 3 }) }' \
@@ -12646,55 +12646,55 @@ for src in \
     'struct S { x: int } fn main() { print(S(1)) }' \
     'fn main() { print(match true { true => 1 }) }' \
     'struct S { x: Nope } fn main() { print(1) }' \
-    'fn main() { let xs = [true] print(xs[0]) }' \
-    'fn main() { let xs = [[1]] print(xs[0]) }' \
-    'fn main() { let xs = [1, "a"] print(xs[0]) }' \
-    'fn main() { let xs = [1] push(xs, 2) }' \
+    'fn main() { let xs = [true]; print(xs[0]) }' \
+    'fn main() { let xs = [[1]]; print(xs[0]) }' \
+    'fn main() { let xs = [1, "a"]; print(xs[0]) }' \
+    'fn main() { let xs = [1]; push(xs, 2) }' \
     'fn main() { push([1], 2) }' \
-    'fn main() { let mut xs = [1] push(xs, "a") }' \
-    'fn main() { let xs = [1] xs[0] = 2 }' \
-    'fn main() { let xs = [1] let mut ys = xs print(ys[0]) }' \
-    'fn main() { let xs = [1] let mut ys = match 1 { 1 => xs, _ => xs } print(ys[0]) }' \
-    'fn main() { let xs = [1] print(xs) }' \
-    'fn main() { let xs = [1] let ys = [1] print(xs == ys) }' \
-    'fn main() { let mut xs = [1] print(pop(xs)) }' \
-    'fn main() { let xs = [1] let ys = copy(xs) print(ys[0]) }' \
-    'let xs = [1, 2] fn main() { print(xs[0]) }' \
-    'fn main() { let xs = ["a", 1] print(xs[0]) }' \
-    'fn main() { let xs = [["a"]] print(xs[0]) }' \
-    'fn main() { let mut xs = [] push(xs, "a") }' \
-    'fn main() { let mut xs = ["a"] push(xs, 1) }' \
-    'fn main() { let mut xs = ["a"] xs[0] = 1 }' \
-    'fn main() { let xs = ["a"] let ys = ["a"] print(xs == ys) }' \
-    'fn main() { let xs = ["a"] print(xs) }' \
-    'fn main() { let xs = ["a"] let mut ys = xs print(ys[0]) }' \
-    'let xs = ["a"] fn main() { print(xs[0]) }' \
+    'fn main() { let mut xs = [1]; push(xs, "a") }' \
+    'fn main() { let xs = [1]; xs[0] = 2 }' \
+    'fn main() { let xs = [1]; let mut ys = xs; print(ys[0]) }' \
+    'fn main() { let xs = [1]; let mut ys = match 1 { 1 => xs, _ => xs } print(ys[0]) }' \
+    'fn main() { let xs = [1]; print(xs) }' \
+    'fn main() { let xs = [1]; let ys = [1]; print(xs == ys) }' \
+    'fn main() { let mut xs = [1]; print(pop(xs)) }' \
+    'fn main() { let xs = [1]; let ys = copy(xs); print(ys[0]) }' \
+    'let xs = [1, 2]; fn main() { print(xs[0]) }' \
+    'fn main() { let xs = ["a", 1]; print(xs[0]) }' \
+    'fn main() { let xs = [["a"]]; print(xs[0]) }' \
+    'fn main() { let mut xs = []; push(xs, "a") }' \
+    'fn main() { let mut xs = ["a"]; push(xs, 1) }' \
+    'fn main() { let mut xs = ["a"]; xs[0] = 1 }' \
+    'fn main() { let xs = ["a"]; let ys = ["a"]; print(xs == ys) }' \
+    'fn main() { let xs = ["a"]; print(xs) }' \
+    'fn main() { let xs = ["a"]; let mut ys = xs; print(ys[0]) }' \
+    'let xs = ["a"]; fn main() { print(xs[0]) }' \
     'fn main() { print("a" + 1) }' \
     'fn main() { print("a" < "b") }' \
-    'fn main() { let s = "ab" print(s[0]) }' \
+    'fn main() { let s = "ab"; print(s[0]) }' \
     'fn main() { for c in "ab" { print(c) } }' \
     'fn main() { print(slice("a", 1)) }' \
     'fn main() { print(byte_at("a", "b")) }' \
     'fn main() { print(chr("a")) }' \
-    'fn main() { let m = map_new() map_set(m, "a", 1) }' \
+    'fn main() { let m = map_new(); map_set(m, "a", 1) }' \
     'fn main() { map_set(map_new(), "a", 1) }' \
-    'let g = map_new() fn main() { map_set(g, "a", 1) }' \
-    'fn main() { let m = map_new() let mut n = m map_set(n, "a", 1) }' \
-    'let g = map_new() fn main() { let mut n = g map_set(n, "a", 1) }' \
-    'fn main() { let mut m = map_new() print(m) }' \
-    'fn main() { let mut m = map_new() let n = map_new() print(m == n) }' \
-    'fn main() { let mut m = map_new() print(len(m)) }' \
-    'fn main() { let mut m = map_new() print(m["a"]) }' \
-    'fn main() { let mut m = map_new() for k in m { print(k) } }' \
-    'fn main() { let mut m = map_new() print(map_get(m, 1)) }' \
-    'fn main() { let mut m = map_new() print(map_get(m)) }' \
-    'fn main() { let mut m = map_new() map_set(m, "a", "b") }' \
+    'let g = map_new(); fn main() { map_set(g, "a", 1) }' \
+    'fn main() { let m = map_new(); let mut n = m; map_set(n, "a", 1) }' \
+    'let g = map_new(); fn main() { let mut n = g; map_set(n, "a", 1) }' \
+    'fn main() { let mut m = map_new(); print(m) }' \
+    'fn main() { let mut m = map_new(); let n = map_new(); print(m == n) }' \
+    'fn main() { let mut m = map_new(); print(len(m)) }' \
+    'fn main() { let mut m = map_new(); print(m["a"]) }' \
+    'fn main() { let mut m = map_new(); for k in m { print(k) } }' \
+    'fn main() { let mut m = map_new(); print(map_get(m, 1)) }' \
+    'fn main() { let mut m = map_new(); print(map_get(m)) }' \
+    'fn main() { let mut m = map_new(); map_set(m, "a", "b") }' \
     'fn main() { print(map_keys(1)) }' \
-    'fn main() { let mut xs = [1] map_set(xs, "a", 1) }' \
-    'fn main() { let mut m = map_new() print(map_set(m, "a", 1)) }' \
-    'fn main() { let mut s = "a" s += 1 print(s) }' \
-    'fn main() { let xs = ["a"] push(xs, "b") }' \
-    'fn main() { let xs = ["a"] xs[0] = "b" }' \
+    'fn main() { let mut xs = [1]; map_set(xs, "a", 1) }' \
+    'fn main() { let mut m = map_new(); print(map_set(m, "a", 1)) }' \
+    'fn main() { let mut s = "a"; s += 1; print(s) }' \
+    'fn main() { let xs = ["a"]; push(xs, "b") }' \
+    'fn main() { let xs = ["a"]; xs[0] = "b" }' \
     'fn main() { print(len(1)) }' \
     'fn main() { for i in 0..3 { print(i) } }' \
     'fn main() { print(nope) }' \
@@ -13031,33 +13031,33 @@ done
 printf 'sentinel' > "$T/ache-linux-keep"
 for src in \
     'fn main() { print(1.5) }' \
-    'fn main() { let xs = [1, "a"] print(xs[0]) }' \
-    'fn main() { let xs = [[1]] print(1) }' \
-    'fn main() { let xs = [true] print(1) }' \
-    'fn main() { let xs = [1] push(xs, 2) }' \
-    'fn main() { let xs = [1] let mut ys = xs print(ys[0]) }' \
-    'fn main() { let mut xs = [] push(xs, "a") }' \
-    'fn main() { let mut xs = ["a"] push(xs, 1) }' \
-    'fn main() { let xs = [1] print(xs) }' \
-    'fn main() { let xs = [1] print(xs == xs) }' \
-    'fn main() { let mut xs = [1] print(pop(xs)) }' \
-    'fn main() { let mut xs = [1] let ys = copy(xs) print(ys[0]) }' \
+    'fn main() { let xs = [1, "a"]; print(xs[0]) }' \
+    'fn main() { let xs = [[1]]; print(1) }' \
+    'fn main() { let xs = [true]; print(1) }' \
+    'fn main() { let xs = [1]; push(xs, 2) }' \
+    'fn main() { let xs = [1]; let mut ys = xs; print(ys[0]) }' \
+    'fn main() { let mut xs = []; push(xs, "a") }' \
+    'fn main() { let mut xs = ["a"]; push(xs, 1) }' \
+    'fn main() { let xs = [1]; print(xs) }' \
+    'fn main() { let xs = [1]; print(xs == xs) }' \
+    'fn main() { let mut xs = [1]; print(pop(xs)) }' \
+    'fn main() { let mut xs = [1]; let ys = copy(xs); print(ys[0]) }' \
     'fn main() { print("a" + 1) }' \
     'fn main() { print("a" < "b") }' \
-    'fn main() { let s = "ab" print(s[0]) }' \
+    'fn main() { let s = "ab"; print(s[0]) }' \
     'fn main() { for c in "ab" { print(c) } }' \
     'fn main() { print(slice("a", 1)) }' \
     'fn main() { print(byte_at("a", "b")) }' \
     'fn main() { print(chr("a")) }' \
     'fn main() { print(len(1)) }' \
-    'fn main() { let m = map_new() map_set(m, "a", 1) }' \
+    'fn main() { let m = map_new(); map_set(m, "a", 1) }' \
     'fn main() { map_set(map_new(), "a", 1) }' \
-    'fn main() { let m = map_new() let mut n = m print(map_len(n)) }' \
-    'fn main() { let mut m = map_new() print(m) }' \
-    'fn main() { let mut m = map_new() print(len(m)) }' \
-    'fn main() { let mut m = map_new() print(m["a"]) }' \
-    'fn main() { let mut m = map_new() print(map_get(m, 1)) }' \
-    'fn main() { let mut m = map_new() map_set(m, "a", "b") }' \
+    'fn main() { let m = map_new(); let mut n = m; print(map_len(n)) }' \
+    'fn main() { let mut m = map_new(); print(m) }' \
+    'fn main() { let mut m = map_new(); print(len(m)) }' \
+    'fn main() { let mut m = map_new(); print(m["a"]) }' \
+    'fn main() { let mut m = map_new(); print(map_get(m, 1)) }' \
+    'fn main() { let mut m = map_new(); map_set(m, "a", "b") }' \
     'fn main() { for i in 0..3 { print(i) } }' \
     'fn main() { print(nope) }' \
     'fn main() { print(9223372036854775808) }' \
@@ -13244,11 +13244,11 @@ EOF
     diff "$T/ache-linux.expected" "$T/ache-linux.out" || { echo "FAIL linux qemu output"; exit 1; }
     [ "$(cat "$T/ache-linux.err")" = "to stderr" ] || { echo "FAIL linux qemu stderr"; exit 1; }
     for spec in \
-        'fn main() -> int { let xs = [1, 2] print(xs[5]) return 0 }|index out of bounds: 5 (len 2)' \
-        'fn main() -> int { let mut xs = [1] xs[1] = 2 return 0 }|index out of bounds' \
-        'fn main() -> int { print(slice("abc", 2, 9)) return 0 }|slice out of bounds' \
-        'fn main() -> int { let m = map_new() print(map_get(m, "nope")) return 0 }|key not found: nope' \
-        'fn main() -> int { let mut s = "x" while true { s += s } return 0 }|out of memory'; do
+        'fn main() -> int { let xs = [1, 2]; print(xs[5]); return 0 }|index out of bounds: 5 (len 2)' \
+        'fn main() -> int { let mut xs = [1]; xs[1] = 2; return 0 }|index out of bounds' \
+        'fn main() -> int { print(slice("abc", 2, 9)); return 0 }|slice out of bounds' \
+        'fn main() -> int { let m = map_new(); print(map_get(m, "nope")); return 0 }|key not found: nope' \
+        'fn main() -> int { let mut s = "x"; while true { s += s } return 0 }|out of memory'; do
         src=${spec%%|*}; want=${spec#*|}
         printf '%s\n' "$src" > "$T/ache-linux-trap.ache"
         $TO "$T/ache-linux" build --target linux-arm64 \
@@ -13423,33 +13423,33 @@ done
 printf 'sentinel' > "$T/ache-wasm-keep"
 for src in \
     'fn main() { print(1.5) }' \
-    'fn main() { let xs = [1, "a"] print(xs[0]) }' \
-    'fn main() { let xs = [[1]] print(1) }' \
-    'fn main() { let xs = [true] print(1) }' \
-    'fn main() { let xs = [1] push(xs, 2) }' \
-    'fn main() { let xs = [1] let mut ys = xs print(ys[0]) }' \
-    'fn main() { let mut xs = [] push(xs, "a") }' \
-    'fn main() { let mut xs = ["a"] push(xs, 1) }' \
-    'fn main() { let xs = [1] print(xs) }' \
-    'fn main() { let xs = [1] print(xs == xs) }' \
-    'fn main() { let mut xs = [1] print(pop(xs)) }' \
-    'fn main() { let mut xs = [1] let ys = copy(xs) print(ys[0]) }' \
+    'fn main() { let xs = [1, "a"]; print(xs[0]) }' \
+    'fn main() { let xs = [[1]]; print(1) }' \
+    'fn main() { let xs = [true]; print(1) }' \
+    'fn main() { let xs = [1]; push(xs, 2) }' \
+    'fn main() { let xs = [1]; let mut ys = xs; print(ys[0]) }' \
+    'fn main() { let mut xs = []; push(xs, "a") }' \
+    'fn main() { let mut xs = ["a"]; push(xs, 1) }' \
+    'fn main() { let xs = [1]; print(xs) }' \
+    'fn main() { let xs = [1]; print(xs == xs) }' \
+    'fn main() { let mut xs = [1]; print(pop(xs)) }' \
+    'fn main() { let mut xs = [1]; let ys = copy(xs); print(ys[0]) }' \
     'fn main() { print("a" + 1) }' \
     'fn main() { print("a" < "b") }' \
-    'fn main() { let s = "ab" print(s[0]) }' \
+    'fn main() { let s = "ab"; print(s[0]) }' \
     'fn main() { for c in "ab" { print(c) } }' \
     'fn main() { print(slice("a", 1)) }' \
     'fn main() { print(byte_at("a", "b")) }' \
     'fn main() { print(chr("a")) }' \
     'fn main() { print(len(1)) }' \
-    'fn main() { let m = map_new() map_set(m, "a", 1) }' \
+    'fn main() { let m = map_new(); map_set(m, "a", 1) }' \
     'fn main() { map_set(map_new(), "a", 1) }' \
-    'fn main() { let m = map_new() let mut n = m print(map_len(n)) }' \
-    'fn main() { let mut m = map_new() print(m) }' \
-    'fn main() { let mut m = map_new() print(len(m)) }' \
-    'fn main() { let mut m = map_new() print(m["a"]) }' \
-    'fn main() { let mut m = map_new() print(map_get(m, 1)) }' \
-    'fn main() { let mut m = map_new() map_set(m, "a", "b") }' \
+    'fn main() { let m = map_new(); let mut n = m; print(map_len(n)) }' \
+    'fn main() { let mut m = map_new(); print(m) }' \
+    'fn main() { let mut m = map_new(); print(len(m)) }' \
+    'fn main() { let mut m = map_new(); print(m["a"]) }' \
+    'fn main() { let mut m = map_new(); print(map_get(m, 1)) }' \
+    'fn main() { let mut m = map_new(); map_set(m, "a", "b") }' \
     'fn main() { for i in 0..3 { print(i) } }' \
     'fn main() { print(nope) }' \
     'fn main() { print(9223372036854775808) }' \
@@ -13635,16 +13635,16 @@ EOF
     # Runtime traps run, not just reject: exact stderr
     # and rc 1 through proc_exit, never a host trap.
     for spec in \
-        'fn main() -> int { let xs = [1, 2] print(xs[5]) return 0 }|index out of bounds: 5 (len 2)' \
-        'fn main() -> int { let xs = [1, 2] print(xs[-1]) return 0 }|index out of bounds: -1 (len 2)' \
-        'fn main() -> int { let mut xs = [1] xs[1] = 2 return 0 }|index out of bounds' \
-        'fn main() -> int { let mut xs = [1] xs[3] += 2 return 0 }|index out of bounds: 3 (len 1)' \
-        'fn main() -> int { print(slice("abc", 2, 9)) return 0 }|slice out of bounds' \
-        'fn main() -> int { print(byte_at("abc", 3)) return 0 }|byte index out of bounds' \
-        'fn main() -> int { print(chr(0)) return 0 }|chr out of range' \
-        'fn main() -> int { print(repeat("ab", 99999999)) return 0 }|repeat: result too large' \
-        'fn main() -> int { let m = map_new() print(map_get(m, "nope")) return 0 }|key not found: nope' \
-        'fn main() -> int { let mut s = "x" while true { s += s } return 0 }|out of memory'; do
+        'fn main() -> int { let xs = [1, 2]; print(xs[5]); return 0 }|index out of bounds: 5 (len 2)' \
+        'fn main() -> int { let xs = [1, 2]; print(xs[-1]); return 0 }|index out of bounds: -1 (len 2)' \
+        'fn main() -> int { let mut xs = [1]; xs[1] = 2; return 0 }|index out of bounds' \
+        'fn main() -> int { let mut xs = [1]; xs[3] += 2; return 0 }|index out of bounds: 3 (len 1)' \
+        'fn main() -> int { print(slice("abc", 2, 9)); return 0 }|slice out of bounds' \
+        'fn main() -> int { print(byte_at("abc", 3)); return 0 }|byte index out of bounds' \
+        'fn main() -> int { print(chr(0)); return 0 }|chr out of range' \
+        'fn main() -> int { print(repeat("ab", 99999999)); return 0 }|repeat: result too large' \
+        'fn main() -> int { let m = map_new(); print(map_get(m, "nope")); return 0 }|key not found: nope' \
+        'fn main() -> int { let mut s = "x"; while true { s += s } return 0 }|out of memory'; do
         src=${spec%%|*}; want=${spec#*|}
         printf '%s\n' "$src" > "$T/ache-wasm-trap.ache"
         $TO "$T/ache-wasi" build --target wasm32-wasi \
@@ -13657,7 +13657,7 @@ EOF
     done
     # Heap growth past the first page: 20000 pushes and
     # a long concat must grow memory, not trap.
-    printf '%s\n' 'fn main() -> int { let mut xs = []; let mut i = 0 while i < 20000 { push(xs, i) i += 1 } print(len(xs)); print(xs[19999]); print(len(repeat("abcd", 30000))); return 0 }' > "$T/ache-wasm-grow.ache"
+    printf '%s\n' 'fn main() -> int { let mut xs = []; let mut i = 0; while i < 20000 { push(xs, i); i += 1 } print(len(xs)); print(xs[19999]); print(len(repeat("abcd", 30000))); return 0 }' > "$T/ache-wasm-grow.ache"
     $TO "$T/ache-wasi" build --target wasm32-wasi \
         "$T/ache-wasm-grow.ache" -o "$T/ache-wasm-grow.wasm"
     rc=0; $TO node --no-warnings "$T/ache-wasm-run.mjs" \
@@ -13781,7 +13781,7 @@ printf 'sentinel' > "$T/ache-riscv-keep"
 for src in \
     'fn main() { print(1.5) }' \
     'struct P { x: int } fn main() { print(1) }' \
-    'fn main() { let xs = [[1]] print(xs[0]) }' \
+    'fn main() { let xs = [[1]]; print(xs[0]) }' \
     'fn main() { print(nope) }' \
     'fn main() { print(9223372036854775808) }' \
     'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
@@ -14053,7 +14053,7 @@ printf 'sentinel' > "$T/ache-freebsd-keep"
 for src in \
     'fn main() { print(1.5) }' \
     'struct P { x: int } fn main() { print(1) }' \
-    'fn main() { let xs = [[1]] print(xs[0]) }' \
+    'fn main() { let xs = [[1]]; print(xs[0]) }' \
     'fn main() { print(nope) }' \
     'fn main() { print(9223372036854775808) }' \
     'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
@@ -14335,7 +14335,7 @@ printf 'sentinel' > "$T/ache-android-keep"
 for src in \
     'fn main() { print(1.5) }' \
     'struct P { x: int } fn main() { print(1) }' \
-    'fn main() { let xs = [[1]] print(xs[0]) }' \
+    'fn main() { let xs = [[1]]; print(xs[0]) }' \
     'fn main() { print(nope) }' \
     'fn main() { print(9223372036854775808) }' \
     'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
