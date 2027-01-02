@@ -11721,10 +11721,29 @@ static StrEnt *loaded_strs; static int nloaded_strs, nseen_strs;
    the kind class asking, so each distinct string is scanned once
    per class, not once per referencing node: one long literal
    referenced by many nodes must not multiply loader time or
-   arena use past the module size cap. Slots per string id:
-   0 name, 1 string literal, 2 float, 3 int (INT64_MAX limit),
-   4 int (2^63 limit). */
+   arena use past the module size cap. Name classes differ in
+   strictness -- a reference may spell a reserved word, a
+   declaration may not, a type parameter may not spell a builtin
+   either, and only some kinds carry flattened qualified names --
+   so each class keeps its own slot: a text validated as an ident
+   must never vouch for the same text as a declaration. Slots per
+   string id: 0 ident, 1 field, 2 qualified declaration
+   (fn/let/struct/enum), 3 plain declaration (param/for/impl),
+   4 typeapp, 5 tparam/trait, 6 string literal, 7 float,
+   8 int (INT64_MAX limit), 9 int (2^63 limit). */
 static char *text_ok_cache;
+#define TEXT_CACHE_STRIDE 10
+static int name_cache_slot(int kind) {
+    switch (kind) {
+    case N_IDENT: return 0;
+    case N_FIELD: return 1;
+    case N_FN: case N_LET: case N_STRUCT: case N_ENUM: return 2;
+    case N_PARAM: case N_FOR: case N_IMPL: return 3;
+    case N_TYPEAPP: return 4;
+    case N_TPARAM: case N_TRAIT: return 5;
+    default: return -1;
+    }
+}
 
 /* A type node shape pack can write: a scalar/struct/enum ident,
    [scalar], Option[scalar], Result[scalar,scalar],
@@ -11921,11 +11940,10 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
        marker; where that may sit is checked with the parent
        shape below. A fn named "else" or "ab d" is not pack
        output, however good the CRCs are. */
-    if ((kind == N_FN || kind == N_PARAM || kind == N_LET ||
-        kind == N_FOR || kind == N_FIELD || kind == N_IDENT ||
-        kind == N_STRUCT || kind == N_ENUM || kind == N_TPARAM ||
-        kind == N_TYPEAPP || kind == N_TRAIT || kind == N_IMPL) &&
-        !(text_ok_cache && text_ok_cache[tid * 5])) {
+    if (name_cache_slot(kind) >= 0 &&
+        !(text_ok_cache &&
+          text_ok_cache[tid * TEXT_CACHE_STRIDE +
+                        name_cache_slot(kind)])) {
         int arrow = kind == N_PARAM && n == 2 &&
                     text[0] == '-' && text[1] == '>';
         if (!arrow) {
@@ -11995,10 +12013,9 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
     /* The param "->" marker is not a name and is never cached:
        the same string in an ident would have to fail. */
     if (text_ok_cache && tid && !(n == 2 && text[0] == '-' && text[1] == '>') &&
-        (kind == N_FN || kind == N_PARAM || kind == N_LET ||
-        kind == N_FOR || kind == N_FIELD || kind == N_IDENT ||
-        kind == N_STRUCT || kind == N_ENUM))
-        text_ok_cache[tid * 5] = 1;
+        name_cache_slot(kind) >= 0)
+        text_ok_cache[tid * TEXT_CACHE_STRIDE +
+                      name_cache_slot(kind)] = 1;
     /* Literal texts are the lexer's token spellings: an int is
        decimal digits/underscores or 0x hex with at least one hex
        digit, a float adds a fraction (digits only, no
@@ -12012,9 +12029,9 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
        and a float that neither overflows to inf nor underflows
        a nonzero literal to zero. */
     if ((kind == N_INT || kind == N_FLOAT || kind == N_STRING) &&
-        !(text_ok_cache && text_ok_cache[tid * 5 +
-            (kind == N_STRING ? 1 : kind == N_FLOAT ? 2 :
-             int_lim > (uint64_t)INT64_MAX ? 4 : 3)])) {
+        !(text_ok_cache && text_ok_cache[tid * TEXT_CACHE_STRIDE +
+            (kind == N_STRING ? 6 : kind == N_FLOAT ? 7 :
+             int_lim > (uint64_t)INT64_MAX ? 9 : 8)])) {
         int ok = 0;
         if (kind == N_STRING) {
             ok = n >= 2 && text[0] == '"' && text[n-1] == '"';
@@ -12105,9 +12122,9 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
             exit(1);
         }
         if (text_ok_cache && tid)
-            text_ok_cache[tid * 5 + (kind == N_STRING ? 1 :
-                kind == N_FLOAT ? 2 :
-                int_lim > (uint64_t)INT64_MAX ? 4 : 3)] = 1;
+            text_ok_cache[tid * TEXT_CACHE_STRIDE +
+                (kind == N_STRING ? 6 : kind == N_FLOAT ? 7 :
+                 int_lim > (uint64_t)INT64_MAX ? 9 : 8)] = 1;
     }
     int node = new_node(kind, text, n);
     nodes[node].flag = (int)flag;
@@ -12505,7 +12522,7 @@ static void validate_context(int idx, int loop_depth) {
         is_builtin_name(nd->s, nd->n))
         corrupt_ctx("reserved builtin name");
     if (nd->kind == N_MATCH) validate_match_arms(idx);
-    if (nd->kind == N_FN) {
+    if (nd->kind == N_FN || nd->kind == N_LAMBDA) {
         IdSet params = {0, 0, 0};
         for (int p = nd->child; p >= 0; p = nodes[p].next) {
             if (nodes[p].kind != N_PARAM || ctx_is_arrow(p)) continue;
@@ -12848,7 +12865,7 @@ static int load_module(const char *path, int dump_ast) {
                 (unsigned long long)meta_nodes);
         return 1;
     }
-    text_ok_cache = calloc((size_t)nloaded_strs + 1, 5);
+    text_ok_cache = calloc((size_t)nloaded_strs + 1, TEXT_CACHE_STRIDE);
     if (!text_ok_cache) { fprintf(stderr, "out of memory\n"); return 1; }
     int root;
     {

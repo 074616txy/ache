@@ -538,6 +538,26 @@ printf 'struct P { x: int }\nenum E { A, B(int) }\nfn main() { let mut i = 0; wh
 "$SEED" pack $T/ache-ctxok.ache $T/ache-ctxok.acheb > /dev/null
 "$SEED" info $T/ache-ctxok.acheb > /dev/null
 echo "PASS loader context validation"
+# name text validation is per kind class: a text first seen as a
+# reference (ident Option, ident len) must not vouch for the same
+# text in a declaration position (fn Option, tparam len), and
+# lambda parameters bind like fn parameters (no builtin name, no
+# duplicate)
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\017\265\211\007\222\001\052\343\233\273\043\003\011\015\201\155\170\003\001\141\006\117\160\164\151\157\156\004\155\141\151\156\000\000\001\001\000\003\005\000\001\001\001\001\022\000\001\001\002\000\002\000\001\001\002\001\004\000\001\001\000\000\002\000\001\001\003\001\004\000\001\001\000\000\000\000\000\000\000\000\000\000\007' > $T/ache-cachefn.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\014\360\224\265\315\001\044\151\142\021\357\003\011\233\261\152\017\003\001\141\003\154\145\156\004\155\141\151\156\000\000\001\001\000\002\005\000\001\001\001\001\022\000\001\001\002\000\002\000\001\001\003\002\040\000\001\001\002\000\004\000\001\001\000\000\000\000\000\000\000\000\000\000\006' > $T/ache-cachetparam.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\014\115\356\150\373\001\052\373\167\230\264\003\011\015\201\155\170\003\004\155\141\151\156\001\146\003\154\145\156\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\005\000\001\001\002\001\021\000\001\001\000\002\003\000\001\001\003\000\022\000\001\001\003\000\000\000\000\000\000\000\000\000\007' > $T/ache-lambdalen.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\012\104\377\244\211\001\060\353\067\324\243\003\011\234\234\322\350\003\004\155\141\151\156\001\146\001\170\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\005\000\001\001\002\001\021\000\001\001\000\003\003\000\001\001\003\000\003\000\001\001\003\000\022\000\001\001\003\000\000\000\000\000\000\000\000\000\010' > $T/ache-lambdadup.acheb
+for spec in "cachefn bad node text (fn)" "cachetparam bad node text (tparam)" "lambdalen reserved builtin name" "lambdadup duplicate parameter"; do
+    set -- $spec; name=$1; shift
+    for cmd in info dump; do
+        rc=0; "$SEED" $cmd $T/ache-$name.acheb > $T/ache-corrupt.out 2> $T/ache-corrupt.err || rc=$?
+        [ $rc -eq 1 ] && [ ! -s $T/ache-corrupt.out ] && grep -qF "$*" $T/ache-corrupt.err || { echo "FAIL $name $cmd rc=$rc"; exit 1; }
+    done
+done
+printf 'enum len { print }\nstruct P { len: int }\nfn main() { let f = |x: int| x + 1; print(f(P(2).len)) }\n' > $T/ache-nameclassok.ache
+"$SEED" pack $T/ache-nameclassok.ache $T/ache-nameclassok.acheb > /dev/null
+"$SEED" info $T/ache-nameclassok.acheb > /dev/null
+echo "PASS loader name classes"
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header
