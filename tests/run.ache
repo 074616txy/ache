@@ -4677,8 +4677,8 @@ fn check_diag_golden() {
         "fn main() {\n    let mut xs = [1.5]\n    push(xs, 1)\n}\n")
     diag_golden("annotglobal", "1:8",
         "let g: int = \"hi\"\nfn main() {\n    print(g)\n}\n")
-    diag_golden("annotstruct", "3:12",
-        "struct P { x: int }\nfn main() {\n    let p: P = P(1)\n    print(p.x)\n}\n")
+    diag_golden("annotstruct", "4:12",
+        "struct P { x: int }\nstruct Q { x: int }\nfn main() {\n    let p: P = Q(1)\n    print(p.x)\n}\n")
     diag_golden("annotunknown", "2:12",
         "fn main() {\n    let x: Nope = 1\n    print(x)\n}\n")
     diag_golden("annotemptystr", "2:12",
