@@ -12269,7 +12269,8 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
             if (kind == N_MATCH && i > 0 && !last && ck == N_ARM) {
                 int pat = nodes[c].child;
                 if (pat >= 0 && nodes[pat].kind == N_IDENT &&
-                    nodes[pat].n == 1 && nodes[pat].s[0] == '_')
+                    nodes[pat].n == 1 && nodes[pat].s[0] == '_' &&
+                    nodes[nodes[pat].next].next < 0)
                     bad = 1;
             }
             /* an assignment target is an ident or a field/index
