@@ -95,7 +95,9 @@ $TO "$T/assemble-build" > "$T/ache-build.ache" \
     -o "$T/ache-test-runner" \
     || { echo "FAIL tests/run.ache build"; exit 1; }
 mkdir -p "$T/run-proc"
-$TO "$T/ache-test-runner" . "$SEED" "$T/run-proc" \
+# The runner owns every named-fixture emit_diff site now, so
+# it gets the long timeout; the shell work it replaced is gone.
+$TO_LONG "$T/ache-test-runner" . "$SEED" "$T/run-proc" \
     > "$T/ache-test-runner.out" \
     || { cat "$T/ache-test-runner.out"; echo "FAIL tests/run.ache shadow checks"; exit 1; }
 cat "$T/ache-test-runner.out"
