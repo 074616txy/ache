@@ -11,9 +11,11 @@
 // Usage: run [repo-root] [seed] [scratch-dir]
 //   repo-root defaults to "."; seed defaults to the stage0
 //   compiler under the root; scratch defaults to a per-pid
-//   directory under /tmp. Prints one PASS line per check and
-//   a final PASS line. The first mismatch prints FAIL and
-//   exits 1. Usage errors exit 2.
+//   directory under /tmp and must be empty, so a stale
+//   artifact can never stand in for a fresh one. Prints
+//   one PASS line per check and a final PASS line. The
+//   first mismatch prints FAIL and exits 1. Usage
+//   errors exit 2.
 //
 // Checks, mirroring run.sh:
 //   - builtin name sync: the quoted names in is_reserved in
@@ -412,8 +414,17 @@ fn check_no_c_sources() {
 
 fn run_child(argv: [string], out_path: string,
     err_path: string, workdir: string) -> int {
-    return proc_run(argv, "", out_path, err_path, workdir,
-        [], 60000, 0)
+    // stdin is /dev/null, never inherited: a child that
+    // reads stdin must see EOF, not block on the suite's.
+    return proc_run(argv, "/dev/null", out_path, err_path,
+        workdir, [], 60000, 0)
+}
+
+fn expect_empty(label: string, path: string) {
+    if len(read_file(path)) != 0 {
+        fail("FAIL " + label + " not empty: "
+            + read_file(path))
+    }
 }
 
 fn expect_rc(label: string, want: int, got: int) {
@@ -457,9 +468,15 @@ fn check_examples() {
             ["build", "examples/" + name + ".ache",
              "-o", bin], "build-" + name + ".log")
         expect_rc("build examples/" + name, 0, rc)
+        expect_empty("build examples/" + name + " stdout",
+            scratch + "/build-" + name + ".log")
+        expect_empty("build examples/" + name + " stderr",
+            scratch + "/build-" + name + ".log.err")
         let out = scratch + "/ex-" + name + ".out"
         let rrc = run_child([bin], out, out + ".err", root)
         expect_rc("run examples/" + name, 0, rrc)
+        expect_empty("run examples/" + name + " stderr",
+            out + ".err")
         expect_file_eq("examples/" + name + " output", out,
             "tests/" + name + ".expected")
     }
@@ -468,10 +485,19 @@ fn check_examples() {
         ["build", "examples/io.ache", "-o",
          scratch + "/ex-io"], "build-io.log")
     expect_rc("build examples/io", 0, rc)
+    expect_empty("build examples/io stdout",
+        scratch + "/build-io.log")
+    expect_empty("build examples/io stderr",
+        scratch + "/build-io.log.err")
     let out = scratch + "/ex-io.out"
     let rrc = run_child([scratch + "/ex-io"], out,
         out + ".err", scratch)
     expect_rc("run examples/io", 0, rrc)
+    // The shell discards this stderr; the example
+    // eprints exactly one line, so pin it instead.
+    if read_file(out + ".err") != "to stderr\n" {
+        fail("FAIL examples/io stderr")
+    }
     expect_file_eq("examples/io output", out,
         "tests/io.expected")
     if read_file(scratch + "/ache-io-test.txt")
@@ -514,6 +540,20 @@ fn check_fixtures() {
     let rc4 = seed_run("lex dir", ["lex", "examples"],
         "neg4.out")
     expect_rc("lex directory", 2, rc4)
+    // A NUL byte in the source is rejected, as in the
+    // shell fixture beside the fifo probe (the fifo
+    // itself has no builtin and stays shell-only).
+    let mut nul_bytes = to_bytes("fn main() {}")
+    push(nul_bytes, 0)
+    for b in to_bytes("garbage\n") {
+        push(nul_bytes, b)
+    }
+    if!write_bytes(scratch + "/badnul.ache", nul_bytes) {
+        fail("FAIL write NUL fixture")
+    }
+    let rc5 = seed_run("lex nul",
+        ["lex", scratch + "/badnul.ache"], "neg5.out")
+    expect_rc("lex NUL", 1, rc5)
     print("PASS lex/parse fixtures (proc_run)")
 }
 
@@ -535,6 +575,14 @@ fn check_pack_roundtrip() {
         != read_file(scratch + "/parse-fib.txt") {
         fail("FAIL pack/dump round trip differs from parse")
     }
+    // A module renamed .txt is still a module: the
+    // magic, not the extension, decides.
+    if!copy_file(pack, scratch + "/renamed.txt") {
+        fail("FAIL copy renamed module")
+    }
+    let rc6 = seed_run("info renamed",
+        ["info", scratch + "/renamed.txt"], "renamed.log")
+    expect_rc("info renamed module", 0, rc6)
     // A text file renamed .acheb is not a module.
     write_file(scratch + "/fake.acheb",
         read_rel("examples/fib.ache"))
@@ -636,6 +684,11 @@ fn check_reject_corpus() {
         "fn map_get_or(m: int) -> int { return m } fn main() { }",
         "fn main() { let map_get_or = 1; print(map_get_or) }"
     ]
+    // A length drift between the parallel lists must
+    // fail, never silently drop the tail cases.
+    if len(labels) != len(sources) {
+        fail("FAIL reject corpus length drift")
+    }
     let mut i = 0
     while i < len(labels) {
         write_file(scratch + "/reject.ache",
@@ -644,6 +697,8 @@ fn check_reject_corpus() {
             ["check", scratch + "/reject.ache"],
             "reject.log")
         expect_rc("reject " + labels[i], 1, rc)
+        expect_empty("reject " + labels[i] + " stdout",
+            scratch + "/reject.log")
         i += 1
     }
     print("PASS reject corpus (proc_run)")
@@ -670,6 +725,10 @@ fn check_accept_corpus() {
         "fn fib(n: int) -> int { if n < 2 { return n } return fib(n - 1) + fib(n - 2) } fn main() { print(fib(15)) }"]
     let wants = ["yes\nno\n", "1\n", "7\n", "25\n",
         "ab3\n", "3\n3\n", "42\n", "610\n"]
+    if len(labels) != len(sources)
+    || len(labels) != len(wants) {
+        fail("FAIL accept corpus length drift")
+    }
     let mut i = 0
     while i < len(labels) {
         let path = scratch + "/accept.ache"
@@ -678,9 +737,15 @@ fn check_accept_corpus() {
         let rc = seed_run("accept build " + labels[i],
             ["build", path, "-o", bin], "accept.log")
         expect_rc("accept build " + labels[i], 0, rc)
+        expect_empty("accept build " + labels[i]
+            + " stdout", scratch + "/accept.log")
+        expect_empty("accept build " + labels[i]
+            + " stderr", scratch + "/accept.log.err")
         let out = scratch + "/accept.out"
         let rrc = run_child([bin], out, out + ".err", root)
         expect_rc("accept run " + labels[i], 0, rrc)
+        expect_empty("accept run " + labels[i] + " stderr",
+            out + ".err")
         if read_file(out) != wants[i] {
             fail("FAIL accept output " + labels[i])
         }
@@ -720,6 +785,19 @@ fn check_cli_contract() {
         "", "unknown flag --bogus\n" + usage)
     expect_seed_cli("cli build no input", ["build"], 2,
         "", usage)
+    expect_seed_cli("cli build -o no value",
+        ["build", "hello.ache", "-o"], 2, "", usage)
+    expect_seed_cli("cli build extra positional",
+        ["build", "hello.ache", "recur.ache"], 2, "",
+        usage)
+    expect_seed_cli("cli build unknown flag",
+        ["build", "hello.ache", "--bogus"], 2, "",
+        "unknown flag --bogus\n" + usage)
+    expect_seed_cli("cli check no input", ["check"], 2,
+        "", usage)
+    expect_seed_cli("cli check extra positional",
+        ["check", "hello.ache", "recur.ache"], 2, "",
+        usage)
     expect_seed_cli("cli check missing file",
         ["check", "nope-no-such.ache"], 2, "",
         "nope-no-such.ache: No such file or directory\n")
@@ -730,11 +808,23 @@ fn check_proc_corpus() {
     if seed == "" {
         seed = join_path("bootstrap/ache-linux-x86_64")
     }
+    // Child processes run in the root or the scratch
+    // directory, so a relative seed or scratch would
+    // resolve there instead of here. Pin both absolute.
+    if!starts_with(seed, "/") {
+        seed = cwd() + "/" + seed
+    }
+    if scratch != "" && !starts_with(scratch, "/") {
+        scratch = cwd() + "/" + scratch
+    }
     if scratch == "" {
         scratch = "/tmp/ache-run-proc-" + str(pid())
     }
     if!mkdir_all(scratch) {
         fail("FAIL cannot create scratch " + scratch)
+    }
+    if len(list_dir(scratch)) != 0 {
+        fail("FAIL scratch not empty " + scratch)
     }
     check_examples()
     check_fixtures()
