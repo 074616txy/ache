@@ -1551,6 +1551,17 @@ def main():
         "        return self.v\n"
         "if __name__ == \"__main__\":\n"
         "    print(C(3).m())\n",
+        # string annotations are not evaluated, function-local
+        # annotations are not evaluated, and generic aliases
+        # of builtin types evaluate harmlessly: all convert
+        "x: \"Missing\" = 1\n"
+        "xs: list[int] = [1, 2]\n"
+        "def f() -> int:\n"
+        "    y: Missing = 2\n"
+        "    return y\n"
+        "if __name__ == \"__main__\":\n"
+        "    z: \"Missing\" = 3\n"
+        "    print(x + xs[1] + f() + z)\n",
     ]
     for src in py_regressions:
         diff = tool("differential_test",
@@ -1718,6 +1729,21 @@ def main():
         ("class C:\n"
          "    def __init__(self):\n"
          "        self.v = 1\n", "unsupported"),
+        # module-level and main-guard annotations are
+        # evaluated in Python; dropping one must not drop a
+        # NameError or a side effect
+        ("x: Missing = 1\n", "unsupported-type"),
+        ("def s() -> int:\n"
+         "    print(\"s\")\n"
+         "    return 1\n"
+         "x: s() = 1\n", "unsupported-type"),
+        ("xs: list[Missing] = [1, 2]\n", "unsupported-type"),
+        ("if __name__ == \"__main__\":\n"
+         "    x: Missing = 1\n"
+         "    print(x)\n", "unsupported-type"),
+        ("if __name__ == \"__main__\":\n"
+         "    xs: list[Missing] = [1]\n"
+         "    print(xs[0])\n", "unsupported-type"),
     ]
     for code, want_code in py_bad:
         r = tool("convert_library",

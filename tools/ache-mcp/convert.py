@@ -4286,7 +4286,43 @@ class Converter:
                 exprs.append((fn.returns, True))
             return exprs
 
+        def check_guard_annotations(stmts, known, shadowed):
+            """Annotated assignments in the main guard are
+            module-level in Python, so their annotations are
+            evaluated (unlike function-local annotations, which
+            are not). Validate each against the names bound at
+            that point in the guard."""
+            for s in stmts:
+                if isinstance(s, ast.AnnAssign):
+                    self.check_evaluated_annotation(
+                        s, s.annotation, known, shadowed=shadowed)
+                    if isinstance(s.target, ast.Name) and \
+                            s.value is not None:
+                        known.add(s.target.id)
+                        shadowed.add(s.target.id)
+                elif isinstance(s, ast.Assign):
+                    for t in s.targets:
+                        if isinstance(t, ast.Name):
+                            known.add(t.id)
+                            shadowed.add(t.id)
+                elif isinstance(s, ast.For):
+                    for sub in ast.walk(s.target):
+                        if isinstance(sub, ast.Name):
+                            known.add(sub.id)
+                            shadowed.add(sub.id)
+                    check_guard_annotations(s.body, known, shadowed)
+                    check_guard_annotations(s.orelse, known,
+                                            shadowed)
+                elif isinstance(s, (ast.If, ast.While)):
+                    check_guard_annotations(s.body, known, shadowed)
+                    check_guard_annotations(s.orelse, known,
+                                            shadowed)
+                # Nested def/class bodies are refused by the
+                # converter, and their local annotations are
+                # not evaluated, so they are not scanned here.
+
         defined = set()
+        defined_kinds = {}   # name -> "fn" / "class" / "var"
         for idx, node in enumerate(tree.body):
             immediate = []
             if isinstance(node, ast.Assign):
@@ -4316,6 +4352,10 @@ class Converter:
                               "the main guard runs before the "
                               "definitions below it in Python; "
                               "move it after them")
+                check_guard_annotations(
+                    node.body, set(defined),
+                    {name for name, kind in defined_kinds.items()
+                     if kind != "class"})
             for expr, is_annotation in immediate:
                 for load in immediate_loads(expr):
                     if load.id in top and load.id not in defined \
@@ -4361,16 +4401,32 @@ class Converter:
                                   "level; Python raises "
                                   "NameError here"
                                   % (label, sorted(missing)[0]))
-            if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            if isinstance(node, ast.AnnAssign):
+                # Module-level annotations are evaluated, so a
+                # dropped one must not hide a NameError or a
+                # side effect. Function-local annotations are
+                # not evaluated and stay accepted as-is.
+                self.check_evaluated_annotation(
+                    node, node.annotation, defined,
+                    shadowed={name for name, kind in
+                              defined_kinds.items()
+                              if kind != "class"})
+            if isinstance(node, ast.FunctionDef):
                 defined.add(node.name)
+                defined_kinds[node.name] = "fn"
+            elif isinstance(node, ast.ClassDef):
+                defined.add(node.name)
+                defined_kinds[node.name] = "class"
             elif isinstance(node, ast.Assign):
                 for t in node.targets:
                     if isinstance(t, ast.Name):
                         defined.add(t.id)
+                        defined_kinds[t.id] = "var"
             elif isinstance(node, ast.AnnAssign) and \
                     isinstance(node.target, ast.Name) and \
                     node.value is not None:
                 defined.add(node.target.id)
+                defined_kinds[node.target.id] = "var"
 
     def run(self):
         try:
