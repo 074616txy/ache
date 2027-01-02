@@ -4379,6 +4379,7 @@ fn match_native(i: int) -> int {
         let body = nnext[pat]
         let next = label_new()
         let saved = live
+        let saved_slot = next_slot
         if nkind[pat] == "ident" && ntext[pat] == "_" {
             wild = 1
             if nnext[arm] >= 0 { fail_native("wildcard arm comes last") }
@@ -4491,6 +4492,7 @@ fn match_native(i: int) -> int {
         if rk < 0 { rk = bk }
         else if bk != rk { fail_native("match arm type") }
         locals_truncate_native(saved)
+        next_slot = saved_slot
         emit_jmp(end)
         label_define(next)
         arm = nnext[arm]
@@ -5763,6 +5765,7 @@ fn loop_native(i: int) {
     if nkind[i] == "for" && simd_try(i) == 1 {
         return }
     let saved = live
+    let saved_slot = next_slot
     let end_saved = loop_end
     let next_saved = loop_next
     let lo_saved = lo_count
@@ -5866,6 +5869,7 @@ fn loop_native(i: int) {
     loop_next = next_saved
     loop_depth -= 1
     locals_truncate_native(saved)
+    next_slot = saved_slot
     lo_count = lo_saved
     bc_count = bc_saved
     sr_count = sr_saved
@@ -5944,12 +5948,14 @@ fn stmt_native(i: int) {
     let a = nchild[i]
     if k == "block" {
         let saved = live
+        let saved_slot = next_slot
         let mut c = a
         while c >= 0 {
             stmt_native(c)
             c = nnext[c]
         }
         locals_truncate_native(saved)
+        next_slot = saved_slot
     } else if k == "let" {
         check_decl_name(ntext[i])
         check_reserved_word(ntext[i])
