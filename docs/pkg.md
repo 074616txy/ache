@@ -10,7 +10,7 @@ linked by concatenation when you build.
 - `init` scaffolds a package
 - `fetch` resolves, vendors, and writes the lockfile
 - `update` re-resolves and rewrites the lockfile
-- `build` concatenates deps + entry, checks, emits C, compiles
+- `build` concatenates deps + entry, checks, builds native
 - `verify` re-hashes vendored deps against the lockfile
 - `tree` prints the locked dependency graph
 
@@ -37,7 +37,7 @@ myapp/
   ache.lock
   src/main.ache
   .ache-deps/      vendored dependencies
-  target/          concatenated unit, generated C, binary
+  target/          concatenated unit and binary
 ```
 
 Add `/.ache-deps/` and `/target/` to your `.gitignore`; both
@@ -101,14 +101,16 @@ libi = { git = "file:///srv/libi", rev = "9f2c1ab..." }
 - `ache-pkg verify` — offline; re-hash every vendored
   dependency and compare with `ache.lock`; flag missing,
   tampered, or extra entries. Read-only.
-- `ache-pkg tree` — print the locked graph.
+- `ache-pkg tree` — print the locked graph, expanding
+  each package once (repeats are marked
+  `(already shown)`).
 
 Exit codes follow the seed: 0 ok, 1 manifest/integrity/source
 error, 2 usage/IO error.
 
 Environment: `ACHE_BIN` points at the ache checker binary
-(default `<repo>/bootstrap/ache-linux-x86_64`, then `./ache`,
-then `ache` on `PATH`).
+(default `<repo>/bootstrap/ache-linux-x86_64`, then
+`<repo>/ache`, then `ache` on `PATH`).
 
 ## Lockfile
 
@@ -162,7 +164,9 @@ manifest, build fails and tells you to run `fetch`.
   concatenate before dependents, which is the order global
   initializers run in.
 - Submodules are not fetched. Git `rev` fetch falls back to a
-  full clone; very large histories are slow.
+  full clone; very large histories are slow. Clones time out
+  after 300s, and a dependency payload is capped at 10,000
+  files / 64 MiB.
 - The tool is Python 3.11+ (for `tomllib`) and shells out to
   `git` and the Ache compiler. A self-hosted version waits on the
   native compiler growing process and SHA-256 support.
