@@ -6256,6 +6256,154 @@ for src in 'fn main() { print(capitalize(1)) }' \
     seed_reject nb123-reject.ache
 done
 echo "PASS native last-six builtin probes"
+# The last call argument travels in its register, except copy
+# and clamp, whose dispatch reloads the snapshot slots after
+# calls; a six-argument call, a copied array and float clamp
+# bounds all have to survive that split.
+cat >lastarg.ache <<'EOF'
+struct Point {
+    x: int,
+    y: int
+}
+fn six(a: int, b: int, c: int, d: int, e: int, f: int) -> int {
+    return a * 100000 + b * 10000 + c * 1000 + d * 100 + e * 10 + f
+}
+fn take(p: Point) -> int { return p.x * 10 + p.y }
+fn main() {
+    print(six(1, 2, 3, 4, 5, 6))
+    print(six(six(0, 0, 0, 0, 0, 1), 2, 3, 4, 5,
+              six(0, 0, 0, 0, 0, 7)))
+    let mut a = [10, 20, 30, 40]
+    let b = copy(a)
+    a[0] = 99
+    print(b[0] + b[1] + b[2] + b[3])
+    print(len(copy(a)))
+    print(clamp(50, 1, 10))
+    print(str_float(clamp(2.5, 1.0, 2.0)))
+    print(str_float(clamp(parse_float("nan"), 1.0, 2.0)))
+    print(str_float(clamp(1.5, parse_float("nan"), 2.0)))
+    let p = Point(3, 4)
+    print(take(p))
+    print(take(Point(5, 6)))
+    print(p.x)
+}
+EOF
+run_probe lastarg
+echo "PASS native last argument register probes"
+# A function that allocates no frame slot skips its frame
+# setup; every return, the fallthrough and calls made from
+# such a function still have to work.
+cat >frameless.ache <<'EOF'
+fn answer() -> int { return 42 }
+fn greet() { print("hi") }
+fn pick() -> int {
+    if true { return 1 }
+    return 2
+}
+fn nested() -> int { return answer() + pick() }
+fn with_local() -> int {
+    let x = 5
+    return x + answer()
+}
+fn main() {
+    greet()
+    print(answer())
+    print(pick())
+    print(nested())
+    print(with_local())
+}
+EOF
+run_probe frameless
+echo "PASS native frameless function probes"
+# Identifier load/store shortcuts: a plain identifier operand
+# loads straight into the combine registers and an identifier
+# destination stores directly, with a compound assignment's old
+# value loaded after a pure right side instead of spilled before
+# it. The probe pins the semantics those shortcuts must not
+# move: a call or assignment on the right still sees the old
+# value snapshot, a right identifier still reads after the left
+# side ran, strings, globals, float promotion, bool equality
+# and the bitwise/shift compounds behave, and struct/enum
+# copies still copy.
+cat >locals.ache <<'EOF'
+let mut g = 10
+let mut gs = "g"
+fn bump() -> int { g += 5 return g }
+fn side() -> string { gs += "!" return "s" }
+struct P { x: int, y: int }
+enum E { A(int), B }
+let mut ge = E.A(1)
+fn swap_e() -> E { ge = E.A(2) return E.A(2) }
+fn main() {
+    let mut x = 1
+    x += bump()
+    print(x)
+    print(g)
+    print(g + bump())
+    print(g)
+    g = g + 1
+    g += g
+    print(g)
+    print(bump() + g)
+    let mut a = 3
+    print(a + (a = 10))
+    a += (a = 100)
+    print(a)
+    print(a * a)
+    a += a * 2 + 1
+    print(a)
+    let mut s = "a"
+    s += "b" + s
+    print(s)
+    s = s + side()
+    print(s)
+    print(gs)
+    print(s == s)
+    gs += side()
+    print(gs)
+    let mut p = P(1, 2)
+    let mut q = p
+    q.x = 99
+    print(p.x)
+    p = p
+    p.y = 7
+    print(p.y)
+    print(ge == swap_e())
+    print(ge == ge)
+    let mut total = 0
+    let mut i = 1
+    while i <= 100 { total += i i += 1 }
+    print(total)
+    let mut f = 1.5
+    let two = 2
+    print(f + two)
+    print(two * f)
+    f += 1
+    f *= two
+    print(f)
+    let mut flag = true
+    let other = false
+    print(flag == other)
+    print(flag != flag)
+    flag = other
+    print(flag)
+    let mut bits = 12
+    bits &= 10
+    bits |= 3
+    bits ^= 5
+    bits <<= 2
+    bits >>= 1
+    print(bits)
+    print(bits & bits)
+    print(bits << 1)
+    let mut n = 7
+    n %= 4
+    n /= 2
+    print(n)
+}
+EOF
+run_probe locals
+echo "PASS native identifier load/store shortcuts"
 # Float compound assignment promotes an int right side, as the
 # checker rules it, on locals and struct fields alike.
 cat >floatcompound.ache <<'EOF'

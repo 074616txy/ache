@@ -49,6 +49,9 @@ let mut local_next = [0]
 let mut local_buckets = []
 let mut live = 0
 let mut next_slot = 0
+let mut frame_slots = 0
+let mut ret_sites = [0]
+let mut ret_count = 0
 let mut pool_words = [""]
 let mut pool_ids = [0]
 // Hash side-indexes over functions_native and globals_native,
@@ -167,10 +170,27 @@ fn emit_pool_word(s: string) {
     }
 }
 
+// next_slot is the next free frame slot; frame_slots is the
+// high-water mark that sizes the frame. Expression temporaries
+// are handed back (see expr_native) once their value is in rax,
+// so a deep expression reuses a few slots instead of growing
+// the frame by every temporary it ever touched. Locals are
+// never handed back: a binding keeps its slot for its scope.
 fn storage() -> int {
     let d = slot_disp(next_slot)
     next_slot += 1
+    if next_slot > frame_slots { frame_slots = next_slot }
     return d
+}
+
+// A return epilogue, recording the leave byte. If the function
+// turns out to use no frame slot at all, close_frame rewrites
+// each recorded leave into a pop rbp (see there).
+fn emit_return_epilogue() {
+    if ret_count == len(ret_sites) { push(ret_sites, len(code)) }
+    else { ret_sites[ret_count] = len(code) }
+    ret_count += 1
+    emit_epilogue()
 }
 
 fn save_result() -> int {
@@ -1784,6 +1804,65 @@ fn emit_field_address(a: int) {
     emit_lea_mem(rax, rax, field_offset(a))
 }
 
+// A pure expression reads bindings and literals only: the
+// allowlist below is the whole rule, so a call, assignment,
+// index, field, match, array literal, range or constructor is
+// impure by omission and evaluating a pure tree cannot change
+// any binding or heap object. It may still trap (division,
+// shifts) or allocate (string concatenation); neither is
+// observable against a deferred load of a scalar or string
+// binding, whose value the pure side cannot have changed. That
+// is the whole invalidation rule for the load/store shortcuts in
+// bin_native: nothing is cached across a node, a deferred load
+// crosses only a pure subtree, and every other shape keeps the
+// spill-and-reload order, so calls, branches and labels need no
+// invalidation at all.
+fn pure_expr(i: int) -> int {
+    let k = nkind[i]
+    if k == "int" || k == "float" || k == "bool" ||
+       k == "string" || k == "ident" { return 1 }
+    if k == "un" { return pure_expr(nchild[i]) }
+    if k == "bin" {
+        let op = ntext[i]
+        if op != "+" && op != "-" && op != "*" && op != "/" &&
+           op != "%" && op != "<<" && op != ">>" && op != "&" &&
+           op != "|" && op != "^" && op != "==" && op != "!=" &&
+           op != "<" && op != "<=" && op != ">" && op != ">=" &&
+           op != "&&" && op != "||" { return 0 }
+        if pure_expr(nchild[i]) == 0 { return 0 }
+        return pure_expr(nnext[nchild[i]])
+    }
+    return 0
+}
+
+// The kinds combine() takes in registers without a snapshot
+// copy: int, string, bool and float. Arrays, maps, structs and
+// enums keep the general path.
+fn scalar_kind(k: int) -> bool {
+    return k == 1 || k == 2 || k == 6 || k == 8
+}
+
+// native_find ids: positive is a local index, negative a global.
+fn ident_kind(id: int) -> int {
+    if id > 0 { return local_k[id] }
+    return global_k[-id]
+}
+
+fn load_ident(reg: int, id: int) {
+    if id > 0 { emit_mov_load_rbp(reg, local_slots[id]) }
+    else { emit_mov_load_rip_add(reg, rt[0], 64 - 8 * id) }
+}
+
+// Store rax into the binding. An identifier destination is known
+// at compile time, so no address is materialized, spilled and
+// reloaded around the right side; the store itself still happens
+// after the right side and after any deep copy, exactly as the
+// through-pointer store did, and rax keeps the assigned value.
+fn store_ident(id: int) {
+    if id > 0 { emit_mov_store_rbp(local_slots[id], rax) }
+    else { emit_mov_store_rip_add(rax, rt[0], 64 - 8 * id) }
+}
+
 fn bin_native(i: int) -> int {
     let a = nchild[i]
     let b = nnext[a]
@@ -1791,7 +1870,8 @@ fn bin_native(i: int) -> int {
     if op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" ||
        op == "&=" || op == "|=" || op == "^=" || op == "<<=" || op == ">>=" {
         let mut k = 1
-        let mut dest = 0
+        let mut dest_id = 0
+        let mut defer_old = 0
         let mut arr = 0
         let mut idx = 0
         let mut old = 0
@@ -1838,18 +1918,20 @@ fn bin_native(i: int) -> int {
                 fail_native("cannot assign a mutable alias of an " +
                             "immutable value to '" + ntext[a] + "'")
             }
-            let v = native_find(ntext[a])
-            if v > 0 {
-                emit_lea_rbp(rax, local_slots[v])
-                k = local_k[v]
-            } else {
-                emit_lea_rip_add(rax, rt[0], 64 - 8 * v)
-                k = global_k[-v]
-            }
-            dest = save_result()
+            dest_id = native_find(ntext[a])
+            k = ident_kind(dest_id)
             if op != "=" {
-                emit_mov_load_mem(rax, rax, 0)
-                old = save_result()
+                // A pure right side cannot change the old value,
+                // so its load defers until after the right side
+                // and needs no spill slot; a trap on the right
+                // still leaves the binding untouched either way.
+                // Any other right side snapshots the old value
+                // first, as before.
+                if pure_expr(b) == 1 { defer_old = 1 }
+                else {
+                    load_ident(rax, dest_id)
+                    old = save_result()
+                }
             }
         } else { fail_native("assignment target") }
         if op != "=" && k != 1 && k != 2 && k != 8 {
@@ -1872,7 +1954,8 @@ fn bin_native(i: int) -> int {
         }
         if op != "=" {
             emit_mov_rr(rsi, rax)
-            emit_mov_load_rbp(rdi, old)
+            if defer_old == 1 { load_ident(rdi, dest_id) }
+            else { emit_mov_load_rbp(rdi, old) }
             if op == "<<=" { combine("<<", k, k) }
             else if op == ">>=" { combine(">>", k, k) }
             else { combine(slice(op, 0, 1), k, k) }
@@ -1892,13 +1975,12 @@ fn bin_native(i: int) -> int {
             emit_mov_store_mem(rax, 0, rcx)
             emit_mov_rr(rax, rcx)
         } else {
-            emit_mov_load_rbp(rcx, dest)
-            emit_mov_store_mem(rcx, 0, rax)
+            store_ident(dest_id)
         }
         return k
     }
-    let left = expr_native(a)
     if op == "&&" || op == "||" {
+        let left = expr_native(a)
         if left != 6 { fail_native("logical operand type") }
         let end = label_new()
         emit_test_rr(rax, rax)
@@ -1907,10 +1989,56 @@ fn bin_native(i: int) -> int {
         label_define(end)
         return 6
     }
+    // Scalar and string operands that are plain identifiers load
+    // straight into the combine registers instead of spilling
+    // the left value to a fresh slot and reloading it. A left
+    // identifier defers its load past a pure right side, which
+    // cannot have changed it; a right identifier loads after the
+    // left side, in the original order, whatever the left side
+    // did. Struct and enum operands keep the general path, so
+    // the enum snapshot copy and every rejection stay as they
+    // were, in the same order, and combine() still validates
+    // the kind pair (float promotion, bool equality, string
+    // operators) exactly as on the general path.
+    if nkind[a] == "ident" && ntext[a] != "None" &&
+       name_is_var(ntext[a]) {
+        let lid = native_find(ntext[a])
+        let lk = ident_kind(lid)
+        if scalar_kind(lk) {
+            if nkind[b] == "ident" && ntext[b] != "None" &&
+               name_is_var(ntext[b]) {
+                let rid = native_find(ntext[b])
+                let rk = ident_kind(rid)
+                if scalar_kind(rk) {
+                    load_ident(rdi, lid)
+                    if rid == lid { emit_mov_rr(rsi, rdi) }
+                    else { load_ident(rsi, rid) }
+                    return combine(op, lk, rk)
+                }
+            }
+            if pure_expr(b) == 1 {
+                let rk = expr_native(b)
+                emit_mov_rr(rsi, rax)
+                load_ident(rdi, lid)
+                return combine(op, lk, rk)
+            }
+        }
+    }
+    let left = expr_native(a)
     if left >= 100000 && (op == "==" || op == "!=") {
         // Snapshot the left enum before the right side runs:
         // it may reassign the variable the left side came from.
         emit_copy_value(left)
+    }
+    if scalar_kind(left) && nkind[b] == "ident" &&
+       ntext[b] != "None" && name_is_var(ntext[b]) {
+        let rid = native_find(ntext[b])
+        let rk = ident_kind(rid)
+        if scalar_kind(rk) {
+            emit_mov_rr(rdi, rax)
+            load_ident(rsi, rid)
+            return combine(op, left, rk)
+        }
     }
     let slot = save_result()
     let right = expr_native(b)
@@ -2298,8 +2426,22 @@ fn call_native(i: int, stmt_pos: int) -> int {
     if nargs > 6 { fail_native("more than six arguments") }
     let want = native_arity(name)
     if want >= 0 && want != nargs { fail_native("arity " + name) }
+    // Arguments before the last are snapshotted in slots, since
+    // evaluating a later argument clobbers every register. The
+    // last argument is already in rax with nothing left to
+    // evaluate, so it moves straight to its argument register:
+    // no slot, no store, no reload. Loading the earlier
+    // arguments afterwards touches neither rax nor that
+    // register, so dispatch sees the same registers as before.
+    // Two dispatches still read the snapshot slots after calls
+    // have clobbered the registers -- copy reloads its source
+    // array each element, float clamp reloads its bounds -- so
+    // those keep the last argument's slot as well.
+    let snapshot = name == "copy" || name == "clamp"
     let first = next_slot
-    next_slot += nargs
+    if snapshot { next_slot += nargs }
+    else if nargs > 0 { next_slot += nargs - 1 }
+    if next_slot > frame_slots { frame_slots = next_slot }
     let mut j = 0
     let mut kinds = [0, 0, 0, 0, 0, 0]
     while p >= 0 {
@@ -2307,13 +2449,19 @@ fn call_native(i: int, stmt_pos: int) -> int {
         // Copy a struct/enum argument now, before later
         // arguments run and can mutate the source object.
         emit_copy_value(kinds[j])
-        emit_mov_store_rbp(slot_disp(first + j), rax)
+        if j == nargs - 1 && !snapshot {
+            emit_mov_rr(arg_reg(j), rax)
+        } else {
+            emit_mov_store_rbp(slot_disp(first + j), rax)
+        }
         j += 1
         p = nnext[p]
     }
     let k = kinds[0]
+    let mut loadn = nargs - 1
+    if snapshot { loadn = nargs }
     j = 0
-    while j < nargs {
+    while j < loadn {
         emit_mov_load_rbp(arg_reg(j), slot_disp(first + j))
         j += 1
     }
@@ -3497,9 +3645,23 @@ fn expr_native(i: int) -> int {
         let fi = field_index(sid, s)
         emit_mov_load_mem(rax, rax, fi * 8)
         return field_kinds[struct_field_at[sid] + fi]
-    } else if k == "match" { return match_native(i) }
-    else if k == "bin" { return bin_native(i) }
-    else if k == "call" { return call_native(i, ok) }
+    } else if k == "bin" || k == "call" || k == "match" {
+        // All leave their value in rax and keep nothing in the
+        // slots they allocated: operand and argument snapshots,
+        // copies, match bindings inside them are all dead once
+        // the value is computed, and no binding declared inside
+        // an expression outlives it. Hand the slots back so the
+        // next sibling temporary reuses them; slots below the
+        // saved mark (locals, a caller's live snapshot) are
+        // untouched. frame_slots keeps the high-water mark.
+        let saved_slot = next_slot
+        let mut r = 0
+        if k == "bin" { r = bin_native(i) }
+        else if k == "call" { r = call_native(i, ok) }
+        else { r = match_native(i) }
+        next_slot = saved_slot
+        return r
+    }
     else if k == "index" {
         let t = array_address(i)
         emit_mov_load_mem(rax, rax, 0)
@@ -3729,7 +3891,7 @@ fn stmt_native(i: int) {
             if cur_ret != 7 { fail_native("return type") }
             emit_mov_imm32(rax, 0)
         }
-        emit_epilogue()
+        emit_return_epilogue()
     } else if k == "if" {
         let alt = label_new()
         let done = label_new()
@@ -8359,13 +8521,43 @@ fn alt_stack_at() -> int {
 
 fn reserve_frame() -> int {
     next_slot = 0
+    frame_slots = 0
+    ret_count = 0
     locals_truncate_native(0)
     emit_prologue(1)
     return len(code) - 4
 }
 
 fn close_frame(pos: int) {
-    let n = frame_bytes(next_slot)
+    if frame_slots == 0 {
+        // No slot was ever allocated, so nothing in the body
+        // addresses through rbp (parameters, locals and every
+        // temporary allocate a slot first) and rbp was never
+        // set. Keep the push rbp: it is what makes rsp 16-byte
+        // aligned at call sites, and the matching pop restores
+        // the caller's rbp. The mov rbp, rsp and sub rsp, 0
+        // between them are dead; NOP them out (pos points at
+        // the sub immediate, six bytes past the mov) and turn
+        // each return's leave, which would load rsp from the
+        // unset rbp, into that pop. One ten-byte NOP, not ten
+        // one-byte NOPs, so the patch costs no extra decode.
+        let nop = [0x66, 0x66, 0x0F, 0x1F, 0x84, 0x00, 0, 0, 0, 0]
+        let mut i = 0
+        while i < 10 {
+            code[pos - 6 + i] = nop[i]
+            i += 1
+        }
+        i = 0
+        while i < ret_count {
+            code[ret_sites[i]] = 0x5D
+            i += 1
+        }
+        emit_mov_imm32(rax, 0)
+        emit_pop(rbp)
+        emit_ret()
+        return
+    }
+    let n = frame_bytes(frame_slots)
     let mut i = 0
     while i < 4 {
         code[pos + i] = (n >> (8 * i)) & 255
