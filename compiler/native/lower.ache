@@ -481,7 +481,7 @@ fn scan_hot(i: int, depth: int) {
 // Score one function and reserve registers for its hottest
 // names. Deterministic: arrays in first-seen order, ties by
 // that order, budgets charged in visited nodes, never time.
-fn prepare_regs(fn_node: int) {
+fn prepare_regs(fnode: int) {
     hot_names = [""]
     hot_scores = [0]
     hot_regs = [0]
@@ -489,7 +489,7 @@ fn prepare_regs(fn_node: int) {
     used_mask = 0
     ra_calls = 0
     ra_visits = 0
-    let mut p = nchild[fn_node]
+    let mut p = nchild[fnode]
     while p >= 0 && nkind[p] == "param" {
         if ntext[p] != "->" { scan_add(ntext[p], 4) }
         p = nnext[p]
