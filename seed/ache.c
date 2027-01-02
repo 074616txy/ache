@@ -5476,7 +5476,6 @@ static void check_expr(int idx) {
                 check_node = f;
                 if (nodes[base].kind == N_IDENT &&
                     is_enum(nodes[base].s, nodes[base].n) &&
-                    lookup_mutable(nodes[base].s, nodes[base].n) < 0 &&
                     variant_tag(nodes[base].s, nodes[base].n,
                                 nodes[f].s, nodes[f].n) >= 0) {
                     int pt = variant_payload(nodes[base].s, nodes[base].n, nodes[f].s, nodes[f].n);

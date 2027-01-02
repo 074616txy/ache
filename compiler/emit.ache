@@ -5337,7 +5337,6 @@ fn check_call(idx: int) {
         let base = nchild[f]
         check_node = f
         if nkind[base] == "ident" && is_enum(ntext[base]) &&
-           lookup_mutable(ntext[base]) < 0 &&
            variant_tag(ntext[base], ntext[f]) >= 0 {
             let pt = variant_payload(ntext[base], ntext[f])
             let mut nargs = 0
