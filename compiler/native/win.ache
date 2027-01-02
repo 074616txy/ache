@@ -75,8 +75,10 @@
 // user functions) gets a .pdata/.xdata unwind entry with
 // rbp as frame register, kept within the 240 bytes of the
 // final rsp the UNWIND_INFO frame offset can express.
-// Loader acceptance is not proven by structural tests: no
-// Windows machine ran this yet.
+// Loader acceptance was proven on real Windows x86_64
+// hardware (Windows 11 build 26100, 2027-01-02) by
+// tests/platform-real.sh; distribution properties
+// (Authenticode signing, SmartScreen) are not claimed.
 
 fn fail_win(msg: string) {
     eprint("windows subset: " + msg)

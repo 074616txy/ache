@@ -84,16 +84,28 @@ those tools are absent the execution checks are
 skipped, not faked -- check the `PASS`/`SKIP ...
 execution` lines in the test log. `freebsd-x86_64`
 output is executed only when the test host is
-FreeBSD amd64. `windows-x86_64` and `android-arm64`
-output is validated structurally only (format parsing,
-disassembly spot-checks, determinism, subset
-rejection; for Windows that includes the `.pdata`
-unwind tables and page probing of large stack frames,
-and for the ARM64 targets the entry stub's
-`rt_sigaction` sequence ignoring SIGPIPE and
-SIGXFSZ): no Windows machine or Android
-device/emulator has run these binaries yet, and loader
-acceptance is unproven. `macos-arm64` output gets the
+FreeBSD amd64. `android-arm64` output is validated
+structurally only (format parsing, disassembly
+spot-checks, determinism, subset rejection, and the
+entry stub's `rt_sigaction` sequence ignoring SIGPIPE
+and SIGXFSZ): no Android device/emulator has run these
+binaries yet, and loader acceptance is unproven.
+`windows-x86_64` output gets the same structural
+validation in the test suite (including the `.pdata`
+unwind tables and page probing of large stack frames),
+and the `tests/platform-real.sh windows-x86_64` probe
+set -- recursion, arrays, maps, stderr, non-ASCII
+output, deep recursion, a trap, a closed pipe (producer
+exits 2 with the write-failure message), struct, enum
+with float payload, match, float printing, join, a
+six-argument call, and a large stack frame -- passed on
+real Windows x86_64 hardware (Windows 11, build
+26100, MSYS2/Git Bash host, 2027-01-02), proving loader
+acceptance for those probe binaries. That run does not
+prove distribution readiness: the PE is unsigned (no
+Authenticode signature or publisher identity), and
+SmartScreen behaviour for a downloaded copy, installer
+packaging, and antivirus acceptance are untested. `macos-arm64` output gets the
 same structural validation in the test suite (including
 signature-hash recomputation), and the
 `tests/platform-real.sh macos-arm64` probe set --
@@ -119,8 +131,8 @@ for `macos-arm64`, `windows-x86_64`, and
 `linux-arm64`: run it on a machine that actually is
 the target and it builds probe programs (recursion,
 arrays, maps, stderr, non-ASCII output, deep
-recursion, closed pipe, plus a large-stack-frame probe
-on Windows and, on macOS, struct/enum/match/float,
+recursion, closed pipe, plus struct/enum/match/float
+and a large-stack-frame probe on Windows and macOS,
 a six-argument call, a large stack frame, and ad-hoc
 signature verification), runs them, and checks
 stdout, stderr, and exit codes exactly. Targets that do not match the
