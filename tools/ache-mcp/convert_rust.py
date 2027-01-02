@@ -791,7 +791,7 @@ class Parser:
                      "mod", "type", "const", "static", "use"):
             self.fail(t.line, "unsupported",
                       "nested %s items are not converted; move it "
-                      "to the top level" % t.val)
+                      "to the top level" % (t.val,))
         if t.val == ";":
             self.next()
             return node("empty", t.line)
@@ -949,7 +949,7 @@ class Parser:
                       "top-level fn")
         if t.val == "unsafe" or t.val == "async":
             self.fail(t.line, "unsupported",
-                      "%s code is not converted" % t.val)
+                      "%s code is not converted" % (t.val,))
         if t.kind == "id":
             # path: a::b::c, macro name!(...), struct literal
             parts = [self.next().val]
@@ -2354,7 +2354,7 @@ class Converter:
                 self.diags.append(Diag(
                     t.line, "reserved-name",
                     "name %s collides with a converter helper; "
-                    "rename it" % t.val))
+                    "rename it" % (t.val,)))
         if self.diags:
             return self._fail()
         prefix = "rs_t"
@@ -2548,7 +2548,7 @@ class Converter:
                       "static items are not converted; use const")
         if t.val in ("async", "unsafe", "extern"):
             self.diag(t.line, "unsupported",
-                      "%s code is not converted" % t.val)
+                      "%s code is not converted" % (t.val,))
         if t.val == ";":
             p.next()
             return []

@@ -420,12 +420,12 @@ class Parser:
                 self.fail(t, "unsupported-type",
                           "%s has no exact Ache equivalent "
                           "(Ache int is int64, float is float64); "
-                          "use int/int64/float64" % t.val)
+                          "use int/int64/float64" % (t.val,))
             if t.val == "error" or t.val == "any":
                 self.fail(t, "unsupported-type",
-                          "%s is not converted" % t.val)
+                          "%s is not converted" % (t.val,))
             return "struct:" + t.val
-        self.fail(t, "syntax", "expected a type, got %r" % t.val)
+        self.fail(t, "syntax", "expected a type, got %r" % (t.val,))
 
     def parse_params(self):
         """Inside ( ... ) already consumed '('. Returns
@@ -537,7 +537,7 @@ class Parser:
             self.next()
             if self.peek().kind == "id":
                 self.fail(t, "unsupported",
-                          "labeled %s is not converted" % t.val)
+                          "labeled %s is not converted" % (t.val,))
             return node(t.val, t.line)
         if t.val == "var" or t.val == "const":
             decls = self.parse_var_decl(top=False)
@@ -1718,7 +1718,7 @@ class Converter:
                 else:
                     self.diag(t.line, "unsupported",
                               "top-level %r is not converted"
-                              % t.val)
+                              % (t.val,))
             except Refuse:
                 # Resync at the next top-level keyword.
                 while p.peek().kind != "eof" and p.peek().val not in (
