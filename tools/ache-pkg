@@ -53,6 +53,9 @@ REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 RESERVED = {"std", "ache"}
 MAX_MANIFEST = 1 << 20
 MAX_DEPS = 512
+MAX_PAYLOAD_FILES = 10000
+MAX_PAYLOAD_BYTES = 64 << 20
+GIT_TIMEOUT = 300
 VENDOR = ".ache-deps"
 MARKER = ".ache-vendor.json"
 
@@ -256,6 +259,9 @@ def source_files(root):
             out.append(rel)
     if "ache.toml" not in out:
         err("error: %s: no ache.toml" % root, 2)
+    if len(out) > MAX_PAYLOAD_FILES:
+        err("error: %s: too many payload files (cap %d)"
+            % (root, MAX_PAYLOAD_FILES))
     return sorted(out)
 
 
@@ -263,7 +269,15 @@ def content_hash(root, files):
     h = hashlib.sha256()
     h.update(b"ache-pkg-v1\0")
     h.update(len(files).to_bytes(8, "little"))
+    total = 0
     for rel in files:
+        # Bound the payload before reading it whole: a git
+        # dependency is untrusted input, and hashing/vendoring
+        # an unbounded tree is a disk and memory sink.
+        total += os.path.getsize(os.path.join(root, rel))
+        if total > MAX_PAYLOAD_BYTES:
+            err("error: %s: payload too large (cap %d bytes)"
+                % (root, MAX_PAYLOAD_BYTES))
         with open(os.path.join(root, rel), "rb") as f:
             data = f.read()
         if b"\0" in data:
@@ -301,20 +315,30 @@ def git_clone(spec, dest):
     else:
         cmd = base + ["clone", "--quiet", "--no-checkout",
                       "--", url, dest]
-    r = subprocess.run(cmd, env=git_env(), capture_output=True,
-                       text=True)
+    try:
+        r = subprocess.run(cmd, env=git_env(), capture_output=True,
+                           text=True, timeout=GIT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        err("error: git clone %s timed out after %ds"
+            % (url, GIT_TIMEOUT), 2)
     if r.returncode != 0:
         err("error: git clone %s failed: %s"
             % (url, r.stderr.strip().splitlines()[-1]
                if r.stderr.strip() else "unknown error"), 2)
     if sel == "rev":
-        r = subprocess.run(
-            ["git", "-C", dest, "checkout", "--quiet", "--detach",
-             val], env=git_env(), capture_output=True, text=True)
+        try:
+            r = subprocess.run(
+                ["git", "-C", dest, "checkout", "--quiet",
+                 "--detach", val], env=git_env(),
+                capture_output=True, text=True, timeout=GIT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            err("error: git checkout %s timed out after %ds"
+                % (val, GIT_TIMEOUT), 2)
         if r.returncode != 0:
             err("error: git rev %s not found in %s" % (val, url))
     r = subprocess.run(["git", "-C", dest, "rev-parse", "HEAD"],
-                       env=git_env(), capture_output=True, text=True)
+                       env=git_env(), capture_output=True, text=True,
+                       timeout=60)
     commit = r.stdout.strip()
     if sel == "rev" and not commit.startswith(val):
         err("error: git rev mismatch in %s" % url)
@@ -920,19 +944,27 @@ def cmd_tree(args):
     locked = {p["name"]: p for p in lock["packages"]}
     print("%s %s" % (manifest["name"], manifest["version"]))
 
-    def show(name, indent, seen):
+    # Expand each package once: re-expanding shared subtrees
+    # makes a diamond graph exponential (44 packages in 22
+    # two-wide layers printed 8.4M lines).
+    shown = set()
+
+    def show(name, indent):
         p = locked.get(name)
         if p is None:
             print("%s%s (missing from lock)" % (indent, name))
             return
-        print("%s%s %s" % (indent, name, p["version"]))
-        if name in seen:
+        if name in shown:
+            print("%s%s %s (already shown)"
+                  % (indent, name, p["version"]))
             return
+        shown.add(name)
+        print("%s%s %s" % (indent, name, p["version"]))
         for dep in p["dependencies"]:
-            show(dep, indent + "  ", seen | {name})
+            show(dep, indent + "  ")
 
     for dep in sorted(manifest["dependencies"]):
-        show(dep, "  ", set())
+        show(dep, "  ")
 
 
 def main(argv):
@@ -958,6 +990,11 @@ def main(argv):
     except PkgError as e:
         sys.stderr.write(str(e) + "\n")
         return e.code
+    except BrokenPipeError:
+        return 2
+    except OSError as e:
+        sys.stderr.write("error: %s\n" % e)
+        return 2
     return 0
 
 
