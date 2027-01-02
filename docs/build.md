@@ -91,17 +91,24 @@ rejection): no Windows machine or Android
 device/emulator has run these binaries yet, and loader
 acceptance is unproven. `macos-arm64` output gets the
 same structural validation in the test suite (including
-signature-hash recomputation), and has additionally
-been executed on real Apple Silicon hardware (Darwin
-arm64), proving kernel/dyld acceptance of the
-ad-hoc-signed binary. That execution does not prove
-distribution readiness: the binary is ad-hoc signed by
-the compiler itself, not Developer ID-signed,
-notarized, or packaged for distribution, and
-Gatekeeper acceptance of a downloaded, quarantined
-copy is untested. The Android binary is a standalone
-PIE for shell-style contexts (adb shell, Termux), not
-an app-embeddable artifact.
+signature-hash recomputation), and the
+`tests/platform-real.sh macos-arm64` probe set --
+recursion, arrays, maps, stderr, non-ASCII output,
+deep recursion, a trap, a closed pipe, struct, enum,
+match, float, a six-argument call, a large stack
+frame, and ad-hoc signature verification -- passed
+on real Apple Silicon hardware (macOS 26.6.2,
+Darwin arm64, 2027-01-02), proving kernel/dyld
+acceptance for those probe binaries. That run does
+not prove distribution readiness: the binary is
+ad-hoc signed by the compiler itself, not Developer
+ID-signed, notarized, or packaged for distribution,
+and Gatekeeper acceptance of a downloaded,
+quarantined copy is untested (the test machine had
+SIP and Gatekeeper assessments disabled). The Android
+binary is a standalone PIE for shell-style contexts
+(adb shell, Termux), not an
+app-embeddable artifact.
 
 `tests/platform-real.sh` is the real-hardware harness
 for `macos-arm64`, `windows-x86_64`, and
@@ -109,9 +116,10 @@ for `macos-arm64`, `windows-x86_64`, and
 the target and it builds probe programs (recursion,
 arrays, maps, stderr, non-ASCII output, deep
 recursion, closed pipe, plus a large-stack-frame probe
-on Windows and ad-hoc signature verification on
-macOS), runs them, and checks stdout, stderr, and
-exit codes exactly. Targets that do not match the
+on Windows and, on macOS, struct/enum/match/float,
+a six-argument call, a large stack frame, and ad-hoc
+signature verification), runs them, and checks
+stdout, stderr, and exit codes exactly. Targets that do not match the
 host are reported as `SKIP`, never as `PASS`; naming
 a target explicitly makes a host mismatch a failure,
 so a real-machine CI leg cannot silently skip.
