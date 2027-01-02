@@ -434,6 +434,11 @@ fn main() {
             line += 1
             col = 1
         } else if c == 13 {
+            if flen > 0 {
+                eprint("error " + str(fline[flen - 1]) + ":" +
+                       str(fcol[flen - 1]) + " unterminated f-string hole")
+                exit(1)
+            }
             // CR ends the line; a following LF is the second
             // half of one CRLF terminator, not another line
             i += 1
