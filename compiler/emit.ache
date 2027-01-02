@@ -2056,6 +2056,7 @@ let mut check_node = -1
 let mut arena_program = 0
 let mut arena_mark_ok = 0
 let mut arena_names = [""]
+let mut arena_nodes = [0]
 let mut arena_thresh = [0]
 let mut arena_depth = 0
 let mut arena_poison = [0]
@@ -2139,6 +2140,19 @@ fn check_die(msg: string, name: string) {
         eprint("error: " + msg + " '" + esc_path(name) + "'")
     }
     exit(1)
+}
+
+// Head of a postfix chain: call/field/index nodes are
+// stamped mid-expression (at '(', the field name, '['),
+// so diagnostics about the whole expression anchor at
+// the leftmost operand instead.
+fn expr_head(idx: int) -> int {
+    let mut h = idx
+    while (nkind[h] == "call" || nkind[h] == "field" ||
+           nkind[h] == "index") && nchild[h] >= 0 {
+        h = nchild[h]
+    }
+    return h
 }
 
 // A bare container head in type position is not an unknown
@@ -5933,10 +5947,12 @@ fn check_stmt(idx: int) {
             arena_depth += 1
             if arena_depth == len(arena_names) {
                 push(arena_names, ntext[idx])
+                push(arena_nodes, idx)
                 push(arena_thresh, nsyms)
                 push(arena_syms, nsyms)
             } else {
                 arena_names[arena_depth] = ntext[idx]
+                arena_nodes[arena_depth] = idx
                 arena_thresh[arena_depth] = nsyms
                 arena_syms[arena_depth] = nsyms
             }
@@ -6256,12 +6272,16 @@ fn check_block(idx: int) {
         c = nnext[c]
     }
     if arena_depth != saved_depth {
-        check_node = idx
-        let mut who = ""
+        // Anchor at the mark binding, not the block brace:
+        // the innermost unreset mark, or the outer mark that
+        // was reset inside this block.
+        let mut at = saved_depth
         if arena_depth > saved_depth {
-            who = arena_names[arena_depth]
+            at = arena_depth
         }
-        check_die("arena mark must be reset in its block:", who)
+        check_node = arena_nodes[at]
+        check_die("arena mark must be reset in its block:",
+                  arena_names[at])
     }
     locals_truncate(saved)
 }
@@ -8607,12 +8627,12 @@ fn check_expr_inner(idx: int) {
                 // A non-scalar element is not a mixed-type
                 // array: [[1], [2]] is uniform, it is the
                 // element type itself that is unsupported.
-                check_node = c
+                check_node = expr_head(c)
                 check_die("array element must be one of int, string, float or bool, not",
                           operand_ty_name(c, t))
             }
             if elem_ty != 5 && t != 5 && t != elem_ty {
-                check_node = c
+                check_node = expr_head(c)
                 check_die("array elements must be all one type: int, string, float or bool", "[]")
             }
             c = nnext[c]

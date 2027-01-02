@@ -4762,6 +4762,14 @@ fn check_diag_golden() {
         "enum E { V([string]), N }\nfn main() { let e = E.V([1]); print(0) }\n")
     diag_golden("arrmain", "1:4",
         "fn main() -> [int] { return [1] }\n")
+    diag_golden("arrelemcall", "3:18",
+        "fn word() -> string { return \"x\" }\nfn main() {\n    let xs = [1, word()]\n    print(len(xs))\n}\n")
+    diag_golden("arrelemfield", "4:18",
+        "struct P { name: string }\nfn main() {\n    let p = P(\"x\")\n    let xs = [1, p.name]\n    print(len(xs))\n}\n")
+    diag_golden("arenamark", "3:13",
+        "fn main() {\n    if true {\n        let m = arena_mark()\n        print(1)\n    }\n}\n")
+    diag_golden("arenaresetinner", "2:9",
+        "fn main() {\n    let m = arena_mark()\n    if true {\n        arena_reset(m)\n    }\n    print(1)\n}\n")
     pass("PASS diag golden corpus (proc_run)")
 }
 
