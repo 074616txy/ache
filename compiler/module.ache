@@ -518,7 +518,7 @@ fn mod_expr_kind(k: string) -> bool {
         k == "un" || k == "try" || k == "lambda" || k == "ident" ||
         k == "int" || k == "float" || k == "string" || k == "bool" ||
         k == "nil" || k == "array" || k == "match" || k == "interp" ||
-        k == "await"
+        k == "await" || k == "spawn"
 }
 
 fn mod_reset_nodes() {
@@ -675,6 +675,9 @@ fn mod_opt_type_ok(idx: int, generic_ctx: int) -> bool {
     let callee = nchild[idx]
     if callee < 0 || nkind[callee] != "ident" { return false }
     let a = nnext[callee]
+    if ntext[callee] == "Future" {
+        return a >= 0 && nnext[a] < 0 && mod_scalar_or_param(a, generic_ctx)
+    }
     if ntext[callee] == "chan" {
         return a >= 0 && nnext[a] < 0 && mod_scalar_or_param(a, generic_ctx)
     }
@@ -827,7 +830,9 @@ fn mod_shape(node: int, generic_ctx: int) {
             bad = !expr
         } else if kind == "defer" {
             bad = !(expr || ck == "block")
-        } else if kind == "await" || kind == "spawn" {
+        } else if kind == "await" {
+            bad = !expr
+        } else if kind == "spawn" {
             bad = ck != "call"
         } else if kind == "select" {
             bad = ck != "selarm"
