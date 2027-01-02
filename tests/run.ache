@@ -3696,9 +3696,9 @@ fn check_diff_named_types() {
     expect_rc("option-bad 7", 1,
         check_emit_diff_source("option-bad 7", "fn main() { let x: Option[int] = None(1) print(0) }\n"))
     expect_rc("option-bad 8", 1,
-        check_emit_diff_source("option-bad 8", "fn main() { let x = Some([1]) print(0) }\n"))
+        check_emit_diff_source("option-bad 8", "fn main() { let x: Option[Option[int]] = None print(0) }\n"))
     expect_rc("option-bad 9", 1,
-        check_emit_diff_source("option-bad 9", "fn main() { let x: Option[[int]] = None print(0) }\n"))
+        check_emit_diff_source("option-bad 9", "fn main() { let x: Option[map[string,int]] = None print(0) }\n"))
     expect_rc("option-bad 10", 1,
         check_emit_diff_source("option-bad 10", "fn f() -> Result[int] { return Ok(1) } fn main() { print(0) }\n"))
     expect_rc("option-bad 11", 1,

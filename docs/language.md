@@ -1315,6 +1315,11 @@ builder: nothing is ever freed).
   only (no nested or struct-element arrays). Maps are
   string-to-int only. Enum variants take at most one payload,
   which may be a scalar or a scalar-element array.
+  `Option[T]` and `Result[T,E]` payloads are likewise scalars
+  or scalar-element arrays (`Result[[int],string]`); nested
+  `Option`, struct, and map payloads are refused, and an
+  `Option`/`Result` cannot be a struct field or an enum
+  payload.
 - Nothing is freed except by `arena_reset`: strings, arrays,
   and arena contents otherwise live until the process exits.
   Long-running loops that allocate grow memory unless they

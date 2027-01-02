@@ -1640,9 +1640,22 @@ fn native_scalar_kind(s: string) -> int {
     return 0
 }
 
+// An Option/Result payload kind: a scalar ident, or an array
+// type node ([int] and friends, kinds 3/4/9/10).
+fn native_payload_kind(tnode: int) -> int {
+    if nkind[tnode] == "array" {
+        return native_type_node(tnode)
+    }
+    if nkind[tnode] == "ident" {
+        return native_scalar_kind(ntext[tnode])
+    }
+    fail_native("type payload")
+    return 0
+}
+
 // Option kinds are 200000 + payload (0 = unknown). Result kinds
-// are 210000 + 10*ok + err. Payloads are scalars, so each piece
-// fits in one decimal digit.
+// are 210000 + 100*ok + err: payloads are scalars or arrays,
+// whose kinds reach 10, so each piece needs two decimal digits.
 fn native_opt_type(tnode: int) -> int {
     let callee = nchild[tnode]
     if callee < 0 || nkind[callee] != "ident" {
@@ -1650,20 +1663,20 @@ fn native_opt_type(tnode: int) -> int {
     }
     let a = nnext[callee]
     if ntext[callee] == "Option" {
-        if a < 0 || nnext[a] >= 0 || nkind[a] != "ident" {
+        if a < 0 || nnext[a] >= 0 {
             fail_native("type Option")
         }
-        return 200000 + native_scalar_kind(ntext[a])
+        return 200000 + native_payload_kind(a)
     }
     if ntext[callee] == "Result" {
-        if a < 0 || nkind[a] != "ident" {
+        if a < 0 {
             fail_native("type Result")
         }
         let b = nnext[a]
-        if b < 0 || nnext[b] >= 0 || nkind[b] != "ident" {
+        if b < 0 || nnext[b] >= 0 {
             fail_native("type Result")
         }
-        return 210000 + native_scalar_kind(ntext[a]) * 10 + native_scalar_kind(ntext[b])
+        return 210000 + native_payload_kind(a) * 100 + native_payload_kind(b)
     }
     fail_native("type " + ntext[callee])
     return 0
@@ -1683,12 +1696,12 @@ fn is_optres_kind(k: int) -> bool {
 
 fn opt_payload_kind(k: int) -> int {
     if is_opt_kind(k) { return k - 200000 }
-    if is_res_kind(k) { return ((k - 210000) / 10) }
+    if is_res_kind(k) { return ((k - 210000) / 100) }
     return 0
 }
 
 fn res_err_kind(k: int) -> int {
-    if is_res_kind(k) { return (k - 210000) - opt_payload_kind(k) * 10 }
+    if is_res_kind(k) { return (k - 210000) - opt_payload_kind(k) * 100 }
     return 0
 }
 
@@ -1708,6 +1721,26 @@ fn kinds_fit(got: int, want: int) -> bool {
                (ger == 0 || wer == 0 || ger == wer)
     }
     return false
+}
+
+// Merge two arm kinds that kinds_fit each other: an unknown
+// (0) payload half takes the other side's known half, so a
+// match of Err(["e"]) then Ok(3) is Result[int,[string]],
+// not whichever half came last.
+fn merge_kinds(a: int, b: int) -> int {
+    if is_opt_kind(a) && is_opt_kind(b) {
+        let mut pk = opt_payload_kind(a)
+        if pk == 0 { pk = opt_payload_kind(b) }
+        return 200000 + pk
+    }
+    if is_res_kind(a) && is_res_kind(b) {
+        let mut ok = opt_payload_kind(a)
+        if ok == 0 { ok = opt_payload_kind(b) }
+        let mut er = res_err_kind(a)
+        if er == 0 { er = res_err_kind(b) }
+        return 210000 + ok * 100 + er
+    }
+    return a
 }
 
 fn is_array_kind(k: int) -> bool {
@@ -3468,7 +3501,8 @@ fn opt_ctor_native(i: int) -> int {
         fail_native("constructor arity " + name)
     }
     let pk = expr_native(parg)
-    if pk != 1 && pk != 2 && pk != 6 && pk != 8 {
+    if pk != 1 && pk != 2 && pk != 6 && pk != 8 &&
+       !is_array_kind(pk) {
         fail_native("constructor payload type")
     }
     let slot = save_result()
@@ -3476,7 +3510,7 @@ fn opt_ctor_native(i: int) -> int {
         return construct_opt(1, 200000 + pk, slot, 1)
     }
     if name == "Ok" {
-        return construct_opt(1, 210000 + pk * 10, slot, 1)
+        return construct_opt(1, 210000 + pk * 100, slot, 1)
     }
     return construct_opt(0, 210000 + pk, slot, 1)
 }
@@ -5106,15 +5140,8 @@ fn match_native(i: int) -> int {
             rk = bk
             rk_empty = 0
         }
-        else if kinds_fit(bk, rk) {
-            if (is_opt_kind(rk) && opt_payload_kind(rk) == 0 &&
-                opt_payload_kind(bk) != 0) ||
-               (is_res_kind(rk) &&
-                (opt_payload_kind(rk) == 0 || res_err_kind(rk) == 0)) {
-                rk = bk
-            }
-        } else if kinds_fit(rk, bk) {
-            rk = bk
+        else if kinds_fit(bk, rk) || kinds_fit(rk, bk) {
+            rk = merge_kinds(rk, bk)
         } else { fail_native("match arm type") }
         locals_truncate_native(saved)
         next_slot = saved_slot

@@ -1770,8 +1770,8 @@ for src in \
   'fn main() { let x: Option[int] = None print(match x { Some(v) => v, Some(w) => w, None => 0 }) }' \
   'fn main() { let x = Some print(0) }' \
   'fn main() { let x: Option[int] = None(1) print(0) }' \
-  'fn main() { let x = Some([1]) print(0) }' \
-  'fn main() { let x: Option[[int]] = None print(0) }' \
+  'fn main() { let x: Option[Option[int]] = None print(0) }' \
+  'fn main() { let x: Option[map[string,int]] = None print(0) }' \
   'fn f() -> Result[int] { return Ok(1) } fn main() { print(0) }' \
   'struct S { x: Option[int] } fn main() { print(0) }' \
   'enum E { A(Option[int]), B } fn main() { print(0) }' \
@@ -1783,6 +1783,84 @@ for src in \
   'fn main() { let x: Option[int] = None print(match x { Ok(v) => v, Err(e) => 0 }) }'; do
     printf '%s\n' "$src" > "$T/ache-option-bad.ache"
     expect_fail 1 "bad option program accepted: $src" "$SEED" check "$T/ache-option-bad.ache" 2>/dev/null
+done
+# Array payloads: Option[[int]] / Result[[int],string] and
+# friends. This postdates the seed, so the new checker, the C
+# emitter and the unified native compiler are the judges, not
+# $SEED. Constructors, annotations, parameters, returns,
+# globals, match binders, arm unification (None/Err halves
+# merge with the array half) and ? all carry the array type;
+# nested Option, struct and map payloads stay refused, and a
+# bare Some([]) is Option[[int]], so it does not fit an
+# Option[[string]] annotation.
+cat > "$T/ache-option-array.ache" <<'EOF'
+fn load(ok: bool) -> Result[[int], string] {
+    if ok { return Ok([10, 20, 30]) }
+    return Err("nope")
+}
+fn load2(ok: bool) -> Result[int, [string]] {
+    if ok { return Ok(9) }
+    return Err(["e1", "e2"])
+}
+fn names() -> Option[[string]] { return Some(["a", "bb"]) }
+fn take(o: Option[[bool]]) -> int {
+    return match o { Some(bs) => len(bs), None => 0 }
+}
+fn use_q() -> Result[[float], string] {
+    let xs = load(true)?
+    return Ok([1.5, 2.5])
+}
+fn bad_q() -> Result[[int], [string]] {
+    let v = load2(false)?
+    return Ok([v])
+}
+let g: Option[[int]] = Some([7])
+fn main() {
+    print(match load(true) { Ok(xs) => xs[0] + xs[2], Err(e) => 0 })
+    print(match load(false) { Ok(xs) => len(xs), Err(e) => len(e) })
+    print(match names() { Some(ns) => ns[1], None => "none" })
+    print(take(Some([true, false, true])))
+    print(take(None))
+    let inferred = Some([1, 2])
+    print(match inferred { Some(xs) => len(xs), None => 0 })
+    let merged = match 1 { 0 => None, _ => Some(["x", "y"]) }
+    print(match merged { Some(ns) => len(ns), None => 0 })
+    let rmerged = match 1 { 0 => Err(["e1", "e2"]), _ => Ok(3) }
+    print(match rmerged { Ok(v) => v, Err(es) => len(es) })
+    print(match use_q() { Ok(fs) => fs[1], Err(e) => 0.0 })
+    print(match bad_q() { Ok(xs) => xs[0], Err(es) => len(es) })
+    print(match g { Some(xs) => xs[0], None => 0 })
+    let mut r: Result[[int], [string]] = Err(["x"])
+    r = Ok([5, 6])
+    print(match r { Ok(xs) => xs[1], Err(es) => 0 })
+}
+EOF
+"$T/ache-check" "$T/ache-option-array.ache" > /dev/null
+"$T/ache-emit" "$T/ache-option-array.ache" > "$T/ache-option-array.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-option-array" "$T/ache-option-array.c"
+[ "$("$T/ache-option-array")" = "40
+4
+bb
+3
+0
+2
+2
+3
+2.5
+2
+7
+6" ] || { echo "FAIL option array payload output"; "$T/ache-option-array"; exit 1; }
+"$T/ache-unified" build --target linux-x86_64 "$T/ache-option-array.ache" -o "$T/ache-option-array-native"
+[ "$("$T/ache-option-array-native")" = "$("$T/ache-option-array")" ] || { echo "FAIL option array payload native output"; "$T/ache-option-array-native"; exit 1; }
+for src in \
+  'fn main() { let x: Option[[int]] = Some(["a"]); print(0) }' \
+  'fn main() { let x: Result[[int],string] = Err([1]); print(0) }' \
+  'fn main() { let x: Option[[string]] = Some([]); print(0) }' \
+  'struct P { x: int } fn main() { let x = Some(P(1)); print(0) }' \
+  'fn main() { let x = Some(map_new()); print(0) }' \
+  'fn main() { let x: Option[[int]] = Some([1]); let mut y = x; print(0) }'; do
+    printf '%s\n' "$src" > "$T/ache-option-array-bad.ache"
+    expect_fail 1 "bad option array program accepted: $src" "$T/ache-check" "$T/ache-option-array-bad.ache" 2>/dev/null
 done
 # Match arms unify with each other before any typed boundary:
 # a leading None or [] must not spell the whole match with a
