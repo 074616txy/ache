@@ -15430,6 +15430,8 @@ let mut rw_exports = [""]
 let mut rw_privates = [""]
 let mut rw_locals = "\n"
 
+let mut mod_total_bytes = 0
+
 fn mod_source_cap() -> int {
     let mut cap = 4194304
     if env_has("ACHE_MAX_SOURCE_BYTES") {
@@ -15969,11 +15971,24 @@ fn expand_module(prog: int, path: string, prefix: string,
                     eprint(esc_path(resolved) + ": not a regular file")
                     exit(2)
                 }
-                if file_size(resolved) > mod_source_cap() {
-                    eprint(esc_path(resolved) + ": source too large (limit " + str(mod_source_cap()) + " bytes)")
+                let cap = mod_source_cap()
+                let sz = file_size(resolved)
+                if sz > cap {
+                    eprint(esc_path(resolved) + ": source too large (limit " + str(cap) + " bytes)")
                     exit(2)
                 }
-                lex_all(read_file(resolved))
+                if sz > cap - mod_total_bytes {
+                    eprint(esc_path(resolved) + ": source too large (aggregate limit " + str(cap) + " bytes)")
+                    exit(2)
+                }
+                mod_total_bytes += sz
+                let isrc = read_file(resolved)
+                if len(isrc) - sz > cap - mod_total_bytes {
+                    eprint(esc_path(resolved) + ": source too large (aggregate limit " + str(cap) + " bytes)")
+                    exit(2)
+                }
+                if len(isrc) > sz { mod_total_bytes += len(isrc) - sz }
+                lex_all(isrc)
                 let sub = parse_program()
                 let expanded = expand_module(sub, resolved,
                                              myprefix, false)
@@ -16111,6 +16126,8 @@ fn expand_module(prog: int, path: string, prefix: string,
 }
 
 fn expand_imports(prog: int, entry_path: string) -> int {
+    mod_total_bytes = 0
+    if is_file(entry_path) { mod_total_bytes = file_size(entry_path) }
     mod_stack = ["", mod_normalize(entry_path)]
     return expand_module(prog, entry_path, "", true)
 }

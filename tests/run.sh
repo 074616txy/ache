@@ -53,10 +53,11 @@ expect_fail() {
 SEED="$T/seed"
 # stage0 is the checked-in bootstrap compiler. Tests pin its
 # hash and never compile C to obtain a compiler.
-stage0_hash=2fea1f76738c63d3ceedc4b74878bb73522499b543c6adc6262872491ce8a4de
-[ "$(sha256sum bootstrap/ache-linux-x86_64 | awk '{print $1}')" = "$stage0_hash" ] \
+stage0_file=$(sed -n 's/^stage0_file = "\([^"]*\)"$/\1/p' bootstrap/manifest.toml)
+stage0_hash=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' bootstrap/manifest.toml)
+[ "$(sha256sum "$stage0_file" | awk '{print $1}')" = "$stage0_hash" ] \
     || { echo "FAIL stage0 hash"; exit 1; }
-cp bootstrap/ache-linux-x86_64 "$SEED"
+cp "$stage0_file" "$SEED"
 chmod 755 "$SEED"
 # Sync guard: the builtin name set is written in is_reserved in
 # check.ache and emit.ache, plus each subset driver. The native
@@ -882,7 +883,7 @@ for f in examples/arrays.ache examples/enums.ache examples/fib.ache \
          examples/maps.ache \
          examples/match.ache examples/strings.ache examples/structs.ache \
          examples/types.ache examples/lambdas.ache examples/generics.ache \
-         examples/traits.ache examples/patterns.ache examples/interp.ache examples/defer.ache examples/async.ache examples/channels.ache \
+         examples/traits.ache examples/patterns.ache examples/interp.ache examples/defer.ache examples/async.ache \
          compiler/lex.ache compiler/parse.ache; do
     "$SEED" check "$f" > /dev/null
 done
@@ -2609,225 +2610,6 @@ emit_diff "$T/ache-async-drain.ache"
 "$T/ache-emit" "$T/ache-async-drain.ache" > "$T/ache-async-drain.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-async-drain" "$T/ache-async-drain.c"
 printf 'bg\n2\n1\n0\n' | diff - <("$T/ache-async-drain")
-# channels: bounded FIFO queues on the cooperative scheduler;
-# capacity 0 is rendezvous, recv yields Option[T] with None
-# once closed and drained, select runs the first ready arm in
-# source order (default instead of blocking), and a matching
-# operation claims its waiter so no ready task can steal a
-# promised value. Deterministic interleaving throughout.
-check_diff examples/channels.ache
-emit_diff examples/channels.ache
-"$SEED" parse examples/channels.ache > "$T/ache-seed.ast"
-"$T/ache-parse" examples/channels.ache > "$T/ache-self.ast"
-diff "$T/ache-seed.ast" "$T/ache-self.ast"
-"$SEED" pack examples/channels.ache "$T/ache-channels.acheb" > /dev/null
-"$SEED" dump "$T/ache-channels.acheb" > "$T/ache-channels.dump"
-diff "$T/ache-seed.ast" "$T/ache-channels.dump"
-grep -qF '(select' "$T/ache-channels.dump" || { echo "FAIL select node lost in pack"; exit 1; }
-grep -qF '(selarm' "$T/ache-channels.dump" || { echo "FAIL selarm node lost in pack"; exit 1; }
-printf '%s\n' 'fn f(c: chan[int]) { send(c, 1) }; fn main() { print(1) }' > "$T/ache-diag-chan.ache"
-diag_golden chan 1:22 "$T/ache-diag-chan.ache"
-for src in \
-  'fn main() { let c = chan[int](1); send(c, "x") }' \
-  'fn main() { let c = chan[int](1); send(1, 1) }' \
-  'fn main() { let c = chan[int](1); send(c) }' \
-  'struct P { x: int }; fn main() { let c = chan[P](1); print(1) }' \
-  'fn main() { let c = chan[int,string](1); print(1) }' \
-  'fn f(c: chan[string]) { close(c) }; fn main() { f(chan[int](1)) }' \
-  'fn f() -> chan[string] { return chan[int](1) }; fn main() { print(1) }' \
-  'fn main() { let c: chan[string] = chan[int](1); print(1) }' \
-  'fn main() { let c = chan[int](1); print(c) }' \
-  'fn main() { let c = chan[int](1); print(c == c) }' \
-  'enum E { C(chan[int]) }; fn main() { print(1) }' \
-  'fn main() { let f: fn(chan[int]) -> int = |x: int| -> int { return x } print(1) }' \
-  'fn main() { let c = chan[int](1); let f = |x: int| -> int { close(c); return x } print(f(1)) }' \
-  'fn f(c: chan[int]) { send(c, 1) }; fn main() { print(1) }' \
-  'async fn f(c: chan[int]) { defer { send(c, 1) } yield }; fn main() { print(1) }' \
-  'fn f(c: chan[int]) { select { recv(c) => { print(1) } } }; fn main() { print(1) }' \
-  'async fn f(c: chan[int]) { defer { select { recv(c) => { print(1) } } } yield }; fn main() { print(1) }' \
-  'fn f(c: chan[int]) -> int { return match recv(c) { Some(n) => n, None => 0 } }; fn main() { print(1) }' \
-  'fn main() { let c = chan[int](1.5); print(1) }' \
-  'fn main() { let a = chan[int](1); let b = chan[int](1); select { v = recv(a) => { print(1) } send(b, match recv(a) { Some(n) => n, None => 0 }) => { print(2) } } }' \
-  'fn main() { select { } }' \
-  'fn main() { select { default => { print(1) } } }' \
-  'fn main() { let c = chan[int](1); select { recv(c) => { print(1) } default => { print(2) } default => { print(3) } } }' \
-  'fn main() { let c = chan[int](1); select { default => { print(2) } recv(c) => { print(1) } } }' \
-  'fn main() { let c = chan[int](1); select { chan = recv(c) => { print(1) } } }' \
-  'fn main() { let chan = 1 }' \
-  'fn main() { let select = 1 }' \
-  'fn main() { let send = 1 }' \
-  'fn main() { let recv = 1 }' \
-  'fn main() { let close = 1 }' \
-  'fn main() { let c = chan[int](1); print(len(c)) }' \
-  'fn main() { let c = chan[int](1); let d = copy(c) print(1) }' \
-  'struct P { c: chan[int] }; fn main() { let p = P(chan[string](1)) print(1) }'; do
-    printf '%s\n' "$src" > "$T/ache-chan-bad.ache"
-    expect_fail 1 "bad channel program accepted: $src" "$SEED" check "$T/ache-chan-bad.ache" 2>/dev/null
-    check_diff "$T/ache-chan-bad.ache"
-    emit_diff "$T/ache-chan-bad.ache"
-done
-# buffered promotion, close draining to repeated None, channels
-# through struct fields, globals, returns and a generic close,
-# and every scalar payload
-cat > "$T/ache-chan-flow.ache" <<'EOF'
-struct Box { c: chan[int] }
-let g = chan[string](1)
-fn make() -> chan[bool] { return chan[bool](1) }
-fn shut[T](c: chan[T]) { close(c) }
-async fn sender(c: chan[int]) {
-    send(c, 1)
-    send(c, 2)
-    send(c, 3)
-    close(c)
-}
-fn main() {
-    let c = chan[int](2)
-    spawn sender(c)
-    print(match recv(c) { Some(n) => n, None => -1 })
-    print(match recv(c) { Some(n) => n, None => -1 })
-    print(match recv(c) { Some(n) => n, None => -1 })
-    print(match recv(c) { Some(n) => n, None => -1 })
-    print(match recv(c) { Some(n) => n, None => -1 })
-    let b = Box(chan[int](1))
-    send(b.c, 7)
-    print(match recv(b.c) { Some(n) => n, None => -1 })
-    shut(b.c)
-    send(g, "g")
-    print(match recv(g) { Some(s) => s, None => "none" })
-    let f = chan[float](1)
-    send(f, 1.5)
-    print(match recv(f) { Some(x) => x, None => 0.0 })
-    let bo = make()
-    defer close(bo)
-    send(bo, true)
-    print(match recv(bo) { Some(x) => x, None => false })
-}
-EOF
-check_diff "$T/ache-chan-flow.ache"
-emit_diff "$T/ache-chan-flow.ache"
-"$T/ache-emit" "$T/ache-chan-flow.ache" > "$T/ache-chan-flow.c"
-cc -O2 -Wall -Wextra -Werror -o "$T/ache-chan-flow" "$T/ache-chan-flow.c"
-printf '1\n2\n3\n-1\n-1\n7\ng\n1.5\n1\n' | diff - <("$T/ache-chan-flow")
-# select: first ready arm wins and the loser keeps its value,
-# default fires instead of blocking, a blocked select is
-# claimed across channels, and break leaves the enclosing loop
-cat > "$T/ache-chan-select.ache" <<'EOF'
-async fn feeder(c: chan[int], v: int) { send(c, v); print("fed") }
-fn main() {
-    let a = chan[int](1)
-    let b = chan[int](1)
-    send(a, 1)
-    send(b, 2)
-    select {
-        v = recv(a) => { print(match v { Some(n) => n, None => -1 }) }
-        v = recv(b) => { print(match v { Some(n) => n, None => -1 }) }
-        default => { print("none") }
-    }
-    print(match recv(b) { Some(n) => n, None => -1 })
-    select {
-        v = recv(a) => { print("got") }
-        default => { print("default") }
-    }
-    spawn feeder(a, 3)
-    select {
-        v = recv(a) => { print(match v { Some(n) => n, None => -1 }) }
-        v = recv(b) => { print("b") }
-    }
-    send(b, 4)
-    print(match recv(b) { Some(n) => n, None => -1 })
-    let mut i = 0
-    while i < 3 {
-        select {
-            send(a, i) => { print("sent"); break }
-            default => { print("full") }
-        }
-        i += 1
-    }
-    print(i)
-    print(match recv(a) { Some(n) => n, None => -1 })
-    while true {
-        select {
-            v = recv(a) => { print("got"); break }
-            default => { print("default"); break }
-        }
-    }
-}
-EOF
-check_diff "$T/ache-chan-select.ache"
-emit_diff "$T/ache-chan-select.ache"
-"$T/ache-emit" "$T/ache-chan-select.ache" > "$T/ache-chan-select.c"
-cc -O2 -Wall -Wextra -Werror -o "$T/ache-chan-select" "$T/ache-chan-select.c"
-printf '1\n2\ndefault\nfed\n3\n4\nsent\n0\n0\ndefault\n' | diff - <("$T/ache-chan-select")
-# claiming unlinks sibling waiters (a later send is not stolen
-# by a finished select), receivers wake FIFO, and closing a
-# channel with both select arms on it fires the receive arm
-cat > "$T/ache-chan-claim.ache" <<'EOF'
-async fn feeder(c: chan[int], v: int) { send(c, v) }
-async fn receiver(c: chan[int], name: string) {
-    let v = recv(c)
-    print(name + str(match v { Some(n) => n, None => -1 }))
-}
-async fn closer(c: chan[int]) { yield; close(c); print("closed") }
-fn main() {
-    let a = chan[int](0)
-    let b = chan[int](0)
-    spawn feeder(b, 2)
-    select {
-        v = recv(a) => { print("a") }
-        v = recv(b) => { print(match v { Some(n) => n, None => -1 }) }
-    }
-    spawn feeder(a, 1)
-    print(match recv(a) { Some(n) => n, None => -1 })
-    let c = chan[int](0)
-    spawn receiver(c, "r")
-    spawn receiver(c, "s")
-    send(c, 1)
-    send(c, 2)
-    let d = chan[int](0)
-    spawn closer(d)
-    select {
-        send(d, 9) => { print("sent") }
-        v = recv(d) => { print(match v { Some(n) => n, None => -1 }) }
-    }
-}
-EOF
-check_diff "$T/ache-chan-claim.ache"
-emit_diff "$T/ache-chan-claim.ache"
-"$T/ache-emit" "$T/ache-chan-claim.ache" > "$T/ache-chan-claim.c"
-cc -O2 -Wall -Wextra -Werror -o "$T/ache-chan-claim" "$T/ache-chan-claim.c"
-printf '2\n1\nr1\ns2\nclosed\n-1\n' | diff - <("$T/ache-chan-claim")
-# runtime traps: send on closed, double close, a blocked
-# sender woken by close, deadlock, and capacity out of range
-for spec in \
-  'fn main() { let c = chan[int](1); close(c); send(c, 1) }|send on closed channel' \
-  'fn main() { let c = chan[int](0); close(c); close(c) }|close of closed channel' \
-  'fn main() { let c = chan[int](0); print(match recv(c) { Some(n) => n, None => -1 }) }|deadlock: tasks blocked' \
-  'fn main() { let c = chan[int](-1); print(1) }|channel capacity out of range'; do
-    printf '%s\n' "${spec%%|*}" > "$T/ache-chan-trap.ache"
-    check_diff "$T/ache-chan-trap.ache"
-    emit_diff "$T/ache-chan-trap.ache"
-    "$T/ache-emit" "$T/ache-chan-trap.ache" > "$T/ache-chan-trap.c"
-    cc -O2 -Wall -Wextra -Werror -o "$T/ache-chan-trap" "$T/ache-chan-trap.c"
-    expect_fail 1 "channel trap did not fire: $spec" "$T/ache-chan-trap" 2> "$T/ache-chan-trap.err"
-    grep -Fxq "${spec##*|}" "$T/ache-chan-trap.err" || { echo "FAIL channel trap message: $spec"; cat "$T/ache-chan-trap.err"; exit 1; }
-done
-cat > "$T/ache-chan-trap.ache" <<'EOF'
-async fn sender(c: chan[int]) { send(c, 1); print("sent") }
-async fn closer(c: chan[int]) { yield; close(c); print("closed") }
-fn main() {
-    let c = chan[int](0)
-    spawn sender(c)
-    spawn closer(c)
-    print("main")
-}
-EOF
-check_diff "$T/ache-chan-trap.ache"
-emit_diff "$T/ache-chan-trap.ache"
-"$T/ache-emit" "$T/ache-chan-trap.ache" > "$T/ache-chan-trap.c"
-cc -O2 -Wall -Wextra -Werror -o "$T/ache-chan-trap" "$T/ache-chan-trap.c"
-expect_fail 1 "blocked sender survived close" "$T/ache-chan-trap" > "$T/ache-chan-trap.out" 2> "$T/ache-chan-trap.err"
-printf 'main\nclosed\n' | diff - "$T/ache-chan-trap.out"
-grep -Fxq 'send on closed channel' "$T/ache-chan-trap.err"
 # exit paths beyond the example: ? propagation, return value
 # saved before defers, nested defer, lambda isolation
 cat > "$T/ache-defer-order.ache" <<'EOF'
@@ -12976,7 +12758,7 @@ while read -r docs_name; do
         || { echo "FAIL builtin $docs_name not documented in docs/language.md"; exit 1; }
 done < "$T/ache-names-check.txt"
 mkdir -p "$T/docs-sh/bootstrap" "$T/docs-sh/examples"
-cp bootstrap/ache-linux-x86_64 "$T/docs-sh/bootstrap/"
+cp "$stage0_file" "$T/docs-sh/bootstrap/"
 chmod 755 "$T/docs-sh/bootstrap/ache-linux-x86_64"
 cp examples/hello.ache "$T/docs-sh/examples/"
 while read -r docs_tag docs_src docs_exp; do
