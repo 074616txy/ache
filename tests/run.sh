@@ -1601,7 +1601,7 @@ printf 'fn f() -> int {\n return\n 5\n}\nfn main() { print(f()) }\n' > $T/ache-s
 printf 'fn g() {\n return\n print(99)\n}\nfn main() { g(); print(2) }\n' > $T/ache-sep2.ache
 printf 'fn f() -> int { return 5 }\nfn main() { print(f()) }\n' > $T/ache-sep3.ache
 printf 'fn main() { let x = 1 let y = 2; print(x) }\n' > $T/ache-sep4.ache
-printf 'fn main() { print(1) print(2) }\n' > $T/ache-sep5.ache
+printf 'fn main() { print(1); print(2) }\n' > $T/ache-sep5.ache
 printf 'fn main() { print(1); print(2); }\n' > $T/ache-sep6.ache
 printf 'fn a() {} fn main() { if true { print(1) } print(2) }\n' > $T/ache-sep7.ache
 printf 'fn main() { if true { print(1) }; print(2) }\n' > $T/ache-sep8.ache
