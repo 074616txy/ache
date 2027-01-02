@@ -218,7 +218,7 @@ cat "$tmp/z3.out"
 if grep -q '^PASS z3 proof' "$tmp/z3.out"; then
     echo "PASS z3 proof"
 elif grep -q '^SKIP z3 proof' "$tmp/z3.out"; then
-    echo "SKIP z3 proof (libz3 not found)"
+    echo "SKIP z3 proof (python3 or libz3 not found)"
 else
     echo "FAIL z3 proof: no PASS or SKIP verdict"; exit 1
 fi
