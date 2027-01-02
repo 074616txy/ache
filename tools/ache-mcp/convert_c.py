@@ -44,7 +44,7 @@ RESERVED = {
     "parse_float", "str_float", "byte_at", "exit", "arg",
     "arg_count", "is_nan", "is_inf", "is_finite", "count",
     "pad_left", "pad_right", "trim_chars", "append_file",
-    "write_file", "read_file", "write_bytes", "to_bytes",
+    "write_file", "read_file", "write_bytes", "append_bytes", "to_bytes",
     "from_bytes", "is_digit", "is_alpha", "is_space", "copy",
     "index_of_from", "ends_with", "starts_with", "env_get",
     "env_has", "read_line", "read_stdin", "sort_strings",

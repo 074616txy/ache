@@ -34,7 +34,7 @@ BUILTINS = {
     "sqrt", "ends_with", "replace", "repeat", "trim", "trim_chars",
     "pad_left", "pad_right", "upper", "lower", "map_keys",
     "parse_float", "str_float", "fields", "env_get", "env_has",
-    "append_file", "sort", "read_line", "read_stdin", "write_bytes",
+    "append_file", "sort", "read_line", "read_stdin", "write_bytes", "append_bytes",
     "make_executable", "now_ms", "monotonic_ms", "sleep_ms", "abs",
     "min", "max", "sort_strings", "reverse", "list_dir", "path_join",
     "path_dir", "path_base", "path_ext", "path_stem", "to_bytes",
