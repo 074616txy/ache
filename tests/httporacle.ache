@@ -163,6 +163,20 @@ fn cases0() {
     run_case(["chunked", "3\r\nabc\r\n"], "", "err incomplete chunked body 8\n", 0)
     run_case(["chunked", "-1\r\n\r\n"], "", "err invalid chunk size 0\n", 0)
     run_case(["chunked", "fffffffffffffffff\r\n"], "", "err invalid chunk size 0\n", 0)
+    run_case(["chunked", "1g ;e=x\r\na\r\n0\r\n\r\n"], "", "err invalid chunk size 1\n", 0)
+    run_case(["chunked", "1;e=" + chr(1) + "\r\na\r\n0\r\n\r\n"], "", "err invalid chunk extension 4\n", 0)
+    run_case(["chunked", "1\r\r\na\r\n0\r\n\r\n"], "", "err bare carriage return in chunk size 0\n", 0)
+    run_case(["chunked", ";ext\r\n0\r\n\r\n"], "", "err invalid chunk size 0\n", 0)
+    run_case(["chunked", "1 ; ext\r\na\r\n0\r\n\r\n"], "", "ok\n61\n[]\n17\n", 0)
+    run_case(["chunked", "1 \r\na\r\n0\r\n\r\n"], "", "err invalid chunk size 0\n", 0)
+    run_case(["chunked", "ffffffffffffffff\r\n"], "", "err chunk size too large 0\n", 0)
+    run_case(["chunked", "0000000000000001\r\na\r\n0\r\n\r\n"], "", "ok\n61\n[]\n26\n", 0)
+    // A million tiny chunks (plus 400k with extensions)
+    // built in the driver: size lines parsed in place
+    // finish at once; inspecting a sliced-out size line
+    // rescans the remaining body per chunk and would hit
+    // the case timeout.
+    run_case(["cbig"], "", "1\n1000000\n6000005\n1\n400000\n4000005\n", 0)
     run_case(["req", ("GET / HTTP/1.1\r\nX-H0: v\r\nX-H1: v\r\nX-H2: v\r\nX-H3: v\r\nX-H4: v\r\nX-H5: v\r\nX-H6: v\r\nX-H7: v\r\nX-H8: v\r\nX-H" +
         "9: v\r\nX-H10: v\r\nX-H11: v\r\nX-H12: v\r\nX-H13: v\r\nX-H14: v\r\nX-H15: v\r\nX-H16: v\r\nX-H17: v\r\nX-H18: v\r\nX-H1" +
         "9: v\r\nX-H20: v\r\nX-H21: v\r\nX-H22: v\r\nX-H23: v\r\nX-H24: v\r\nX-H25: v\r\nX-H26: v\r\nX-H27: v\r\nX-H28: v\r\nX-H2" +

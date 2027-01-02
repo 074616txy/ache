@@ -1055,61 +1055,92 @@ fn http_hex_of(n: int) -> string {
     return join(parts, "")
 }
 
+// The size line is parsed in place by offset, never
+// sliced out of s: inspecting a fresh slice of a large
+// string costs O(remaining length) once per slice, which
+// made many-small-chunk bodies quadratic. Data slices are
+// only pushed and joined, which stays linear.
 fn http_decode_chunked_at(s: string, offset: int) -> HttpChunked {
-    if offset < 0 || offset > len(s) {
+    let n = len(s)
+    if offset < 0 || offset > n {
         return http_chunked_err("offset out of range", offset)
     }
     let mut parts = split("", ",")
     let mut p = offset
     while true {
-        let next = http_line_next(s, p)
-        if next < 0 {
-            if len(s) - p > 8192 {
+        let lf = index_of_from(s, "\n", p)
+        if lf < 0 {
+            if n - p > 8192 {
                 return http_chunked_err(
                     "chunk size line too long", p)
             }
             return http_chunked_err("incomplete chunked body", p)
         }
-        let line = http_line_at(s, p)
-        if len(line) > 8192 {
+        let next = lf + 1
+        let mut line_end = lf
+        if line_end > p && byte_at(s, line_end - 1) == 13 {
+            line_end -= 1
+        }
+        let line_len = line_end - p
+        if line_len > 8192 {
             return http_chunked_err("chunk size line too long", p)
         }
-        if http_has_bare_cr(line) {
-            return http_chunked_err(
-                "bare carriage return in chunk size", p)
+        let mut i = p
+        while i < line_end {
+            if byte_at(s, i) == 13 {
+                return http_chunked_err(
+                    "bare carriage return in chunk size", p)
+            }
+            i += 1
         }
-        if len(line) > 0 {
-            let first = byte_at(line, 0)
-            let last = byte_at(line, len(line) - 1)
+        if line_len > 0 {
+            let first = byte_at(s, p)
+            let last = byte_at(s, line_end - 1)
             if first == 32 || first == 9 || last == 32 ||
                     last == 9 {
                 return http_chunked_err("invalid chunk size", p)
             }
         }
-        let semi = index_of(line, ";")
-        let mut size_text = line
+        let mut semi = -1
+        i = p
+        while i < line_end {
+            if byte_at(s, i) == 59 {
+                semi = i
+                break
+            }
+            i += 1
+        }
+        let mut size_end = line_end
         if semi >= 0 {
-            size_text = http_trim_ows(slice(line, 0, semi))
-            let ext = slice(line, semi + 1, len(line))
-            let mut i = 0
-            while i < len(ext) {
-                let b = byte_at(ext, i)
+            size_end = semi
+            i = semi + 1
+            while i < line_end {
+                let b = byte_at(s, i)
                 if !(b == 9 || (b >= 32 && b <= 126) || b >= 128) {
                     return http_chunked_err(
-                        "invalid chunk extension", p + semi + 1 + i)
+                        "invalid chunk extension", i)
                 }
                 i += 1
             }
-        } else {
-            size_text = http_trim_ows(line)
         }
-        if size_text == "" || len(size_text) > 16 {
+        // Trim trailing OWS from the size region. Leading OWS
+        // cannot occur: the line's first byte was checked
+        // above, so digit offsets stay p + i exactly.
+        while size_end > p {
+            let b = byte_at(s, size_end - 1)
+            if b != 32 && b != 9 {
+                break
+            }
+            size_end -= 1
+        }
+        let size_len = size_end - p
+        if size_len == 0 || size_len > 16 {
             return http_chunked_err("invalid chunk size", p)
         }
         let mut size = 0
-        let mut i = 0
-        while i < len(size_text) {
-            let d = http_hex_value(byte_at(size_text, i))
+        i = 0
+        while i < size_len {
+            let d = http_hex_value(byte_at(s, p + i))
             if d < 0 {
                 return http_chunked_err("invalid chunk size", p + i)
             }
@@ -1136,16 +1167,15 @@ fn http_decode_chunked_at(s: string, offset: int) -> HttpChunked {
             return HttpChunked(true, join(parts, ""), h.headers,
                 h.consumed, "", -1)
         }
-        if p + size > len(s) {
+        if p + size > n {
             return http_chunked_err("incomplete chunked body", p)
         }
         push(parts, slice(s, p, p + size))
         p += size
-        // The data is followed by CRLF, or a bare LF.
-        if p < len(s) && byte_at(s, p) == 13 {
+        if p < n && byte_at(s, p) == 13 {
             p += 1
         }
-        if p >= len(s) {
+        if p >= n {
             return http_chunked_err("incomplete chunked body", p)
         }
         if byte_at(s, p) != 10 {

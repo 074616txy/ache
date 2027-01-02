@@ -9831,6 +9831,24 @@ fn main() -> int {
         print(bool_int(http_has_token(block, "x-a", "v")))
         return 0
     }
+    if mode == "cbig" {
+        // Many tiny chunks built in-process (argv cannot
+        // carry them): size lines are parsed in place, so
+        // this finishes at once; slicing each size line out
+        // and inspecting the slice rescans the remaining
+        // body per chunk and hits the harness timeout.
+        let plain = http_decode_chunked(
+            repeat("1\r\na\r\n", 1000000) + "0\r\n\r\n")
+        print(bool_int(plain.ok))
+        print(len(plain.body))
+        print(plain.consumed)
+        let ext = http_decode_chunked(
+            repeat("1;e=x\r\na\r\n", 400000) + "0\r\n\r\n")
+        print(bool_int(ext.ok))
+        print(len(ext.body))
+        print(ext.consumed)
+        return 0
+    }
     if mode == "htoken" {
         print(bool_int(http_has_token(arg(2), arg(3), arg(4))))
         return 0
