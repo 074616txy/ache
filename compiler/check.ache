@@ -1680,13 +1680,32 @@ fn expr_holds_array(idx: int) -> bool {
 // fits any array type at a typed boundary (argument, return,
 // field, payload, assignment), the same way an annotation binds
 // it. Every other value must match exactly.
+fn expr_empty_array(expr: int) -> bool {
+    if nkind[expr] == "array" {
+        return nchild[expr] < 0
+    }
+    if nkind[expr] != "match" {
+        return false
+    }
+    let mut arm = nnext[nchild[expr]]
+    if arm < 0 {
+        return false
+    }
+    while arm >= 0 {
+        if !expr_empty_array(nnext[nchild[arm]]) {
+            return false
+        }
+        arm = nnext[arm]
+    }
+    return true
+}
+
 fn type_accepts(want: int, expr: int) -> bool {
     let t = infer(expr)
     if t == 5 || want == 5 || t == want {
         return true
     }
-    return is_array_ty(want) && nkind[expr] == "array" &&
-           nchild[expr] < 0
+    return is_array_ty(want) && expr_empty_array(expr)
 }
 
 // Does this expression's value alias an array or map owned by an
@@ -2748,7 +2767,7 @@ fn check_annotation_match(let_node: int, annot_ty: int,
     }
     let init = nchild[let_node]
     let empty_array = is_array_ty(annot_ty) &&
-        nkind[init] == "array" && nchild[init] < 0
+        expr_empty_array(init)
     if !empty_array && init_ty != 5 && init_ty != annot_ty {
         let annot = nnext[init]
         check_node = annot

@@ -3360,6 +3360,163 @@ class Converter:
                         self.module_order[target] = self.fresh("keys")
                 self.globals.add(target)
 
+    def check_module_order(self, tree):
+        """Python executes a module top to bottom: a name binds
+        only when its def/class/assignment runs, and the main
+        guard runs where it stands. Ache hoists functions and
+        initializes globals before main, so converting a use
+        that precedes its definition would silently turn a
+        Python NameError into a working program. Refuse those;
+        deferred function bodies may still forward-reference."""
+        top = set()
+        fn_refs = {}
+        fn_calls = {}
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                top.add(node.name)
+            elif isinstance(node, ast.Assign):
+                for t in node.targets:
+                    if isinstance(t, ast.Name):
+                        top.add(t.id)
+            elif isinstance(node, ast.AnnAssign) and \
+                    isinstance(node.target, ast.Name) and \
+                    node.value is not None:
+                top.add(node.target.id)
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef):
+                bound = {a.arg for a in node.args.args}
+                bound |= {a.arg for a in node.args.kwonlyargs}
+                loads = set()
+                calls = set()
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.Name) and \
+                            isinstance(sub.ctx, ast.Store):
+                        bound.add(sub.id)
+                    elif isinstance(sub, ast.Name) and \
+                            isinstance(sub.ctx, ast.Load):
+                        loads.add(sub.id)
+                    elif isinstance(sub, ast.Call) and \
+                            isinstance(sub.func, ast.Name):
+                        calls.add(sub.func.id)
+                fn_refs[node.name] = (loads - bound) & top
+                fn_calls[node.name] = calls & top
+
+        def closure(name, seen=None):
+            seen = set() if seen is None else seen
+            if name in seen:
+                return set()
+            seen.add(name)
+            refs = set(fn_refs.get(name, ()))
+            for callee in fn_calls.get(name, ()):
+                refs |= closure(callee, seen)
+            return refs
+
+        def immediate_loads(node, bound=frozenset()):
+            if isinstance(node, ast.Name) and \
+                    isinstance(node.ctx, ast.Load):
+                if node.id not in bound:
+                    yield node
+                return
+            if isinstance(node, ast.Lambda):
+                for d in node.args.defaults:
+                    yield from immediate_loads(d, bound)
+                for d in node.args.kw_defaults:
+                    if d is not None:
+                        yield from immediate_loads(d, bound)
+                return
+            if isinstance(node, (ast.ListComp, ast.SetComp,
+                                 ast.DictComp, ast.GeneratorExp)):
+                inner = set(bound)
+                for gen in node.generators:
+                    yield from immediate_loads(gen.iter, inner)
+                    for sub in ast.walk(gen.target):
+                        if isinstance(sub, ast.Name):
+                            inner.add(sub.id)
+                    for cond in gen.ifs:
+                        yield from immediate_loads(cond, inner)
+                if isinstance(node, ast.DictComp):
+                    yield from immediate_loads(node.key, inner)
+                    yield from immediate_loads(node.value, inner)
+                else:
+                    yield from immediate_loads(node.elt, inner)
+                return
+            for child in ast.iter_child_nodes(node):
+                yield from immediate_loads(child, bound)
+
+        defined = set()
+        for idx, node in enumerate(tree.body):
+            immediate = []
+            if isinstance(node, ast.Assign):
+                immediate = [node.value]
+            elif isinstance(node, ast.AnnAssign):
+                immediate = [node.annotation]
+                if node.value is not None:
+                    immediate.append(node.value)
+            elif isinstance(node, ast.FunctionDef):
+                immediate = list(node.decorator_list)
+                immediate += node.args.defaults
+                immediate += [d for d in node.args.kw_defaults
+                              if d is not None]
+                immediate += [a.annotation for a in node.args.args
+                              if a.annotation is not None]
+                immediate += [a.annotation
+                              for a in node.args.kwonlyargs
+                              if a.annotation is not None]
+                if node.returns is not None:
+                    immediate.append(node.returns)
+            elif isinstance(node, ast.ClassDef):
+                immediate = list(node.decorator_list)
+                immediate += node.bases
+                immediate += [k.value for k in node.keywords]
+                for item in node.body:
+                    if isinstance(item, ast.FunctionDef):
+                        immediate += [a.annotation
+                                      for a in item.args.args
+                                      if a.annotation is not None]
+                        if item.returns is not None:
+                            immediate.append(item.returns)
+            elif isinstance(node, ast.If) and \
+                    self._is_main_guard(node):
+                later = [n for n in tree.body[idx + 1:]
+                         if isinstance(n, (ast.FunctionDef,
+                                           ast.ClassDef,
+                                           ast.Assign, ast.AnnAssign))]
+                if later:
+                    self.diag(node, "unsupported-order",
+                              "the main guard runs before the "
+                              "definitions below it in Python; "
+                              "move it after them")
+            for expr in immediate:
+                for load in immediate_loads(expr):
+                    if load.id in top and load.id not in defined:
+                        self.diag(load, "unsupported-order",
+                                  "name '%s' is used before it is "
+                                  "defined at module level; Python "
+                                  "raises NameError here" % load.id)
+                for sub in ast.walk(expr):
+                    if isinstance(sub, ast.Call) and \
+                            isinstance(sub.func, ast.Name) and \
+                            sub.func.id in defined:
+                        missing = closure(sub.func.id) - defined
+                        if missing:
+                            self.diag(sub, "unsupported-order",
+                                      "calling '%s' here runs before "
+                                      "'%s' is defined at module "
+                                      "level; Python raises "
+                                      "NameError here"
+                                      % (sub.func.id,
+                                         sorted(missing)[0]))
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                defined.add(node.name)
+            elif isinstance(node, ast.Assign):
+                for t in node.targets:
+                    if isinstance(t, ast.Name):
+                        defined.add(t.id)
+            elif isinstance(node, ast.AnnAssign) and \
+                    isinstance(node.target, ast.Name) and \
+                    node.value is not None:
+                defined.add(node.target.id)
+
     def run(self):
         try:
             tree = ast.parse(self.source)
@@ -3382,6 +3539,7 @@ class Converter:
         self.scope_declared = self.module_declared
         lines = []
         try:
+            self.check_module_order(tree)
             for node in tree.body:
                 if isinstance(node, ast.FunctionDef):
                     lines += self.convert_function(node)
