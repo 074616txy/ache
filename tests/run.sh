@@ -3863,11 +3863,8 @@ out=$(ACHE_TEST_SET=hello ACHE_TEST_EMPTY= "$T/ache-env") || { echo "FAIL env bu
 0" ] || { echo "FAIL env builtins"; exit 1; }
 emit_diff "$T/ache-env.ache"
 reject "env_get int arg" 'fn main() { print(env_get(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "env_has arity" 'fn main() { print(env_has("A", "B")) }'
-check_diff "$T/ache-reject.ache"
 reject "env_get redefinition" 'fn env_get(s: string) -> string { return s } fn main() { print(env_get("A")) }'
-check_diff "$T/ache-reject.ache"
 # arg/arg_count: arg_count includes the program name, arg(0) is
 # that name as invoked, arg(1..) are the arguments (an empty one
 # stays empty), and an index outside 0..arg_count-1 -- negative
@@ -3883,7 +3880,6 @@ world" ] || { echo "FAIL arg builtins"; "$T/ache-arg" hello "" world; exit 1; }
 printf 'fn main() { print(arg_count()) }\n' > "$T/ache-argcount.ache"
 "$SEED" build "$T/ache-argcount.ache" -o "$T/ache-argcount"
 [ "$("$T/ache-argcount")" = "1" ] || { echo "FAIL arg_count with no arguments"; exit 1; }
-check_diff "$T/ache-arg.ache"
 emit_diff "$T/ache-arg.ache"
 printf 'fn main() { print("before"); print(arg(1)); print("after") }\n' > "$T/ache-argoob.ache"
 "$SEED" build "$T/ache-argoob.ache" -o "$T/ache-argoob"
@@ -3899,15 +3895,10 @@ printf 'fn main() { print(arg(arg_count())) }\n' > "$T/ache-argpast.ache"
 rc=0; "$T/ache-argpast" x > /dev/null 2> "$T/ache-argpast.err" || rc=$?
 [ $rc -eq 1 ] && [ "$(cat "$T/ache-argpast.err")" = "arg index out of bounds" ] || { echo "FAIL arg at arg_count rc=$rc"; exit 1; }
 reject "arg arity" 'fn main() { print(arg()) }'
-check_diff "$T/ache-reject.ache"
 reject "arg string index" 'fn main() { print(arg("1")) }'
-check_diff "$T/ache-reject.ache"
 reject "arg_count arity" 'fn main() { print(arg_count(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "arg redefinition" 'fn arg(i: int) -> string { return "x" } fn main() { print(arg(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "arg_count redefinition" 'fn arg_count() -> int { return 0 } fn main() { print(arg_count()) }'
-check_diff "$T/ache-reject.ache"
 # append_file: creates, then appends without truncating; failure is
 # false, not a trap (same contract as write_file)
 printf 'fn main() { print(write_file("'"$T"'/ache-append.txt", "one\\n")); print(append_file("'"$T"'/ache-append.txt", "two\\n")); print(append_file("'"$T"'/ache-append.txt", "three\\n")); print(read_file("'"$T"'/ache-append.txt")); print(append_file("'"$T"'/ache-no-such-dir/x.txt", "x")) }\n' > "$T/ache-append.ache"
@@ -3921,14 +3912,10 @@ two
 three
 
 0" ] || { echo "FAIL append_file builtin"; exit 1; }
-check_diff "$T/ache-append.ache"
 emit_diff "$T/ache-append.ache"
 reject "append_file int arg" 'fn main() { print(append_file("/tmp/x", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "append_file arity" 'fn main() { print(append_file("/tmp/x")) }'
-check_diff "$T/ache-reject.ache"
 reject "append_file redefinition" 'fn append_file(p: string, d: string) -> bool { return true } fn main() { print(append_file("a", "b")) }'
-check_diff "$T/ache-reject.ache"
 # write_bytes: binary output strings cannot hold (NUL included);
 # IO failure is false like write_file, an empty array writes an
 # empty file. make_executable adds execute bits and reports a
@@ -3960,7 +3947,6 @@ out=$(cat "$T/ache-bytes-target.bin") || { echo "FAIL write_bytes symlink target
 emit_diff "$T/ache-bytes-excl.ache"
 out=$("$T/ache-script.sh") || { echo "FAIL make_executable did not chmod +x (rc=$?)"; exit 1; }
 [ "$out" = "from-script" ] || { echo "FAIL make_executable did not chmod +x"; exit 1; }
-check_diff "$T/ache-bytes.ache"
 emit_diff "$T/ache-bytes.ache"
 # a byte outside 0..255 is a program bug: it traps before the file
 # is touched, so the previous content survives
@@ -3972,17 +3958,11 @@ out=$(cat "$T/ache-bytes-keep.bin") || { echo "FAIL write_bytes bad byte truncat
 [ "$out" = "keep" ] || { echo "FAIL write_bytes bad byte truncated file"; exit 1; }
 emit_diff "$T/ache-bytes-bad.ache"
 reject "write_bytes string arg" 'fn main() { print(write_bytes("/tmp/x", "abc")) }'
-check_diff "$T/ache-reject.ache"
 reject "write_bytes arity" 'fn main() { print(write_bytes("/tmp/x")) }'
-check_diff "$T/ache-reject.ache"
 reject "write_bytes redefinition" 'fn write_bytes(p: string, b: int) -> bool { return true } fn main() { print(write_bytes("a", [1])) }'
-check_diff "$T/ache-reject.ache"
 reject "make_executable int arg" 'fn main() { print(make_executable(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "make_executable arity" 'fn main() { print(make_executable("a", "b")) }'
-check_diff "$T/ache-reject.ache"
 reject "make_executable redefinition" 'fn make_executable(p: string) -> bool { return true } fn main() { print(make_executable("a")) }'
-check_diff "$T/ache-reject.ache"
 # sort: int array in place, ascending; duplicates, negatives and
 # near-int64 extremes (comparator must not subtract); empty and
 # single-element arrays are no-ops; aliases see the sorted order
@@ -4000,7 +3980,6 @@ out=$("$T/ache-sort") || { echo "FAIL sort builtin (rc=$?)"; exit 1; }
 42
 1
 3" ] || { echo "FAIL sort builtin"; exit 1; }
-check_diff "$T/ache-sort.ache"
 emit_diff "$T/ache-sort.ache"
 # sort at scale: 5004 pseudo-random values with duplicates and both
 # int64 extremes must come out non-decreasing with the same checksum,
@@ -4017,7 +3996,6 @@ printf 'fn main() { let mut a = []; let mut x = 123456789; for i in 0..5000 { x 
 512
 1
 513" ] || { echo "FAIL sort at scale"; exit 1; }
-check_diff "$T/ache-sortbig.ache"
 emit_diff "$T/ache-sortbig.ache"
 # sort's radix auxiliary buffer is optional: when it cannot be
 # allocated, sort falls back to qsort instead of exiting out of
@@ -4032,22 +4010,14 @@ if [ "$(uname -s)" = "Linux" ]; then
 500001
 1000001" ] || { echo "FAIL sort oom fallback"; exit 1; }
 fi
-check_diff "$T/ache-sortoom.ache"
 emit_diff "$T/ache-sortoom.ache"
 reject "sort string array" 'fn main() { let mut xs = ["b", "a"]; sort(xs) }'
-check_diff "$T/ache-reject.ache"
 reject "sort immutable" 'fn main() { let xs = [2, 1]; sort(xs) }'
-check_diff "$T/ache-reject.ache"
 reject "sort temporary" 'fn main() { sort([2, 1]) }'
-check_diff "$T/ache-reject.ache"
 reject "sort arity" 'fn main() { let mut xs = [2, 1]; sort(xs, xs) }'
-check_diff "$T/ache-reject.ache"
 reject "sort int arg" 'fn main() { let mut x = 1; sort(x) }'
-check_diff "$T/ache-reject.ache"
 reject "sort redefinition" 'fn sort(xs: int) { } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "sort is void" 'fn main() { let mut xs = [2, 1]; print(sort(xs)) }'
-check_diff "$T/ache-reject.ache"
 # read_line keeps the trailing newline so an empty line ("\n") is
 # distinct from EOF (""); read_stdin takes the rest. NUL traps.
 printf 'fn main() { let a = read_line(); print(len(a)); print(a); let b = read_line(); print(len(b)); let c = read_stdin(); print(len(c)); print(c); print(len(read_line())) }\n' > "$T/ache-stdin.ache"
@@ -4155,14 +4125,10 @@ _, status = os.waitpid(pid, 0)
 sys.exit(0 if out == b"4\r\n0\r\n4\r\n" and os.waitstatus_to_exitcode(status) == 0 else 1)
 PYEOF
 fi
-check_diff "$T/ache-stdin.ache"
 emit_diff "$T/ache-stdin.ache"
 reject "read_line arity" 'fn main() { print(read_line(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "read_stdin arity" 'fn main() { print(read_stdin("x")) }'
-check_diff "$T/ache-reject.ache"
 reject "read_line redefinition" 'fn read_line() -> string { return "" } fn main() { print(read_line()) }'
-check_diff "$T/ache-reject.ache"
 # list_dir: names sorted bytewise, dotfiles in, "." and ".." out,
 # empty directory is an empty array, a missing one traps.
 rm -rf "$T/ache-dirtest" && mkdir -p "$T/ache-dirtest/sub"
@@ -4177,14 +4143,10 @@ printf 'fn main() { print(len(list_dir("'"$T"'/ache-no-such-dir-xyz"))) }\n' > "
 rc=0; err=$("$T/ache-listdir" 2>&1 >/dev/null) || rc=$?
 [ $rc -eq 2 ] && [ "$err" = "cannot open directory "$T/ache-no-such-dir-xyz"" ] || { echo "FAIL list_dir missing rc=$rc err=$err"; exit 1; }
 printf 'fn main() { print(join(list_dir("'"$T"'/ache-dirtest"), ",")) }\n' > "$T/ache-listdir.ache"
-check_diff "$T/ache-listdir.ache"
 emit_diff "$T/ache-listdir.ache"
 reject "list_dir arity" 'fn main() { print(len(list_dir())) }'
-check_diff "$T/ache-reject.ache"
 reject "list_dir type" 'fn main() { print(len(list_dir(1))) }'
-check_diff "$T/ache-reject.ache"
 reject "list_dir redefinition" 'fn list_dir(p: string) -> int { return 0 } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 # path_join/path_dir/path_base: pure '/' string ops, no "." or ".."
 # normalization, join is not a sandbox (absolute second arg wins).
 printf 'fn main() { print("[" + path_join("a", "b") + "]"); print("[" + path_join("a//", "b") + "]"); print("[" + path_join("/", "b") + "]"); print("[" + path_join("a", "/b") + "]"); print("[" + path_join("", "b") + "]"); print("[" + path_join("a", "") + "]"); print("[" + path_join("", "") + "]"); print("[" + path_dir("a/b.txt") + "]"); print("[" + path_dir("b.txt") + "]"); print("[" + path_dir("/b.txt") + "]"); print("[" + path_dir("a/b/") + "]"); print("[" + path_dir("a//b") + "]"); print("[" + path_dir("/") + "]"); print("[" + path_dir("") + "]"); print("[" + path_base("a/b.txt") + "]"); print("[" + path_base("a/b/") + "]"); print("[" + path_base("/") + "]"); print("[" + path_base("") + "]") }\n' > "$T/ache-path.ache"
@@ -4208,14 +4170,10 @@ out=$("$T/ache-path") || { echo "FAIL path helpers (rc=$?)"; exit 1; }
 [b]
 []
 []" ] || { echo "FAIL path helpers"; exit 1; }
-check_diff "$T/ache-path.ache"
 emit_diff "$T/ache-path.ache"
 reject "path_join arity" 'fn main() { print(path_join("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "path_dir type" 'fn main() { print(path_dir(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "path_base redefinition" 'fn path_base(p: string) -> string { return p } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 # path_ext keeps the dot; leading dots of the base are not an
 # extension and a dot in a directory part does not count.
 printf 'fn main() { print("[" + path_ext("a/b.tar.gz") + "]"); print("[" + path_stem("a/b.tar.gz") + "]"); print("[" + path_ext(".gitignore") + "]"); print("[" + path_stem(".gitignore") + "]"); print("[" + path_ext("a/.hidden.txt") + "]"); print("[" + path_stem("a/.hidden.txt") + "]"); print("[" + path_ext("b.") + "]"); print("[" + path_stem("b.") + "]"); print("[" + path_ext("a.b/c") + "]"); print("[" + path_ext("..") + "]"); print("[" + path_stem("..") + "]"); print("[" + path_ext("/") + "]"); print("[" + path_stem("a/b/") + "]") }\n' > "$T/ache-ext.ache"
@@ -4234,14 +4192,10 @@ out=$("$T/ache-ext") || { echo "FAIL path_ext/path_stem (rc=$?)"; exit 1; }
 [..]
 []
 [b]" ] || { echo "FAIL path_ext/path_stem"; exit 1; }
-check_diff "$T/ache-ext.ache"
 emit_diff "$T/ache-ext.ache"
 reject "path_ext arity" 'fn main() { print(path_ext("a", "b")) }'
-check_diff "$T/ache-reject.ache"
 reject "path_stem type" 'fn main() { print(path_stem(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "path_ext redefinition" 'fn path_ext(p: string) -> string { return p } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 # to_bytes/from_bytes: string <-> byte array roundtrip, empty string,
 # high bytes, and a pushed byte; from_bytes traps on 0 (a string
 # cannot hold NUL, like chr) and on values outside 1..255.
@@ -4258,7 +4212,6 @@ Hi
 255
 2
 AB" ] || { echo "FAIL to_bytes/from_bytes"; exit 1; }
-check_diff "$T/ache-tobytes.ache"
 emit_diff "$T/ache-tobytes.ache"
 for bad in 'fn main() { print(from_bytes([65, 0, 66])) }' 'fn main() { print(from_bytes([256])) }' 'fn main() { print(from_bytes([-1])) }'; do
     printf '%s\n' "$bad" > "$T/ache-tobytesbad.ache"
@@ -4266,11 +4219,8 @@ for bad in 'fn main() { print(from_bytes([65, 0, 66])) }' 'fn main() { print(fro
     expect_fail 1 "from_bytes trap: $bad" "$T/ache-tobytesbad" 2>/dev/null
 done
 reject "to_bytes arity" 'fn main() { print(len(to_bytes("a", "b"))) }'
-check_diff "$T/ache-reject.ache"
 reject "from_bytes type" 'fn main() { print(from_bytes("ab")) }'
-check_diff "$T/ache-reject.ache"
 reject "to_bytes redefinition" 'fn to_bytes(s: string) -> int { return 1 } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 # file_exists/is_dir: stat-based probes, false (never a trap) for a
 # missing path; a directory exists and is_dir, a file exists only.
 mkdir -p "$T/ache-probe-dir"
@@ -4285,12 +4235,9 @@ out=$("$T/ache-probe") || { echo "FAIL file_exists/is_dir (rc=$?)"; exit 1; }
 0
 0
 0" ] || { echo "FAIL file_exists/is_dir"; exit 1; }
-check_diff "$T/ache-probe.ache"
 emit_diff "$T/ache-probe.ache"
 reject "is_dir type" 'fn main() { print(is_dir(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "file_exists redefinition" 'fn file_exists(p: string) -> bool { return true } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 # is_file: regular files only; a directory, a fifo, a missing path,
 # and a broken symlink are false, a symlink to a file is true.
 rm -rf "$T/ache-isfile"
@@ -4309,12 +4256,9 @@ out=$("$T/ache-isfile-bin") || { echo "FAIL is_file (rc=$?)"; exit 1; }
 0
 0
 0" ] || { echo "FAIL is_file"; exit 1; }
-check_diff "$T/ache-isfile.ache"
 emit_diff "$T/ache-isfile.ache"
 reject "is_file type" 'fn main() { print(is_file(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "is_file redefinition" 'fn is_file(p: string) -> bool { return true } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 # file_readable: access(R_OK) following symlinks; a readable file
 # and directory are true, a broken symlink and a missing path are
 # false, never a trap. An unreadable file is false (root aside).
@@ -4326,12 +4270,9 @@ printf 'fn main() { print(file_readable("'"$T"'/ache-isfile/f.txt")); print(file
 0
 0
 0" ] || { echo "FAIL file_readable"; exit 1; }
-check_diff "$T/ache-freadable.ache"
 emit_diff "$T/ache-freadable.ache"
 reject "file_readable type" 'fn main() { print(file_readable(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "file_readable redefinition" 'fn file_readable(p: string) -> bool { return true } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 # file_size: byte size of a regular file (empty file is 0, symlink
 # follows to the target size); -1, never a trap, for a directory, a
 # fifo, a broken symlink, a missing path, and the empty path.
@@ -4348,37 +4289,26 @@ out=$("$T/ache-fsize-bin") || { echo "FAIL file_size (rc=$?)"; exit 1; }
 -1
 -1
 -1" ] || { echo "FAIL file_size"; exit 1; }
-check_diff "$T/ache-fsize.ache"
 emit_diff "$T/ache-fsize.ache"
 reject "file_size type" 'fn main() { print(file_size(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "file_size redefinition" 'fn file_size(p: string) -> int { return 1 } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 # A local binding may not shadow a builtin name (let, parameter, for
 # variable, match bind): a call to that name always dispatches to the
 # builtin, so the binding would silently not be what is called. The
 # same rule globals and functions already had.
 reject "let shadows builtin" 'fn main() { let mkdir = 1; print(mkdir) }'
-check_diff "$T/ache-reject.ache"
 reject "param shadows builtin" 'fn f(len: int) -> int { return len } fn main() { print(f(3)) }'
-check_diff "$T/ache-reject.ache"
 reject "for shadows builtin" 'fn main() { for print in 0..2 { print(print) } }'
-check_diff "$T/ache-reject.ache"
 reject "match bind shadows builtin" 'enum E { A(int), B } fn main() { let e = E.A(1); print(match e { E.A(str) => str, E.B => 0 }) }'
-check_diff "$T/ache-reject.ache"
 # A struct is constructed by calling its name, so a struct named like
 # a builtin could never be constructed; an enum is constructed
 # through field access, so an enum name may be a builtin.
 reject "struct shadows builtin" 'struct len { x: int } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 # A primitive type name always means the primitive in an annotation,
 # so no struct or enum may take one either.
 reject "struct named int" 'struct int { x: int } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 reject "enum named string" 'enum string { A } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 reject "struct named bool" 'struct bool { x: int } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 reject "enum named float" 'enum float { A, B } fn main() { print(1) }'
 check_diff "$T/ache-reject.ache"
 printf 'enum len { A(int), B } fn main() { let e = len.A(7); print(match e { len.A(v) => v, len.B => 0 }); print(len("abc")) }\n' > "$T/ache-enum-builtin.ache"

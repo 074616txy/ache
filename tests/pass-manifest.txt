@@ -180,6 +180,7 @@ pass	tests/run.ache	PASS check_diff diverging corpus (proc_run)
 pass	tests/run.ache	PASS check_diff minint/neg corpus (proc_run)
 pass	tests/run.ache	PASS check_diff map/eval corpus (proc_run)
 pass	tests/run.ache	PASS check_diff float/env corpus (proc_run)
+pass	tests/run.ache	PASS check_diff fs builtins corpus (proc_run)
 pass	tests/run.ache	PASS source modules (proc_run)
 pass	tests/run.ache	PASS deep nesting rejection (proc_run)
 pass	tests/run.ache	PASS check_diff named early corpus (proc_run)
@@ -288,7 +289,7 @@ conditional	tests/platform-real.ache	PASS platform-real execution (proc_run PATH
 conditional	tests/platform-real.ache	PASS platform-real execution (arg/arg_count via proc_run round trip)	SKIP windows-x86_64 execution|SKIP platform-real: no requested target
 pass	tests/platform-real.ache	PASS tests/platform-real.ache checks
 count	tests/run.ache	396	^[[:space:]]*add_reject\(
-count	tests/run.ache	33	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )?check_diff_source\(
+count	tests/run.ache	34	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )?check_diff_source\(
 count	tests/run.ache	22	^[[:space:]]*expect_seed\(
 count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
 count	tests/run.ache	4	^[[:space:]]*check_emit_one\(
@@ -296,7 +297,7 @@ count	tests/native.ache	295	^[[:space:]]*seed_reject\(
 count	tests/native.ache	59	^[[:space:]]*probe_out\(
 count	tests/native.ache	59	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
-count	tests/run.sh	406	^[[:space:]]*check_diff[[:space:]]
+count	tests/run.sh	336	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	208	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	79	^[[:space:]]*diag_golden\(
 count	tests/native.sh	39	^run_probe[[:space:]]

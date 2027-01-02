@@ -57,7 +57,8 @@
 //     concatenation sites, a middle slice (the map_keys /
 //     map_values / map_remove through equality-condition
 //     fixtures), the floats through env fixtures after
-//     them, the lambda-bad reject list, and the
+//     them, the env/arg through file_size fixtures after
+//     those, the lambda-bad reject list, and the
 //     initializer/assignment/pattern/trim fixtures after
 //     it. Exit code, stdout and stderr must match
 //     exactly, and the exit code must be 0 or 1.
@@ -2400,7 +2401,7 @@ fn check_diff_map_eval() {
     pass("PASS check_diff map/eval corpus (proc_run)")
 }
 
-// First remaining check_diff stretch of run.sh (the
+// Earlier check_diff stretch of run.sh (the
 // floats through env fixtures): str_float/parse
 // formatting, chained assignment, fields/split,
 // near-miss builtin names, for-in snapshots and
@@ -2615,6 +2616,264 @@ fn check_diff_float_env() {
     pass("PASS check_diff float/env corpus (proc_run)")
 }
 
+// Next check_diff stretch of run.sh (the env/arg
+// through file_size fixtures): arg/arg_count,
+// append_file, write_bytes/make_executable, sort
+// (plain, at scale, and the out-of-memory fallback
+// shape), read_line/read_stdin, list_dir, the path
+// helpers, to_bytes/from_bytes, and the
+// file_exists/is_dir/is_file/file_readable/file_size
+// probes. Sources are the shell printf fixtures
+// verbatim, in shell order, with the shell scratch
+// path spelled through scratch here; every fixture
+// accepts. The fifty-five reject-file check_diff
+// sites inside this range (the env/arg/append,
+// write_bytes/make_executable, sort, stdin,
+// list_dir, path, to_bytes, probe, is_file,
+// file_readable, file_size and reserved-name
+// rejects) are already ported by the reject corpus
+// above with diff=true, so they are not duplicated
+// here. The shell check_diff lines for this stretch
+// are deleted; this corpus and the reject corpus own
+// them now. The emit_diff lines beside them stay in
+// run.sh.
+fn check_diff_fs_builtins() {
+    let labels = [
+        "arg", "append", "bytes", "sort",
+        "sortbig", "sortoom", "stdin", "listdir",
+        "path", "ext", "tobytes", "probe",
+        "isfile", "freadable", "fsize"]
+    let sources = [
+        "fn main() { print(arg_count()); "
+            + "print(arg(0) == \""
+            + scratch
+            + "/ache-arg\"); "
+            + "print(arg(1)); "
+            + "print(len(arg(2))); "
+            + "print(arg(3)) }\n",
+        "fn main() { print(write_file(\""
+            + scratch
+            + "/ache-append.txt\", \"one\\n\")); "
+            + "print(append_file(\""
+            + scratch
+            + "/ache-append.txt\", \"two\\n\")); "
+            + "print(append_file(\""
+            + scratch
+            + "/ache-append.txt\", \"three\\n\")); "
+            + "print(read_file(\""
+            + scratch
+            + "/ache-append.txt\")); "
+            + "print(append_file(\""
+            + scratch
+            + "/ache-no-such-dir/x.txt\", \"x\")) }\n",
+        "fn main() { print(write_bytes(\""
+            + scratch
+            + "/ache-bytes.bin\", [0, 1, 255, 65, 0, 10])); "
+            + "print(write_bytes(\""
+            + scratch
+            + "/ache-no-such-dir/x.bin\", [1])); "
+            + "print(write_bytes(\""
+            + scratch
+            + "/ache-empty.bin\", [])); "
+            + "print(write_file(\""
+            + scratch
+            + "/ache-script.sh\", \"#!/bin/sh\\necho from-script\\n\")); "
+            + "print(make_executable(\""
+            + scratch
+            + "/ache-script.sh\")); "
+            + "print(make_executable(\""
+            + scratch
+            + "/ache-no-such-file\")) }\n",
+        "fn main() { let mut xs = [5, -1, 3, 3, 0, "
+            + "9223372036854775807 - 1, -9223372036854775807]; "
+            + "sort(xs); "
+            + "for x in xs { print(x) } let mut empty = []; "
+            + "sort(empty); "
+            + "print(len(empty)); "
+            + "let mut one = [42]; "
+            + "sort(one); "
+            + "print(one[0]); "
+            + "let mut ys = [3, 1, 2]; "
+            + "let zs = ys; "
+            + "sort(ys); "
+            + "print(zs[0]); "
+            + "print(zs[2]) }\n",
+        "fn main() { let mut a = []; "
+            + "let mut x = 123456789; "
+            + "for i in 0..5000 { x = (x * 1103515245 + 12345) % "
+            + "2147483648; "
+            + "push(a, x - 1073741824) } push(a, -9223372036854775807 - "
+            + "1); "
+            + "push(a, 9223372036854775807); "
+            + "push(a, 0); "
+            + "push(a, 0); "
+            + "sort(a); "
+            + "let mut ok = true; "
+            + "let mut sum = 0; "
+            + "for i in 1..len(a) { if a[i - 1] > a[i] { ok = false } } "
+            + "for v in a { sum = sum + v % 1000 } print(ok); "
+            + "print(a[0]); "
+            + "print(a[len(a) - 1]); "
+            + "print(sum); "
+            + "for n in [511, 512, 513] { let mut b = []; "
+            + "for i in 0..n { push(b, n - i) } sort(b); "
+            + "print(b[0]); "
+            + "print(b[n - 1]) } }\n",
+        "fn main() { let mut a = []; "
+            + "for i in 0..1000001 { push(a, 1000001 - i) } sort(a); "
+            + "print(a[0]); "
+            + "print(a[500000]); "
+            + "print(a[1000000]) }\n",
+        "fn main() { let a = read_line(); "
+            + "print(len(a)); "
+            + "print(a); "
+            + "let b = read_line(); "
+            + "print(len(b)); "
+            + "let c = read_stdin(); "
+            + "print(len(c)); "
+            + "print(c); "
+            + "print(len(read_line())) }\n",
+        "fn main() { print(join(list_dir(\""
+            + scratch
+            + "/ache-dirtest\"), \",\")) }\n",
+        "fn main() { print(\"[\" + path_join(\"a\", \"b\") + \"]\"); "
+            + "print(\"[\" + path_join(\"a//\", \"b\") + \"]\"); "
+            + "print(\"[\" + path_join(\"/\", \"b\") + \"]\"); "
+            + "print(\"[\" + path_join(\"a\", \"/b\") + \"]\"); "
+            + "print(\"[\" + path_join(\"\", \"b\") + \"]\"); "
+            + "print(\"[\" + path_join(\"a\", \"\") + \"]\"); "
+            + "print(\"[\" + path_join(\"\", \"\") + \"]\"); "
+            + "print(\"[\" + path_dir(\"a/b.txt\") + \"]\"); "
+            + "print(\"[\" + path_dir(\"b.txt\") + \"]\"); "
+            + "print(\"[\" + path_dir(\"/b.txt\") + \"]\"); "
+            + "print(\"[\" + path_dir(\"a/b/\") + \"]\"); "
+            + "print(\"[\" + path_dir(\"a//b\") + \"]\"); "
+            + "print(\"[\" + path_dir(\"/\") + \"]\"); "
+            + "print(\"[\" + path_dir(\"\") + \"]\"); "
+            + "print(\"[\" + path_base(\"a/b.txt\") + \"]\"); "
+            + "print(\"[\" + path_base(\"a/b/\") + \"]\"); "
+            + "print(\"[\" + path_base(\"/\") + \"]\"); "
+            + "print(\"[\" + path_base(\"\") + \"]\") }\n",
+        "fn main() { print(\"[\" + path_ext(\"a/b.tar.gz\") + \"]\"); "
+            + "print(\"[\" + path_stem(\"a/b.tar.gz\") + \"]\"); "
+            + "print(\"[\" + path_ext(\".gitignore\") + \"]\"); "
+            + "print(\"[\" + path_stem(\".gitignore\") + \"]\"); "
+            + "print(\"[\" + path_ext(\"a/.hidden.txt\") + \"]\"); "
+            + "print(\"[\" + path_stem(\"a/.hidden.txt\") + \"]\"); "
+            + "print(\"[\" + path_ext(\"b.\") + \"]\"); "
+            + "print(\"[\" + path_stem(\"b.\") + \"]\"); "
+            + "print(\"[\" + path_ext(\"a.b/c\") + \"]\"); "
+            + "print(\"[\" + path_ext(\"..\") + \"]\"); "
+            + "print(\"[\" + path_stem(\"..\") + \"]\"); "
+            + "print(\"[\" + path_ext(\"/\") + \"]\"); "
+            + "print(\"[\" + path_stem(\"a/b/\") + \"]\") }\n",
+        "fn main() { let bs = to_bytes(\"Hi\"); "
+            + "print(len(bs)); "
+            + "print(bs[0]); "
+            + "print(bs[1]); "
+            + "print(from_bytes(bs)); "
+            + "print(len(to_bytes(\"\"))); "
+            + "print(\"[\" + from_bytes([]) + \"]\"); "
+            + "let hi = to_bytes(chr(200) + chr(255)); "
+            + "print(hi[0]); "
+            + "print(hi[1]); "
+            + "print(len(from_bytes(hi))); "
+            + "let mut grown = to_bytes(\"A\"); "
+            + "push(grown, 66); "
+            + "print(from_bytes(grown)) }\n",
+        "fn main() { print(file_exists(\""
+            + scratch
+            + "/ache-probe-dir/f.txt\")); "
+            + "print(is_dir(\""
+            + scratch
+            + "/ache-probe-dir/f.txt\")); "
+            + "print(file_exists(\""
+            + scratch
+            + "/ache-probe-dir\")); "
+            + "print(is_dir(\""
+            + scratch
+            + "/ache-probe-dir\")); "
+            + "print(file_exists(\""
+            + scratch
+            + "/ache-no-such-path-xyz\")); "
+            + "print(is_dir(\""
+            + scratch
+            + "/ache-no-such-path-xyz\")); "
+            + "print(file_exists(\"\")) }\n",
+        "fn main() { print(is_file(\""
+            + scratch
+            + "/ache-isfile/f.txt\")); "
+            + "print(is_file(\""
+            + scratch
+            + "/ache-isfile\")); "
+            + "print(is_file(\""
+            + scratch
+            + "/ache-isfile/pipe\")); "
+            + "print(is_file(\""
+            + scratch
+            + "/ache-isfile/link\")); "
+            + "print(is_file(\""
+            + scratch
+            + "/ache-isfile/broken\")); "
+            + "print(is_file(\""
+            + scratch
+            + "/ache-no-such-path-xyz\")); "
+            + "print(is_file(\"\")) }\n",
+        "fn main() { print(file_readable(\""
+            + scratch
+            + "/ache-isfile/f.txt\")); "
+            + "print(file_readable(\""
+            + scratch
+            + "/ache-isfile\")); "
+            + "print(file_readable(\""
+            + scratch
+            + "/ache-isfile/link\")); "
+            + "print(file_readable(\""
+            + scratch
+            + "/ache-isfile/broken\")); "
+            + "print(file_readable(\""
+            + scratch
+            + "/ache-no-such-path-xyz\")); "
+            + "print(file_readable(\"\")) }\n",
+        "fn main() { print(file_size(\""
+            + scratch
+            + "/ache-isfile/five.txt\")); "
+            + "print(file_size(\""
+            + scratch
+            + "/ache-isfile/empty.txt\")); "
+            + "print(file_size(\""
+            + scratch
+            + "/ache-isfile/link\")); "
+            + "print(file_size(\""
+            + scratch
+            + "/ache-isfile\")); "
+            + "print(file_size(\""
+            + scratch
+            + "/ache-isfile/pipe\")); "
+            + "print(file_size(\""
+            + scratch
+            + "/ache-isfile/broken\")); "
+            + "print(file_size(\""
+            + scratch
+            + "/ache-no-such-path-xyz\")); "
+            + "print(file_size(\"\")) }\n"]
+    let wants = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0]
+    if len(labels) != len(sources)
+    || len(labels) != len(wants) {
+        fail("FAIL check_diff fs builtins length drift")
+    }
+    let mut i = 0
+    while i < len(labels) {
+        let rc = check_diff_source("fs builtins "
+            + labels[i], sources[i])
+        expect_rc("fs builtins " + labels[i],
+            wants[i], rc)
+        i += 1
+    }
+    pass("PASS check_diff fs builtins corpus (proc_run)")
+}
+
 fn check_check_diff_corpus() {
     build_ache_check()
     check_diff_tree_files()
@@ -2625,6 +2884,7 @@ fn check_check_diff_corpus() {
     check_diff_minint_neg()
     check_diff_map_eval()
     check_diff_float_env()
+    check_diff_fs_builtins()
     check_diff_named_early()
     check_diff_named_types()
     check_emit_lambda_bad()
@@ -4787,11 +5047,11 @@ fn check_proc_corpus() {
     check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
-    if check_diff_count != 716
+    if check_diff_count != 731
     || emit_diff_count != 463 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 716/463")
+            + str(emit_diff_count) + " want 731/463")
     }
 }
 
@@ -4835,9 +5095,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 40 {
+    if pass_count != 41 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 39")
+            + " want 41")
     }
     print("PASS tests/run.ache shadow checks")
 }
