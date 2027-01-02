@@ -160,6 +160,57 @@ def main():
     check(r.stdout == "hi\n", "git dep app runs", r.stdout)
     pkg("verify", cwd=appg)
 
+    # --- truly offline: origins gone, vendor + lock only ---
+    # Git origin removed: build/verify must not re-resolve,
+    # must not touch the network, must not mutate the lock.
+    lockg_bytes = open(os.path.join(appg, "ache.lock"), "rb").read()
+    check(len(head) == 40 and head.encode() in lockg_bytes,
+          "lock pins full 40-char commit", lockg_bytes)
+    os.rename(libg, libg + "-gone")
+    pkg("verify", cwd=appg)
+    pkg("build", "--locked", cwd=appg)
+    pkg("build", cwd=appg)
+    r = run([os.path.join(appg, "target/appg")], cwd=appg)
+    check(r.stdout == "hi\n", "offline git dep app runs", r.stdout)
+    check(open(os.path.join(appg, "ache.lock"), "rb").read()
+          == lockg_bytes, "offline build leaves lock untouched")
+    os.rename(libg + "-gone", libg)
+    pkg("update", cwd=appg)
+    check(open(os.path.join(appg, "ache.lock"), "rb").read()
+          == lockg_bytes, "update to same resolution is stable")
+
+    # Path origins removed likewise (drop the stray dir first).
+    os.remove(os.path.join(app, ".ache-deps/stray/x.ache"))
+    os.rmdir(os.path.join(app, ".ache-deps/stray"))
+    lock_bytes = open(os.path.join(app, "ache.lock"), "rb").read()
+    os.rename(os.path.join(ROOT, "liba"), os.path.join(ROOT, "liba-gone"))
+    os.rename(os.path.join(ROOT, "libb"), os.path.join(ROOT, "libb-gone"))
+    pkg("verify", cwd=app)
+    pkg("build", "--locked", cwd=app)
+    r = run([os.path.join(app, "target/app")], cwd=app)
+    check(r.stdout == "42\n", "offline path dep app runs", r.stdout)
+    check(open(os.path.join(app, "ache.lock"), "rb").read()
+          == lock_bytes, "offline path build leaves lock untouched")
+    os.rename(os.path.join(ROOT, "liba-gone"), os.path.join(ROOT, "liba"))
+    os.rename(os.path.join(ROOT, "libb-gone"), os.path.join(ROOT, "libb"))
+
+    # Marker/lock disagreement and abbreviated commit: rejected
+    # offline, never silently repaired.
+    marker = os.path.join(appg, ".ache-deps/libg/.ache-vendor.json")
+    marker_bytes = open(marker, "rb").read()
+    with open(marker, "wb") as f:
+        f.write(marker_bytes.replace(head.encode(), b"0" * 40))
+    pkg("verify", cwd=appg, want=1)
+    pkg("build", "--locked", cwd=appg, want=1)
+    with open(marker, "wb") as f:
+        f.write(marker_bytes)
+    with open(os.path.join(appg, "ache.lock"), "wb") as f:
+        f.write(lockg_bytes.replace(head.encode(), head[:7].encode()))
+    pkg("verify", cwd=appg, want=1)
+    with open(os.path.join(appg, "ache.lock"), "wb") as f:
+        f.write(lockg_bytes)
+    pkg("verify", cwd=appg)
+
     # --- rejections ---
     def bad_app(dirname, deps, want=1):
         d = os.path.join(ROOT, dirname)
