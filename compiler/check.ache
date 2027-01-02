@@ -6635,10 +6635,9 @@ fn check_mutable_place(a0: int, immut_msg: string, place_msg: string,
     }
 }
 
-// Let annotation types: the scalars and the four array types the
-// checker actually has. Struct/enum/map annotations wait for the
-// type foundation, so those are unknown types here, spelled as
-// written.
+// Let annotation types: the scalars, the four array types, and
+// the named types (declared struct/enum names, map/Option/Result/
+// chan/Future and generic spellings), spelled as written.
 fn annotation_spelling(annot: int) -> string {
     return type_node_name(annot)
 }
@@ -6690,6 +6689,23 @@ fn let_annotation_ty(let_node: int) -> int {
 // not a conversion. The one literal with no element type of its
 // own is []: it infers as an int array, but annotated [string]
 // it binds as a string array, which is the annotation's job.
+// The mismatch names both sides, like the argument/return
+// mismatches do: the annotation alone ("mismatch: 'P'") never
+// said what the initializer actually was. A got type with no
+// spelling ("?") keeps the annotation-only form.
+fn die_annotation_mismatch(let_node: int, init_ty: int) {
+    let init = nchild[let_node]
+    let annot = nnext[init]
+    check_node = annot
+    let got = operand_ty_name(init, init_ty)
+    if got == "?" {
+        check_die("let annotation type mismatch:",
+                  annotation_spelling(annot))
+    }
+    check_die("let annotation type mismatch: expected",
+              annotation_spelling(annot) + "', got '" + got)
+}
+
 fn check_annotation_match(let_node: int, annot_ty: int,
                           init_ty: int) -> int {
     if annot_ty < 0 {
@@ -6699,10 +6715,7 @@ fn check_annotation_match(let_node: int, annot_ty: int,
     let empty_array = is_array_ty(annot_ty) &&
         expr_empty_array(init)
     if !empty_array && init_ty != 5 && init_ty != annot_ty {
-        let annot = nnext[init]
-        check_node = annot
-        check_die("let annotation type mismatch:",
-                  annotation_spelling(annot))
+        die_annotation_mismatch(let_node, init_ty)
     }
     if (annot_ty == 14 || annot_ty == 15 || annot_ty == 16 ||
          annot_ty == 17 || annot_ty == 18 ||
@@ -6711,22 +6724,16 @@ fn check_annotation_match(let_node: int, annot_ty: int,
         let got = expr_type_name(init)
         if got != "" && (annot_ty == 16 || annot_ty == 17 || annot_ty == 18) &&
            got != annotation_spelling(annot) {
-            check_node = annot
-            check_die("let annotation type mismatch:",
-                      annotation_spelling(annot))
+            die_annotation_mismatch(let_node, init_ty)
         }
         if got != "" && (annot_ty == 7 || annot_ty == 10) &&
            got != annotation_spelling(annot) {
-            check_node = annot
-            check_die("let annotation type mismatch:",
-                      annotation_spelling(annot))
+            die_annotation_mismatch(let_node, init_ty)
         }
         if got != "" && annot_ty != 16 && annot_ty != 17 && annot_ty != 18 &&
            annot_ty != 7 && annot_ty != 10 &&
            !opt_spelling_fits(got, annotation_spelling(annot)) {
-            check_node = annot
-            check_die("let annotation type mismatch:",
-                      annotation_spelling(annot))
+            die_annotation_mismatch(let_node, init_ty)
         }
     }
     return annot_ty
