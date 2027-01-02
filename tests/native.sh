@@ -827,7 +827,7 @@ printf 'hi\n' | cmp - "$tmp/actual.out"
 # File size only moves at page crossings: a 500-byte literal
 # plus the full runtime spills past one page; with only print
 # retained it fits one page again.
-awk 'BEGIN { printf "fn main() -> int { print(\""; for (i = 0; i < 1500; i++) printf "a"; print "\"); return 0 }" }' >biglit.ache
+awk 'BEGIN { printf "fn main() -> int { print(\""; for (i = 0; i < 500; i++) printf "a"; print "\"); return 0 }" }' >biglit.ache
 timeout 30 env -i PATH=/none ./N3 build biglit.ache -o biglit.bin
 timeout 30 env -i PATH=/none ./biglit.bin >"$tmp/actual.out"
 [[ $(wc -c <"$tmp/actual.out") == 501 ]]
