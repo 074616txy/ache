@@ -68,6 +68,12 @@
 //     trim_chars fixtures, and the clear/truncate and
 //     pad through exponent/hex-arm fixtures (their
 //     reject sites ride the reject corpus). Exit code,
+//     corpus), and the float-classification through
+//     trim_chars fixtures (their reject sites ride
+//     the reject corpus), and the hex-arm through
+//     mutable-alias-chain fixtures (rawcr through
+//     nested-binder named fixtures; their reject
+//     sites ride the reject corpus). Exit code,
 //     stdout and stderr must match exactly, and the
 //     exit code must be 0 or 1.
 //   - emit_diff differential: the self-hosted emitter
@@ -3215,6 +3221,73 @@ fn check_diff_clear_literal() {
         i += 1
     }
     pass("PASS check_diff clear/literal corpus (proc_run)")
+// Middle check_diff slice of run.sh (sites 37-71
+// of the 107 remaining, in file order): the hex
+// negative-zero/trailing-ident reject sites, then
+// rawcr, trigraph, clit, dupstr, dupstr2,
+// nodupstr, longarm, copy-builtin, slicearray,
+// the slice reject sites, envset, envseq, the
+// env/cwd reject sites, cwd, noopstr, ops2,
+// nested-binder and the mutable-alias direct/map/
+// string-array/chain reject sites. The fifteen
+// named fixtures below carry their shell
+// printf/generated sources verbatim (clit via
+// from_bytes, longarm rebuilt with repeat, cwd
+// with the scratch path spliced in), in shell
+// order, verdicts pinned: dupstr, dupstr2 and
+// longarm reject, the rest accept. The twenty
+// reject-file check_diff sites in this slice
+// ride the reject corpus above with diff=true,
+// so they are not duplicated here. The shell
+// check_diff lines for this slice are deleted;
+// this corpus and the reject corpus own them now.
+fn check_diff_string_env() {
+    let labels = [
+        "rawcr",
+        "trigraph",
+        "clit",
+        "dupstr",
+        "dupstr2",
+        "nodupstr",
+        "longarm",
+        "copy-builtin",
+        "slicearray",
+        "envset",
+        "envseq",
+        "cwd",
+        "noopstr",
+        "ops2",
+        "nested-binder"]
+    let sources = [
+        "fn main() { print(len(\"a\rb\")); print(\"a\rb\" == \"a\\rb\"); print(match \"x\ry\" { \"x\\ry\" => 7, _ => 0 }) }\n",
+        "fn main() { print(len(\"??/n\")); print(\"??/n\"); print(len(\"a??/\")); print(\"a??/\"); print(\"???/\"); print(len(\"????/\")); print(\"??=??(??)??!??<??>??-??'\"); print(match \"??/\" { \"??/\" => 1, _ => 0 }) }\n",
+        from_bytes([102, 110, 32, 109, 97, 105, 110, 40, 41, 32, 123, 32, 112, 114, 105, 110, 116, 40, 34, 97, 226, 128, 174, 98, 57, 32, 99, 97, 102, 195, 169, 32, 1, 127, 255, 226, 128, 166, 34, 41, 32, 125, 10]),
+        "fn main() { print(match \"a\tb\" { \"a\\tb\" => 1, \"a\tb\" => 2, _ => 0 }) }\n",
+        "fn main() { print(match \"a\rb\" { \"a\\rb\" => 1, \"a\rb\" => 2, _ => 0 }) }\n",
+        "fn main() { print(match \"a\tb\" { \"a\\tb\" => 1, \"a\\rc\" => 2, _ => 0 }) }\n",
+        "fn main() { print(match \"x\" { \"" + repeat("a", 100000) + "\\t\" => 1, \"" + repeat("a", 100000) + "\t\" => 2, _ => 0 }) }\n",
+        "fn main() { let a = [1, 2]; let mut b = copy(a); push(b, 3); b[0] = 9; print(len(a)); print(a[0]); print(len(b)); print(b[0]); let mut m = map_new(); map_set(m, \"k\", 1); let mut n = copy(m); map_set(n, \"k\", 7); map_set(n, \"j\", 8); print(map_len(m)); print(map_get(m, \"k\")); print(map_len(n)); print(map_get(n, \"k\")); let s = \"hi\"; let mut t = copy(s); t += \"!\"; print(s); print(t); let mut xs = [3, 1, 2]; let mut ys = xs; push(ys, 4); print(len(xs)); let zs = xs; sort(xs); print(zs[0]); print(len(zs)); let mut w = match 1 { 1 => copy(a), _ => [9] } push(w, 5); print(len(a)); print(len(w)) }\n",
+        "fn main() { let xs = [10, 20, 30, 40]; let mid = slice(xs, 1, 3); print(len(mid)); print(mid[0]); print(mid[1]); print(len(slice(xs, 0, 0))); print(len(slice(xs, 4, 4))); print(len(slice(xs, 0, 4))); let mut tail = slice(xs, 2, 4); push(tail, 50); tail[0] = 99; print(len(xs)); print(xs[2]); print(len(tail)); print(tail[0]); let words = [\"ache\", \"blood\", \"ache\"]; print(join(slice(words, 1, 3), \"-\")); print(join(slice(words, 0, 1), \"-\")); print(len(slice(words, 3, 3))); let rev = [40, 10, 30]; let mut sorted = slice(rev, 0, 3); sort(sorted); print(sorted[0]); print(rev[0]); print(slice(\"abcdef\", 1, 4)); print(slice(\"abc\", 3, 3) == \"\") }\n",
+        "fn main() { print(env_get(\"ACHE_TEST_NEW\")); print(env_set(\"ACHE_TEST_NEW\", \"one\")); print(env_get(\"ACHE_TEST_NEW\")); let before = env_get(\"ACHE_TEST_NEW\"); print(env_set(\"ACHE_TEST_NEW\", \"second\")); print(before); print(len(before)); print(env_get(\"ACHE_TEST_NEW\")); print(env_set(\"ACHE_TEST_NEW\", \"\")); print(env_has(\"ACHE_TEST_NEW\")); print(len(env_get(\"ACHE_TEST_NEW\"))); print(env_set(\"\", \"x\")); print(env_set(\"A=B\", \"x\")); print(env_unset(\"ACHE_TEST_NEW\")); print(env_has(\"ACHE_TEST_NEW\")); print(env_unset(\"ACHE_TEST_NEW\")); print(env_unset(\"\")); print(env_unset(\"A=B\")) }\n",
+        "let mut n = 0\nfn key() -> string { n = n + 1; return \"ACHE_TEST_SEQ\" }\nfn val() -> string { n = n + 10; return str(n) }\nfn main() { print(env_set(key(), val())); print(env_get(\"ACHE_TEST_SEQ\")); print(n) }\n",
+        "fn main() { print(pid() > 0); print(pid() == pid()); print(chdir(\"" + scratch + "/ache-cwdtest\")); print(ends_with(cwd(), \"/ache-cwdtest\")); let before = cwd(); print(chdir(\"sub\")); print(ends_with(cwd(), \"/ache-cwdtest/sub\")); print(ends_with(before, \"/ache-cwdtest\")); print(write_file(\"rel.txt\", \"hi\")); print(read_file(\"rel.txt\")); print(chdir(\"..\")); print(ends_with(cwd(), \"/ache-cwdtest\")); print(chdir(\"" + scratch + "/ache-no-such-dir-xyz\")); print(chdir(\"\")); print(chdir(\"/etc/passwd\")); print(ends_with(cwd(), \"/ache-cwdtest\")) }\n",
+        "fn main() { print(\"[\" + trim(\"  hi\") + \"]\"); print(\"[\" + trim(\"hi\") + \"]\"); print(upper(\"ABC\")); print(lower(\"abc\")); print(upper(\"123abc\")); print(replace(\"abc\", \"z\", \"q\")); print(replace(\"abc\", \"b\", \"b\")); print(repeat(\"abc\", 1)); print(\"[\" + slice(\"abc\", 0, 3) + \"]\"); print(\"[\" + slice(\"abc\", 1, 1) + \"]\"); print(\"abc\" + \"\"); print(\"\" + \"abc\"); print(chr(65) + chr(65) + chr(255) == \"AA\" + chr(255)); print(trim_chars(\"xxhi\", \"x\")); print(trim_chars(\"hi\", \"\")) }\n",
+        "enum E { A, B } fn f(x: int) -> int { return x } fn main() { let mut a = 8; let mut b = 2; a += b; a -= 1; a *= 2; a /= 3; a %= 4; print(a == 2); print(a != b); print(a <= b); print(a >= b); print(a > 0 && b > 0); print(a > 9 || b > 0); print(f(a << 2)); print(a >> 1); print(match E.B { E.A => 1, E.B => 2 }); for i in 0..3 { print(i) } let mut c = 12; c &= 10; c |= 3; c ^= 5; c <<= 1; c >>= 2; print(c); let mut s = \"x\"; s += \"y\"; print(s) }\n",
+        "enum E { A(int), B } fn main() { let a = [1]; let mut b = match E.A(5) { E.A(a) => match E.A(6) { E.A(x) => a, _ => 9 }, _ => 8 } print(b) }\n"]
+    let wants = [0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+    if len(labels) != len(sources)
+    || len(labels) != len(wants) {
+        fail("FAIL check_diff string/env length drift")
+    }
+    let mut i = 0
+    while i < len(labels) {
+        let rc = check_diff_source("string/env "
+            + labels[i], sources[i])
+        expect_rc("string/env " + labels[i],
+            wants[i], rc)
+        i += 1
+    }
+    pass("PASS check_diff string/env corpus (proc_run)")
 }
 
 fn check_check_diff_corpus() {
@@ -3231,6 +3304,7 @@ fn check_check_diff_corpus() {
     check_diff_named_mid()
     check_diff_float_arena()
     check_diff_clear_literal()
+    check_diff_string_env()
     check_diff_named_early()
     check_diff_named_types()
     check_emit_lambda_bad()
@@ -6037,11 +6111,11 @@ fn check_proc_corpus() {
     check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
-    if check_diff_count != 809
+    if check_diff_count != 824
     || emit_diff_count != 674 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 809/674")
+            + str(emit_diff_count) + " want 824/674")
     }
 }
 
@@ -6085,9 +6159,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 49 {
+    if pass_count != 50 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 49")
+            + " want 50")
     }
     print("PASS tests/run.ache shadow checks")
 }

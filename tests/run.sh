@@ -6040,7 +6040,6 @@ out=$("$T/ache-rawcr") || { echo "FAIL raw CR string (rc=$?)"; exit 1; }
 [ "$out" = "3
 1
 7" ] || { echo "FAIL raw CR string"; exit 1; }
-check_diff "$T/ache-rawcr.ache"
 # trigraphs are ordinary bytes in an Ache string, never C
 # trigraphs: ??/ must not become a backslash (which would turn
 # "??/n" into a newline and "a??/" into an unterminated C
@@ -6061,7 +6060,6 @@ printf '4\n??/n\n4\na??/\n???/\n5\n??=??(??)??!??<??>??-??\047\n1\n' > "$T/ache-
 rc=0; "$T/ache-trigraph" > "$T/ache-trigraph.out" 2> "$T/ache-trigraph.err" || rc=$?
 [ $rc -eq 0 ] && [ ! -s "$T/ache-trigraph.err" ] || { echo "FAIL trigraph program rc=$rc"; cat "$T/ache-trigraph.err"; exit 1; }
 cmp "$T/ache-trigraph.expected" "$T/ache-trigraph.out" || { echo "FAIL trigraph string bytes"; od -An -c "$T/ache-trigraph.out"; exit 1; }
-check_diff "$T/ache-trigraph.ache"
 # a long run of trigraphs must not send the self-hosted emitter
 # quadratic either; that emit fixture lives in tests/run.ache
 # a long literal containing one raw CR must not send the
@@ -6084,7 +6082,6 @@ printf 'a\342\200\256b9 caf\303\251 \001\177\377\342\200\246\n' > $T/ache-clit.e
 rc=0; $T/ache-clit > $T/ache-clit.out 2> $T/ache-clit.err || rc=$?
 [ $rc -eq 0 ] && [ ! -s $T/ache-clit.err ] || { echo "FAIL C literal program rc=$rc"; cat $T/ache-clit.err; exit 1; }
 cmp $T/ache-clit.expected $T/ache-clit.out || { echo "FAIL C literal runtime bytes"; od -An -tx1 $T/ache-clit.out; exit 1; }
-check_diff $T/ache-clit.ache
 # a long non-ASCII literal: every byte escapes, and neither
 # emitter may go quadratic building the encoded form; that
 # emit fixture lives in tests/run.ache
@@ -6094,23 +6091,19 @@ check_diff $T/ache-clit.ache
 printf 'fn main() { print(match "a\tb" { "a\\tb" => 1, "a\tb" => 2, _ => 0 }) }\n' > "$T/ache-dupstr.ache"
 rc=0; "$SEED" check "$T/ache-dupstr.ache" 2>/dev/null || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL duplicate string arm tab rc=$rc"; exit 1; }
-check_diff "$T/ache-dupstr.ache"
 printf 'fn main() { print(match "a\rb" { "a\\rb" => 1, "a\rb" => 2, _ => 0 }) }\n' > "$T/ache-dupstr2.ache"
 rc=0; "$SEED" check "$T/ache-dupstr2.ache" 2>/dev/null || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL duplicate string arm CR rc=$rc"; exit 1; }
-check_diff "$T/ache-dupstr2.ache"
 printf 'fn main() { print(match "a\tb" { "a\\tb" => 1, "a\\rc" => 2, _ => 0 }) }\n' > "$T/ache-nodupstr.ache"
 "$SEED" build "$T/ache-nodupstr.ache" -o "$T/ache-nodupstr"
 out=$("$T/ache-nodupstr") || { echo "FAIL distinct string arms (rc=$?)"; exit 1; }
 [ "$out" = "1" ] || { echo "FAIL distinct string arms"; exit 1; }
-check_diff "$T/ache-nodupstr.ache"
 # a long string arm containing an escape must not send the
 # self-hosted checker quadratic either, and its decoded key must
 # still collide with the same arm spelled with a raw tab
 { printf 'fn main() { print(match "x" { "'; head -c 100000 /dev/zero | tr '\0' 'a'; printf '\\t" => 1, "'; head -c 100000 /dev/zero | tr '\0' 'a'; printf '\t" => 2, _ => 0 }) }\n'; } > "$T/ache-longarm.ache"
 rc=0; "$SEED" check "$T/ache-longarm.ache" 2>/dev/null || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL duplicate long string arm rc=$rc"; exit 1; }
-check_diff "$T/ache-longarm.ache"
 # immutable aliasing: a mutable binding may not alias an array or
 # map owned by an immutable binding, through a name, a match arm
 # or an assignment expression; copy() makes an independent value.
@@ -6134,7 +6127,6 @@ hi!
 4
 2
 3" ] || { echo "FAIL copy builtin"; "$T/ache-copy-builtin"; exit 1; }
-check_diff "$T/ache-copy-builtin.ache"
 # slice also takes arrays: a fresh copy of the half-open range,
 # with string slice's bounds trap. The result is independent of
 # the source (pushing to it, or sorting it, leaves the source
@@ -6159,7 +6151,6 @@ ache
 40
 bcd
 1" ] || { echo "FAIL slice array"; "$T/ache-slicearray"; exit 1; }
-check_diff "$T/ache-slicearray.ache"
 # slice takes [float] and [bool] arrays too: the element slots
 # are copied like [int]/[string]. The stage0 seed still rejects
 # these, so this runs the self-hosted checker/emitter directly
@@ -6187,15 +6178,10 @@ for bad_slice in 'slice([1, 2], 0, 5)' 'slice([1, 2], -1, 1)' 'slice([1, 2], 2, 
     [ $rc -eq 1 ] && [ "$err" = "slice out of bounds" ] || { echo "FAIL $bad_slice rc=$rc err=$err"; exit 1; }
 done
 reject "slice int arg" 'fn main() { print(slice(1, 0, 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "slice map arg" 'fn main() { let m = map_new(); print(slice(m, 0, 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "slice float bound" 'fn main() { print(slice([1], 0.0, 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "slice string bound" 'fn main() { print(slice("abc", "0", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "slice arity" 'fn main() { print(slice([1], 0)) }'
-check_diff "$T/ache-reject.ache"
 # --- stdlib-env regression block (rebased onto 1bd0201) ---
 # env_set/env_unset: this process only; set replaces, a string
 # read before the replace is a snapshot (env_get copies, since
@@ -6221,22 +6207,16 @@ second
 1
 0
 0" ] || { echo "FAIL env_set/env_unset"; ACHE_TEST_NEW=outer "$T/ache-envset"; exit 1; }
-check_diff "$T/ache-envset.ache"
 # env_set arguments evaluate left to right like every call
 printf 'let mut n = 0\nfn key() -> string { n = n + 1; return "ACHE_TEST_SEQ" }\nfn val() -> string { n = n + 10; return str(n) }\nfn main() { print(env_set(key(), val())); print(env_get("ACHE_TEST_SEQ")); print(n) }\n' > $T/ache-envseq.ache
 "$SEED" build $T/ache-envseq.ache -o $T/ache-envseq
 [ "$($T/ache-envseq)" = "1
 11
 11" ] || { echo "FAIL env_set arg order"; "$T/ache-envseq"; exit 1; }
-check_diff "$T/ache-envseq.ache"
 reject "env_set arity" 'fn main() { print(env_set("A")) }'
-check_diff "$T/ache-reject.ache"
 reject "env_set type" 'fn main() { print(env_set("A", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "env_unset type" 'fn main() { print(env_unset(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "env_set redefinition" 'fn env_set(a: string, b: string) -> bool { return true } fn main() { print(env_set("A", "B")) }'
-check_diff "$T/ache-reject.ache"
 # cwd/chdir/pid: cwd is a snapshot (ends_with, since /tmp may be a
 # symlink), chdir moves relative file paths with it and is false
 # -- leaving cwd unchanged -- for a missing path, "", and a file;
@@ -6260,17 +6240,11 @@ hi
 0
 1" ] || { echo "FAIL cwd/chdir/pid"; "$T/ache-cwd"; exit 1; }
 [ -f "$T/ache-cwdtest/sub/rel.txt" ] || { echo "FAIL chdir relative write"; exit 1; }
-check_diff "$T/ache-cwd.ache"
 reject "cwd arity" 'fn main() { print(cwd(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "pid arity" 'fn main() { print(pid(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "chdir type" 'fn main() { print(chdir(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "cwd redefinition" 'fn cwd() -> string { return "" } fn main() { print(cwd()) }'
-check_diff $T/ache-reject.ache
 reject "pid shadow" 'fn main() { let pid = 1; print(pid) }'
-check_diff $T/ache-reject.ache
 
 # --- alloc regression block (rebased onto 1bd0201) ---
 # no-op string operations share their input instead of copying
@@ -6295,7 +6269,6 @@ abc
 1
 hi
 hi" ] || { echo "FAIL no-op string sharing values"; exit 1; }
-check_diff "$T/ache-noopstr.ache"
 # ...and at scale: no-op operations on a 200KB string in a loop
 # must not retain a fresh copy per iteration (5000 iterations
 # of five copying no-ops retained ~5GB before sharing)
@@ -6321,7 +6294,6 @@ printf 'enum E { A, B } fn f(x: int) -> int { return x } fn main() { let mut a =
 2
 7
 xy" ] || { echo "FAIL two-byte operators"; exit 1; }
-check_diff "$T/ache-ops2.ache"
 
 # a nested match's binder does not un-shadow an enclosing match's
 # binder: here the inner arm's a is the outer binder (an int), not
@@ -6332,15 +6304,10 @@ printf 'enum E { A(int), B } fn main() { let a = [1]; let mut b = match E.A(5) {
 "$SEED" build "$T/ache-nested-binder.ache" -o "$T/ache-nested-binder"
 out=$("$T/ache-nested-binder") || { echo "FAIL nested match binder value (rc=$?)"; exit 1; }
 [ "$out" = "5" ] || { echo "FAIL nested match binder value"; exit 1; }
-check_diff "$T/ache-nested-binder.ache"
 reject "mutable alias direct" 'fn main() { let a = [1]; let mut b = a; push(b, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias map" 'fn main() { let m = map_new(); let mut n = m; map_set(n, "k", 1) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias string array" 'fn main() { let a = ["x"]; let mut b = a; push(b, "y") }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias chain" 'fn main() { let a = [1]; let b = a; let mut c = b; push(c, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias match" 'fn main() { let a = [1]; let mut b = match 1 { 1 => [9], _ => a } push(b, 2) }'
 check_diff "$T/ache-reject.ache"
 reject "mutable alias nested match" 'fn main() { let a = [1]; let mut b = match 1 { 1 => match 2 { 2 => a, _ => [9] }, _ => [8] } push(b, 2) }'

@@ -172,6 +172,7 @@ pass	tests/run.ache	PASS check_diff fs builtins corpus (proc_run)
 pass	tests/run.ache	PASS check_diff named mid corpus (proc_run)
 pass	tests/run.ache	PASS check_diff float/arena corpus (proc_run)
 pass	tests/run.ache	PASS check_diff clear/literal corpus (proc_run)
+pass	tests/run.ache	PASS check_diff string/env corpus (proc_run)
 pass	tests/run.ache	PASS source modules (proc_run)
 pass	tests/run.ache	PASS deep nesting rejection (proc_run)
 pass	tests/run.ache	PASS check_diff named early corpus (proc_run)
@@ -327,7 +328,7 @@ skip	tests/run.sh	1	SKIP sanitizer
 skip	tests/native.sh	1	SKIP native: Linux x86-64 required
 skip	tests/platform-real.ache	3	SKIP
 count	tests/run.ache	406	^[[:space:]]*add_reject\(
-count	tests/run.ache	69	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )?check_diff_source\(
+count	tests/run.ache	70	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )?check_diff_source\(
 count	tests/run.ache	22	^[[:space:]]*expect_seed\(
 count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
 count	tests/run.ache	5	^[[:space:]]*check_emit_one\(
@@ -336,7 +337,7 @@ count	tests/native.ache	25	^[[:space:]]*subset_reject\(
 count	tests/native.ache	147	^[[:space:]]*probe_out\(
 count	tests/native.ache	147	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
-count	tests/run.sh	69	^[[:space:]]*check_diff[[:space:]]
+count	tests/run.sh	36	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	79	^[[:space:]]*diag_golden\(
 count	tests/native.sh	34	^run_probe[[:space:]]
