@@ -5787,6 +5787,7 @@ fn check_stmt(idx: int) {
         if annot_ty < 0 && (infer(nchild[idx]) == 14 ||
                             infer(nchild[idx]) == 15) &&
            contains(expr_type_name(nchild[idx]), "?") {
+            check_node = idx
             check_die("cannot infer the full type, annotate the binding:",
                       ntext[idx])
         }
@@ -9888,6 +9889,7 @@ fn check_program(prog: int) {
             if annot_ty < 0 && (infer(nchild[c]) == 14 ||
                                 infer(nchild[c]) == 15) &&
                contains(expr_type_name(nchild[c]), "?") {
+                check_node = c
                 check_die("cannot infer the full type, annotate the binding:",
                           ntext[c])
             }
