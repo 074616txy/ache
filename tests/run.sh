@@ -2874,8 +2874,8 @@ fn main() {
     print(match recv(a) { Some(n) => n, None => -1 })
     while true {
         select {
-            v = recv(a) => { print("got") break }
-            default => { print("default") break }
+            v = recv(a) => { print("got"); break }
+            default => { print("default"); break }
         }
     }
 }
