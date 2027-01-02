@@ -2243,6 +2243,8 @@ AcheArray* ache_v_local_buckets;
 int64_t ache_v_live;
 int64_t ache_v_next_slot;
 int64_t ache_v_frame_slots;
+AcheArray* ache_v_ret_sites;
+int64_t ache_v_ret_count;
 AcheArray* ache_v_pool_words;
 AcheArray* ache_v_pool_ids;
 AcheArray* ache_v_fn_next;
@@ -2515,6 +2517,7 @@ int64_t ache_u_pool(const char*);
 int64_t ache_u_finish_base();
 void ache_u_emit_pool_word(const char*);
 int64_t ache_u_storage();
+void ache_u_emit_return_epilogue();
 int64_t ache_u_save_result();
 int64_t ache_u_name_hash(const char*);
 int64_t ache_u_bucket_of(const char*, int64_t);
@@ -9027,6 +9030,16 @@ if ((ache_v_next_slot > ache_v_frame_slots)) {
 }
 return ache_v_d;
 }
+void ache_u_emit_return_epilogue() {
+if (({ int64_t _a0 = ache_v_ret_count; int64_t _a1 = (ache_v_ret_sites)->len; (_a0 == _a1); })) {
+(void)(({ AcheArray* _a0 = ache_v_ret_sites; int64_t _a1 = (ache_v_code)->len; ache_arr_push(_a0, (int64_t)(uintptr_t)(_a1)); }));
+}
+else {
+(void)(({ AcheArray* _a = ache_v_ret_sites; int64_t _i = ache_v_ret_count; int64_t _v = (int64_t)(uintptr_t)((ache_v_code)->len); ache_arr_set(_a, _i, _v); _v; }));
+}
+(void)(({ int64_t _v = ache_v_ret_count; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_ret_count = _v; _v; }));
+(void)(ache_u_emit_epilogue());
+}
 int64_t ache_u_save_result() {
 int64_t ache_v_d = ache_u_storage(); (void)ache_v_d;
 (void)(ache_u_emit_mov_store_rbp(ache_v_d, ache_v_rax));
@@ -12946,7 +12959,7 @@ if ((ache_v_cur_ret != 7LL)) {
 }
 (void)(ache_u_emit_mov_imm32(ache_v_rax, 0LL));
 }
-(void)(ache_u_emit_epilogue());
+(void)(ache_u_emit_return_epilogue());
 }
 else if ((strcmp(ache_v_k, "if") == 0)) {
 int64_t ache_v_alt = ache_u_label_new(); (void)ache_v_alt;
@@ -16979,11 +16992,29 @@ return ((int64_t)((uint64_t)((((int64_t)((uint64_t)(((int64_t)((uint64_t)(ache_u
 int64_t ache_u_reserve_frame() {
 (void)((ache_v_next_slot = 0LL));
 (void)((ache_v_frame_slots = 0LL));
+(void)((ache_v_ret_count = 0LL));
 (void)(ache_u_locals_truncate_native(0LL));
 (void)(ache_u_emit_prologue(1LL));
 return ((int64_t)((uint64_t)((ache_v_code)->len) - (uint64_t)(4LL)));
 }
 void ache_u_close_frame(__attribute__((unused)) int64_t ache_v_pos) {
+if ((ache_v_frame_slots == 0LL)) {
+AcheArray* ache_v_nop = ache_arr_of(10, (int64_t)(uintptr_t)(0x66LL), (int64_t)(uintptr_t)(0x66LL), (int64_t)(uintptr_t)(0x0FLL), (int64_t)(uintptr_t)(0x1FLL), (int64_t)(uintptr_t)(0x84LL), (int64_t)(uintptr_t)(0x00LL), (int64_t)(uintptr_t)(0LL), (int64_t)(uintptr_t)(0LL), (int64_t)(uintptr_t)(0LL), (int64_t)(uintptr_t)(0LL)); (void)ache_v_nop;
+int64_t ache_v_i = 0LL; (void)ache_v_i;
+while ((ache_v_i < 10LL)) {
+(void)(({ AcheArray* _a = ache_v_code; int64_t _i = ((int64_t)((uint64_t)(((int64_t)((uint64_t)(ache_v_pos) - (uint64_t)(6LL)))) + (uint64_t)(ache_v_i))); int64_t _v = (int64_t)(uintptr_t)(ache_arr_get(ache_v_nop, ache_v_i)); ache_arr_set(_a, _i, _v); _v; }));
+(void)(({ int64_t _v = ache_v_i; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_i = _v; _v; }));
+}
+(void)((ache_v_i = 0LL));
+while ((ache_v_i < ache_v_ret_count)) {
+(void)(({ AcheArray* _a = ache_v_code; int64_t _i = ache_arr_get(ache_v_ret_sites, ache_v_i); int64_t _v = (int64_t)(uintptr_t)(0x5DLL); ache_arr_set(_a, _i, _v); _v; }));
+(void)(({ int64_t _v = ache_v_i; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_i = _v; _v; }));
+}
+(void)(ache_u_emit_mov_imm32(ache_v_rax, 0LL));
+(void)(ache_u_emit_pop(ache_v_rbp));
+(void)(ache_u_emit_ret());
+return;
+}
 int64_t ache_v_n = ache_u_frame_bytes(ache_v_frame_slots); (void)ache_v_n;
 int64_t ache_v_i = 0LL; (void)ache_v_i;
 while ((ache_v_i < 4LL)) {
@@ -17597,6 +17628,8 @@ ache_v_local_buckets = ache_arr_of(0);
 ache_v_live = 0LL;
 ache_v_next_slot = 0LL;
 ache_v_frame_slots = 0LL;
+ache_v_ret_sites = ache_arr_of(1, (int64_t)(uintptr_t)(0LL));
+ache_v_ret_count = 0LL;
 ache_v_pool_words = ache_arr_of(1, (int64_t)(uintptr_t)(""));
 ache_v_pool_ids = ache_arr_of(1, (int64_t)(uintptr_t)(0LL));
 ache_v_fn_next = ache_arr_of(1, (int64_t)(uintptr_t)(0LL));

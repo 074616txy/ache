@@ -6290,6 +6290,31 @@ fn main() {
 EOF
 run_probe lastarg
 echo "PASS native last argument register probes"
+# A function that allocates no frame slot skips its frame
+# setup; every return, the fallthrough and calls made from
+# such a function still have to work.
+cat >frameless.ache <<'EOF'
+fn answer() -> int { return 42 }
+fn greet() { print("hi") }
+fn pick() -> int {
+    if true { return 1 }
+    return 2
+}
+fn nested() -> int { return answer() + pick() }
+fn with_local() -> int {
+    let x = 5
+    return x + answer()
+}
+fn main() {
+    greet()
+    print(answer())
+    print(pick())
+    print(nested())
+    print(with_local())
+}
+EOF
+run_probe frameless
+echo "PASS native frameless function probes"
 # Float compound assignment promotes an int right side, as the
 # checker rules it, on locals and struct fields alike.
 cat >floatcompound.ache <<'EOF'

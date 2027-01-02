@@ -50,6 +50,8 @@ let mut local_buckets = []
 let mut live = 0
 let mut next_slot = 0
 let mut frame_slots = 0
+let mut ret_sites = [0]
+let mut ret_count = 0
 let mut pool_words = [""]
 let mut pool_ids = [0]
 // Hash side-indexes over functions_native and globals_native,
@@ -179,6 +181,16 @@ fn storage() -> int {
     next_slot += 1
     if next_slot > frame_slots { frame_slots = next_slot }
     return d
+}
+
+// A return epilogue, recording the leave byte. If the function
+// turns out to use no frame slot at all, close_frame rewrites
+// each recorded leave into a pop rbp (see there).
+fn emit_return_epilogue() {
+    if ret_count == len(ret_sites) { push(ret_sites, len(code)) }
+    else { ret_sites[ret_count] = len(code) }
+    ret_count += 1
+    emit_epilogue()
 }
 
 fn save_result() -> int {
@@ -3764,7 +3776,7 @@ fn stmt_native(i: int) {
             if cur_ret != 7 { fail_native("return type") }
             emit_mov_imm32(rax, 0)
         }
-        emit_epilogue()
+        emit_return_epilogue()
     } else if k == "if" {
         let alt = label_new()
         let done = label_new()
@@ -8315,12 +8327,41 @@ fn alt_stack_at() -> int {
 fn reserve_frame() -> int {
     next_slot = 0
     frame_slots = 0
+    ret_count = 0
     locals_truncate_native(0)
     emit_prologue(1)
     return len(code) - 4
 }
 
 fn close_frame(pos: int) {
+    if frame_slots == 0 {
+        // No slot was ever allocated, so nothing in the body
+        // addresses through rbp (parameters, locals and every
+        // temporary allocate a slot first) and rbp was never
+        // set. Keep the push rbp: it is what makes rsp 16-byte
+        // aligned at call sites, and the matching pop restores
+        // the caller's rbp. The mov rbp, rsp and sub rsp, 0
+        // between them are dead; NOP them out (pos points at
+        // the sub immediate, six bytes past the mov) and turn
+        // each return's leave, which would load rsp from the
+        // unset rbp, into that pop. One ten-byte NOP, not ten
+        // one-byte NOPs, so the patch costs no extra decode.
+        let nop = [0x66, 0x66, 0x0F, 0x1F, 0x84, 0x00, 0, 0, 0, 0]
+        let mut i = 0
+        while i < 10 {
+            code[pos - 6 + i] = nop[i]
+            i += 1
+        }
+        i = 0
+        while i < ret_count {
+            code[ret_sites[i]] = 0x5D
+            i += 1
+        }
+        emit_mov_imm32(rax, 0)
+        emit_pop(rbp)
+        emit_ret()
+        return
+    }
     let n = frame_bytes(frame_slots)
     let mut i = 0
     while i < 4 {
