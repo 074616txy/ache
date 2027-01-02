@@ -1,11 +1,13 @@
 // Shadow test runner, written in Ache: the pure (file-reading
-// only) checks from tests/run.sh plus a proc_run helper corpus
+// only) checks from tests/run.sh plus a proc_run corpus
 // (examples build/run against goldens, lex/parse fixtures,
-// pack/dump round trip), reimplemented on shared runtime
-// helpers (run_child / expect_seed / reject_one and friends)
-// so the shell blocks can eventually be deleted. For now run.sh builds and runs this
-// in addition to the shell originals, which remain
-// authoritative; nothing here replaces them yet. Building
+// pack/dump round trip, the full reject corpus, accept and
+// CLI cases), reimplemented on shared runtime helpers
+// (run_child / expect_seed / reject_one and friends) so the
+// shell blocks can eventually be deleted. For now run.sh
+// builds and runs this in addition to the shell originals,
+// which remain authoritative; nothing here replaces them
+// yet. Building
 // this file needs a current compiler (proc_run postdates the
 // stage0 seed): run.sh builds it with the unified binary.
 //
@@ -36,6 +38,11 @@
 //   - no C sources in the tree (*.c / *.h), excluding .git
 //     and tools/ache-mcp/samples, and never descending into
 //     a symlinked directory.
+//   - the reject corpus: every reject() case in run.sh, in
+//     shell order, exactly rc 1 from seed check; the cases
+//     run.sh follows with check_diff also hold the
+//     self-hosted checker to the seed on stdout, stderr and
+//     exit code, byte for byte.
 //
 // Extraction follows the shell originals: the function body
 // runs from the line holding the marker to the first line

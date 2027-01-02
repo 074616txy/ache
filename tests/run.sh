@@ -62,8 +62,10 @@ chmod 755 "$SEED"
 # Shadow test runner: tests/run.ache reimplements the pure
 # checks below and later in this file (sync guards, builtin
 # documentation, VS Code files, no C sources) plus a proc_run
-# helper corpus (examples, fixtures, pack/dump) in Ache. It
-# runs in addition to the shell originals, which stay
+# corpus (examples, fixtures, pack/dump, the full reject
+# corpus with check_diff parity, accept and CLI cases) in
+# Ache, on shared runtime helpers. It runs in addition to
+# the shell originals, which stay
 # authoritative until the shadow has proven itself; delete
 # nothing yet. proc_run postdates the stage0 seed, so the
 # runner is built with the unified current compiler.
