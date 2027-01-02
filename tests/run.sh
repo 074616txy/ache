@@ -4765,17 +4765,11 @@ out=$("$T/ache-clear") || { echo "FAIL clear (rc=$?)"; exit 1; }
 0
 0
 z" ] || { echo "FAIL clear"; "$T/ache-clear"; exit 1; }
-check_diff "$T/ache-clear.ache"
 reject "clear immutable" 'fn main() { let xs = [1, 2]; clear(xs) }'
-check_diff "$T/ache-reject.ache"
 reject "clear string" 'fn main() { let mut s = "ab"; clear(s) }'
-check_diff "$T/ache-reject.ache"
 reject "clear arity" 'fn main() { let mut xs = [1]; clear(xs, xs) }'
-check_diff "$T/ache-reject.ache"
 reject "clear is void" 'fn main() { let mut xs = [1]; print(clear(xs)) }'
-check_diff "$T/ache-reject.ache"
 reject "clear redefinition" 'fn clear(xs: int) { } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # truncate drops the tail past n in either array kind, keeping
 # the array usable; n outside 0..len traps. Mutable place.
 printf 'fn main() { let mut xs = [1, 2, 3, 4]; truncate(xs, 2); print(len(xs)); print(xs[0] + xs[1]); truncate(xs, 2); print(len(xs)); push(xs, 9); print(xs[2]); truncate(xs, 0); print(len(xs)); let mut ws = ["a", "b", "c"]; truncate(ws, 1); print(join(ws, "|")); let mut zs = [5, 6, 7]; truncate(zs, pop(zs) - 5); print(len(zs)); print(zs[0] + zs[1]) }\n' > "$T/ache-truncate.ache"
@@ -4789,7 +4783,6 @@ out=$("$T/ache-truncate") || { echo "FAIL truncate (rc=$?)"; exit 1; }
 a
 2
 11" ] || { echo "FAIL truncate"; "$T/ache-truncate"; exit 1; }
-check_diff "$T/ache-truncate.ache"
 printf 'fn main() { let mut xs = [1, 2]; truncate(xs, 3) }\n' > "$T/ache-truncate-oob.ache"
 "$SEED" build "$T/ache-truncate-oob.ache" -o "$T/ache-truncate-oob"
 if "$T/ache-truncate-oob" > /dev/null 2> "$T/ache-truncate-oob.err"; then echo "FAIL truncate oob ran"; exit 1; fi
@@ -4798,7 +4791,6 @@ printf 'fn main() { let mut xs = [1, 2]; truncate(xs, 0 - 1) }\n' > "$T/ache-tru
 "$SEED" build "$T/ache-truncate-neg.ache" -o "$T/ache-truncate-neg"
 if "$T/ache-truncate-neg" > /dev/null 2>&1; then echo "FAIL truncate negative ran"; exit 1; fi
 reject "truncate immutable" 'fn main() { let xs = [1, 2]; truncate(xs, 1) }'
-check_diff "$T/ache-reject.ache"
 reject "truncate string" 'fn main() { let mut s = "ab"; truncate(s, 1) }'
 reject "truncate length type" 'fn main() { let mut xs = [1]; truncate(xs, "1") }'
 reject "truncate arity" 'fn main() { let mut xs = [1]; truncate(xs) }'
@@ -5808,7 +5800,6 @@ hi
 hi
 aba
 [      hihi  ]" ] || { echo "FAIL pad"; exit 1; }
-check_diff "$T/ache-pad.ache"
 printf 'fn main() { print(pad_left("a", 5, "")) }\n' > "$T/ache-pad-empty.ache"
 "$SEED" build "$T/ache-pad-empty.ache" -o "$T/ache-pad-empty"
 rc=0; "$T/ache-pad-empty" > /dev/null 2> "$T/ache-pad-empty.err" || rc=$?
@@ -5818,11 +5809,8 @@ printf 'fn main() { print(pad_right("a", 9223372036854775807, "x")) }\n' > "$T/a
 rc=0; "$T/ache-pad-big" > /dev/null 2> "$T/ache-pad-big.err" || rc=$?
 [ $rc -eq 1 ] && grep -q "pad_right: result too large" "$T/ache-pad-big.err" || { echo "FAIL pad big rc=$rc"; exit 1; }
 reject "pad_left arity" 'fn main() { print(pad_left("a", 5)) }'
-check_diff "$T/ache-reject.ache"
 reject "pad_right string width" 'fn main() { print(pad_right("a", "5", "x")) }'
-check_diff "$T/ache-reject.ache"
 reject "pad_left redefinition" 'fn pad_left(s: string, w: int, p: string) -> string { return s } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # large repeat/pad fills: one-byte, short-pattern and long-pattern
 # fills, the short-fill boundary, and truncated cycling pads must
 # spell exactly what the per-copy/per-byte fills did
@@ -5840,7 +5828,6 @@ zxy
 =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-x
 99999
 fgabcd" ] || { echo "FAIL large repeat/pad fill"; exit 1; }
-check_diff "$T/ache-fill.ache"
 # underscore and leading-zero decimal literals: underscores are
 # separators and leading zeros are decimal, never C octal, so
 # 0_010 and 010 are ten (not eight), 0_08 is eight, and an
@@ -5873,7 +5860,6 @@ diff "$T/ache-seed.tokens" "$T/ache-self.tokens"
 "$SEED" parse "$T/ache-zerolit.ache" > "$T/ache-seed.ast"
 "$T/ache-parse" "$T/ache-zerolit.ache" > "$T/ache-self.ast"
 diff "$T/ache-seed.ast" "$T/ache-self.ast"
-check_diff "$T/ache-zerolit.ache"
 "$SEED" pack "$T/ache-zerolit.ache" "$T/ache-zerolit.acheb" > /dev/null
 "$SEED" info "$T/ache-zerolit.acheb" > /dev/null
 "$SEED" dump "$T/ache-zerolit.acheb" > "$T/ache-zerolit.dump"
@@ -5883,24 +5869,19 @@ diff "$T/ache-seed.ast" "$T/ache-zerolit.dump"
 printf 'fn main() { print(match 10 { 0_010 => 1, 10 => 2, _ => 3 }) }\n' > "$T/ache-zerolitdup.ache"
 rc=0; "$SEED" check "$T/ache-zerolitdup.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
 [ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "error 1:42: duplicate match arm in 'match'" ] || { echo "FAIL zerolit duplicate rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
-check_diff "$T/ache-zerolitdup.ache"
 for dup in 'match 10 { 010 => 1, 0_010 => 2, _ => 3 }' \
            'match 0 { 0_ => 1, 0 => 2, _ => 3 }' \
            'match 0 { -0_ => 1, 0_0 => 2, _ => 3 }' \
            'match 0 - 9223372036854775807 - 1 { -0_9223372036854775808 => 1, -9223372036854775808 => 2, _ => 3 }'; do
     printf 'fn main() { print(%s) }\n' "$dup" > "$T/ache-zerolitdup.ache"
     expect_fail 1 "duplicate zerolit pattern accepted: $dup" "$SEED" check "$T/ache-zerolitdup.ache" 2>/dev/null
-    check_diff "$T/ache-zerolitdup.ache"
 done
 # the range check reads the same decimal value: the one-past
 # magnitude is out of range bare and under a minus alike
 reject "zerolit out of range" 'fn main() { print(0_9223372036854775808) }'
-check_diff "$T/ache-reject.ache"
 reject "zerolit negative out of range" 'fn main() { print(-0_9223372036854775809) }'
-check_diff "$T/ache-reject.ache"
 # a long run of zeros and underscores still emits in bulk
 { printf 'fn main() { print(0_'; head -c 200000 /dev/zero | tr '\0' '0'; printf '_1) }\n'; } > "$T/ache-zerolitlong.ache"
-check_diff "$T/ache-zerolitlong.ache"
 # hex integer literals: 0x/0X, underscores between digits, value
 # capped at int64 max like decimal; match patterns key by value,
 # so 0x10 duplicates 16 and -0x0 duplicates 0
@@ -5921,16 +5902,13 @@ diff "$T/ache-seed.tokens" "$T/ache-self.tokens"
 "$SEED" parse "$T/ache-hex.ache" > "$T/ache-seed.ast"
 "$T/ache-parse" "$T/ache-hex.ache" > "$T/ache-self.ast"
 diff "$T/ache-seed.ast" "$T/ache-self.ast"
-check_diff "$T/ache-hex.ache"
 printf 'fn main() { print(0x) }\n' > "$T/ache-badhex.ache"
 se=0; "$SEED" lex "$T/ache-badhex.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || se=$?
 ee=0; "$T/ache-lex" "$T/ache-badhex.ache" > "$T/ache-self.out" 2> "$T/ache-self.err" || ee=$?
 [ $se -eq 1 ] && [ $ee -eq 1 ] || { echo "FAIL bad hex exit ($se/$ee)"; exit 1; }
 [ ! -s "$T/ache-seed.out" ] && [ ! -s "$T/ache-self.out" ] || { echo "FAIL bad hex stdout not empty"; exit 1; }
 diff "$T/ache-seed.err" "$T/ache-self.err"
-check_diff "$T/ache-badhex.ache"
 reject "hex underscore only" 'fn main() { print(0x_) }'
-check_diff "$T/ache-reject.ache"
 reject "hex out of range" 'fn main() { print(0x8000000000000000) }'
 # float literals out of double range are rejected like oversized
 # ints: overflow to inf and underflow of a nonzero literal to zero
@@ -5939,16 +5917,13 @@ reject "hex out of range" 'fn main() { print(0x8000000000000000) }'
 # subnormal stays legal
 { printf 'fn main() { print('; head -c 400 /dev/zero | tr '\0' 9; printf '.0) }\n'; } > "$T/ache-floatbig.ache"
 expect_fail 1 "float overflow accepted" "$SEED" check "$T/ache-floatbig.ache" 2>/dev/null
-check_diff "$T/ache-floatbig.ache"
 { printf 'fn main() { print(0.'; head -c 400 /dev/zero | tr '\0' 0; printf '1) }\n'; } > "$T/ache-floattiny.ache"
 expect_fail 1 "float underflow accepted" "$SEED" check "$T/ache-floattiny.ache" 2>/dev/null
-check_diff "$T/ache-floattiny.ache"
 { printf 'fn main() { print(17976931348623157'; head -c 292 /dev/zero | tr '\0' 0; printf '.0); print(0.'; head -c 323 /dev/zero | tr '\0' 0; printf '5) }\n'; } > "$T/ache-floatbound.ache"
 "$SEED" build "$T/ache-floatbound.ache" -o "$T/ache-floatbound"
 out=$("$T/ache-floatbound") || { echo "FAIL float boundary literals (rc=$?)"; exit 1; }
 [ "$out" = "1.7976931348623157e+308
 5e-324" ] || { echo "FAIL float boundary literals"; exit 1; }
-check_diff "$T/ache-floatbound.ache"
 # exponent float literals: 1e3, 1.5e-3, 2E+2; a zero mantissa
 # stays zero however large the exponent digits, and range checks
 # apply to exponent form exactly as to plain form
@@ -5963,35 +5938,22 @@ out=$("$T/ache-floatexp") || { echo "FAIL exponent float literals (rc=$?)"; exit
 1.7976931348623157e+308
 5e-324
 100000000000.0" ] || { echo "FAIL exponent float literals"; "$T/ache-floatexp"; exit 1; }
-check_diff "$T/ache-floatexp.ache"
 reject "float bare exponent" 'fn main() { print(1e) }'
-check_diff "$T/ache-reject.ache"
 reject "float exponent sign only" 'fn main() { print(1.5e+) }'
-check_diff "$T/ache-reject.ache"
 reject "float exponent overflow" 'fn main() { print(1e999) }'
-check_diff "$T/ache-reject.ache"
 reject "float exponent underflow" 'fn main() { print(1e-999) }'
-check_diff "$T/ache-reject.ache"
 # float match arms key by value: exponent and plain spellings of
 # one value duplicate, and -0e5 duplicates 0.0
 reject "exponent duplicate arm" 'fn main() { print(match 1000.0 { 1e3 => 1, 1000.0 => 2, _ => 3 }) }'
-check_diff "$T/ache-reject.ache"
 reject "exponent case duplicate arm" 'fn main() { print(match 1000.0 { 1E3 => 1, 1e3 => 2, _ => 3 }) }'
-check_diff "$T/ache-reject.ache"
 reject "negative zero exponent arm" 'fn main() { print(match 0.0 { -0e5 => 1, 0.0 => 2, _ => 3 }) }'
-check_diff "$T/ache-reject.ache"
 printf 'fn main() { print(match 1.5e3 { 1e3 => 1, 1.5e3 => 2, _ => 3 }) }\n' > "$T/ache-exparm.ache"
 "$SEED" build "$T/ache-exparm.ache" -o "$T/ache-exparm"
 out=$("$T/ache-exparm") || { echo "FAIL exponent match arm (rc=$?)"; exit 1; }
 [ "$out" = "2" ] || { echo "FAIL exponent match arm"; exit 1; }
-check_diff "$T/ache-exparm.ache"
-check_diff "$T/ache-reject.ache"
 reject "hex duplicate arm" 'fn main() { let x = 16; print(match x { 0x10 => 1, 16 => 2, _ => 3 }) }'
-check_diff "$T/ache-reject.ache"
 reject "hex negative zero arm" 'fn main() { let x = 0; print(match x { -0x0 => 1, 0 => 2, _ => 3 }) }'
-check_diff "$T/ache-reject.ache"
 reject "hex trailing ident" 'fn main() { print(0x1g) }'
-check_diff "$T/ache-reject.ache"
 # stdout write failure must not exit 0 with the output silently
 # lost: every command reports it as an IO error (exit 2) with a
 # stderr diagnostic. /dev/full is Linux/BSD; skip where absent.

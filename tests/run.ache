@@ -64,11 +64,12 @@
 //     it, the enum-builtin through insert fs/sort
 //     fixtures after those (carried by the fs/sort corpus
 //     below; their reject neighbours ride the reject
-//     corpus), and the float-classification through
-//     trim_chars fixtures (their reject sites ride
-//     the reject corpus). Exit code, stdout and
-//     stderr must match exactly, and the exit code
-//     must be 0 or 1.
+//     corpus), the float-classification through
+//     trim_chars fixtures, and the clear/truncate and
+//     pad through exponent/hex-arm fixtures (their
+//     reject sites ride the reject corpus). Exit code,
+//     stdout and stderr must match exactly, and the
+//     exit code must be 0 or 1.
 //   - emit_diff differential: the self-hosted emitter
 //     (compiler/emit.ache built by the seed) against seed
 //     check on the named fixtures of the first emit blocks
@@ -3144,6 +3145,78 @@ fn check_diff_float_arena() {
     pass("PASS check_diff float/arena corpus (proc_run)")
 }
 
+// Clear/truncate and pad-through-exponent-arm check_diff
+// stretches of run.sh: clear, truncate, pad, fill,
+// zerolit, the five zerolitdup spellings (the shell
+// loop over four duplicate-arm variants plus the
+// pinned first one), zerolitlong, hex, badhex,
+// floatbig, floattiny, floatbound, floatexp and
+// exparm, sources verbatim from the shell printf
+// fixtures in shell order; the generated long-literal
+// fixtures are rebuilt with repeat at the same lengths
+// the shell head -c pipelines used. The twenty-three
+// reject-file check_diff sites inside these ranges
+// ride the reject corpus above with diff=true (the
+// stray repeat after exparm rechecked the negative
+// zero exponent arm, already covered there), so they
+// are not duplicated here. The shell check_diff lines
+// for these stretches are deleted; this corpus and
+// the reject corpus own them now.
+fn check_diff_clear_literal() {
+    let labels = [
+        "clear",
+        "truncate",
+        "pad",
+        "fill",
+        "zerolit",
+        "zerolitdup",
+        "zerolitdup-1",
+        "zerolitdup-2",
+        "zerolitdup-3",
+        "zerolitdup-4",
+        "zerolitlong",
+        "hex",
+        "badhex",
+        "floatbig",
+        "floattiny",
+        "floatbound",
+        "floatexp",
+        "exparm"]
+    let sources = [
+        "fn main() { let mut xs = [1, 2, 3]; clear(xs); print(len(xs)); push(xs, 9); print(xs[0]); clear(xs); clear(xs); print(len(xs)); let mut ws = [\"a\", \"b\"]; clear(ws); print(len(ws)); push(ws, \"z\"); print(join(ws, \"|\")) }\n",
+        "fn main() { let mut xs = [1, 2, 3, 4]; truncate(xs, 2); print(len(xs)); print(xs[0] + xs[1]); truncate(xs, 2); print(len(xs)); push(xs, 9); print(xs[2]); truncate(xs, 0); print(len(xs)); let mut ws = [\"a\", \"b\", \"c\"]; truncate(ws, 1); print(join(ws, \"|\")); let mut zs = [5, 6, 7]; truncate(zs, pop(zs) - 5); print(len(zs)); print(zs[0] + zs[1]) }\n",
+        "fn pad_row(width: int, s: string) -> string { return pad_left(\"\", width + 2, \" \") + s + pad_right(s, width, \" \") }\nfn main() { print(pad_left(\"42\", 5, \"0\")); print(pad_right(\"ab\", 5, \"xy\")); print(pad_left(\"hello\", 3, \"0\")); print(pad_right(\"hi\", -1, \"x\")); print(pad_left(\"hi\", 2, \"\")); print(pad_left(\"\", 3, \"ab\")); print(\"[\" + pad_row(4, \"hi\") + \"]\") }\n",
+        "fn main() { print(len(repeat(\"x\", 100000))); print(byte_at(repeat(\"x\", 100000), 99999)); print(len(repeat(\"abc\", 100000))); print(slice(repeat(\"abc\", 100000), 299991, 300000)); print(slice(repeat(\"abcdefghij\", 10000), 99990, 100000)); print(repeat(\"ab\", 16)); print(repeat(\"ab\", 17)); print(slice(pad_left(\"x\", 100001, \"=-\"), 99996, 100001)); print(slice(pad_right(\"ab\", 100000, \"xyz\"), 99997, 100000)); print(pad_left(\"x\", 33, \"=-\")); print(len(pad_right(\"\", 99999, \"abcdefg\"))); print(slice(pad_right(\"\", 99999, \"abcdefg\"), 99993, 99999)) }\n",
+        "fn main() { print(0_010); print(0_08); print(0_); print(000_); print(00_010); print(0__010); print(010); print(-0_010); print(0_0); print(0_010.5); print(0_.5); print(0_0e1_0); print(0x_010); print(-0_9223372036854775808); print(match 10 { 0_010 => 1, _ => 2 }); print(match 8 { 010 => 1, 0_08 => 2, _ => 3 }) }\n",
+        "fn main() { print(match 10 { 0_010 => 1, 10 => 2, _ => 3 }) }\n",
+        "fn main() { print(match 10 { 010 => 1, 0_010 => 2, _ => 3 }) }\n",
+        "fn main() { print(match 0 { 0_ => 1, 0 => 2, _ => 3 }) }\n",
+        "fn main() { print(match 0 { -0_ => 1, 0_0 => 2, _ => 3 }) }\n",
+        "fn main() { print(match 0 - 9223372036854775807 - 1 { -0_9223372036854775808 => 1, -9223372036854775808 => 2, _ => 3 }) }\n",
+        "fn main() { print(0_" + repeat("0", 200000) + "_1) }\n",
+        "fn main() { print(0xFF); print(0X10); print(0xdead_beef); print(0x0); print(-0xA); print(0x7FFFFFFFFFFFFFFF); print(0xCC & 0x0F); let x = 0x2A; print(match x { 0x2a => 1, _ => 0 }) }\n",
+        "fn main() { print(0x) }\n",
+        "fn main() { print(" + repeat("9", 400) + ".0) }\n",
+        "fn main() { print(0." + repeat("0", 400) + "1) }\n",
+        "fn main() { print(17976931348623157" + repeat("0", 292) + ".0); print(0." + repeat("0", 323) + "5) }\n",
+        "fn main() { print(1e3); print(1.5e-3); print(2E+2); print(0e-999); print(0.0e999); print(str_float(1.7976931348623157e308)); print(str_float(5e-324)); print(1_0e1_0) }\n",
+        "fn main() { print(match 1.5e3 { 1e3 => 1, 1.5e3 => 2, _ => 3 }) }\n"]
+    let wants = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0]
+    if len(labels) != len(sources)
+    || len(labels) != len(wants) {
+        fail("FAIL check_diff clear/literal length drift")
+    }
+    let mut i = 0
+    while i < len(labels) {
+        let rc = check_diff_source("clear/literal "
+            + labels[i], sources[i])
+        expect_rc("clear/literal " + labels[i],
+            wants[i], rc)
+        i += 1
+    }
+    pass("PASS check_diff clear/literal corpus (proc_run)")
+}
+
 fn check_check_diff_corpus() {
     build_ache_check()
     check_diff_tree_files()
@@ -3157,6 +3230,7 @@ fn check_check_diff_corpus() {
     check_diff_fs_builtins()
     check_diff_named_mid()
     check_diff_float_arena()
+    check_diff_clear_literal()
     check_diff_named_early()
     check_diff_named_types()
     check_emit_lambda_bad()
@@ -5963,11 +6037,11 @@ fn check_proc_corpus() {
     check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
-    if check_diff_count != 791
+    if check_diff_count != 809
     || emit_diff_count != 674 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 791/674")
+            + str(emit_diff_count) + " want 809/674")
     }
 }
 
@@ -6011,9 +6085,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 48 {
+    if pass_count != 49 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 47")
+            + " want 49")
     }
     print("PASS tests/run.ache shadow checks")
 }
