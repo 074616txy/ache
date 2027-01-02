@@ -2588,7 +2588,7 @@ grep -qF '(interp' "$T/ache-interp.dump" || { echo "FAIL interp node lost in pac
 printf '%s\n' \
   'struct P { x: int } fn main() { print(f"{P(1)}") }' \
   > "$T/ache-diag-interp.ache"
-diag_golden interp 1:42 "$T/ache-diag-interp.ache"
+diag_golden interp 1:43 "$T/ache-diag-interp.ache"
 for src in \
   'fn main() { print(f"}") }' \
   'fn main() { print(f"{}") }' \
