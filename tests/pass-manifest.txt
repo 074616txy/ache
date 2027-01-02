@@ -214,11 +214,11 @@ pass	tests/run.ache	PASS emit_diff lambda-bad corpus (proc_run)
 pass	tests/run.ache	PASS check_diff init/assign corpus (proc_run)
 pass	tests/run.ache	PASS check_diff/emit_diff generics corpus (proc_run)
 pass	tests/run.ache	PASS check_diff/emit_diff named traits corpus (proc_run)
-pass	tests/run.ache	PASS check_diff patterns corpus (proc_run)
-pass	tests/run.ache	PASS check_diff named defer corpus (proc_run)
+pass	tests/run.ache	PASS check_diff/emit_diff patterns corpus (proc_run)
+pass	tests/run.ache	PASS check_diff/emit_diff named defer corpus (proc_run)
 pass	tests/run.ache	PASS check_diff named async corpus (proc_run)
 pass	tests/run.ache	PASS diag golden corpus (proc_run)
-pass	tests/run.ache	PASS check_diff interp corpus (proc_run)
+pass	tests/run.ache	PASS check_diff/emit_diff interp corpus (proc_run)
 pass	tests/run.ache	PASS check_diff tail corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff fixture corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff CR corpus (proc_run)
@@ -265,7 +265,7 @@ pass	tests/native.ache	PASS native stdin arity rejections (proc_run)
 pass	tests/native.ache	PASS native bool/void builtin rejections (proc_run)
 pass	tests/native.ache	PASS tests/native.ache shadow checks
 count	tests/run.ache	395	add_reject\(
-count	tests/run.ache	167	check_diff_source\(
+count	tests/run.ache	92	check_diff_source\(
 count	tests/run.ache	21	expect_seed\(
 count	tests/run.ache	15	expect_seed_cli\(
 count	tests/run.ache	5	check_emit_one\(

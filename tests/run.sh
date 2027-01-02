@@ -2193,7 +2193,6 @@ done
 # match guards, or-patterns, nested patterns: a guarded arm
 # covers nothing for exhaustiveness, alternatives bind the same
 # name with the same type, and a nested literal is partial.
-emit_diff examples/patterns.ache
 "$SEED" parse examples/patterns.ache > "$T/ache-seed.ast"
 "$T/ache-parse" examples/patterns.ache > "$T/ache-self.ast"
 diff "$T/ache-seed.ast" "$T/ache-self.ast"
@@ -2206,7 +2205,6 @@ printf '%s\n' \
   'fn mark(s: string, ok: bool) -> bool { log = log + s; return ok }' \
   'fn main() { print(match Some(2) { Some(v) if mark("A", false) => 1, Some(v) if mark("B", v == 2) => 2, None if mark("C", true) => 3, _ => 4 }); print(log) }' \
   > "$T/ache-patterns-ok.ache"
-emit_diff "$T/ache-patterns-ok.ache"
 "$T/ache-emit" "$T/ache-patterns-ok.ache" > "$T/ache-patterns-ok.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-patterns-ok" "$T/ache-patterns-ok.c"
 [ "$("$T/ache-patterns-ok")" = "$(printf '2\nAB')" ] || { echo "FAIL guard evaluation order"; exit 1; }
@@ -2227,7 +2225,6 @@ for src in \
   'fn main() { print(match Some(1) { Some(1 | 1) => 0, Some(_) => 1, None => 2 }) }'; do
     printf '%s\n' "$src" > "$T/ache-patterns-bad.ache"
     expect_fail 1 "bad patterns program accepted: $src" "$SEED" check "$T/ache-patterns-bad.ache" 2>/dev/null
-    emit_diff "$T/ache-patterns-bad.ache"
 done
 
 
@@ -2236,7 +2233,6 @@ done
 # true/false; {{ and }} are literal braces, holes evaluate
 # left to right once each, and a hole-free f-string is still
 # not a match-pattern literal.
-emit_diff examples/interp.ache
 "$SEED" parse examples/interp.ache > "$T/ache-seed.ast"
 "$T/ache-parse" examples/interp.ache > "$T/ache-self.ast"
 diff "$T/ache-seed.ast" "$T/ache-self.ast"
@@ -2261,20 +2257,17 @@ for src in \
   'fn main() { let m = map_new(); print(f"{m}") }'; do
     printf '%s\n' "$src" > "$T/ache-interp-bad.ache"
     expect_fail 1 "bad interp program accepted: $src" "$SEED" check "$T/ache-interp-bad.ache" 2>/dev/null
-    emit_diff "$T/ache-interp-bad.ache"
 done
 # f stays an ordinary identifier; only zero-gap f" is a prefix
 printf '%s\n' \
   'fn apply(f: fn(int) -> int, x: int) -> int { return f(x) }' \
   'fn main() { let f = 3; print(f); print(apply(|y: int| -> int { return y + f }, 4)) }' \
   > "$T/ache-interp-f.ache"
-emit_diff "$T/ache-interp-f.ache"
 
 # defer: block-scoped cleanup, LIFO on fallthrough, return,
 # break, continue and ? propagation; names resolve at the defer
 # statement, values read at exit; return/break/continue/? may
 # not escape a defer body; traps and exit() do not run defers.
-emit_diff examples/defer.ache
 "$SEED" parse examples/defer.ache > "$T/ache-seed.ast"
 "$T/ache-parse" examples/defer.ache > "$T/ache-self.ast"
 diff "$T/ache-seed.ast" "$T/ache-self.ast"
@@ -2295,13 +2288,11 @@ for src in \
   'fn main() { print(match 1 { _ => defer print(1) }) }'; do
     printf '%s\n' "$src" > "$T/ache-defer-bad.ache"
     expect_fail 1 "bad defer program accepted: $src" "$SEED" check "$T/ache-defer-bad.ache" 2>/dev/null
-    emit_diff "$T/ache-defer-bad.ache"
 done
 # async: cooperative tasks on a single-threaded FIFO
 # scheduler; spawn enqueues, yield switches, await suspends
 # until the callee completes. Deterministic interleaving,
 # main drains spawned tasks before exiting.
-emit_diff examples/async.ache
 "$SEED" parse examples/async.ache > "$T/ache-seed.ast"
 "$T/ache-parse" examples/async.ache > "$T/ache-self.ast"
 diff "$T/ache-seed.ast" "$T/ache-self.ast"
@@ -2327,7 +2318,6 @@ for src in \
   'fn main() { let yield = 1 }'; do
     printf '%s\n' "$src" > "$T/ache-async-bad.ache"
     expect_fail 1 "bad async program accepted: $src" "$SEED" check "$T/ache-async-bad.ache" 2>/dev/null
-    emit_diff "$T/ache-async-bad.ache"
 done
 # spawned tasks drain on an explicit main return too, and a
 # recursive async fn awaits itself
@@ -2348,7 +2338,6 @@ fn main() -> int {
     return 0
 }
 EOF
-emit_diff "$T/ache-async-drain.ache"
 "$T/ache-emit" "$T/ache-async-drain.ache" > "$T/ache-async-drain.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-async-drain" "$T/ache-async-drain.c"
 printf 'bg\n2\n1\n0\n' | diff - <("$T/ache-async-drain")
@@ -2391,7 +2380,6 @@ fn main() {
     print(await spawn work(1))
 }
 EOF
-emit_diff "$T/ache-future.ache"
 "$SEED" parse "$T/ache-future.ache" > "$T/ache-seed.ast"
 "$T/ache-parse" "$T/ache-future.ache" > "$T/ache-self.ast"
 diff "$T/ache-seed.ast" "$T/ache-self.ast"
@@ -2413,7 +2401,6 @@ fn main() {
     print(match recv(c) { Some(n) => n, None => 0 })
 }
 EOF
-emit_diff "$T/ache-future-match.ache"
 "$T/ache-emit" "$T/ache-future-match.ache" > "$T/ache-future-match.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-future-match" "$T/ache-future-match.c"
 printf '2\n9\n' | diff - <("$T/ache-future-match")
@@ -2437,7 +2424,6 @@ for src in \
   'async fn a() -> int { return 1 }; fn main() { let c = chan[int](1); select { send(c, spawn a()) => { print(1) } default => { print(2) } } }'; do
     printf '%s\n' "$src" > "$T/ache-future-bad.ache"
     expect_fail 1 "bad future program accepted: $src" "$SEED" check "$T/ache-future-bad.ache" 2>/dev/null
-    emit_diff "$T/ache-future-bad.ache"
 done
 # awaiting a future whose task blocks forever is the same
 # deadlock trap as a direct await
@@ -2451,7 +2437,6 @@ fn main() {
     print(await f)
 }
 EOF
-emit_diff "$T/ache-future-dead.ache"
 "$T/ache-emit" "$T/ache-future-dead.ache" > "$T/ache-future-dead.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-future-dead" "$T/ache-future-dead.c"
 expect_fail 1 "future deadlock not trapped" "$T/ache-future-dead" 2>"$T/ache-future-dead.err"
@@ -2850,7 +2835,6 @@ fn main() {
     print(lam())
 }
 EOF
-emit_diff "$T/ache-defer-order.ache"
 "$T/ache-emit" "$T/ache-defer-order.ache" > "$T/ache-defer-order.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-defer-order" "$T/ache-defer-order.c"
 [ "$("$T/ache-defer-order")" = "fail defer
