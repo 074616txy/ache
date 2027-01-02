@@ -4827,10 +4827,10 @@ field_key_leg() {
         || { echo "FAIL field key $label took ${cpu}s user CPU, budget ${budget}s"; exit 1; }
     echo "field key $label: ${cpu}s user CPU (budget ${budget}s)"
 }
-field_key_leg 0.3 "seed check" "$T/ache-field-key-seed-check.out" "$SEED" check "$T/ache-field-key.ache"
-field_key_leg 0.4 "seed emit-c" "$T/ache-field-key-seed.c" "$SEED" emit-c "$T/ache-field-key.ache"
-field_key_leg 0.9 "ache check" "$T/ache-field-key-self-check.out" "$T/ache-check" "$T/ache-field-key.ache"
-field_key_leg 1.1 "ache emit" "$T/ache-field-key-self.c" "$T/ache-emit" "$T/ache-field-key.ache"
+field_key_leg 0.3 "seed check" "$T/ache-field-key-seed-check.out" env ACHE_MAX_SOURCE_BYTES=16777216 "$SEED" check "$T/ache-field-key.ache"
+field_key_leg 0.4 "seed emit-c" "$T/ache-field-key-seed.c" env ACHE_MAX_SOURCE_BYTES=16777216 "$SEED" emit-c "$T/ache-field-key.ache"
+field_key_leg 0.9 "ache check" "$T/ache-field-key-self-check.out" env ACHE_MAX_SOURCE_BYTES=16777216 "$T/ache-check" "$T/ache-field-key.ache"
+field_key_leg 1.1 "ache emit" "$T/ache-field-key-self.c" env ACHE_MAX_SOURCE_BYTES=16777216 "$T/ache-emit" "$T/ache-field-key.ache"
 [ "$(cat "$T/ache-field-key-seed-check.out")" = "ok" ] || { echo "FAIL field key seed check output"; exit 1; }
 [ "$(cat "$T/ache-field-key-self-check.out")" = "ok" ] || { echo "FAIL field key ache check output"; exit 1; }
 diff "$T/ache-field-key-seed.c" "$T/ache-field-key-self.c" || { echo "FAIL field key emit differs"; exit 1; }
