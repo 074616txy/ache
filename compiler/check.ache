@@ -6720,9 +6720,13 @@ fn check_stmt(idx: int) {
         let mut ndefault = 0
         let mut ncomm = 0
         let mut ntimeout = 0
+        let mut default_arm = -1
+        let mut timeout_arm = -1
+        let mut both_arm = -1
         let mut arm = nchild[idx]
         while arm >= 0 {
             narms += 1
+            check_node = arm
             let head = nchild[arm]
             let block = nnext[head]
             let is_default = nkind[head] == "ident" &&
@@ -6732,12 +6736,24 @@ fn check_stmt(idx: int) {
                              ntext[nchild[head]] == "timeout"
             if is_default {
                 ndefault += 1
+                if ndefault == 2 {
+                    default_arm = arm
+                }
+                if ntimeout > 0 && both_arm < 0 {
+                    both_arm = arm
+                }
                 if nnext[arm] >= 0 {
                     check_die("default arm must be last in", "select")
                 }
                 check_block(block)
             } else if is_timeout {
                 ntimeout += 1
+                if ntimeout == 2 {
+                    timeout_arm = arm
+                }
+                if ndefault > 0 && both_arm < 0 {
+                    both_arm = arm
+                }
                 let targ = nnext[nchild[head]]
                 if targ < 0 || nnext[targ] >= 0 {
                     check_die("timeout arm needs one duration in",
@@ -6788,6 +6804,7 @@ fn check_stmt(idx: int) {
                 check_expr(call)
                 let saved = nsyms
                 if binder >= 0 && ntext[binder] != "_" {
+                    check_node = binder
                     if is_reserved(ntext[binder]) {
                         check_die("reserved builtin name",
                                   ntext[binder])
@@ -6804,21 +6821,26 @@ fn check_stmt(idx: int) {
             arm = nnext[arm]
         }
         if narms == 0 {
+            check_node = idx
             check_die("select needs at least one arm in", "select")
         }
         if ndefault > 1 {
+            check_node = default_arm
             check_die("select has more than one default arm in",
                       "select")
         }
         if ntimeout > 1 {
+            check_node = timeout_arm
             check_die("select has more than one timeout arm in",
                       "select")
         }
         if ndefault > 0 && ntimeout > 0 {
+            check_node = both_arm
             check_die("select cannot have both default and " +
                       "timeout arms in", "select")
         }
         if ncomm == 0 {
+            check_node = idx
             check_die("select needs a send or receive arm in",
                       "select")
         }
