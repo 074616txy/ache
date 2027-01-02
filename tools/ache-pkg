@@ -346,6 +346,17 @@ def resolve(root_manifest, fetch_dir):
         if name in stack:
             cycle = stack[stack.index(name):] + [name]
             err("error: dependency cycle: %s" % " -> ".join(cycle))
+        # The local-filesystem fence is checked before the
+        # diamond cache: a package first reached from a
+        # local (root/path) parent must not silently satisfy
+        # the same requirement from a git parent, or whether
+        # a git dependency may reach path/file:// sources
+        # would depend on alphabetical visit order.
+        if not local_parent and ("path" in spec or
+                                 spec.get("git", "").startswith("file://")):
+            err("error: dependency %s: a git dependency may not "
+                "reach the local filesystem with path or file://"
+                % name)
         if name in nodes:
             if nodes[name]["key"] != key:
                 err("error: dependency %s required from two sources: "
@@ -353,11 +364,6 @@ def resolve(root_manifest, fetch_dir):
                     % (name, nodes[name]["key"], nodes[name]["chain"],
                        key, chain))
             return
-        if not local_parent and ("path" in spec or
-                                 spec.get("git", "").startswith("file://")):
-            err("error: dependency %s: a git dependency may not "
-                "reach the local filesystem with path or file://"
-                % name)
         commit = None
         if "path" in spec:
             dep_root = os.path.normpath(
