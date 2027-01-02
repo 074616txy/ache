@@ -298,8 +298,18 @@ fn esc_path(s: string) -> string {
     return join(parts, "")
 }
 
+// Diagnostics in an imported file name that file, like
+// check_die and die do; the entry file (index 0) stays bare.
+fn file_where(file_idx: int) -> string {
+    if file_idx > 0 {
+        return file_paths[file_idx] + ":"
+    }
+    return ""
+}
+
 fn lex_error(line: int, col: int, msg: string) {
-    eprint("error " + str(line) + ":" + str(col) + " " + msg)
+    eprint("error " + file_where(cur_file) + str(line) + ":" +
+           str(col) + " " + msg)
     exit(1)
 }
 
@@ -845,14 +855,15 @@ fn parse_primary() -> int {
                 let bc = tcol[tp]
                 tp += 1
                 if is_op("}") {
-                    eprint("error " + str(bl) + ":" + str(bc) +
+                    eprint("error " + file_where(cur_file) +
+                           str(bl) + ":" + str(bc) +
                            " empty f-string hole")
                     exit(1)
                 }
                 let hole = parse_expr()
                 if is_op(":") || is_op("!") {
-                    eprint("error " + str(tline[tp]) + ":" +
-                           str(tcol[tp]) +
+                    eprint("error " + file_where(cur_file) +
+                           str(tline[tp]) + ":" + str(tcol[tp]) +
                            " format specs are not supported in f-strings")
                     exit(1)
                 }
@@ -4149,8 +4160,9 @@ fn validate_generics() {
             while p >= 0 {
                 if nkind[p] == "param" {
                     if map_has(seen, ntext[p]) {
-                        eprint("error " + str(nline[p]) + ":" +
-                               str(ncol[p]) + ": duplicate field '" +
+                        eprint("error " + file_where(nfile[p]) +
+                               str(nline[p]) + ":" + str(ncol[p]) +
+                               ": duplicate field '" +
                                esc(ntext[p]) + "' in '" +
                                esc(ntext[c]) + "'")
                         exit(1)
@@ -4212,7 +4224,8 @@ fn validate_generics() {
         if gen_kind[decl] == "struct" {
             cycle_visited = [0, c]
             if generic_cycle_dfs(c, c) {
-                eprint("error " + str(nline[c]) + ":" + str(ncol[c]) +
+                eprint("error " + file_where(nfile[c]) +
+                       str(nline[c]) + ":" + str(ncol[c]) +
                        ": cyclic type definition (a struct cannot " +
                        "contain itself by value)")
                 exit(1)
@@ -4705,6 +4718,7 @@ fn check_type_cycles() {
     if done < total {
         let mut line = 1
         let mut col = 1
+        let mut where = ""
         i = 1
         while i <= total {
             if indeg[i] > 0 {
@@ -4712,13 +4726,14 @@ fn check_type_cycles() {
                 if node > 0 {
                     line = nline[node]
                     col = ncol[node]
+                    where = file_where(nfile[node])
                 }
                 i = total + 1
             } else {
                 i += 1
             }
         }
-        eprint("error " + str(line) + ":" + str(col) +
+        eprint("error " + where + str(line) + ":" + str(col) +
                ": cyclic type definition (a struct cannot " +
                "contain itself by value)")
         exit(1)
@@ -5168,7 +5183,8 @@ fn register_structs(prog: int) {
                     if nkind[c] == "struct" {
                         what = "field"
                     }
-                    eprint("error " + str(nline[p]) + ":" + str(ncol[p]) +
+                    eprint("error " + file_where(nfile[p]) +
+                           str(nline[p]) + ":" + str(ncol[p]) +
                            ": duplicate " + what + " '" + esc_path(ntext[p]) +
                            "' in '" + esc_path(ntext[c]) + "'")
                     exit(1)
@@ -5325,7 +5341,28 @@ fn register_structs(prog: int) {
         }
     }
     if done < total {
-        eprint("error: cyclic type definition (a struct cannot " +
+        // Point at the first type Kahn could not order, like
+        // check_type_cycles does; a bare "error:" left the
+        // reader with no file, line, or type to look at.
+        let mut line = 1
+        let mut col = 1
+        let mut where = ""
+        i = 1
+        while i <= total {
+            if indeg[i] > 0 {
+                let node = st_node[i]
+                if node > 0 {
+                    line = nline[node]
+                    col = ncol[node]
+                    where = file_where(nfile[node])
+                }
+                i = total + 1
+            } else {
+                i += 1
+            }
+        }
+        eprint("error " + where + str(line) + ":" + str(col) +
+               ": cyclic type definition (a struct cannot " +
                "contain itself by value)")
         exit(1)
     }
@@ -13153,7 +13190,22 @@ fn gen_typedefs(prog: int) {
         }
     }
     if done < total {
-        eprint("error: cyclic type definition (a struct cannot " +
+        let mut line = 1
+        let mut col = 1
+        let mut where = ""
+        i = 0
+        while i < total {
+            if indeg[i] > 0 {
+                line = nline[tnodes[i]]
+                col = ncol[tnodes[i]]
+                where = file_where(nfile[tnodes[i]])
+                i = total
+            } else {
+                i += 1
+            }
+        }
+        eprint("error " + where + str(line) + ":" + str(col) +
+               ": cyclic type definition (a struct cannot " +
                "contain itself by value)")
         exit(1)
     }
