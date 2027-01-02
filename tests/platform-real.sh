@@ -130,6 +130,12 @@ if [ -z "$ACHE" ]; then
         echo "FAIL python3 needed to assemble the compiler (or set ACHE_BUILD_BIN)"
         exit 1
     }
+    stage0_hash=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' bootstrap/manifest.toml)
+    if [ -n "$stage0_hash" ] && command -v sha256sum >/dev/null 2>&1; then
+        actual=$(sha256sum bootstrap/ache-linux-x86_64 | awk '{print $1}')
+        [ "$actual" = "$stage0_hash" ] || {
+            echo "FAIL stage0 hash mismatch"; exit 1; }
+    fi
     [ -x bootstrap/ache-linux-x86_64 ] || {
         echo "FAIL bootstrap/ache-linux-x86_64 needed to build the compiler (or set ACHE_BUILD_BIN)"
         exit 1

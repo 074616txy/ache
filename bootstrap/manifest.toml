@@ -33,3 +33,14 @@ bridges = [
 # used by the compiler sources only in a later change, after
 # this revision moves past it.
 minimum_direct_rev = "e3dc4b3cdbe805954825c85c24012169a28b8580"
+
+# The pinned daily-path compiler. stage0_sha256 is verified
+# before any test executes it; a different binary is a
+# failure, not a fallback. stage0_source_rev is the revision
+# whose assembled compiler sources produced it. Updating
+# stage0 means updating both fields in the same change and
+# keeping tests/bootstrap.sh green: the historical chain
+# must still reach the compiler stage0 builds.
+stage0_file = "bootstrap/ache-linux-x86_64"
+stage0_sha256 = "dc26399927976479115508dbf7c59bbc8cbe91e6cd2bbb9675a88edb7ecdeb01"
+stage0_source_rev = "e3dc4b3cdbe805954825c85c24012169a28b8580"
