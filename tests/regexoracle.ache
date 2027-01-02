@@ -1,0 +1,268 @@
+// Oracle for the std/regex.ache differential, written in
+// Ache: run the regex driver (std/regex.ache plus the
+// small dispatch main in tests/run.sh) once per case,
+// feeding the pinned subject on stdin, and compare exit
+// code, stdout and stderr exactly. This replaces the
+// python3 heredoc that used to compute the expectations
+// live with the re module (spans and groups for search,
+// match, fullmatch, finditer and subn).
+//
+// The expectations below are pinned vectors: the values
+// Python re produced for these fixed patterns and
+// subjects, frozen at port time, including the leftmost
+// alternation and empty-loop cases and the catastrophic
+// patterns the NFA answers in linear time. Pattern errors
+// pin the full ERR line with its byte offset; backrefs,
+// named groups and inline flags are valid Python but
+// outside this subset and must say so. The oracle never
+// calls std/regex itself, so it cannot agree with the
+// library by construction; a behavior change in the
+// library fails here until the pin is updated on purpose.
+//
+// Usage: regexoracle DRIVER SCRATCH-DIR
+// Prints "regex differential: N cases, M failures" and
+// exits 1 when M is nonzero. Usage errors exit 2.
+// proc_run postdates the stage0 seed, so run.sh builds
+// this with the unified compiler, like tests/run.ache.
+
+let mut driver = ""
+let mut scratch = ""
+let mut total = 0
+let mut fails = 0
+
+fn vis(s: string) -> string {
+    let mut t = replace(s, "\n", "\\n")
+    t = replace(t, "\r", "\\r")
+    if len(t) > 120 {
+        t = slice(t, 0, 120) + "..."
+    }
+    return t
+}
+
+fn range_bytes(lo: int, hi: int) -> string {
+    let mut parts: [string] = []
+    let mut b = lo
+    while b <= hi {
+        push(parts, chr(b))
+        b += 1
+    }
+    return join(parts, "")
+}
+
+fn run_case(argv: [string], input: string, want: string,
+        want_rc: int) {
+    total += 1
+    write_file(scratch + "/regexoracle.in", input)
+    let mut full = [driver]
+    for a in argv {
+        push(full, a)
+    }
+    let rc = proc_run(full, scratch + "/regexoracle.in",
+        scratch + "/regexoracle.out",
+        scratch + "/regexoracle.err", "", [], 30000, 0)
+    let got = read_file(scratch + "/regexoracle.out")
+    let err = read_file(scratch + "/regexoracle.err")
+    let mut err_ok = len(err) == 0
+    if want_rc != 0 {
+        err_ok = len(err) != 0
+    }
+    if rc != want_rc || got != want || !err_ok {
+        fails += 1
+        print("FAIL regex [" + join(argv, " ") + "] rc=" +
+            str(rc) + " want_rc=" + str(want_rc) +
+            " want [" + vis(want) + "] got [" + vis(got) +
+            "] err [" + vis(err) + "]")
+    }
+}
+
+
+fn cases0() {
+    run_case(["search", "cat"], "concatenate", "1 3 6 [cat]\n", 0)
+    run_case(["search", "cat"], "dog", "0\n", 0)
+    run_case(["search", "a.c"], "abc", "1 0 3 [abc]\n", 0)
+    run_case(["search", "a.c"], "a\nc", "0\n", 0)
+    run_case(["search", "a.c"], "a c", "1 0 3 [a c]\n", 0)
+    run_case(["search", "a\\.c"], "a.c", "1 0 3 [a.c]\n", 0)
+    run_case(["search", "\\d+"], "abc123def", "1 3 6 [123]\n", 0)
+    run_case(["search", "\\w+"], "  hi_1 !", "1 2 6 [hi_1]\n", 0)
+    run_case(["search", "\\s+"], "a \t b", "1 1 4 [ \t ]\n", 0)
+    run_case(["search", "\\D+"], "123abc456", "1 3 6 [abc]\n", 0)
+    run_case(["search", "\\W+"], "ab!!cd", "1 2 4 [!!]\n", 0)
+    run_case(["search", "\\S+"], "  hi there", "1 2 4 [hi]\n", 0)
+    run_case(["search", "a*"], "baaa", "1 0 0 []\n", 0)
+    run_case(["search", "a+"], "baaa", "1 1 4 [aaa]\n", 0)
+    run_case(["search", "a?"], "b", "1 0 0 []\n", 0)
+    run_case(["search", "a*?"], "aaa", "1 0 0 []\n", 0)
+    run_case(["search", "a+?"], "aaa", "1 0 1 [a]\n", 0)
+    run_case(["search", "<.*>"], "<a><b>", "1 0 6 [<a><b>]\n", 0)
+    run_case(["search", "<.*?>"], "<a><b>", "1 0 3 [<a>]\n", 0)
+    run_case(["search", "a{2,3}"], "aaaa", "1 0 3 [aaa]\n", 0)
+    run_case(["search", "a{2,3}?"], "aaaa", "1 0 2 [aa]\n", 0)
+    run_case(["search", "a{2,}"], "aaaa", "1 0 4 [aaaa]\n", 0)
+    run_case(["search", "a{,2}"], "aaaa", "1 0 2 [aa]\n", 0)
+    run_case(["search", "a{2}"], "aaaa", "1 0 2 [aa]\n", 0)
+    run_case(["search", "(ab)+"], "ababab", "1 0 6 [ababab] 4 6 [ab]\n", 0)
+    run_case(["search", "a|ab"], "ab", "1 0 1 [a]\n", 0)
+    run_case(["search", "ab|a"], "ab", "1 0 2 [ab]\n", 0)
+    run_case(["search", "[abc]+"], "cabd", "1 0 3 [cab]\n", 0)
+    run_case(["search", "[a-c]+"], "xyzabc123", "1 3 6 [abc]\n", 0)
+    run_case(["search", "[^a-c]+"], "abcXYZ123", "1 3 9 [XYZ123]\n", 0)
+    run_case(["search", "[]a]+"], "]a]b", "1 0 3 []a]]\n", 0)
+    run_case(["search", "[a-]+"], "a-a-b", "1 0 4 [a-a-]\n", 0)
+    run_case(["search", "[-a]+"], "-a-b", "1 0 3 [-a-]\n", 0)
+    run_case(["search", "[0-9a-f]+"], "zz09afg", "1 2 6 [09af]\n", 0)
+    run_case(["search", "[^0-9]+"], "123abc456", "1 3 6 [abc]\n", 0)
+    run_case(["search", "[.]"], "a.b", "1 1 2 [.]\n", 0)
+    run_case(["search", "[*+?]+"], "a*+?b", "1 1 4 [*+?]\n", 0)
+    run_case(["search", "[A-Z][a-z]+"], "hello World", "1 6 11 [World]\n", 0)
+    run_case(["search", "^abc"], "abcdef", "1 0 3 [abc]\n", 0)
+    run_case(["search", "^abc"], "xabc", "0\n", 0)
+    run_case(["search", "abc$"], "xyzabc", "1 3 6 [abc]\n", 0)
+    run_case(["search", "abc$"], "abc\n", "1 0 3 [abc]\n", 0)
+    run_case(["search", "abc$"], "abc\n\n", "0\n", 0)
+    run_case(["search", "abc\\Z"], "abc\n", "0\n", 0)
+    run_case(["search", "^$"], "", "1 0 0 []\n", 0)
+    run_case(["search", "^$"], "\n", "1 0 0 []\n", 0)
+    run_case(["search", "\\bcat\\b"], "the cat sat", "1 4 7 [cat]\n", 0)
+    run_case(["search", "\\bcat\\b"], "concatenate", "0\n", 0)
+    run_case(["search", "\\Bcat"], "concatenate", "1 3 6 [cat]\n", 0)
+    run_case(["search", "^a|b$"], "xb", "1 1 2 [b]\n", 0)
+    run_case(["search", "\\Aabc"], "\nabc", "0\n", 0)
+    run_case(["search", "(cat|dog)s?"], "dogs", "1 0 4 [dogs] 0 3 [dog]\n", 0)
+    run_case(["search", "(a|ab)(c|bcd)"], "abcd", "1 0 4 [abcd] 0 1 [a] 1 4 [bcd]\n", 0)
+    run_case(["search", "(a|ab)(c|bcd)(d*)"], "abcd", "1 0 4 [abcd] 0 1 [a] 1 4 [bcd] 4 4 []\n", 0)
+    run_case(["search", "((a)(b))"], "ab", "1 0 2 [ab] 0 2 [ab] 0 1 [a] 1 2 [b]\n", 0)
+    run_case(["search", "(a(b(c)))"], "abc", "1 0 3 [abc] 0 3 [abc] 1 3 [bc] 2 3 [c]\n", 0)
+    run_case(["search", "(a+)(a*)"], "aaa", "1 0 3 [aaa] 0 3 [aaa] 3 3 []\n", 0)
+    run_case(["search", "(a+?)(a+)"], "aaa", "1 0 3 [aaa] 0 1 [a] 1 3 [aa]\n", 0)
+    run_case(["search", "(ab|a|b)+"], "abab", "1 0 4 [abab] 2 4 [ab]\n", 0)
+    run_case(["search", "(?:ab)+c"], "ababc", "1 0 5 [ababc]\n", 0)
+    run_case(["search", "(a)|(b)"], "b", "1 0 1 [b] -1 -1 [] 0 1 [b]\n", 0)
+    run_case(["search", "(a)?b"], "b", "1 0 1 [b] -1 -1 []\n", 0)
+    run_case(["search", "(x*)y"], "y", "1 0 1 [y] 0 0 []\n", 0)
+    run_case(["search", "()"], "abc", "1 0 0 [] 0 0 []\n", 0)
+    run_case(["search", "(a*)*"], "b", "1 0 0 [] 0 0 []\n", 0)
+    run_case(["search", "(a*)*"], "aaa", "1 0 3 [aaa] 3 3 []\n", 0)
+    run_case(["search", "(a*?)*"], "aaa", "1 0 0 [] 0 0 []\n", 0)
+    run_case(["search", "((a*)*)*"], "aaa", "1 0 3 [aaa] 3 3 [] 3 3 []\n", 0)
+    run_case(["search", "(a*)+"], "b", "1 0 0 [] 0 0 []\n", 0)
+    run_case(["search", "(a|)*"], "b", "1 0 0 [] 0 0 []\n", 0)
+    run_case(["search", "a{0}"], "aaa", "1 0 0 []\n", 0)
+    run_case(["search", "a{0,0}"], "aaa", "1 0 0 []\n", 0)
+    run_case(["search", "(a{2}){2}"], "aaaa", "1 0 4 [aaaa] 2 4 [aa]\n", 0)
+    run_case(["search", "x{3,5}?"], "xxxxxx", "1 0 3 [xxx]\n", 0)
+    run_case(["search", "[\\d]+"], "ab12", "1 2 4 [12]\n", 0)
+    run_case(["search", "[^\\d]+"], "12ab34", "1 2 4 [ab]\n", 0)
+    run_case(["search", "[\\w-]+"], "a-b c", "1 0 3 [a-b]\n", 0)
+    run_case(["search", "[]]"], "a]b", "1 1 2 []]\n", 0)
+    run_case(["search", "[^]]+"], "abc]d", "1 0 3 [abc]\n", 0)
+    run_case(["search", "a\\+b"], "a+b", "1 0 3 [a+b]\n", 0)
+}
+
+fn cases1() {
+    run_case(["search", "\\(x\\)"], "(x)", "1 0 3 [(x)]\n", 0)
+    run_case(["search", "\\x41+"], "xAAAy", "1 1 4 [AAA]\n", 0)
+    run_case(["search", "colou?r"], "color", "1 0 5 [color]\n", 0)
+    run_case(["search", "colou?r"], "colour", "1 0 6 [colour]\n", 0)
+    run_case(["search", "(foo|foobar|fo)"], "foobar", "1 0 3 [foo] 0 3 [foo]\n", 0)
+    run_case(["search", ".*"], "hello", "1 0 5 [hello]\n", 0)
+    run_case(["search", ".*"], "", "1 0 0 []\n", 0)
+    run_case(["search", ".+"], "\n", "0\n", 0)
+    run_case(["search", "a.c"], "a\rc", "1 0 3 [a\rc]\n", 0)
+    run_case(["search", "[a-cx-z]+"], "mabxyzq", "1 1 6 [abxyz]\n", 0)
+    run_case(["search", "([a-z]+)@([a-z.]+)"], "x bob@mail.com y", "1 2 14 [bob@mail.com] 2 5 [bob] 6 14 [mail.com]\n", 0)
+    run_case(["search", "(\\d{4})-(\\d{2})-(\\d{2})"], "on 2027-01-01 ok", "1 3 13 [2027-01-01] 3 7 [2027] 8 10 [01] 11 13 [01]\n", 0)
+    run_case(["search", "(a+?)+$"], "aaaa", "1 0 4 [aaaa] 3 4 [a]\n", 0)
+    run_case(["search", "(a*?)*"], "aaa", "1 0 0 [] 0 0 []\n", 0)
+    run_case(["search", "((a)|b)+"], "abba", "1 0 4 [abba] 3 4 [a] 3 4 [a]\n", 0)
+    run_case(["search", "^(a|b)*$"], "abba", "1 0 4 [abba] 3 4 [a]\n", 0)
+    run_case(["search", "^(a|b)*$"], "abca", "0\n", 0)
+    run_case(["search", "z*"], "abc", "1 0 0 []\n", 0)
+    run_case(["search", ""], "abc", "1 0 0 []\n", 0)
+    run_case(["search", "|"], "abc", "1 0 0 []\n", 0)
+    run_case(["search", "a|"], "b", "1 0 0 []\n", 0)
+    run_case(["search", "|a"], "b", "1 0 0 []\n", 0)
+    run_case(["search", "[\\]]+"], "]]a", "1 0 2 []]]\n", 0)
+    run_case(["search", "[\\-]"], "-", "1 0 1 [-]\n", 0)
+    run_case(["search", "[\\^]"], "^", "1 0 1 [^]\n", 0)
+    run_case(["search", "a{,}"], "a{,}", "1 0 1 [a]\n", 0)
+    run_case(["search", "a{x}"], "a{x}", "1 0 4 [a{x}]\n", 0)
+    run_case(["search", "a{}"], "a{}", "1 0 3 [a{}]\n", 0)
+    run_case(["search", "a*{}"], "a{}", "1 0 3 [a{}]\n", 0)
+    run_case(["search", "a{}b"], "a{}b", "1 0 4 [a{}b]\n", 0)
+    run_case(["search", "{}"], "x{}y", "1 1 3 [{}]\n", 0)
+    run_case(["search", "(a+)+$"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab", "0\n", 0)
+    run_case(["search", "(a|aa)+$"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab", "0\n", 0)
+    run_case(["search", "(a|a?)+$"], "aaaaaaaaaaaaaaaaaaaaaaaaab", "1 26 26 [] 26 26 []\n", 0)
+    run_case(["search", "(a+)+$"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "1 0 30 [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa] 0 30 [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["match", "abc"], "abcdef", "1 0 3 [abc]\n", 0)
+    run_case(["match", "abc"], "xabc", "0\n", 0)
+    run_case(["match", "a*"], "baaa", "1 0 0 []\n", 0)
+    run_case(["match", "\\d+"], "123abc", "1 0 3 [123]\n", 0)
+    run_case(["match", "a|ab"], "ab", "1 0 1 [a]\n", 0)
+    run_case(["full", "a|ab"], "ab", "1 0 2 [ab]\n", 0)
+    run_case(["full", "a+"], "aaa", "1 0 3 [aaa]\n", 0)
+    run_case(["full", "a+"], "aaab", "0\n", 0)
+    run_case(["full", "[a-z]+"], "hello", "1 0 5 [hello]\n", 0)
+    run_case(["full", "a*"], "", "1 0 0 []\n", 0)
+    run_case(["full", "(a|b)*"], "abba", "1 0 4 [abba] 3 4 [a]\n", 0)
+    run_case(["findall", "a*"], "baab", "4 0 0 [] 1 3 [aa] 3 3 [] 4 4 []\n", 0)
+    run_case(["findall", "\\d*"], "a1b", "4 0 0 [] 1 2 [1] 2 2 [] 3 3 []\n", 0)
+    run_case(["findall", "\\w+"], "hello, world_1", "2 0 5 [hello] 7 14 [world_1]\n", 0)
+    run_case(["findall", "."], "a\nb", "2 0 1 [a] 2 3 [b]\n", 0)
+    run_case(["findall", "a|ab"], "abab", "2 0 1 [a] 2 3 [a]\n", 0)
+    run_case(["findall", "x*"], "axx", "3 0 0 [] 1 3 [xx] 3 3 []\n", 0)
+    run_case(["findall", "\\d+"], "a1b22c333", "3 1 2 [1] 3 5 [22] 6 9 [333]\n", 0)
+    run_case(["findall", "a*?"], "aaa", "7 0 0 [] 0 1 [a] 1 1 [] 1 2 [a] 2 2 [] 2 3 [a] 3 3 []\n", 0)
+    run_case(["findall", "(ab)+"], "ababab", "1 0 6 [ababab]\n", 0)
+    run_case(["findall", "[aeiou]"], "sequoia", "5 1 2 [e] 3 4 [u] 4 5 [o] 5 6 [i] 6 7 [a]\n", 0)
+    run_case(["findall", "^a"], "aaa", "1 0 1 [a]\n", 0)
+    run_case(["findall", "a$"], "aaa", "1 2 3 [a]\n", 0)
+    run_case(["findall", ""], "ab", "3 0 0 [] 1 1 [] 2 2 []\n", 0)
+    run_case(["findall", "z*"], "abz", "4 0 0 [] 1 1 [] 2 3 [z] 3 3 []\n", 0)
+    run_case(["replace", "\\d+", "#"], "a1b22c", "[a#b#c] 2\n", 0)
+    run_case(["replace", "(a)(b)", "\\2\\1"], "abab", "[baba] 2\n", 0)
+    run_case(["replace", "x*", "-"], "axx", "[-a--] 3\n", 0)
+    run_case(["replace", "a*", "-"], "baab", "[-b--b-] 4\n", 0)
+    run_case(["replace", "\\s+", " "], "a  b\tc", "[a b c] 2\n", 0)
+    run_case(["replace", "(a+?)b", "[\\1]"], "aaab", "[[aaa]] 1\n", 0)
+    run_case(["replace", "(\\w+)@(\\w+)", "\\g<2>@\\g<1>"], "bob@example", "[example@bob] 1\n", 0)
+    run_case(["replace", "a", "\\\\"], "aaa", "[\\\\\\] 3\n", 0)
+    run_case(["replace", "a", "\\n"], "aaa", "[\n\n\n] 3\n", 0)
+    run_case(["replace", "(x)?y", "[\\1]"], "y", "[[]] 1\n", 0)
+    run_case(["replace", "o", "0"], "foo bar", "[f00 bar] 2\n", 0)
+    run_case(["search", "("], "x", "ERR 0 unterminated group\n", 0)
+    run_case(["search", "[a-"], "x", "ERR 0 unterminated character class\n", 0)
+    run_case(["search", "a**"], "x", "ERR 2 multiple repeat\n", 0)
+    run_case(["search", "*a"], "x", "ERR 0 nothing to repeat\n", 0)
+    run_case(["search", "a\\"], "x", "ERR 1 trailing backslash\n", 0)
+    run_case(["search", "[z-a]"], "x", "ERR 0 bad character range: start past end\n", 0)
+    run_case(["search", "[\\d-x]"], "x", "ERR 0 bad character range: class escape as endpoint\n", 0)
+    run_case(["search", "(?i)a"], "x", "ERR 0 unsupported group syntax: only (...) and (?:...)\n", 0)
+    run_case(["search", "(?P<n>a)"], "x", "ERR 0 unsupported group syntax: only (...) and (?:...)\n", 0)
+}
+
+fn cases2() {
+    run_case(["search", "(\\w+) \\1"], "x", "ERR 6 backreferences are not supported (not a regular language)\n", 0)
+    run_case(["search", "a{2,1}"], "x", "ERR 0 counted repeat minimum past maximum\n", 0)
+    run_case(["search", "a)"], "x", "ERR 1 unbalanced parenthesis\n", 0)
+    run_case(["search", "^*"], "x", "ERR 0 nothing to repeat\n", 0)
+    run_case(["search", "\\q"], "x", "ERR 0 bad escape\n", 0)
+}
+
+fn main() {
+    if arg_count() != 3 {
+        eprint("usage: regexoracle DRIVER SCRATCH-DIR")
+        exit(2)
+    }
+    driver = arg(1)
+    scratch = arg(2)
+    cases0()
+    cases1()
+    cases2()
+    print("regex differential: " + str(total) +
+        " cases, " + str(fails) + " failures")
+    if fails != 0 {
+        exit(1)
+    }
+}
