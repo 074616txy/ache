@@ -6613,11 +6613,11 @@ EOF
 run_probe foldvals
 echo "PASS native constant folding values"
 for spec in \
-    'fn side() -> int { print(111) return 5 } fn main() { print(side() + 1 / 0) }' \
-    'fn side() -> int { print(111) return 5 } fn main() { print(side() + 5 % 0) }' \
-    'fn side() -> int { print(111) return 5 } fn main() { print(side() + (1 << 64)) }' \
-    'fn side() -> int { print(111) return 5 } fn main() { print(side() + (8 >> -1)) }' \
-    'fn side() -> int { print(111) return 5 } fn main() { print(side() + (-9223372036854775808 / -1)) }' \
+    'fn side() -> int { print(111); return 5 } fn main() { print(side() + 1 / 0) }' \
+    'fn side() -> int { print(111); return 5 } fn main() { print(side() + 5 % 0) }' \
+    'fn side() -> int { print(111); return 5 } fn main() { print(side() + (1 << 64)) }' \
+    'fn side() -> int { print(111); return 5 } fn main() { print(side() + (8 >> -1)) }' \
+    'fn side() -> int { print(111); return 5 } fn main() { print(side() + (-9223372036854775808 / -1)) }' \
     'fn main() { print(111) print(0 * (1 / 0)) }' \
     'fn main() { print(111) print(true && (1 / 0 == 0)) }' \
     'fn main() { print(111) let mut x = 5 x /= 0 print(x) }' \
