@@ -114,21 +114,21 @@ pass	tests/native.sh	PASS native let annotation validation
 pass	tests/native.sh	PASS native array parameters and returns
 pass	tests/native.sh	PASS native ? unwinds defers
 pass	tests/native.sh	PASS native option result
-pass	tests/native.sh	PASS native subset rejections
-pass	tests/native.sh	PASS native source modules
-pass	tests/native.sh	PASS native stack parameters against stage0 reference
-pass	tests/native.sh	PASS native stack parameter rejections
-pass	tests/native.sh	PASS native global initializer user calls
-pass	tests/native.sh	PASS native legal shapes the checker accepts
-pass	tests/native.sh	PASS native dead-function behavior
-pass	tests/native.sh	PASS native global initializers stay roots
-pass	tests/native.sh	PASS native dead-function diagnostics
-pass	tests/native.sh	PASS native dead option and typed arrays
-pass	tests/native.sh	PASS native dead-function elimination size
-pass	tests/native.sh	PASS native runtime traps match stage0 reference
-pass	tests/native.sh	PASS native join and length cache
-pass	tests/native.sh	PASS native many-symbols compile is not quadratic
-pass	tests/native.sh	PASS native long-literal compile is not quadratic
+pass	tests/native.ache	PASS native subset rejections (proc_run)
+pass	tests/native.ache	PASS native source modules (proc_run)
+pass	tests/native.ache	PASS native stack parameters against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native stack parameter rejections (proc_run)
+pass	tests/native.ache	PASS native global initializer user calls (proc_run)
+pass	tests/native.ache	PASS native legal shapes the checker accepts (proc_run)
+pass	tests/native.ache	PASS native dead-function behavior (proc_run)
+pass	tests/native.ache	PASS native global initializers stay roots (proc_run)
+pass	tests/native.ache	PASS native dead-function diagnostics (proc_run)
+pass	tests/native.ache	PASS native dead option and typed arrays (proc_run)
+pass	tests/native.ache	PASS native dead-function elimination size (proc_run)
+pass	tests/native.ache	PASS native runtime traps match stage0 reference (proc_run)
+pass	tests/native.ache	PASS native join and length cache (proc_run)
+pass	tests/native.ache	PASS native many-symbols compile is not quadratic (proc_run)
+pass	tests/native.ache	PASS native long-literal compile is not quadratic (proc_run)
 pass	tests/native.sh	PASS native long-number compile is not quadratic
 pass	tests/native.sh	PASS native split runtime is not quadratic (
 pass	tests/native.sh	PASS native arena loop RSS
@@ -330,17 +330,17 @@ count	tests/run.ache	68	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )
 count	tests/run.ache	22	^[[:space:]]*expect_seed\(
 count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
 count	tests/run.ache	5	^[[:space:]]*check_emit_one\(
-count	tests/native.ache	320	^[[:space:]]*seed_reject\(
+count	tests/native.ache	323	^[[:space:]]*seed_reject\(
 count	tests/native.ache	25	^[[:space:]]*subset_reject\(
-count	tests/native.ache	149	^[[:space:]]*probe_out\(
-count	tests/native.ache	153	^[[:space:]]*probe_err\(
+count	tests/native.ache	154	^[[:space:]]*probe_out\(
+count	tests/native.ache	159	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	107	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	79	^[[:space:]]*diag_golden\(
-count	tests/native.sh	21	^run_probe[[:space:]]
-count	tests/native.sh	25	^[a-z_]+_(probe|reject|trap)[[:space:]]
-count	tests/native.sh	8	^[[:space:]]*seed_reject[[:space:]]
+count	tests/native.sh	15	^run_probe[[:space:]]
+count	tests/native.sh	16	^[a-z_]+_(probe|reject|trap)[[:space:]]
+count	tests/native.sh	5	^[[:space:]]*seed_reject[[:space:]]
 count	tests/native-reject.cases	271	^===[[:space:]]
 count	tests/platform-real.ache	11	^[[:space:]]*build_one\(target, "probe
 count	tests/platform-real.ache	11	^[[:space:]]*check_probe_run\(target, "probe
