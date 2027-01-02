@@ -426,6 +426,9 @@ fn emit_lea_indexed(reg: int, base: int, index: int,
 
 // mov [ptr + disp32], al (byte store for print buffers)
 fn emit_mov_store_byte(ptr: int, disp: int) {
+    if ptr >= 8 {
+        emit_rex(false, false, false, true)
+    }
     emit_u8(0x88)
     emit_modrm(2, rax, ptr)
     if (ptr & 7) == 4 {
