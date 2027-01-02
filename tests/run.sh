@@ -8479,7 +8479,8 @@ for s, w in [("hello world", 5), ("hello world", 11),
              ("the quick brown fox jumps", 10),
              ("hello extraordinarilylongword bye", 10),
              ("short verylongwordindeed", 10),
-             ("abcdefghij", 4), ("x" * 100, 10)]:
+             ("abcdefghij", 4), ("x" * 100, 10), ("x" * 5000, 10),
+             ("hi " + "x" * 3000, 10)]:
     CASES.append((["wrap", str(w)], s,
                   textwrap.fill(s, w) + "\n"))
 # Wrap divergences pinned by hand: whitespace collapse, no hyphen
