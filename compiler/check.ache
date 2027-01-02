@@ -5035,6 +5035,12 @@ fn clone_subst(idx: int, decl: int, args: [string],
 // Returns the canonical instance spelling. An existing instance
 // is reused, so recursion terminates.
 fn instantiate_generic(decl: int, args: [string]) -> string {
+    // Registration points check_node at parameter and field
+    // type nodes for its own diagnostics; restore the caller's
+    // context on the way out so later errors (an argument type
+    // mismatch at the call) report at the call site, not at
+    // the generic definition.
+    let saved_node = check_node
     let spelling = generic_spelling(decl, args)
     if gen_kind[decl] == "struct" {
         if st_find(spelling) > 0 {
@@ -5155,6 +5161,7 @@ fn instantiate_generic(decl: int, args: [string]) -> string {
         push(fn_node, clone)
         map_set(fn_idx, spelling, len(fn_name) - 1)
     }
+    check_node = saved_node
     return spelling
 }
 

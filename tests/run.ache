@@ -4070,6 +4070,11 @@ fn check_diff_generics() {
     }
     diag_golden("generics", "5:15",
         "fn same[T](x: T, y: T) -> T {\n    return x\n}\nfn main() {\n    print(same(1, \"s\"))\n}\n")
+    // First instantiation must not leave the diagnostic
+    // context on the generic definition: the mismatch
+    // reports at the call, not at the return type.
+    diag_golden("generics-explicit", "5:18",
+        "fn id[T](x: T) -> T {\n    return x\n}\nfn main() {\n    print(id[int](\"s\"))\n}\n")
     let nonscalar = [
         "struct P { x: int } struct Box[T] { v: T } fn main() { let b = Box(P(1)); print(b.v.x) }\n",
         "struct Box[T] { v: T } fn main() { let b = Box([1, 2]); print(len(b.v)) }\n",
