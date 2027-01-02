@@ -56,10 +56,25 @@ fn build_clean(label: string, compiler: string,
 }
 
 fn manifest_value(manifest: string, key: string) -> string {
+    // Anchor to a line start: a comment or a longer key that
+    // merely contains this spelling must not win, and a
+    // duplicate key is malformed, not first-wins.
     let needle = key + " = \""
-    let at = index_of(manifest, needle)
+    let mut at = -1
+    if starts_with(manifest, needle) {
+        at = 0
+    } else {
+        let found = index_of(manifest, "\n" + needle)
+        if found >= 0 {
+            at = found + 1
+        }
+    }
     if at < 0 {
         fail("FAIL bootstrap: manifest missing " + key)
+    }
+    if index_of_from(manifest, "\n" + needle,
+                     at + len(needle)) >= 0 {
+        fail("FAIL bootstrap: manifest duplicate " + key)
     }
     let start = at + len(needle)
     let end = index_of_from(manifest, "\"", start)
@@ -84,7 +99,12 @@ fn is_hex(s: string, n: int) -> bool {
 }
 
 fn manifest_bridges(manifest: string) -> [string] {
-    let at = index_of(manifest, "bridges = [")
+    let mut at = index_of(manifest, "\nbridges = [")
+    if at >= 0 {
+        at = at + 1
+    } else if starts_with(manifest, "bridges = [") {
+        at = 0
+    }
     if at < 0 {
         fail("FAIL bootstrap: manifest missing bridges")
     }
@@ -291,11 +311,17 @@ fn main() {
         fail("FAIL bootstrap: cannot create " + tmp)
     }
     let w = tmp + "/work"
-    // Platform gate: skip loudly off Linux x86-64.
+    if!file_exists(join_path("bootstrap/manifest.toml")) {
+        remove_tree(tmp)
+        fail("FAIL bootstrap: no manifest under root " + root)
+    }
+    // Platform gate: skip loudly off Linux x86-64. uname runs
+    // in scratch, not root, so a bad root cannot masquerade
+    // as the wrong platform.
     let rc_s = run(["uname", "-s"], tmp + "/os.out",
-        tmp + "/os.err", root, [], 0)
+        tmp + "/os.err", tmp, [], 0)
     let rc_m = run(["uname", "-m"], tmp + "/arch.out",
-        tmp + "/arch.err", root, [], 0)
+        tmp + "/arch.err", tmp, [], 0)
     if rc_s != 0 || rc_m != 0
     || trim(read_file(tmp + "/os.out")) != "Linux"
     || trim(read_file(tmp + "/arch.out")) != "x86_64" {
@@ -318,7 +344,13 @@ fn main() {
     || frozen_file == "" {
         fail("FAIL bootstrap: manifest pins malformed")
     }
-    if!contains(manifest, "manifest_version = 1") {
+    let mut version_lines = 0
+    for line in lines(manifest) {
+        if line == "manifest_version = 1" {
+            version_lines = version_lines + 1
+        }
+    }
+    if version_lines != 1 {
         fail("FAIL bootstrap: manifest_version must be 1")
     }
     if len(bridges) == 0 {
