@@ -181,6 +181,7 @@ pass	tests/run.ache	PASS reserved words sync
 pass	tests/run.ache	PASS reserved type names sync
 pass	tests/run.ache	PASS init_depth limit sync
 pass	tests/run.ache	PASS builtins documented
+pass	tests/run.ache	PASS lsp builtins sync
 pass	tests/run.ache	PASS vscode extension files
 pass	tests/run.ache	PASS no C sources
 pass	tests/run.ache	PASS examples build and run (proc_run)
