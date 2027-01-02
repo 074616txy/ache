@@ -642,6 +642,7 @@ fn check_reject_corpus() {
     clear(reject_sources)
     clear(reject_diffs)
     reject_cases_1()
+    reject_cases_2()
     let mut i = 0
     while i < len(reject_labels) {
         reject_one(reject_labels[i], reject_sources[i],
@@ -803,6 +804,159 @@ fn reject_cases_1() {
         "fn main() { print(append_file(\"/tmp/x\")) }", true)
     add_reject("append_file redefinition",
         "fn append_file(p: string, d: string) -> bool { return true } fn main() { print(append_file(\"a\", \"b\")) }", true)
+}
+
+fn reject_cases_2() {
+    add_reject("write_bytes string arg",
+        "fn main() { print(write_bytes(\"/tmp/x\", \"abc\")) }", true)
+    add_reject("write_bytes arity",
+        "fn main() { print(write_bytes(\"/tmp/x\")) }", true)
+    add_reject("write_bytes redefinition",
+        "fn write_bytes(p: string, b: int) -> bool { return true } fn main() { print(write_bytes(\"a\", [1])) }", true)
+    add_reject("make_executable int arg",
+        "fn main() { print(make_executable(1)) }", true)
+    add_reject("make_executable arity",
+        "fn main() { print(make_executable(\"a\", \"b\")) }", true)
+    add_reject("make_executable redefinition",
+        "fn make_executable(p: string) -> bool { return true } fn main() { print(make_executable(\"a\")) }", true)
+    add_reject("sort string array",
+        "fn main() { let mut xs = [\"b\", \"a\"]; sort(xs) }", true)
+    add_reject("sort immutable",
+        "fn main() { let xs = [2, 1]; sort(xs) }", true)
+    add_reject("sort temporary",
+        "fn main() { sort([2, 1]) }", true)
+    add_reject("sort arity",
+        "fn main() { let mut xs = [2, 1]; sort(xs, xs) }", true)
+    add_reject("sort int arg",
+        "fn main() { let mut x = 1; sort(x) }", true)
+    add_reject("sort redefinition",
+        "fn sort(xs: int) { } fn main() { }", true)
+    add_reject("sort is void",
+        "fn main() { let mut xs = [2, 1]; print(sort(xs)) }", true)
+    add_reject("read_line arity",
+        "fn main() { print(read_line(1)) }", true)
+    add_reject("read_stdin arity",
+        "fn main() { print(read_stdin(\"x\")) }", true)
+    add_reject("read_line redefinition",
+        "fn read_line() -> string { return \"\" } fn main() { print(read_line()) }", true)
+    add_reject("list_dir arity",
+        "fn main() { print(len(list_dir())) }", true)
+    add_reject("list_dir type",
+        "fn main() { print(len(list_dir(1))) }", true)
+    add_reject("list_dir redefinition",
+        "fn list_dir(p: string) -> int { return 0 } fn main() { print(1) }", true)
+    add_reject("path_join arity",
+        "fn main() { print(path_join(\"a\")) }", true)
+    add_reject("path_dir type",
+        "fn main() { print(path_dir(1)) }", true)
+    add_reject("path_base redefinition",
+        "fn path_base(p: string) -> string { return p } fn main() { print(1) }", true)
+    add_reject("path_ext arity",
+        "fn main() { print(path_ext(\"a\", \"b\")) }", true)
+    add_reject("path_stem type",
+        "fn main() { print(path_stem(1)) }", true)
+    add_reject("path_ext redefinition",
+        "fn path_ext(p: string) -> string { return p } fn main() { print(1) }", true)
+    add_reject("to_bytes arity",
+        "fn main() { print(len(to_bytes(\"a\", \"b\"))) }", true)
+    add_reject("from_bytes type",
+        "fn main() { print(from_bytes(\"ab\")) }", true)
+    add_reject("to_bytes redefinition",
+        "fn to_bytes(s: string) -> int { return 1 } fn main() { print(1) }", true)
+    add_reject("is_dir type",
+        "fn main() { print(is_dir(1)) }", true)
+    add_reject("file_exists redefinition",
+        "fn file_exists(p: string) -> bool { return true } fn main() { print(1) }", true)
+    add_reject("is_file type",
+        "fn main() { print(is_file(1)) }", true)
+    add_reject("is_file redefinition",
+        "fn is_file(p: string) -> bool { return true } fn main() { print(1) }", true)
+    add_reject("file_readable type",
+        "fn main() { print(file_readable(1)) }", true)
+    add_reject("file_readable redefinition",
+        "fn file_readable(p: string) -> bool { return true } fn main() { print(1) }", true)
+    add_reject("file_size type",
+        "fn main() { print(file_size(1)) }", true)
+    add_reject("file_size redefinition",
+        "fn file_size(p: string) -> int { return 1 } fn main() { print(1) }", true)
+    add_reject("let shadows builtin",
+        "fn main() { let mkdir = 1; print(mkdir) }", true)
+    add_reject("param shadows builtin",
+        "fn f(len: int) -> int { return len } fn main() { print(f(3)) }", true)
+    add_reject("for shadows builtin",
+        "fn main() { for print in 0..2 { print(print) } }", true)
+    add_reject("match bind shadows builtin",
+        "enum E { A(int), B } fn main() { let e = E.A(1); print(match e { E.A(str) => str, E.B => 0 }) }", true)
+    add_reject("struct shadows builtin",
+        "struct len { x: int } fn main() { print(1) }", true)
+    add_reject("struct named int",
+        "struct int { x: int } fn main() { print(1) }", true)
+    add_reject("enum named string",
+        "enum string { A } fn main() { print(1) }", true)
+    add_reject("struct named bool",
+        "struct bool { x: int } fn main() { print(1) }", true)
+    add_reject("enum named float",
+        "enum float { A, B } fn main() { print(1) }", true)
+    add_reject("mkdir type",
+        "fn main() { print(mkdir(1)) }", true)
+    add_reject("remove_file redefinition",
+        "fn remove_file(p: string) -> bool { return true } fn main() { print(1) }", true)
+    add_reject("mkdir_all type",
+        "fn main() { print(mkdir_all(1)) }", true)
+    add_reject("mkdir_all arity",
+        "fn main() { print(mkdir_all(\"a\", \"b\")) }", true)
+    add_reject("mkdir_all redefinition",
+        "fn mkdir_all(p: string) -> bool { return true } fn main() { }", true)
+    add_reject("rename_file type",
+        "fn main() { print(rename_file(\"a\", 1)) }", true)
+    add_reject("rename_file arity",
+        "fn main() { print(rename_file(\"a\")) }", true)
+    add_reject("rename_file redefinition",
+        "fn rename_file(a: string, b: string) -> bool { return true } fn main() { print(1) }", true)
+    add_reject("copy_file type",
+        "fn main() { print(copy_file(\"a\", 1)) }", true)
+    add_reject("copy_file arity",
+        "fn main() { print(copy_file(\"a\")) }", true)
+    add_reject("copy_file redefinition",
+        "fn copy_file(a: string, b: string) -> bool { return true } fn main() { print(1) }", false)
+    add_reject("read_bytes type",
+        "fn main() { print(len(read_bytes(1))) }", true)
+    add_reject("read_bytes arity",
+        "fn main() { print(len(read_bytes(\"a\", \"b\"))) }", true)
+    add_reject("read_bytes redefinition",
+        "fn read_bytes(p: string) -> int { return 0 } fn main() { print(1) }", true)
+    add_reject("remove_dir type",
+        "fn main() { print(remove_dir(1)) }", true)
+    add_reject("remove_dir arity",
+        "fn main() { print(remove_dir()) }", true)
+    add_reject("remove_dir redefinition",
+        "fn remove_dir(p: string) -> bool { return true } fn main() { print(1) }", true)
+    add_reject("let shadows remove_dir",
+        "fn main() { let remove_dir = 1; print(remove_dir) }", true)
+    add_reject("now_ms arity",
+        "fn main() { print(now_ms(1)) }", true)
+    add_reject("sleep_ms type",
+        "fn main() { sleep_ms(\"x\") }", true)
+    add_reject("sleep_ms is void",
+        "fn main() { print(sleep_ms(0)) }", true)
+    add_reject("monotonic_ms redefinition",
+        "fn monotonic_ms() -> int { return 0 } fn main() { }", true)
+    add_reject("abs string",
+        "fn main() { print(abs(\"x\")) }", true)
+    add_reject("abs arity",
+        "fn main() { print(abs(1, 2)) }", true)
+    add_reject("min mixed types",
+        "fn main() { print(min(1, 2.0)) }", true)
+    add_reject("max string",
+        "fn main() { print(max(\"a\", \"b\")) }", true)
+    add_reject("abs redefinition",
+        "fn abs(x: int) -> int { return x } fn main() { }", true)
+    add_reject("gcd float arg",
+        "fn main() { print(gcd(1.0, 2)) }", true)
+    add_reject("lcm string arg",
+        "fn main() { print(lcm(1, \"x\")) }", true)
+    add_reject("gcd arity",
+        "fn main() { print(gcd(1)) }", true)
 }
 
 
