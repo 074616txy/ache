@@ -25,7 +25,13 @@ written out. A `let` may carry a type annotation
 (`let x: int = 41`); it must match the initializer exactly,
 it never converts. Declared struct and enum names annotate
 the same way (`let p: Point = Point(1, 2)`), and a different
-struct or enum is a mismatch.
+struct or enum is a mismatch. The names `byte` and `bytes` are
+reserved type names but not types yet: no struct, enum, trait,
+generic, or module alias may take them, and writing one in type
+position is an error naming today's spelling. Binary data is an
+`[int]` whose values are bytes (0..255); see `to_bytes` below.
+Ordinary variables and functions may still be called `byte` or
+`bytes`, exactly as they may be called `int`.
 
 ```ache
 fn main() {

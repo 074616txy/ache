@@ -2181,6 +2181,16 @@ fn die_unknown_type(tnode: int) {
             check_die(ntext[tnode] + " needs type arguments, write",
                       spelling + "]")
         }
+        // byte/bytes are reserved type names (below) but not
+        // types yet: binary data is an [int] of 0..255 today,
+        // so point at the spelling that works instead of the
+        // plain unknown-type report.
+        if ntext[tnode] == "bytes" {
+            check_die("bytes is not a type yet, write", "[int]")
+        }
+        if ntext[tnode] == "byte" {
+            check_die("byte is not a type yet, write", "int")
+        }
     }
     check_die("unknown type", type_node_name(tnode))
 }
@@ -5428,7 +5438,7 @@ fn is_reserved_word(name: string) -> bool {
 fn is_reserved_type_name(name: string) -> bool {
     let names = ["int", "float", "bool", "string",
                  "map", "Option", "Result", "void", "never", "array",
-                 "chan", "Future"]
+                 "chan", "Future", "byte", "bytes"]
     for n in names {
         if n == name {
             return true
@@ -17392,7 +17402,7 @@ fn mod_alias_reserved(alias: string) -> bool {
     let names = ["map", "Option", "Result", "Ok", "Err", "Some",
                  "None", "void", "never", "array", "int", "float",
                  "bool", "string", "main", "pub", "chan", "select",
-                 "Future"]
+                 "Future", "byte", "bytes"]
     for n in names {
         if n == alias { return true }
     }
