@@ -106,6 +106,16 @@ def crafted():
         + node(24, 0, 2000) + node(19, 4, 0) * 2000
     cases.append(("int-ref-amplification",
                   module([b"main", b"->", b"int", il], ast, 2007), 0))
+    # Same shape with one long qualified name: qualified names
+    # validate once per string and class, not once per node
+    # (each re-validation also copied the member name, which
+    # retained about 200 MB here).
+    qual = b"a." + b"b" * 100000
+    ast = node(0, 0, 1) + node(2, 1, 2) + node(3, 2, 1) \
+        + node(18, 3, 0) + node(4, 0, 1) + node(10, 0, 1) \
+        + node(24, 0, 2000) + node(18, 4, 0) * 2000
+    cases.append(("qual-ident-amp",
+                  module([b"main", b"->", b"int", qual], ast, 2007), 0))
     # Caching must not cross strictness classes: a qualified
     # name accepted as trait or impl still rejects as tparam
     # or param, which take plain names only.
