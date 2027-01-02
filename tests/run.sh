@@ -7860,9 +7860,9 @@ diff "$T/ache-ex-testing.expected" "$T/ache-ex-testing.out" || { echo "FAIL test
 # abbreviation, intermixed positionals, strict int grammar,
 # help precedence).
 # The text driver dispatches on argv and transforms stdin; the
-# python block diffs it against str.center, str.title, textwrap
-# and a dict.fromkeys dedupe where the semantics agree, and pins
-# the byte-width divergences explicitly where they do not.
+# pinned oracle diffs it against str.center, str.title, textwrap
+# and a dict.fromkeys dedupe values where the semantics agree,
+# and pins the byte-width divergences explicitly where not.
 cat std/args.ache > "$T/ache-args-driver.ache"
 cat >> "$T/ache-args-driver.ache" <<'EOF'
 
@@ -7986,84 +7986,16 @@ fn main() -> int {
 EOF
 emit_diff "$T/ache-text-driver.ache"
 "$SEED" build "$T/ache-text-driver.ache" -o "$T/ache-text-driver"
-command -v python3 > /dev/null 2>&1 || { echo "FAIL text differential needs python3"; exit 1; }
-python3 - "$T/ache-text-driver" <<'PYEOF' || { echo "FAIL text differential"; exit 1; }
-import subprocess, sys, textwrap
-DRIVER = sys.argv[1]
-def run(argv, data):
-    r = subprocess.run([DRIVER] + argv, input=data.encode(),
-                       capture_output=True, timeout=30)
-    return r
-CASES = []
-# center vs str.center (single-char pad, ASCII): exact agreement.
-for s, w in [("hi", 5), ("hi", 6), ("hi", 7), ("x", 4), ("xxx", 4),
-             ("xxxx", 5), ("hello", 3), ("hello", 5), ("", 5),
-             ("hi", 0), ("hi", -3), ("a b", 7)]:
-    CASES.append((["center", str(w), "*"], s, s.center(w, "*") + "\n"))
-# Cycling multi-char pad is an Ache extension, pinned by hand.
-CASES.append((["center", "7", "ab"], "hi", "abahiab\n"))
-CASES.append((["center", "2", ""], "hi", "hi\n"))
-# title vs str.title on ASCII: exact, quirks included.
-for s in ["they're bill's friends", "don't STOP", "abc2def",
-          "hello_world", "McDonald", "'quoted'", "hello-world",
-          "2hello", "HELLO WORLD", "a/b c", ""]:
-    CASES.append((["title"], s, s.title() + "\n"))
-# wrap vs textwrap.fill where semantics agree (no hyphen break,
-# no long-word fill difference, single spaces).
-for s, w in [("hello world", 5), ("hello world", 11),
-             ("a b c d e", 3), ("one", 3), ("hello world again", 10),
-             ("the quick brown fox jumps", 10),
-             ("hello extraordinarilylongword bye", 10),
-             ("short verylongwordindeed", 10),
-             ("abcdefghij", 4), ("x" * 100, 10), ("x" * 5000, 10),
-             ("hi " + "x" * 3000, 10)]:
-    CASES.append((["wrap", str(w)], s,
-                  textwrap.fill(s, w) + "\n"))
-# Wrap divergences pinned by hand: whitespace collapse, no hyphen
-# break, empty input.
-CASES.append((["wrap", "10"], "a\tb c d e f", "a b c d e\nf\n"))
-CASES.append((["wrap", "10"], "a well-known fact here",
-              "a\nwell-known\nfact here\n"))
-CASES.append((["wrap", "10"], "", "\n"))
-CASES.append((["wrap", "10"], "   ", "\n"))
-CASES.append((["wrap", "6"], "para one here\n\npara two here",
-              "para\none\nher" + "e\npara\ntwo\nhere\n"))
-# dedupe vs dict.fromkeys, trailing-newline rule pinned.
-for s in ["a\nb\na\n", "a\n\nb\n\na\n", "a\na", "x\ny\nx\nz\ny\n",
-          "a \na\na \n", "A\na\nA\n"]:
-    lines = list(dict.fromkeys(s.splitlines()))
-    want = "\n".join(lines) + ("\n" if s.endswith("\n") else "")
-    CASES.append((["dedupe"], s, want + "\n"))
-CASES.append((["dedupe"], "", "\n"))
-CASES.append((["dedupe"], "\n", "\n\n"))
-CASES.append((["dedupe"], "a\r\na\r\n", "a\n\n"))
-CASES.append((["dedupe"], "a\rb\ra", "a\nb\n"))
-# overlapping count, hand-pinned; empty needle matches builtin.
-for s, sub, want in [("aaa", "aa", 2), ("aaaa", "aa", 3),
-                     ("ababab", "aba", 2), ("abc", "", 4),
-                     ("", "", 1), ("", "a", 0), ("hello", "l", 2)]:
-    CASES.append((["count", sub], s, "%d\n" % want))
-fails = 0
-for argv, data, want in CASES:
-    r = run(argv, data)
-    got = r.stdout.decode()
-    if r.returncode != 0 or got != want or r.stderr:
-        fails += 1
-        print("FAIL text %r %r rc=%d want %r got %r"
-              % (argv, data, r.returncode, want, got))
-# Traps: invalid width and empty pad exit 1 with a message.
-for argv, data in [(["wrap", "0"], "hello"),
-                   (["wrap", "-1"], "hello"),
-                   (["center", "5", ""], "hi")]:
-    r = run(argv, data)
-    if r.returncode != 1 or not r.stderr:
-        fails += 1
-        print("FAIL text trap %r rc=%d err %r"
-              % (argv, r.returncode, r.stderr))
-total = len(CASES) + 3
-print("text differential: %d cases, %d failures" % (total, fails))
-sys.exit(1 if fails else 0)
-PYEOF
+# The oracle is tests/textoracle.ache: pinned vectors
+# frozen from the old python3 differential, compared
+# against the driver above case by case. proc_run
+# postdates the seed, so it is built with the unified
+# compiler, like tests/run.ache.
+"$T/ache-unified" build --target linux-x86_64 \
+    tests/textoracle.ache -o "$T/ache-textoracle" \
+    || { echo "FAIL tests/textoracle.ache build"; exit 1; }
+$TO "$T/ache-textoracle" "$T/ache-text-driver" "$T" \
+    || { echo "FAIL text differential"; exit 1; }
 # std/time.ache and std/path.ache are pure Ache with no main of
 # their own; use is by concatenation, so the drivers below are the
 # library plus a main. The time driver dispatches on argv; the
