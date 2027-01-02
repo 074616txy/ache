@@ -32,7 +32,14 @@
 // match/enums/types example, enum/match,
 // float/reserved-name, string builtin, parse_int trap,
 // string search/shaping, index_of_from trap and repeat
-// trap groups); the fixed-point group also remains in
+// trap groups, and the mid constant-folding trap
+// order, loop hoisting, smallest-int division, loop
+// name table, split KMP, folding rejection, float
+// compound, checker-shape, bool/void shape, NUL,
+// float differential, check/emit, rejection corpus,
+// reserved word, let annotation, array parameter,
+// ?-defer and option result groups); the fixed-point
+// group also remains in
 // shell as scaffolding. Building this file needs a
 // current compiler (proc_run postdates the stage0
 // seed): native.sh builds it with the just-proven N3
@@ -2269,10 +2276,17 @@ let mut seed_reject_count = 0
 
 fn seed_reject(label: string, file: string,
     source: string) {
-    seed_reject_count += 1
     if!write_file(scratch + "/" + file, source) {
         fail("FAIL native rejection write " + label)
     }
+    seed_reject_written(label, file)
+}
+
+// The same comparison for a source already written to
+// the scratch directory, for the one case no Ache
+// string can hold (a NUL byte in source).
+fn seed_reject_written(label: string, file: string) {
+    seed_reject_count += 1
     remove_file(scratch + "/rejected.bin")
     remove_file(scratch + "/rejected.bin.ache-tmp")
     let want = cli_run(seed, ["check", file],
@@ -7242,6 +7256,750 @@ fn check_env_file_dir_groups() {
     pass("PASS native list_dir open trap against stage0 reference (proc_run)")
 }
 
+// Mid native groups moved from tests/native.sh in
+// shell order: constant folding trap order through
+// the option result group. Differential probes keep
+// the seed comparison through diff_probe; groups the
+// shell ran only under the native compiler stay
+// native-only through native_probe, with exact
+// stdout and stderr pinned either way.
+
+fn native_reject_contains(label: string, file: string,
+    source: string, needle: string) {
+    // The shell form for reserved words, annotations
+    // and the option bad case: the native build
+    // rejects rc 1, leaves no output or temp file,
+    // prints nothing to stdout, names the reason on
+    // stderr, and the seed checker rejects it too.
+    write_or_fail(scratch + "/" + file, source)
+    remove_file(scratch + "/" + label + ".unsupported")
+    remove_file(scratch + "/" + label
+        + ".unsupported.ache-tmp")
+    let got = bin_run(["build", file, "-o",
+        label + ".unsupported"], label + ".log")
+    expect_rc("native reject " + label, 1, got)
+    expect_absent("native reject " + label + " output",
+        scratch + "/" + label + ".unsupported")
+    expect_absent("native reject " + label + " tmp",
+        scratch + "/" + label + ".unsupported.ache-tmp")
+    expect_empty("native reject " + label + " stdout",
+        scratch + "/" + label + ".log")
+    if!contains(read_file(scratch + "/" + label
+        + ".log.err"), needle) {
+        fail("FAIL native reject " + label + " stderr: "
+            + read_file(scratch + "/" + label + ".log.err"))
+    }
+    let want = cli_run(seed, ["check", file],
+        label + "-seed.log")
+    if want == 0 {
+        fail("FAIL seed checker accepted " + label)
+    }
+}
+
+fn loopnames_source(head: string, tail: string,
+    dummies: int) -> string {
+    let mut source = head
+    for i in 0..dummies {
+        source = source + "        let d" + str(i) +
+            " = " + str(i) + "\n"
+    }
+    return source + tail
+}
+
+fn check_mid_native_groups() {
+    // Constant folding never folds a trapping
+    // operation: it still fires at runtime, in
+    // evaluation order, after the left side printed.
+    diff_probe("foldtrap-0", "fn side() -> int { print(111); return 5 } fn main() { print(side() + 1 / 0) }\n", 1, ["PATH=/none"])
+    probe_out("foldtrap-0", "111\n")
+    probe_err("foldtrap-0", "division by zero\n")
+    diff_probe("foldtrap-1", "fn side() -> int { print(111); return 5 } fn main() { print(side() + 5 % 0) }\n", 1, ["PATH=/none"])
+    probe_out("foldtrap-1", "111\n")
+    probe_err("foldtrap-1", "division by zero\n")
+    diff_probe("foldtrap-2", "fn side() -> int { print(111); return 5 } fn main() { print(side() + (1 << 64)) }\n", 1, ["PATH=/none"])
+    probe_out("foldtrap-2", "111\n")
+    probe_err("foldtrap-2", "shift count out of range\n")
+    diff_probe("foldtrap-3", "fn side() -> int { print(111); return 5 } fn main() { print(side() + (8 >> -1)) }\n", 1, ["PATH=/none"])
+    probe_out("foldtrap-3", "111\n")
+    probe_err("foldtrap-3", "shift count out of range\n")
+    diff_probe("foldtrap-4", "fn side() -> int { print(111); return 5 } fn main() { print(side() + (-9223372036854775808 / -1)) }\n", 1, ["PATH=/none"])
+    probe_out("foldtrap-4", "111\n")
+    probe_err("foldtrap-4", "division overflow\n")
+    diff_probe("foldtrap-5", "fn main() { print(111); print(0 * (1 / 0)) }\n", 1, ["PATH=/none"])
+    probe_out("foldtrap-5", "111\n")
+    probe_err("foldtrap-5", "division by zero\n")
+    diff_probe("foldtrap-6", "fn main() { print(111); print(true && (1 / 0 == 0)) }\n", 1, ["PATH=/none"])
+    probe_out("foldtrap-6", "111\n")
+    probe_err("foldtrap-6", "division by zero\n")
+    diff_probe("foldtrap-7", "fn main() { print(111); let mut x = 5; x /= 0; print(x) }\n", 1, ["PATH=/none"])
+    probe_out("foldtrap-7", "111\n")
+    probe_err("foldtrap-7", "division by zero\n")
+    diff_probe("foldtrap-8", "fn main() { print(111); let mut x = 5; x <<= 64; print(x) }\n", 1, ["PATH=/none"])
+    probe_out("foldtrap-8", "111\n")
+    probe_err("foldtrap-8", "shift count out of range\n")
+    diff_probe("foldtrap-9", "fn main() { print(111); let mut x = -9223372036854775808; x /= -1; print(x) }\n", 1, ["PATH=/none"])
+    probe_out("foldtrap-9", "111\n")
+    probe_err("foldtrap-9", "division overflow\n")
+    pass("PASS native constant folding keeps trap order (proc_run)")
+    // Loop-invariant hoisting must see every compound
+    // assignment as a write: a leaf updated with &=,
+    // |=, ^=, <<= or >>= in the body is not invariant.
+    diff_probe("loopbitwise",
+        "fn main() {\n" +
+        "    let b = 10\n" +
+        "    let mut a = 6\n" +
+        "    let mut s = 0\n" +
+        "    let mut i = 0\n" +
+        "    while i < 4 {\n" +
+        "        s += a + b\n" +
+        "        a &= 3\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "    print(a)\n" +
+        "    let mut c = 1\n" +
+        "    let mut s2 = 0\n" +
+        "    let mut j = 0\n" +
+        "    while j < 4 {\n" +
+        "        s2 += c + b\n" +
+        "        c <<= 1\n" +
+        "        j += 1\n" +
+        "    }\n" +
+        "    print(s2)\n" +
+        "    print(c)\n" +
+        "    let mut d = 5\n" +
+        "    let mut s3 = 0\n" +
+        "    let mut k = 0\n" +
+        "    while k < 3 {\n" +
+        "        s3 += d + b\n" +
+        "        d ^= 3\n" +
+        "        k += 1\n" +
+        "    }\n" +
+        "    print(s3)\n" +
+        "    print(d)\n" +
+        "    let mut e = 8\n" +
+        "    let mut s4 = 0\n" +
+        "    let mut m = 0\n" +
+        "    while m < 3 {\n" +
+        "        s4 += e + b\n" +
+        "        e >>= 1\n" +
+        "        m += 1\n" +
+        "    }\n" +
+        "    print(s4)\n" +
+        "    print(e)\n" +
+        "    let mut f = 1\n" +
+        "    let mut s5 = 0\n" +
+        "    let mut n = 0\n" +
+        "    while n < 3 {\n" +
+        "        s5 += f + b\n" +
+        "        f |= 4\n" +
+        "        n += 1\n" +
+        "    }\n" +
+        "    print(s5)\n" +
+        "    print(f)\n" +
+        "    let mut g = 6\n" +
+        "    let mut s6 = 0\n" +
+        "    for t in 0..4 {\n" +
+        "        s6 += g + b\n" +
+        "        g &= 3\n" +
+        "    }\n" +
+        "    print(s6)\n" +
+        "    print(g)\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("loopbitwise", "52\n" + "2\n" + "55\n" + "16\n" + "46\n" + "6\n" + "44\n" + "1\n" + "41\n" + "5\n" + "52\n" + "2\n")
+    probe_err("loopbitwise", "")
+    pass("PASS native loop hoisting sees bitwise compound assignment (proc_run)")
+    // Division and modulo by the smallest int as a
+    // constant, special-cased in the reciprocal
+    // strength reduction.
+    diff_probe("intmindiv",
+        "fn q(x: int) -> int { return x / -9223372036854775808 }\n" +
+        "fn r(x: int) -> int { return x % -9223372036854775808 }\n" +
+        "fn main() {\n" +
+        "    let lo = -9223372036854775807 - 1\n" +
+        "    print(q(lo))\n" +
+        "    print(q(7))\n" +
+        "    print(q(-5))\n" +
+        "    print(r(lo))\n" +
+        "    print(r(5))\n" +
+        "    print(r(-5))\n" +
+        "    print(r(-9223372036854775807))\n" +
+        "    let mut z = lo\n" +
+        "    z /= -9223372036854775808\n" +
+        "    print(z)\n" +
+        "    let mut w = 9\n" +
+        "    w %= -9223372036854775808\n" +
+        "    print(w)\n" +
+        "    let mut i = 0\n" +
+        "    let mut s = 0\n" +
+        "    while i < 3 {\n" +
+        "        s += (i - 1) % -9223372036854775808\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("intmindiv", "1\n" + "0\n" + "0\n" + "0\n" + "5\n" + "-5\n" + "-9223372036854775807\n" + "1\n" + "9\n" + "0\n")
+    probe_err("intmindiv", "")
+    pass("PASS native constant division by the smallest int (proc_run)")
+    // The loop optimizer name table holds 512 names;
+    // a body binding more abandons hoisting, strength
+    // reduction and bounds-check elimination instead
+    // of dropping the excess names. The last case
+    // fills the table exactly (511 dummies plus s).
+    diff_probe("loopnames",
+        loopnames_source("fn main() {\n    let xs = [10, 20, 30]\n    let mut s = 0\n    for i in 0..len(xs) {\n",
+            "        let i = 100\n        s = xs[i]\n    }\n    print(s)\n}\n", 520), 1, ["PATH=/none"])
+    probe_out("loopnames", "")
+    probe_err("loopnames", "index out of bounds: 100 (len 3)\n")
+    diff_probe("loopnameslicm",
+        loopnames_source("fn main() {\n    let mut a = 1\n    let b = 10\n    let mut s = 0\n    let mut i = 0\n    while i < 4 {\n",
+            "        s += a + b\n        a += 1\n        i += 1\n    }\n    print(s)\n    print(a)\n}\n", 520), 0, ["PATH=/none"])
+    probe_out("loopnameslicm", "50\n" + "5\n")
+    probe_err("loopnameslicm", "")
+    diff_probe("loopnamessr",
+        loopnames_source("fn main() {\n    let xs = [10, 20, 30]\n    let mut s = 0\n    for i in 0..len(xs) {\n",
+            "        let i = 100\n        s += i * 3\n    }\n    print(s)\n}\n", 520), 0, ["PATH=/none"])
+    probe_out("loopnamessr", "900\n")
+    probe_err("loopnamessr", "")
+    diff_probe("loopnamesvar",
+        loopnames_source("fn main() {\n    let b = 10\n    let mut s = 0\n    for i in 0..3 {\n",
+            "        s += i * 3 + b\n    }\n    print(s)\n}\n", 511), 0, ["PATH=/none"])
+    probe_out("loopnamesvar", "39\n")
+    probe_err("loopnamesvar", "")
+    pass("PASS native loop optimizer name table overflow abandons transform (proc_run)")
+    // Split scans with Knuth-Morris-Pratt: hits never
+    // overlap and a separator-prefix run stays linear.
+    diff_probe("splitkmp",
+        "fn show(parts: [string]) {\n" +
+        "    print(len(parts))\n" +
+        "    let mut i = 0\n" +
+        "    while i < len(parts) {\n" +
+        "        print(\"[\" + parts[i] + \"]\")\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    show(split(\"aaa\", \"aa\"))\n" +
+        "    show(split(\"aaaa\", \"aa\"))\n" +
+        "    show(split(\"ababab\", \"abab\"))\n" +
+        "    show(split(\"mississippi\", \"issi\"))\n" +
+        "    show(split(\"aaaaaaaaab\", \"aaab\"))\n" +
+        "    let s = repeat(\"a\", 200000)\n" +
+        "    let sep = repeat(\"a\", 2000) + \"b\"\n" +
+        "    let parts = split(s, sep)\n" +
+        "    print(len(parts))\n" +
+        "    print(len(parts[0]))\n" +
+        "    let p2 = split(s, repeat(\"a\", 999))\n" +
+        "    print(len(p2))\n" +
+        "    print(len(p2[len(p2) - 1]))\n" +
+        "    let t = repeat(\"ab\", 50000)\n" +
+        "    print(len(split(t, \"ab\")))\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("splitkmp", "2\n" + "[]\n" + "[a]\n" + "3\n" + "[]\n" + "[]\n" + "[]\n" + "2\n" + "[]\n" + "[ab]\n" + "2\n" + "[m]\n" + "[ssippi]\n" + "2\n" + "[aaaaaa]\n" + "[]\n" + "1\n" + "200000\n" + "201\n" + "200\n" + "50001\n")
+    probe_err("splitkmp", "")
+    pass("PASS native split KMP scan (proc_run)")
+    // A refused fold lowers as before, rejection
+    // included.
+    seed_reject("fold-reject-0", "fold-reject.ache", "fn main() { print(\"a\" - \"b\") }\n")
+    seed_reject("fold-reject-1", "fold-reject.ache", "fn main() { print(1 + \"a\") }\n")
+    seed_reject("fold-reject-2", "fold-reject.ache", "fn main() { print(len(5)) }\n")
+    seed_reject("fold-reject-3", "fold-reject.ache", "fn main() { print(false && unknown_var) }\n")
+    seed_reject("fold-reject-4", "fold-reject.ache", "fn main() { let x = 1 print(x == true) }\n")
+    seed_reject("fold-reject-5", "fold-reject.ache", "fn main() { let f = true print(f == 1) }\n")
+    seed_reject("fold-reject-6", "fold-reject.ache", "fn main() { let f = 1.5 print(f == 1) }\n")
+    seed_reject("fold-reject-7", "fold-reject.ache", "fn main() { if 1 { print(1) } }\n")
+    seed_reject("fold-reject-8", "fold-reject.ache", "fn main() { while 1 { print(1) } }\n")
+    seed_reject("fold-reject-9", "fold-reject.ache", "fn main() { if true < false { print(1) } }\n")
+    pass("PASS native constant folding keeps rejections (proc_run)")
+    // Float compound assignment promotes an int right
+    // side, on locals and struct fields alike.
+    diff_probe("floatcompound",
+        "struct P { x: float }\n" +
+        "fn main() {\n" +
+        "    let mut f = 1.5\n" +
+        "    f += 1\n" +
+        "    print(str_float(f))\n" +
+        "    f -= 2\n" +
+        "    print(str_float(f))\n" +
+        "    f *= 4\n" +
+        "    print(str_float(f))\n" +
+        "    f /= 2\n" +
+        "    print(str_float(f))\n" +
+        "    let mut p = P(0.5)\n" +
+        "    p.x += 2\n" +
+        "    print(str_float(p.x))\n" +
+        "    p.x *= 3\n" +
+        "    print(str_float(p.x))\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("floatcompound", "2.5\n" + "0.5\n" + "2.0\n" + "1.0\n" + "2.5\n" + "7.5\n")
+    probe_err("floatcompound", "")
+    pass("PASS native float compound assignment promotion (proc_run)")
+    // Checker-shape rejections outside maps: reserved
+    // names, assignment through an immutable or
+    // non-identifier index base, a local shadowing the
+    // function it calls, and exit used as a value.
+    seed_reject("rej-reserved-lower", "rej-reserved-lower.ache",
+        "fn lower(s: string) -> string {\n" +
+        "    return \"X\"\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(lower(\"a\"))\n" +
+        "}\n")
+    seed_reject("rej-reserved-local", "rej-reserved-local.ache",
+        "fn main() {\n" +
+        "    let parse_int = 5\n" +
+        "    print(parse_int)\n" +
+        "}\n")
+    seed_reject("rej-index-immutable", "rej-index-immutable.ache",
+        "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    map_set(m, \"a\", 1)\n" +
+        "    let ks = map_keys(m)\n" +
+        "    ks[0] = \"z\"\n" +
+        "    print(ks[0])\n" +
+        "}\n")
+    seed_reject("rej-index-temp", "rej-index-temp.ache",
+        "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    map_set(m, \"a\", 1)\n" +
+        "    map_keys(m)[0] = \"z\"\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-shadow-call", "rej-shadow-call.ache",
+        "fn f() -> int {\n" +
+        "    return 7\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let f = 5\n" +
+        "    print(f())\n" +
+        "}\n")
+    seed_reject("rej-shadow-main", "rej-shadow-main.ache",
+        "fn main() {\n" +
+        "    let main = 5\n" +
+        "    print(main())\n" +
+        "}\n")
+    seed_reject("rej-exit-value", "rej-exit-value.ache",
+        "fn main() {\n" +
+        "    print(exit(3))\n" +
+        "}\n")
+    pass("PASS native checker-shape rejections (proc_run)")
+    // Bool and void are their own kinds; the positive
+    // shapes must compile and run under the native
+    // compiler, as in the shell.
+    native_probe("boolvoid",
+        "fn yes() -> bool {\n" +
+        "    return true\n" +
+        "}\n" +
+        "fn greet() {\n" +
+        "    return print(9)\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    map_set(m, \"a\", 1)\n" +
+        "    if map_has(m, \"a\") && yes() {\n" +
+        "        print(map_get(m, \"a\"))\n" +
+        "    }\n" +
+        "    print(yes() == true)\n" +
+        "    print(!yes())\n" +
+        "    greet()\n" +
+        "}\n", 0)
+    probe_out("boolvoid", "1\n" + "1\n" + "0\n" + "9\n")
+    probe_err("boolvoid", "")
+    pass("PASS native bool and void shapes (proc_run)")
+    // A NUL byte read at runtime traps, and a NUL in
+    // source rejects at compile time, like the seed.
+    // The source case is written as bytes: no Ache
+    // string can hold the NUL (chr(0) traps), so it
+    // goes through seed_reject_written.
+    if!write_bytes(scratch + "/nuldata.bin", [97, 0, 98]) {
+        fail("FAIL cannot write nuldata.bin")
+    }
+    diff_probe("nulkey",
+        "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    let k = read_file(\"nuldata.bin\")\n" +
+        "    map_set(m, k, 42)\n" +
+        "    print(map_len(m))\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("nulkey", "")
+    probe_err("nulkey", "error: NUL byte in nuldata.bin\n")
+    if!write_bytes(scratch + "/nulsrc.ache", [102, 110, 32, 109, 97, 105, 110, 40, 41, 32, 123, 32, 112, 114, 105, 110, 116, 40, 34, 97, 0, 98, 34, 41, 32, 125, 10]) {
+        fail("FAIL cannot write nulsrc.ache")
+    }
+    seed_reject_written("nulsrc", "nulsrc.ache")
+    pass("PASS native NUL byte rejections (proc_run)")
+    // Float literals, arithmetic, comparisons,
+    // parse/str/print and the math builtins match the
+    // seed bit for bit, NaN and signed zero included.
+    diff_probe("float",
+        "fn area(r: float) -> float {\n" +
+        "    return 3.141592653589793 * r * r\n" +
+        "}\n" +
+        "let mut g = 1.5\n" +
+        "let h = parse_float(\"2.25\")\n" +
+        "fn main() -> int {\n" +
+        "    print(1.5 * 4.0)\n" +
+        "    print(area(2.0))\n" +
+        "    print(0.1 + 0.2)\n" +
+        "    print(str_float(0.1 + 0.2))\n" +
+        "    print(parse_float(\"2.5e-324\"))\n" +
+        "    print(str_float(parse_float(\"5e-324\")))\n" +
+        "    print(str_float(parse_float(\"1.7976931348623157e308\")))\n" +
+        "    print(str_float(parse_float(\"2.2250738585072011e-308\")))\n" +
+        "    let x = parse_float(\"nan\")\n" +
+        "    print(x == x)\n" +
+        "    print(x != x)\n" +
+        "    print(x < 1.0)\n" +
+        "    print(x <= x)\n" +
+        "    print(x >= x)\n" +
+        "    print(-0.0 == 0.0)\n" +
+        "    print(str_float(-0.0))\n" +
+        "    print(1.0 / 0.0)\n" +
+        "    print(-1.0 / 0.0)\n" +
+        "    print(0.0 / 0.0)\n" +
+        "    print(-x)\n" +
+        "    g += 0.5\n" +
+        "    print(g)\n" +
+        "    print(1 + 0.5)\n" +
+        "    print(9007199254740993 > 9007199254740992.0)\n" +
+        "    print(9007199254740993 < 9007199254740994.0)\n" +
+        "    print(floor(-1.5))\n" +
+        "    print(ceil(-1.5))\n" +
+        "    print(floor(4503599627370496.0))\n" +
+        "    print(sqrt(2.0))\n" +
+        "    print(str_float(sqrt(2.0)))\n" +
+        "    print(sqrt(-1.0))\n" +
+        "    print(sqrt(parse_float(\"-inf\")))\n" +
+        "    print(abs(-x))\n" +
+        "    print(0e999)\n" +
+        "    print(str_float(-0e999))\n" +
+        "    print(0.0e-999)\n" +
+        "    print(is_nan(x))\n" +
+        "    print(is_inf(1.0 / 0.0))\n" +
+        "    print(is_finite(1.0))\n" +
+        "    print(abs(-2.5))\n" +
+        "    print(str_float(min(0.0, -0.0)))\n" +
+        "    print(str_float(max(0.0, -0.0)))\n" +
+        "    print(min(x, 1.0))\n" +
+        "    print(h)\n" +
+        "    print(abs(-5))\n" +
+        "    print(min(3, 7))\n" +
+        "    print(max(3, 7))\n" +
+        "    let cases = [\"0.1\", \"1e16\", \"1e15\", \"0.0001\", \"0.00001\",\n" +
+        "                 \"123456789.123456789\", \"5e-324\", \"4.9e-324\",\n" +
+        "                 \"2.4703282292062328e-324\", \"1.8e308\", \"-1.8e308\",\n" +
+        "                 \"abc\", \"\", \"1.5.5\", \"0x1p4\", \" 2.5 \", \".5\", \"5.\",\n" +
+        "                 \"1e\", \"infinity\", \"NaN\", \"-0\", \"0e999\"]\n" +
+        "    for c in cases {\n" +
+        "        let v = parse_float(c)\n" +
+        "        print(str_float(v))\n" +
+        "        print(v)\n" +
+        "    }\n" +
+        "    return 0\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("float", "6.0\n" + "12.566370614359172\n" + "0.30000000000000004\n" + "0.30000000000000004\n" + "5e-324\n" + "5e-324\n" + "1.7976931348623157e+308\n" + "2.225073858507201e-308\n" + "0\n" + "1\n" + "0\n" + "0\n" + "0\n" + "1\n" + "-0.0\n" + "inf\n" + "-inf\n" + "nan\n" + "nan\n" + "2.0\n" + "1.5\n" + "0\n" + "1\n" + "-2.0\n" + "-1.0\n" + "4503599627370496.0\n" + "1.4142135623730951\n" + "1.4142135623730951\n" + "nan\n" + "nan\n" + "nan\n" + "0.0\n" + "-0.0\n" + "0.0\n" + "1\n" + "1\n" + "1\n" + "2.5\n" + "-0.0\n" + "0.0\n" + "nan\n" + "2.25\n" + "5\n" + "3\n" + "7\n" + "0.1\n" + "0.1\n" + "1e+16\n" + "1e+16\n" + "1000000000000000.0\n" + "1000000000000000.0\n" + "0.0001\n" + "0.0001\n" + "1e-05\n" + "1e-05\n" + "123456789.12345679\n" + "123456789.12345679\n" + "5e-324\n" + "5e-324\n" + "5e-324\n" + "5e-324\n" + "5e-324\n" + "5e-324\n" + "inf\n" + "inf\n" + "-inf\n" + "-inf\n" + "nan\n" + "nan\n" + "nan\n" + "nan\n" + "nan\n" + "nan\n" + "nan\n" + "nan\n" + "2.5\n" + "2.5\n" + "0.5\n" + "0.5\n" + "5.0\n" + "5.0\n" + "nan\n" + "nan\n" + "nan\n" + "nan\n" + "nan\n" + "nan\n" + "-0.0\n" + "-0.0\n" + "0.0\n" + "0.0\n")
+    probe_err("float", "")
+    pass("PASS native float differential (proc_run)")
+    // A bare int literal past the signed 64-bit range
+    // rejects like the checker, decimal and hex alike.
+    seed_reject("intbad-0", "intbad.ache", "fn main() -> int { print(9223372036854775808); return 0 }\n")
+    seed_reject("intbad-1", "intbad.ache", "fn main() -> int { print(99999999999999999999999999); return 0 }\n")
+    seed_reject("intbad-2", "intbad.ache", "fn main() -> int { print(0x8000000000000000); return 0 }\n")
+    seed_reject("intbad-3", "intbad.ache", "fn main() -> int { print(0xFFFF_FFFF_FFFF_FFFF); return 0 }\n")
+    seed_reject("intbad-4", "intbad.ache", "fn main() -> int { print(-9223372036854775809); return 0 }\n")
+    seed_reject("intbad-5", "intbad.ache", "fn main() -> int { print(-92233720368547758080); return 0 }\n")
+    seed_reject("intbad-6", "intbad.ache", "fn main() -> int { print(-0x80000000000000000); return 0 }\n")
+    seed_reject("intbad-7", "intbad.ache",
+        "fn main() -> int { print(match 0 { -92233720368547758080 => 1, _ => 2 }); return 0 }\n")
+    seed_reject("intbad-8", "intbad.ache", "fn main() -> int { print(-92233720368547758081); return 0 }\n")
+    seed_reject("intbad-9", "intbad.ache", "fn main() -> int { print(-9223372036854775808_0); return 0 }\n")
+    seed_reject("intbad-10", "intbad.ache",
+        "fn main() -> int { print(match 0 { -0x80000000000000000 => 1, _ => 2 }); return 0 }\n")
+    // check/emit compile whole under the native
+    // compiler and agree with the seed on float.ache:
+    // check accepts it and emit produces
+    // byte-identical C.
+    write_or_fail(scratch + "/check.ache",
+        read_file(join_path("compiler/check.ache")))
+    let check_build_rc = bin_run(["build", "check.ache",
+        "-o", scratch + "/check.bin"], "check-build.log")
+    expect_rc("native build check.ache", 0, check_build_rc)
+    expect_empty("native build check.ache stdout",
+        scratch + "/check-build.log")
+    expect_empty("native build check.ache stderr",
+        scratch + "/check-build.log.err")
+    let check_rc = run_child([scratch + "/check.bin",
+        "float.ache"], scratch + "/check-float.out",
+        scratch + "/check-float.out.err", scratch,
+        ["PATH=/none"], 1)
+    expect_rc("native check float.ache", 0, check_rc)
+    if read_file(scratch + "/check-float.out") != "ok\n" {
+        fail("FAIL native check float.ache output")
+    }
+    expect_empty("native check float.ache stderr",
+        scratch + "/check-float.out.err")
+    write_or_fail(scratch + "/emit.ache",
+        read_file(join_path("compiler/emit.ache")))
+    let emit_build_rc = bin_run(["build", "emit.ache",
+        "-o", scratch + "/emit.bin"], "emit-build.log")
+    expect_rc("native build emit.ache", 0, emit_build_rc)
+    expect_empty("native build emit.ache stdout",
+        scratch + "/emit-build.log")
+    expect_empty("native build emit.ache stderr",
+        scratch + "/emit-build.log.err")
+    let emit_rc = run_child([scratch + "/emit.bin",
+        "float.ache"], scratch + "/emit-float.out",
+        scratch + "/emit-float.out.err", scratch,
+        ["PATH=/none"], 1)
+    expect_rc("native emit float.ache", 0, emit_rc)
+    expect_empty("native emit float.ache stderr",
+        scratch + "/emit-float.out.err")
+    let emit_seed_build_rc = cli_run(seed,
+        ["build", "emit.ache", "-o",
+        scratch + "/emit.ref"], "emit-seedbuild.log")
+    expect_rc("native seed build emit.ache", 0,
+        emit_seed_build_rc)
+    let emit_ref_rc = run_child([scratch + "/emit.ref",
+        "float.ache"], scratch + "/emit-float.ref.out",
+        scratch + "/emit-float.ref.out.err", scratch,
+        ["PATH=/none"], 1)
+    expect_rc("native seed emit float.ache", 0,
+        emit_ref_rc)
+    expect_empty("native seed emit float.ache stderr",
+        scratch + "/emit-float.ref.out.err")
+    if read_file(scratch + "/emit-float.out")
+        != read_file(scratch + "/emit-float.ref.out") {
+        fail("FAIL native emit float.ache differs from seed")
+    }
+    pass("PASS native check/emit compile and match seed (proc_run)")
+    // The negative corpus: one program per === block
+    // in tests/native-reject.cases. Each must reject
+    // identically under the native compiler and the
+    // seed (seed_reject), and the natively compiled
+    // check.ache must agree with the seed as well. A
+    // name collision after replacing / with - would
+    // silently drop a case, so names are held unique
+    // and the case count is pinned to the header
+    // count in the corpus itself.
+    if!mkdir_all(scratch + "/reject") {
+        fail("FAIL cannot create scratch reject dir")
+    }
+    let corpus = read_file(
+        join_path("tests/native-reject.cases"))
+    let mut want_cases = count_occurrences(corpus,
+        "\n=== ")
+    if starts_with(corpus, "=== ") {
+        want_cases += 1
+    }
+    let mut cases = 0
+    let mut case_names: [string] = []
+    let mut pos = 0
+    while pos < len(corpus) {
+        if!starts_with(slice(corpus, pos, pos + 4),
+            "=== ") {
+            fail("FAIL native reject corpus malformed")
+        }
+        let name_end = index_of_from(corpus, "\n", pos)
+        if name_end < 0 {
+            fail("FAIL native reject corpus header")
+        }
+        let case_name = slice(corpus, pos + 4, name_end)
+        let body_start = name_end + 1
+        let next_case = index_of_from(corpus, "\n=== ",
+            body_start)
+        let mut case_body = ""
+        if starts_with(slice(corpus, body_start,
+            body_start + 4), "=== ") {
+            // An empty case: the next header follows
+            // this one directly, with no body line.
+            pos = body_start
+        } else if next_case < 0 {
+            case_body = slice(corpus, body_start,
+                len(corpus))
+            pos = len(corpus)
+        } else {
+            case_body = slice(corpus, body_start,
+                next_case + 1)
+            pos = next_case + 1
+        }
+        let case_file = "reject/" +
+            replace(case_name, "/", "-") + ".ache"
+        for seen in case_names {
+            if seen == case_file {
+                fail("FAIL native reject corpus name "
+                    + "collision " + case_file)
+            }
+        }
+        push(case_names, case_file)
+        seed_reject(case_name, case_file, case_body)
+        let corpus_check_rc = run_child(
+            [scratch + "/check.bin", case_file],
+            scratch + "/reject-check.out",
+            scratch + "/reject-check.out.err", scratch,
+            ["PATH=/none"], 1)
+        expect_rc("native check reject " + case_name, 1,
+            corpus_check_rc)
+        if read_file(scratch + "/reject-check.out")
+            != read_file(scratch + "/reject-seed.log") {
+            fail("FAIL native check reject " + case_name
+                + " stdout differs from seed")
+        }
+        if read_file(scratch + "/reject-check.out.err")
+            != read_file(scratch
+                + "/reject-seed.log.err") {
+            fail("FAIL native check reject " + case_name
+                + " stderr differs from seed")
+        }
+        cases += 1
+    }
+    if cases != want_cases {
+        fail("FAIL native reject corpus cases "
+            + str(cases) + " want " + str(want_cases))
+    }
+    pass("PASS native rejections match seed: "
+        + str(cases) + " programs (proc_run)")
+    // Reserved words held for the type foundation are
+    // rejected by lower in every declaration position.
+    native_reject_contains("wordbad-0", "wordbad.ache",
+        "fn map() -> int { return 1 } fn main() -> int { return 0 }\n", "reserved name 'map'")
+    native_reject_contains("wordbad-1", "wordbad.ache",
+        "fn f(never: int) -> int { return never } fn main() -> int { return 0 }\n", "reserved name 'never'")
+    native_reject_contains("wordbad-2", "wordbad.ache",
+        "let array = 1; fn main() -> int { return 0 }\n", "reserved name 'array'")
+    native_reject_contains("wordbad-3", "wordbad.ache",
+        "fn main() -> int { let void = 1; return 0 }\n", "reserved name 'void'")
+    native_reject_contains("wordbad-4", "wordbad.ache",
+        "fn main() -> int { for Err in 0..3 { print(Err) } return 0 }\n", "reserved name 'Err'")
+    native_reject_contains("wordbad-5", "wordbad.ache",
+        "fn Future() -> int { return 1 }; fn main() -> int { return 0 }\n", "reserved name 'Future'")
+    pass("PASS native reserved word rejections (proc_run)")
+    // Let annotations are validated by kind in lower,
+    // never ignored; a bool annotation compiles.
+    native_probe("annot",
+        "let mut g: [string] = []\n" +
+        "fn main() -> int {\n" +
+        "    let a: int = 40\n" +
+        "    let b: float = 1.5\n" +
+        "    let c: string = \"s\"\n" +
+        "    let d: [int] = [1, 2]\n" +
+        "    let mut e: [string] = []\n" +
+        "    push(e, c)\n" +
+        "    push(g, e[0])\n" +
+        "    print(a + d[1])\n" +
+        "    print(g[0])\n" +
+        "    return 0\n" +
+        "}\n", 0)
+    probe_out("annot", "42\n" + "s\n")
+    probe_err("annot", "")
+    native_reject_contains("annotbad-0", "annotbad.ache",
+        "fn main() -> int { let x: string = 1; return 0 }\n", "let annotation type mismatch: 'string'")
+    native_reject_contains("annotbad-1", "annotbad.ache",
+        "fn main() -> int { let x: float = 1; return 0 }\n", "let annotation type mismatch: 'float'")
+    native_reject_contains("annotbad-2", "annotbad.ache",
+        "fn main() -> int { let x: [string] = [1]; return 0 }\n", "let annotation type mismatch: '[string]'")
+    native_reject_contains("annotbad-3", "annotbad.ache",
+        "let g: int = \"hi\"; fn main() -> int { return 0 }\n", "let annotation type mismatch: 'int'")
+    native_reject_contains("annotbad-4", "annotbad.ache",
+        "fn main() -> int { let x: Nope = 1; return 0 }\n", "unknown type 'Nope'")
+    native_probe("annotbool",
+        "fn main() -> int { let x: bool = true; print(x); return 0 }\n", 0)
+    probe_out("annotbool", "1\n")
+    probe_err("annotbool", "")
+    let annotbool_seed_rc = cli_run(seed,
+        ["check", "annotbool.ache"], "annotbool-seed.log")
+    expect_rc("native seed check annotbool", 0,
+        annotbool_seed_rc)
+    pass("PASS native let annotation validation (proc_run)")
+    // Array parameters and returns lower for [int],
+    // [string], [float] and [bool]; an empty literal
+    // fits any of them.
+    native_probe("arrayflow",
+        "fn sum(xs: [int]) -> int { return xs[0] + xs[1] }\n" +
+        "fn names() -> [string] { return [] }\n" +
+        "fn first(xs: [string]) -> string { return xs[0] }\n" +
+        "fn take(xs: [string]) -> int { return len(xs) }\n" +
+        "fn make() -> [int] { return [1] }\n" +
+        "fn main() -> int {\n" +
+        "    let mut a = [3, 4]\n" +
+        "    print(sum(a))\n" +
+        "    print(len(names()))\n" +
+        "    print(first([\"x\", \"y\"]))\n" +
+        "    print(take([]))\n" +
+        "    let mut empty: [string] = []\n" +
+        "    empty = []\n" +
+        "    print(len(empty))\n" +
+        "    let mut made = copy(make())\n" +
+        "    push(made, 2)\n" +
+        "    print(len(made))\n" +
+        "    return 0\n" +
+        "}\n", 0)
+    probe_out("arrayflow", "7\n" + "0\n" + "x\n" + "0\n" + "0\n" + "2\n")
+    probe_err("arrayflow", "")
+    let arrayflow_seed_rc = cli_run(seed,
+        ["check", "arrayflow.ache"], "arrayflow-seed.log")
+    expect_rc("native seed check arrayflow", 0,
+        arrayflow_seed_rc)
+    native_probe("arrayfb",
+        "fn flen(xs: [float]) -> int { return len(xs) }\n" +
+        "fn bfirst(xs: [bool]) -> bool { return xs[0] }\n" +
+        "fn fmake() -> [float] { return [1.5] }\n" +
+        "fn main() -> int {\n" +
+        "    print(flen([1.5, 2.5]))\n" +
+        "    print(bfirst([true, false]))\n" +
+        "    print(fmake()[0])\n" +
+        "    let mut fs: [float] = [parse_float(\"nan\"), 1.0, parse_float(\"-inf\"), 0.0, -1.0, parse_float(\"inf\"), -parse_float(\"nan\"), 2.5]\n" +
+        "    sort(fs)\n" +
+        "    let mut i = 0\n" +
+        "    while i < len(fs) { print(fs[i]); i += 1 }\n" +
+        "    return 0\n" +
+        "}\n", 0)
+    probe_out("arrayfb", "2\n" + "1\n" + "1.5\n" + "-inf\n" + "-1.0\n" + "0.0\n" + "1.0\n" + "2.5\n" + "inf\n" + "nan\n" + "nan\n")
+    probe_err("arrayfb", "")
+    pass("PASS native array parameters and returns (proc_run)")
+    native_probe("qdefer",
+        "fn fail() -> Option[int] {\n" +
+        "    defer print(\"outer defer\")\n" +
+        "    if true {\n" +
+        "        defer print(\"inner defer\")\n" +
+        "        let none: Option[int] = None\n" +
+        "        let v = none?\n" +
+        "        print(v)\n" +
+        "    }\n" +
+        "    return Some(1)\n" +
+        "}\n" +
+        "fn failr() -> Result[int,string] {\n" +
+        "    defer print(\"result defer\")\n" +
+        "    let e: Result[int,string] = Err(\"boom\")\n" +
+        "    let v = e?\n" +
+        "    return Ok(v)\n" +
+        "}\n" +
+        "fn main() -> int {\n" +
+        "    print(match fail() { Some(v) => v, None => -1 })\n" +
+        "    print(match failr() { Ok(v) => v, Err(e) => -2 })\n" +
+        "    return 0\n" +
+        "}\n", 0)
+    probe_out("qdefer", "inner defer\n" + "outer defer\n" + "-1\n" + "result defer\n" + "-2\n")
+    probe_err("qdefer", "")
+    pass("PASS native ? unwinds defers (proc_run)")
+    // Option and Result lower natively: constructors,
+    // match, ?, and the checker rejection stays one.
+    native_probe("opt",
+        "fn pick(flag: bool) -> Option[int] {\n" +
+        "    if flag { return Some(41) }\n" +
+        "    return None\n" +
+        "}\n" +
+        "fn main() -> int {\n" +
+        "    print(match pick(true) { Some(v) => v, None => 0 })\n" +
+        "    return 0\n" +
+        "}\n", 0)
+    probe_out("opt", "41\n")
+    probe_err("opt", "")
+    native_reject_contains("optbad", "optbad.ache",
+        "fn main() -> int { let x = 1?; return x }\n",
+        "error 1:29: ? needs an Option or Result operand, not 'int'")
+    pass("PASS native option result (proc_run)")
+}
+
 fn main() {
     if arg_count() > 4 {
         eprint("usage: native [repo-root] [seed] [scratch]")
@@ -7321,20 +8079,21 @@ fn main() {
     check_subset_reject_groups()
     check_pad_path_array_groups()
     check_env_file_dir_groups()
+    check_mid_native_groups()
     // Exact size, so a dropped case or group fails
     // here instead of shrinking the corpus. Bump when
     // adding cases.
-    if seed_reject_count != 295 {
+    if seed_reject_count != 595 {
         fail("FAIL seed_reject corpus size "
-            + str(seed_reject_count) + " want 295")
+            + str(seed_reject_count) + " want 595")
     }
     if subset_reject_count != 25 {
         fail("FAIL subset_reject corpus size "
             + str(subset_reject_count) + " want 25")
     }
-    if pass_count != 109 {
+    if pass_count != 127 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 109")
+            + " want 127")
     }
     print("PASS tests/native.ache shadow checks")
 }

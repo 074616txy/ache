@@ -97,23 +97,41 @@ pass	tests/native.sh	PASS native identifier load/store shortcuts
 pass	tests/native.sh	PASS native branch conditions and constant operands
 pass	tests/native.sh	PASS native constant folding values
 pass	tests/native.sh	PASS native constant folding keeps trap order
+pass	tests/native.ache	PASS native constant folding keeps trap order (proc_run)
 pass	tests/native.sh	PASS native loop hoisting sees bitwise compound assignment
+pass	tests/native.ache	PASS native loop hoisting sees bitwise compound assignment (proc_run)
 pass	tests/native.sh	PASS native constant division by the smallest int
+pass	tests/native.ache	PASS native constant division by the smallest int (proc_run)
 pass	tests/native.sh	PASS native loop optimizer name table overflow abandons transform
+pass	tests/native.ache	PASS native loop optimizer name table overflow abandons transform (proc_run)
 pass	tests/native.sh	PASS native split KMP scan
+pass	tests/native.ache	PASS native split KMP scan (proc_run)
 pass	tests/native.sh	PASS native constant folding keeps rejections
+pass	tests/native.ache	PASS native constant folding keeps rejections (proc_run)
 pass	tests/native.sh	PASS native float compound assignment promotion
+pass	tests/native.ache	PASS native float compound assignment promotion (proc_run)
 pass	tests/native.sh	PASS native checker-shape rejections
+pass	tests/native.ache	PASS native checker-shape rejections (proc_run)
 pass	tests/native.sh	PASS native bool and void shapes
+pass	tests/native.ache	PASS native bool and void shapes (proc_run)
 pass	tests/native.sh	PASS native NUL byte rejections
+pass	tests/native.ache	PASS native NUL byte rejections (proc_run)
 pass	tests/native.sh	PASS native float differential
+pass	tests/native.ache	PASS native float differential (proc_run)
 pass	tests/native.sh	PASS native check/emit compile and match seed
+pass	tests/native.ache	PASS native check/emit compile and match seed (proc_run)
 pass	tests/native.sh	PASS native rejections match seed:
+pass	tests/native.ache	PASS native rejections match seed:
 pass	tests/native.sh	PASS native reserved word rejections
+pass	tests/native.ache	PASS native reserved word rejections (proc_run)
 pass	tests/native.sh	PASS native let annotation validation
+pass	tests/native.ache	PASS native let annotation validation (proc_run)
 pass	tests/native.sh	PASS native array parameters and returns
+pass	tests/native.ache	PASS native array parameters and returns (proc_run)
 pass	tests/native.sh	PASS native ? unwinds defers
+pass	tests/native.ache	PASS native ? unwinds defers (proc_run)
 pass	tests/native.sh	PASS native option result
+pass	tests/native.ache	PASS native option result (proc_run)
 pass	tests/native.sh	PASS native subset rejections
 pass	tests/native.sh	PASS native source modules
 pass	tests/native.sh	PASS native stack parameters against stage0 reference
@@ -334,10 +352,10 @@ count	tests/run.ache	70	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )
 count	tests/run.ache	22	^[[:space:]]*expect_seed\(
 count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
 count	tests/run.ache	5	^[[:space:]]*check_emit_one\(
-count	tests/native.ache	295	^[[:space:]]*seed_reject\(
+count	tests/native.ache	324	^[[:space:]]*seed_reject\(
 count	tests/native.ache	25	^[[:space:]]*subset_reject\(
-count	tests/native.ache	147	^[[:space:]]*probe_out\(
-count	tests/native.ache	147	^[[:space:]]*probe_err\(
+count	tests/native.ache	174	^[[:space:]]*probe_out\(
+count	tests/native.ache	174	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
