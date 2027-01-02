@@ -813,9 +813,9 @@ fn check_reject_corpus() {
     // Exact size, so a dropped reject_cases group or
     // case fails here instead of shrinking the corpus.
     // Bump when adding cases.
-    if len(reject_labels) != 406 {
+    if len(reject_labels) != 413 {
         fail("FAIL reject corpus size "
-            + str(len(reject_labels)) + " want 406")
+            + str(len(reject_labels)) + " want 413")
     }
     let mut i = 0
     while i < len(reject_labels) {
@@ -1652,6 +1652,20 @@ fn reject_cases_5() {
         "fn main() { let mut b = true; b |= false }", false)
     add_reject("compound shl float rhs",
         "fn main() { let mut x = 5; x <<= 2.0 }", false)
+    add_reject("async let",
+        "async let x = 1; fn main() { print(x) }", true)
+    add_reject("pub async let",
+        "pub async let x = 1; fn main() { print(x) }", true)
+    add_reject("async struct",
+        "async struct S { x: int } fn main() { print(S(1).x) }", true)
+    add_reject("async enum",
+        "async enum E { A, B } fn main() { print(1) }", true)
+    add_reject("async trait",
+        "async trait Area { fn area(self: Self) -> int } fn main() { print(1) }", true)
+    add_reject("async impl",
+        "trait Area { fn area(self: Self) -> int } struct S { x: int } async impl Area for S { fn area(self: S) -> int { return self.x } } fn main() { print(1) }", true)
+    add_reject("async use",
+        "async use json; fn main() { print(1) }", true)
 }
 
 
