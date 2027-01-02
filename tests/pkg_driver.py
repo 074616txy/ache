@@ -437,6 +437,43 @@ def main():
                    'path = "../evil" }\n'))
     pkg("tree", cwd=app_d, want=1)
 
+    # Diamond tree expands each package once: 22 two-wide
+    # layers are 44 packages, not 8.4M lines.
+    import json as _json
+    app_t = os.path.join(ROOT, "apptree")
+    write(os.path.join(app_t, "ache.toml"),
+          manifest("apptree", "0.1.0", "src/main.ache",
+                   'a0 = { path = "../a0" }\n'
+                   'b0 = { path = "../b0" }\n'))
+    pkgs = []
+    for i in range(22):
+        nxt = (["a%d" % (i + 1), "b%d" % (i + 1)]
+               if i + 1 < 22 else [])
+        for side in "ab":
+            pkgs.append({
+                "name": "%s%d" % (side, i), "version": "0.1.0",
+                "source": "path+../%s%d" % (side, i),
+                "commit": None,
+                "checksum": "sha256:" + "0" * 64,
+                "dependencies": nxt})
+    write(os.path.join(app_t, "ache.lock"), _json.dumps({
+        "lock_version": 1,
+        "root": {"name": "apptree", "version": "0.1.0"},
+        "packages": pkgs}))
+    r = pkg("tree", cwd=app_t)
+    check(r.stdout.count("\n") < 200, "tree diamond bounded",
+          r.stdout.count("\n"))
+    check("(already shown)" in r.stdout, "tree marks repeats",
+          r.stdout)
+
+    # init where src/ is a regular file: clean error, no
+    # traceback.
+    app_s = os.path.join(ROOT, "appsrcfile")
+    write(os.path.join(app_s, "src"), "not a directory")
+    r = pkg("init", app_s, cwd=ROOT, want=2)
+    check("Traceback" not in r.stderr, "init src-file clean",
+          r.stderr)
+
     print("PASS pkg manifest, vendor, lockfile, git, verify, "
           "cycle/conflict/injection rejection")
 
