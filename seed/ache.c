@@ -5040,6 +5040,7 @@ static void gen_program(int prog) {
        unless the feature-test macro asks for POSIX 2008
        with XSI first (sigaltstack/SA_ONSTACK are XSI). */
     printf("#ifndef _XOPEN_SOURCE\n#define _XOPEN_SOURCE 700\n#endif\n"
+           "#if defined(__linux__) && !defined(_GNU_SOURCE)\n#define _GNU_SOURCE\n#endif\n"
            "#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdarg.h>\n"
            "#include <string.h>\n#include <stdlib.h>\n#include <sys/stat.h>\n"
            "#include <time.h>\n#include <errno.h>\n"

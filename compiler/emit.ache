@@ -7065,6 +7065,9 @@ fn emit_prelude() {
     // with XSI first (sigaltstack/SA_ONSTACK are XSI).
     w("#ifndef _XOPEN_SOURCE\n")
     w("#define _XOPEN_SOURCE 700\n")
+    w("#if defined(__linux__) && !defined(_GNU_SOURCE)\n")
+    w("#define _GNU_SOURCE\n")
+    w("#endif\n")
     w("#endif\n")
     w("#include <stdio.h>\n")
     w("#include <stdint.h>\n")
