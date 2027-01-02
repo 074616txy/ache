@@ -35,6 +35,7 @@ pass	tests/run.sh	PASS loader name classes
 pass	tests/run.sh	PASS loader declaration context
 pass	tests/run.sh	PASS crypto
 pass	tests/run.sh	PASS peak_rss_bytes and cpu_time_ms
+pass	tests/run.sh	PASS collections differential
 pass	tests/run.sh	PASS math differential
 pass	tests/run.sh	PASS fs differential
 pass	tests/run.sh	PASS url differential
