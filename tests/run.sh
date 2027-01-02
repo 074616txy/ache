@@ -7819,6 +7819,30 @@ EOF
     || { echo "FAIL tests/textoracle.ache build"; exit 1; }
 $TO "$T/ache-textoracle" "$T/ache-text-driver" "$T" \
     || { echo "FAIL text differential"; exit 1; }
+# Wrapping many words must stay linear: fields(s) slices each
+# word out of the remaining string (quadratic split), and
+# appending to the current line with + copies it per word
+# (quadratic line, gigabytes of arena at large widths).
+cat std/text.ache > "$T/ache-text-manywords.ache"
+cat >> "$T/ache-text-manywords.ache" <<'MANYWORDS'
+
+fn main() {
+    print("[" + text_wrap("", 10) + "]")
+    print("[" + text_wrap("  \t\n ", 10) + "]")
+    let wrapped = text_wrap(repeat("abcd ", 80000), 80)
+    print(len(wrapped))
+    let wide = text_wrap(repeat("abcd ", 20000), 1000000000)
+    print(len(wide))
+    print(slice(wide, 0, 9))
+}
+MANYWORDS
+"$SEED" build "$T/ache-text-manywords.ache" -o "$T/ache-text-manywords"
+"$T/ache-text-manywords" > "$T/ache-text-manywords.out" \
+    || { echo "FAIL text manywords run"; exit 1; }
+printf '[]\n[]\n399999\n99999\nabcd abcd\n' \
+    > "$T/ache-text-manywords.want"
+diff "$T/ache-text-manywords.want" "$T/ache-text-manywords.out" \
+    || { echo "FAIL text manywords output"; exit 1; }
 # std/time.ache and std/path.ache are pure Ache with no main of
 # their own; use is by concatenation, so the drivers below are the
 # library plus a main. The time driver dispatches on argv; the
