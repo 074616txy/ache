@@ -9,8 +9,9 @@
 // whose syscalls differ on real arm64 hardware all
 // pass format parsing. This suite closes that gap on
 // a machine that actually is the target: run it on a
-// Mac (Darwin arm64) or on Windows (MSYS2/Git Bash,
-// x86_64) and it builds probe programs with the
+// Mac (Darwin arm64), on Windows (MSYS2/Git Bash,
+// x86_64) or on Linux arm64 and it builds probe
+// programs with the
 // unified compiler, runs the produced binaries, and
 // checks stdout, stderr and exit codes exactly.
 //
@@ -32,12 +33,15 @@
 // is present the suite reports SKIP and exits 0
 // without a PASS line, as the shell original did.
 //
-// Residuals, stated plainly: this file cannot build
-// for linux-arm64, whose driver dispatches none of
-// the host builtins (read_file is the first failure),
-// so real Linux arm64 execution is not covered until
-// that dispatch lands; the launcher fails loudly on
-// such a host instead of skipping. The Windows driver
+// Residuals, stated plainly: this file builds for
+// linux-arm64 (the driver dispatches arg/arg_count,
+// env_get/env_has, read_file/write_file,
+// is_file/file_size and proc_run), but running it on
+// a Linux arm64 host still needs a unified compiler
+// binary for that host, and the subset driver cannot
+// yet compile the unified source, so real Linux
+// arm64 execution is not covered; qemu-aarch64 user
+// mode is not real hardware. The Windows driver
 // dispatches env_get, arg/arg_count,
 // read_file/write_file, is_file/file_size and
 // proc_run, and this file avoids the host builtins it
@@ -371,10 +375,22 @@ fn write_probes() {
 fn write_wide_probe(name: string, before: bool) {
     let mut src = "fn wide(n: int) -> int {\n" +
         "    if n == 999999 {\n"
+    // Build in blocks: appending line by line to the
+    // full source leaks every intermediate string into
+    // the subset targets' fixed 16 MiB arena (about
+    // 40 MiB of intermediates for 2048 lines) and the
+    // runner itself traps out of memory before any
+    // probe runs. A 64-line block keeps the leaked
+    // intermediates near a megabyte per probe.
+    let mut block = ""
     let mut i = 0
     while i < 2048 {
-        src += "        let a" + str(i) + " = 0\n"
+        block += "        let a" + str(i) + " = 0\n"
         i += 1
+        if i % 64 == 0 {
+            src += block
+            block = ""
+        }
     }
     src += "    }\n    let marker = 12345\n" +
         "    print(marker)\n    return 7\n}\n" +
