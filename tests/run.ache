@@ -544,6 +544,188 @@ fn check_pack_roundtrip() {
     print("PASS pack/dump round trip (proc_run)")
 }
 
+// Reject corpus: the first reject() block of run.sh,
+// ported verbatim. Exactly rc 1 from seed check; a
+// crash or hang is not a rejection.
+fn check_reject_corpus() {
+    let labels = [
+        "variant without payload",
+        "bare payload variant",
+        "variant of other enum",
+        "duplicate type",
+        "builtin argument type",
+        "join int array",
+        "map_set immutable",
+        "unknown field",
+        "struct field type",
+        "enum identity",
+        "match not exhaustive",
+        "match arm types",
+        "wildcard not last",
+        "string ordering",
+        "float bitand",
+        "float compound modulo",
+        "string compound modulo",
+        "bool compound modulo",
+        "compound modulo float rhs",
+        "if condition",
+        "missing return",
+        "reserved builtin",
+        "duplicate global",
+        "global forward reference",
+        "void match arm",
+        "print match arm",
+        "nil argument",
+        "nil binding",
+        "int literal range",
+        "different enum comparison",
+        "struct comparison",
+        "bool match one arm",
+        "call of literal",
+        "call of call result",
+        "lambda",
+        "bare payload pattern",
+        "map_get_or map type",
+        "map_get_or key type",
+        "map_get_or default type",
+        "map_get_or arity",
+        "map_get_or redefinition",
+        "let shadows map_get_or"
+    ]
+    let sources = [
+        "enum E { A(int), B } fn main() { let e = E.A() }",
+        "enum E { A(int), B } fn main() { let e = E.A }",
+        "enum A { X(int) } enum B { Y } fn main() { let b = B.X(1) }",
+        "struct P { x: int } struct P { y: int } fn main() { print(1) }",
+        "fn main() { print(read_file(123)) }",
+        "fn main() { print(join([1, 2], \",\")) }",
+        "fn main() { let m = map_new(); map_set(m, \"k\", 1) }",
+        "struct P { x: int } fn main() { let p = P(1); print(p.zzz) }",
+        "struct P { x: int } fn main() { let p = P(\"s\") }",
+        "enum S { A } enum C { R } fn f(s: S) -> int { return 1 } fn main() { print(f(C.R)) }",
+        "enum E { A(int), B } fn main() { let e = E.B; print(match e { E.A(v) => v }) }",
+        "fn main() { print(match 1 { 1 => 10, _ => \"s\" }) }",
+        "fn main() { print(match 1 { _ => 1, 1 => 2 }) }",
+        "fn main() { print(\"a\" <= \"b\") }",
+        "fn main() { print(1.5 & 2.5) }",
+        "fn main() { let mut f = 5.5; f %= 2.0 }",
+        "fn main() { let mut s = \"a\"; s %= \"b\" }",
+        "fn main() { let mut b = true; b %= true }",
+        "fn main() { let mut x = 5; x %= 2.0 }",
+        "fn main() { if 1 { print(1) } }",
+        "fn f() -> int { let x = 1 } fn main() { print(f()) }",
+        "fn map_new() -> int { return 1 } fn main() { print(1) }",
+        "let x = 1; let x = 2; fn main() { print(x) }",
+        "let a = b; let b = 1; fn main() { print(a) }",
+        "fn main() { let mut xs = [1]; match 1 { 1 => push(xs, 42), _ => push(xs, 0) } print(xs[0]) }",
+        "fn main() { match 1 { 1 => print(42), _ => print(0) } }",
+        "fn f(s: string) -> string { return s } fn main() { print(f(nil)) }",
+        "fn main() { let x = nil; print(x) }",
+        "fn main() { print(99999999999999999999999) }",
+        "enum S { A } enum C { A } fn main() { print(S.A == C.A) }",
+        "struct P { x: int } fn main() { print(P(1) == P(1)) }",
+        "fn main() { print(match true { true => 1 }) }",
+        "fn main() { print((1)(2)) }",
+        "fn f() -> int { return 1 } fn main() { print(f()(2)) }",
+        "fn main() { let f = |x| x + 1; print(f(1)) }",
+        "enum E { A(int), B } fn main() { let e = E.A(7); print(match e { E.A => 1, E.B => 2 }) }",
+        "fn main() { print(map_get_or(1, \"k\", 0)) }",
+        "fn main() { let m = map_new(); print(map_get_or(m, 1, 0)) }",
+        "fn main() { let m = map_new(); print(map_get_or(m, \"k\", \"x\")) }",
+        "fn main() { let m = map_new(); print(map_get_or(m, \"k\")) }",
+        "fn map_get_or(m: int) -> int { return m } fn main() { }",
+        "fn main() { let map_get_or = 1; print(map_get_or) }"
+    ]
+    let mut i = 0
+    while i < len(labels) {
+        write_file(scratch + "/reject.ache",
+            sources[i] + "\n")
+        let rc = seed_run("reject " + labels[i],
+            ["check", scratch + "/reject.ache"],
+            "reject.log")
+        expect_rc("reject " + labels[i], 1, rc)
+        i += 1
+    }
+    print("PASS reject corpus (proc_run)")
+}
+
+
+// Accept corpus: programs the checker must take and the
+// native backend must run to the exact output, mirroring
+// the build-and-run idioms scattered through run.sh.
+fn check_accept_corpus() {
+    let labels = ["bool match exhaustive",
+        "bare payload wildcard", "struct field",
+        "enum payload match", "string concat",
+        "array growth", "map round trip",
+        "recursion"]
+    let sources = [
+        "fn main() { print(match true { true => \"yes\", false => \"no\" }); print(match false { false => \"no\", true => \"yes\" }) }",
+        "enum E { A(int), B } fn main() { let e = E.A(7); print(match e { E.A(_) => 1, E.B => 2 }) }",
+        "struct P { x: int, y: int } fn main() { let p = P(3, 4); print(p.x + p.y) }",
+        "enum S { C(int), P } fn area(s: S) -> int { return match s { S.C(r) => r * r, S.P => 0 } } fn main() { print(area(S.C(5))) }",
+        "fn main() { print(\"a\" + \"b\" + str(3)) }",
+        "fn main() { let mut xs = [1]; push(xs, 2); push(xs, 3); print(len(xs)); print(xs[2]) }",
+        "fn main() { let mut m = map_new(); map_set(m, \"k\", 42); print(map_get(m, \"k\")) }",
+        "fn fib(n: int) -> int { if n < 2 { return n } return fib(n - 1) + fib(n - 2) } fn main() { print(fib(15)) }"]
+    let wants = ["yes\nno\n", "1\n", "7\n", "25\n",
+        "ab3\n", "3\n3\n", "42\n", "610\n"]
+    let mut i = 0
+    while i < len(labels) {
+        let path = scratch + "/accept.ache"
+        write_file(path, sources[i] + "\n")
+        let bin = scratch + "/accept.bin"
+        let rc = seed_run("accept build " + labels[i],
+            ["build", path, "-o", bin], "accept.log")
+        expect_rc("accept build " + labels[i], 0, rc)
+        let out = scratch + "/accept.out"
+        let rrc = run_child([bin], out, out + ".err", root)
+        expect_rc("accept run " + labels[i], 0, rrc)
+        if read_file(out) != wants[i] {
+            fail("FAIL accept output " + labels[i])
+        }
+        i += 1
+    }
+    print("PASS accept corpus (proc_run)")
+}
+
+// CLI contract of the seed binary: exact stdout, stderr
+// and exit code for version, help and usage errors,
+// mirroring the expect_cli group of native.sh.
+fn expect_seed_cli(label: string, argv: [string],
+    want_rc: int, want_out: string, want_err: string) {
+    let rc = seed_run(label, argv, "cli.log")
+    expect_rc(label, want_rc, rc)
+    if read_file(scratch + "/cli.log") != want_out {
+        fail("FAIL " + label + " stdout")
+    }
+    if read_file(scratch + "/cli.log.err") != want_err {
+        fail("FAIL " + label + " stderr")
+    }
+}
+
+fn check_cli_contract() {
+    let usage = "usage: ache lex|parse|check <file> | build <file.ache> [-o <output>] | pack <in> <out.acheb> | info|dump <file.acheb>\n"
+    expect_seed_cli("cli version", ["--version"], 0,
+        "ache 0.1.0-dev\n", "")
+    expect_seed_cli("cli -V", ["-V"], 0,
+        "ache 0.1.0-dev\n", "")
+    expect_seed_cli("cli help", ["--help"], 0, usage, "")
+    expect_seed_cli("cli -h", ["-h"], 0, usage, "")
+    expect_seed_cli("cli no args", [], 2, "", usage)
+    expect_seed_cli("cli unknown command",
+        ["frobnicate"], 2, "",
+        "unknown command frobnicate\n" + usage)
+    expect_seed_cli("cli unknown flag", ["--bogus"], 2,
+        "", "unknown flag --bogus\n" + usage)
+    expect_seed_cli("cli build no input", ["build"], 2,
+        "", usage)
+    expect_seed_cli("cli check missing file",
+        ["check", "nope-no-such.ache"], 2, "",
+        "nope-no-such.ache: No such file or directory\n")
+    print("PASS cli contract (proc_run)")
+}
+
 fn check_proc_corpus() {
     if seed == "" {
         seed = join_path("bootstrap/ache-linux-x86_64")
@@ -557,6 +739,9 @@ fn check_proc_corpus() {
     check_examples()
     check_fixtures()
     check_pack_roundtrip()
+    check_reject_corpus()
+    check_accept_corpus()
+    check_cli_contract()
 }
 
 
