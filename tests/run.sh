@@ -7999,7 +7999,7 @@ $TO "$T/ache-textoracle" "$T/ache-text-driver" "$T" \
 # std/time.ache and std/path.ache are pure Ache with no main of
 # their own; use is by concatenation, so the drivers below are the
 # library plus a main. The time driver dispatches on argv; the
-# python block diffs it against datetime/calendar/isocalendar
+# pinned oracle diffs it against datetime/calendar/isocalendar values
 # where the semantics agree (years 1..9999, UTC, Monday weekday),
 # and pins the divergences explicitly where they do not: strict
 # ISO rejection past fromisoformat, sign-magnitude durations, and
@@ -8076,137 +8076,16 @@ fn main() -> int {
 EOF
 emit_diff "$T/ache-time-driver.ache"
 "$SEED" build "$T/ache-time-driver.ache" -o "$T/ache-time-driver"
-command -v python3 > /dev/null 2>&1 || { echo "FAIL time differential needs python3"; exit 1; }
-python3 - "$T/ache-time-driver" <<'PYEOF' || { echo "FAIL time differential"; exit 1; }
-import calendar, subprocess, sys
-from datetime import date, datetime, timedelta, timezone
-DRIVER = sys.argv[1]
-EPOCH = date(1970, 1, 1)
-def run(argv):
-    return subprocess.run([DRIVER] + argv, capture_output=True,
-                          timeout=30)
-CASES = []
-# civil vs datetime/calendar/isocalendar: exact agreement.
-for y, m, d in [(1970,1,1),(1969,12,31),(2000,2,29),(1900,3,1),
-                (2100,3,1),(2400,2,29),(2024,2,29),(2027,1,1),
-                (2021,1,1),(2019,12,30),(2020,12,31),(1,1,1),
-                (9999,12,31),(1582,10,15),(4,2,29),(100,3,1),
-                (400,2,29),(2023,12,31),(2024,12,31)]:
-    dt = date(y, m, d)
-    iso = dt.isocalendar()
-    want = "%d %d %d %d %d %d %d %04d-%02d-%02d\n" % (
-        (dt - EPOCH).days, dt.weekday(), dt.timetuple().tm_yday,
-        iso[0], iso[1], 1 if calendar.isleap(y) else 0,
-        calendar.monthrange(y, m)[1], y, m, d)
-    CASES.append((["civil", str(y), str(m), str(d)], want))
-    CASES.append((["days", str((dt - EPOCH).days)],
-                  "%04d-%02d-%02d %d\n" % (y, m, d, dt.weekday())))
-    CASES.append((["valid", str(y), str(m), str(d)], "1\n"))
-for y, m, d in [(1900,2,29),(2100,2,29),(2023,2,29),(2027,13,1),
-                (2027,0,10),(2027,1,0),(2027,1,32),(0,1,1),
-                (10000,1,1),(2027,4,31)]:
-    CASES.append((["valid", str(y), str(m), str(d)], "0\n"))
-# epoch micros vs datetime: exact, fraction omitted when zero.
-for micros in [0, -1, -1000000, 1, 2147483648000000,
-               -62135596800000000, 253402300799999999,
-               951825600000000, -11644473600000000,
-               1709251199500000, -31539600000000]:
-    dt = datetime(1970, 1, 1, tzinfo=timezone.utc) + \
-        timedelta(microseconds=micros)
-    text = "%04d-%02d-%02dT%02d:%02d:%02d" % (
-        dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
-    if dt.microsecond:
-        text += ".%06d" % dt.microsecond
-    CASES.append((["epoch", str(micros)], "[" + text + "Z]\n"))
-# Outside years 1..9999 formatting is "", never wrapped.
-for micros in [-62135596800000001, 253402300800000000]:
-    CASES.append((["epoch", str(micros)], "[]\n"))
-# parse: offsets convert to UTC, fraction right-pads.
-def parsed(text, micros, offset, has):
-    dt = datetime(1970, 1, 1, tzinfo=timezone.utc) + \
-        timedelta(microseconds=micros)
-    stamp = "%04d-%02d-%02dT%02d:%02d:%02d" % (
-        dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
-    if dt.microsecond:
-        stamp += ".%06d" % dt.microsecond
-    CASES.append((["parse", text],
-                  "ok %d %d %d [%sZ]\n" % (micros, offset, has, stamp)))
-parsed("1970-01-01", 0, 0, 0)
-parsed("1970-01-01T00:00:00Z", 0, 0, 1)
-parsed("1969-12-31T23:59:59.999999Z", -1, 0, 1)
-parsed("2027-01-01T00:30:00+14:00", 1798713000000000, 840, 1)
-parsed("2026-12-31T23:30:00-12:00", 1798803000000000, -720, 1)
-parsed("2026-06-15T12:00:00+05:30", 1781505000000000, 330, 1)
-parsed("2026-06-15t12:00z", 1781524800000000, 0, 1)
-parsed("2024-02-29T23:59:59.5Z", 1709251199500000, 0, 1)
-parsed("2026-01-01T00:00:00-00:00", 1767225600000000, 0, 1)
-parsed("0001-01-01T00:00:00Z", -62135596800000000, 0, 1)
-parsed("9999-12-31T23:59:59.999999Z", 253402300799999999, 0, 1)
-# Parse rejects: strict profile, error offset pinned. Python
-# accepts several of these (space separator, basic format,
-# +0500, >6 fraction digits truncated); Ache refuses them.
-REJECTS = [("", 0), ("garbage", 7), ("2027-2-3", 8),
-           ("2027-02-30", 8), ("1900-02-29", 8),
-           ("2027-13-01", 5), ("2027-01-00", 8),
-           ("0000-01-01", 0), ("2027/01/01", 4),
-           ("2027-01-01 00:00:00", 10), ("20270101", 8),
-           ("2027-01-01T24:00:00", 11),
-           ("2027-01-01T00:60:00", 14),
-           ("2016-12-31T23:59:60Z", 17),
-           ("2027-01-01T00:00:00.", 19),
-           ("2027-01-01T00:00:00.1234567Z", 19),
-           ("2027-01-01T00:00:00+24:00", 19),
-           ("2027-01-01T00:00:00+00:60", 19),
-           ("2027-01-01T00:00:00+0500", 24),
-           ("2027-01-01T00:00:00Zjunk", 20),
-           (" 2027-01-01", 0), ("2027-01-01 ", 10)]
-for text, offset in REJECTS:
-    CASES.append((["parse", text], ("err %d " % offset, True)))
-# Durations: sign-magnitude, hand-pinned (timedelta differs).
-for secs, want in [(0, "0s 00:00:00"), (1, "1s 00:00:01"),
-                   (61, "1m1s 00:01:01"), (3661, "1h1m1s 01:01:01"),
-                   (90061, "1d1h1m1s 25:01:01"),
-                   (-61, "-1m1s -00:01:01"),
-                   (-90061, "-1d1h1m1s -25:01:01"),
-                   (86399, "23h59m59s 23:59:59"),
-                   (1000000000000,
-                    "11574074d1h46m40s 277777777:46:40"),
-                   (9223372036854775807,
-                    "106751991167300d15h30m7s 2562047788015215:30:07"),
-                   (-9223372036854775808,
-                    "-106751991167300d15h30m8s -2562047788015215:30:08")]:
-    CASES.append((["duration", str(secs)], want + "\n"))
-for ms, want in [(0, "0s"), (1, "0.001s"), (1500, "1.500s"),
-                 (-500, "-0.500s"), (-1500, "-1.500s"),
-                 (61001, "1m1.001s"), (3600001, "1h0.001s"),
-                 (9223372036854775807, "106751991167d7h12m55.807s"),
-                 (-9223372036854775808, "-106751991167d7h12m55.808s")]:
-    CASES.append((["duration_ms", str(ms)], want + "\n"))
-fails = 0
-for argv, want in CASES:
-    r = run(argv)
-    got = r.stdout.decode()
-    if isinstance(want, tuple):
-        good = r.returncode == 0 and got.startswith(want[0]) \
-            and not r.stderr
-    else:
-        good = r.returncode == 0 and got == want and not r.stderr
-    if not good:
-        fails += 1
-        print("FAIL time %r rc=%d want %r got %r err %r"
-              % (argv, r.returncode, want, got, r.stderr))
-# Traps: invalid civil dates and out-of-range days exit 1.
-for argv in [["civil", "2023", "2", "29"], ["civil", "0", "1", "1"],
-             ["days", "-719163"], ["days", "2932897"]]:
-    r = run(argv)
-    if r.returncode != 1 or not r.stderr:
-        fails += 1
-        print("FAIL time trap %r rc=%d err %r"
-              % (argv, r.returncode, r.stderr))
-total = len(CASES) + 4
-print("time differential: %d cases, %d failures" % (total, fails))
-sys.exit(1 if fails else 0)
-PYEOF
+# The oracle is tests/timeoracle.ache: pinned vectors
+# frozen from the old python3 differential, compared
+# against the driver above case by case. proc_run
+# postdates the seed, so it is built with the unified
+# compiler, like tests/run.ache.
+"$T/ache-unified" build --target linux-x86_64 \
+    tests/timeoracle.ache -o "$T/ache-timeoracle" \
+    || { echo "FAIL tests/timeoracle.ache build"; exit 1; }
+$TO "$T/ache-timeoracle" "$T/ache-time-driver" "$T" \
+    || { echo "FAIL time differential"; exit 1; }
 cat std/path.ache > "$T/ache-path-driver.ache"
 cat >> "$T/ache-path-driver.ache" <<'EOF'
 
