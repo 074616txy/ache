@@ -495,6 +495,26 @@ EOF
         check_run "$t probe-wide" "$T/probe-wide$ext" 7 \
             "$T/want-wide.out" "$T/want.err"
         echo "PASS $t execution (large stack frame, probing)"
+
+        # Deep recursion past the 1 MiB linker-default
+        # stack reserve: the PE reserves 64 MiB virtual,
+        # so depth(100000) runs like Linux/macOS.
+        cat > "$T/probe-deep100k.ache" <<'EOF'
+fn depth(n: int) -> int {
+    if n == 0 { return 0 }
+    return depth(n - 1) + 1
+}
+fn main() -> int {
+    print(depth(100000))
+    return 0
+}
+EOF
+        $TO "$ACHE" build --target "$t" \
+            "$T/probe-deep100k.ache" -o "$T/probe-deep100k$ext"
+        printf '100000\n' > "$T/want-deep100k.out"
+        check_run "$t probe-deep100k" "$T/probe-deep100k$ext" 0 \
+            "$T/want-deep100k.out" "$T/want.err"
+        echo "PASS $t execution (deep recursion 100000, stack reserve)"
     fi
 done
 
