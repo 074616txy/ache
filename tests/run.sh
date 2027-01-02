@@ -1637,6 +1637,13 @@ printf 'struct P { x: int }\nfn main() {\n    let p: P = P(1)\n    print(p.x)\n}
 diag_golden annotstruct 3:12 "$T/ache-diag-annotstruct.ache"
 printf 'fn main() {\n    let x: Nope = 1\n    print(x)\n}\n' > "$T/ache-diag-annotunknown.ache"
 diag_golden annotunknown 2:12 "$T/ache-diag-annotunknown.ache"
+# The [] exemption belongs to array annotations only: a scalar
+# annotation over [] is a mismatch, not a licence to bind an
+# array value under a scalar type.
+printf 'fn main() {\n    let x: string = []\n    print(len(x))\n}\n' > "$T/ache-diag-annotemptystr.ache"
+diag_golden annotemptystr 2:12 "$T/ache-diag-annotemptystr.ache"
+printf 'let g: int = []\nfn main() {\n    print(g)\n}\n' > "$T/ache-diag-annotemptyglobal.ache"
+diag_golden annotemptyglobal 1:8 "$T/ache-diag-annotemptyglobal.ache"
 # Annotated bindings that check: every included type, mut, a
 # global, and [] binding as a string array under its annotation.
 printf 'let mut g: [string] = []\nlet mut gf: [float] = []\nfn main() {\n    let a: int = 40\n    let b: float = 1.5\n    let c: bool = true\n    let d: string = "s"\n    let e: [int] = [1, 2]\n    let mut f: [string] = []\n    push(f, d)\n    push(g, f[0])\n    print(a + e[1])\n    print(f[0])\n    print(len(f[0]))\n    print(g[0])\n    let mut h: [float] = [2.5, 1.5]\n    push(h, 0.5)\n    sort(h)\n    print(h[0])\n    print(pop(h))\n    let mut bs: [bool] = []\n    push(bs, true)\n    push(bs, false)\n    sort(bs)\n    print(bs[0])\n    print(bs[1])\n    push(gf, b)\n    print(gf[0])\n    for x in h { print(x) }\n    for q in bs { print(q) }\n}\n' > "$T/ache-annot-ok.ache"

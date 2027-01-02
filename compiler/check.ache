@@ -2333,7 +2333,8 @@ fn check_annotation_match(let_node: int, annot_ty: int,
         return init_ty
     }
     let init = nchild[let_node]
-    let empty_array = nkind[init] == "array" && nchild[init] < 0
+    let empty_array = is_array_ty(annot_ty) &&
+        nkind[init] == "array" && nchild[init] < 0
     if !empty_array && init_ty != 5 && init_ty != annot_ty {
         let annot = nnext[init]
         check_node = annot

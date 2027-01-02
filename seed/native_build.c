@@ -4537,7 +4537,7 @@ if ((ache_v_annot_ty < 0LL)) {
 return ache_v_init_ty;
 }
 int64_t ache_v_init = ache_arr_get(ache_v_nchild, ache_v_let_node); (void)ache_v_init;
-bool ache_v_empty_array = ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_init)), "array") == 0) && (ache_arr_get(ache_v_nchild, ache_v_init) < 0LL)); (void)ache_v_empty_array;
+bool ache_v_empty_array = ((ache_u_is_array_ty(ache_v_annot_ty) && (strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_init)), "array") == 0)) && (ache_arr_get(ache_v_nchild, ache_v_init) < 0LL)); (void)ache_v_empty_array;
 if ((((!ache_v_empty_array) && (ache_v_init_ty != 5LL)) && (ache_v_init_ty != ache_v_annot_ty))) {
 int64_t ache_v_annot = ache_arr_get(ache_v_nnext, ache_v_init); (void)ache_v_annot;
 (void)((ache_v_check_node = ache_v_annot));

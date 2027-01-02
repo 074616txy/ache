@@ -3042,7 +3042,8 @@ static int let_annotation_ty(int let_node) {
 static int check_annotation_match(int let_node, int annot_ty, int init_ty) {
     if (annot_ty < 0) return init_ty;
     int init = nodes[let_node].child;
-    int empty_array = nodes[init].kind == N_ARRAY && nodes[init].child < 0;
+    int empty_array = is_array_ty(annot_ty) &&
+        nodes[init].kind == N_ARRAY && nodes[init].child < 0;
     if (!empty_array && init_ty != TY_UNKNOWN && init_ty != annot_ty) {
         int annot = nodes[init].next;
         const char *sp; size_t sn;
