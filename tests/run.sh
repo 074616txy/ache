@@ -9704,7 +9704,7 @@ fn main() {
     else if mode == "round" { show(math_round(x)) }
     else if mode == "copysign" { show(math_copysign(x, y)) }
     else if mode == "factorial" { show(math_factorial(parse_int(arg(2)))) }
-    else { eprint("unknown mode") exit(2) }
+    else { eprint("unknown mode"); exit(2) }
 }
 EOF
 check_diff "$T/ache-math-driver.ache"
@@ -14624,7 +14624,7 @@ done
     echo "FAIL unified empty duplicate wrote output"; exit 1; }
 cat > "$T/ache-uni-reserved.ache" <<'EOF'
 fn sqrt(x: int) -> int { return x }
-fn main() -> int { print(sqrt(4)) return 0 }
+fn main() -> int { print(sqrt(4)); return 0 }
 EOF
 rc=0; "$T/ache" build --target linux-riscv64 \
     "$T/ache-uni-reserved.ache" -o "$T/ache-uni-x.out" \
