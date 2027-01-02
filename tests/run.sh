@@ -7462,6 +7462,90 @@ cat > "$T/ache-args-errkeep.expected" <<'EOF'
 0
 EOF
 diff "$T/ache-args-errkeep.expected" "$T/ache-args-errkeep.out" || { echo "FAIL args errkeep"; exit 1; }
+# List reads walk a per-spec linked list with a forward
+# cursor, so the canonical count/get loop is linear even
+# with interleaved lists. Pin the semantics the cursor
+# must preserve: interleaving, backward gets, get-then-
+# feed, reset/re-register, non-list and unknown names.
+cat std/args.ache > "$T/ache-args-list.ache"
+cat >> "$T/ache-args-list.ache" <<'EOF'
+
+fn expect(cond: bool, label: string) {
+    if !cond {
+        print("FAIL " + label)
+        exit(1)
+    }
+}
+fn main() -> int {
+    args_list("tag", "", "tags")
+    args_list("inc", "", "includes")
+    args_string("output", "o", "", "out")
+    expect(args_feed("--tag") == 0, "feed1")
+    expect(args_feed("a") == 0, "feed2")
+    expect(args_feed("--inc=x") == 0, "feed3")
+    expect(args_feed("--tag=b") == 0, "feed4")
+    expect(args_feed("--inc") == 0, "feed5")
+    expect(args_feed("y") == 0, "feed6")
+    expect(args_feed("--tag=c") == 0, "feed7")
+    expect(args_list_count("tag") == 3, "count tag")
+    expect(args_list_count("inc") == 2, "count inc")
+    expect(args_list_count("output") == 0, "count non-list")
+    expect(args_list_count("nope") == 0, "count unknown")
+    expect(args_list_get("tag", 0) == "a", "tag0")
+    expect(args_list_get("tag", 2) == "c", "tag2 fwd")
+    expect(args_list_get("tag", 1) == "b", "tag1 back")
+    expect(args_list_get("inc", 1) == "y", "inc1")
+    expect(args_list_get("inc", 0) == "x", "inc0 back")
+    expect(args_list_get("tag", 3) == "", "tag oob")
+    expect(args_list_get("tag", -1) == "", "tag neg")
+    expect(args_list_get("output", 0) == "", "non-list get")
+    expect(args_feed("--tag=d") == 0, "feed8")
+    expect(args_list_count("tag") == 4, "count tag 4")
+    expect(args_list_get("tag", 3) == "d", "tag3 after feed")
+    expect(args_list_get("tag", 0) == "a", "tag0 again")
+    expect(args_list_get("tag", 50) == "", "tag far oob")
+    expect(args_feed("--tag=") == 0, "feed empty")
+    expect(args_list_count("tag") == 5, "count tag 5")
+    expect(args_list_get("tag", 4) == "", "tag4 empty value")
+    expect(args_list_get("tag", 3) == "d", "tag3 after empty")
+    args_reset()
+    args_string("tag", "", "", "now a string")
+    expect(args_list_count("tag") == 0, "count re-registered")
+    expect(args_list_get("tag", 0) == "", "get re-registered")
+    args_reset()
+    args_list("tag", "", "tags")
+    expect(args_list_count("tag") == 0, "count after reset")
+    expect(args_list_get("tag", 0) == "", "get after reset")
+    expect(args_feed("--tag=z") == 0, "feed after reset")
+    expect(args_list_count("tag") == 1, "count 1 after reset")
+    expect(args_list_get("tag", 0) == "z", "get z")
+    args_reset()
+    args_list("tag", "", "tags")
+    let mut i = 0
+    while i < 40000 {
+        if args_feed("--tag=v" + str(i)) != 0 {
+            print("FAIL big feed")
+            return 1
+        }
+        i += 1
+    }
+    expect(args_list_count("tag") == 40000, "big count")
+    let mut sum = 0
+    i = 0
+    while i < args_list_count("tag") {
+        sum += len(args_list_get("tag", i))
+        i += 1
+    }
+    expect(sum == 228890, "big sum")
+    print("args list ok")
+    return 0
+}
+EOF
+"$SEED" build "$T/ache-args-list.ache" -o "$T/ache-args-list"
+$TO "$T/ache-args-list" > "$T/ache-args-list.out" \
+    || { echo "FAIL args list"; cat "$T/ache-args-list.out"; exit 1; }
+grep -qx "args list ok" "$T/ache-args-list.out" \
+    || { echo "FAIL args list output"; cat "$T/ache-args-list.out"; exit 1; }
 # The oracle is tests/argsoracle.ache: pinned vectors
 # for the documented grammar plus the hand-pinned error
 # kinds and suggestion wording, compared against the

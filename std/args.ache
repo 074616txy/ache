@@ -104,6 +104,11 @@ let mut args_name_index = map_new()
 let mut args_short_index = map_new()
 let mut args_list_values = split("", ",")
 let mut args_list_owner = [0]
+let mut args_list_next = [0]
+let mut args_spec_list_head = [0]
+let mut args_spec_list_tail = [0]
+let mut args_spec_list_cursor_at = [-1]
+let mut args_spec_list_cursor_slot = [0]
 let mut args_rest_values = split("", ",")
 let mut args_state_prog = ""
 let mut args_state_about = ""
@@ -163,6 +168,11 @@ fn args_reset() {
     args_short_index = map_new()
     args_list_values = split("", ",")
     args_list_owner = [0]
+    args_list_next = [0]
+    args_spec_list_head = [0]
+    args_spec_list_tail = [0]
+    args_spec_list_cursor_at = [-1]
+    args_spec_list_cursor_slot = [0]
     args_rest_values = split("", ",")
     args_state_prog = ""
     args_state_about = ""
@@ -278,6 +288,10 @@ fn args_register(kind: int, name: string, short: string,
     push(args_spec_required, 0)
     push(args_spec_seen, 0)
     push(args_spec_value_i, 0)
+    push(args_spec_list_head, 0)
+    push(args_spec_list_tail, 0)
+    push(args_spec_list_cursor_at, -1)
+    push(args_spec_list_cursor_slot, 0)
     let idx = len(args_spec_name) - 1
     map_set(args_name_index, name, idx)
     if short != "" {
@@ -448,6 +462,14 @@ fn args_apply_value(idx: int, value: string, token: string,
             if kind == 6 {
                 push(args_list_values, value)
                 push(args_list_owner, idx)
+                push(args_list_next, 0)
+                let slot = len(args_list_owner) - 1
+                if args_spec_list_tail[idx] == 0 {
+                    args_spec_list_head[idx] = slot
+                } else {
+                    args_list_next[args_spec_list_tail[idx]] = slot
+                }
+                args_spec_list_tail[idx] = slot
             } else {
                 args_spec_value[idx] = value
             }
@@ -829,35 +851,39 @@ fn args_present(name: string) -> bool {
 
 fn args_list_count(name: string) -> int {
     let idx = args_lookup(name)
-    if idx < 0 {
+    if idx < 0 || args_spec_kind[idx] != 6 {
         return 0
     }
-    let mut total = 0
-    let mut i = 1
-    while i < len(args_list_owner) {
-        if args_list_owner[i] == idx {
-            total += 1
-        }
-        i += 1
-    }
-    return total
+    // For a list spec, seen counts appended values exactly:
+    // args_apply_value is the only kind-6 path and it bumps
+    // seen once per append, with no error path.
+    return args_spec_seen[idx]
 }
 
 fn args_list_get(name: string, at: int) -> string {
     let idx = args_lookup(name)
-    if idx < 0 || at < 0 {
+    if idx < 0 || at < 0 || args_spec_kind[idx] != 6 {
         return ""
     }
+    let mut slot = args_spec_list_head[idx]
     let mut seen = 0
-    let mut i = 1
-    while i < len(args_list_owner) {
-        if args_list_owner[i] == idx {
-            if seen == at {
-                return args_list_values[i - 1]
-            }
-            seen += 1
+    if args_spec_list_cursor_slot[idx] != 0 &&
+            args_spec_list_cursor_at[idx] <= at {
+        slot = args_spec_list_cursor_slot[idx]
+        seen = args_spec_list_cursor_at[idx]
+    }
+    while slot != 0 {
+        if seen == at {
+            args_spec_list_cursor_at[idx] = at
+            args_spec_list_cursor_slot[idx] = slot
+            return args_list_values[slot - 1]
         }
-        i += 1
+        seen += 1
+        slot = args_list_next[slot]
+    }
+    if args_spec_list_tail[idx] != 0 {
+        args_spec_list_cursor_at[idx] = seen - 1
+        args_spec_list_cursor_slot[idx] = args_spec_list_tail[idx]
     }
     return ""
 }
