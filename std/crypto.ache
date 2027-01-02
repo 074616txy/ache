@@ -214,7 +214,7 @@ fn crypto_sha256(data: [int]) -> [int] {
         958139571, 1322822218, 1537002063, 1747873779,
         1955562222, 2024104815, 2227730452, 2361852424,
         2428436474, 2756734187, 3204031479, 3329325298
-    ]
+        ]
     let mut h = [1779033703, 3144134277, 1013904242, 2773480762,
         1359893119, 2600822924, 528734635, 1541459225]
     let n = len(data)
@@ -343,7 +343,7 @@ fn crypto_hmac_sha256(key: [int], message: [int]) -> [int] {
 }
 
 fn crypto_hkdf_sha256(ikm: [int], salt: [int], info: [int],
-        length: int) -> [int] {
+    length: int) -> [int] {
     if length < 0 || length > 8160 {
         return crypto_trap("crypto: hkdf length out of range")
     }
@@ -398,7 +398,7 @@ fn crypto_rotl32(x: int, n: int) -> int {
 }
 
 fn crypto_quarter(input: [int], a: int, b: int, c: int,
-        d: int) -> [int] {
+    d: int) -> [int] {
     let mut st = copy(input)
     st[a] = (st[a] + st[b]) & 4294967295
     st[d] = crypto_rotl32(st[d] ^ st[a], 16)
@@ -412,7 +412,7 @@ fn crypto_quarter(input: [int], a: int, b: int, c: int,
 }
 
 fn crypto_chacha_state(key: [int], nonce: [int],
-        counter: int) -> [int] {
+    counter: int) -> [int] {
     let mut st = copy(crypto_zeros(16))
     st[0] = 1634760805
     st[1] = 857760878
@@ -452,7 +452,7 @@ fn crypto_chacha_rounds(input: [int]) -> [int] {
 // One 64-byte keystream block. The counter is a full int so the
 // caller can refuse overflow instead of wrapping into reuse.
 fn crypto_chacha_block(key: [int], nonce: [int],
-        counter: int) -> [int] {
+    counter: int) -> [int] {
     let st = crypto_chacha_state(key, nonce, counter)
     let mut work = copy(crypto_zeros(16))
     let mut i = 0
@@ -472,7 +472,7 @@ fn crypto_chacha_block(key: [int], nonce: [int],
 }
 
 fn crypto_chacha20_xor(key: [int], nonce: [int], counter: int,
-        data: [int]) -> [int] {
+    data: [int]) -> [int] {
     // 2^32 blocks of 64 bytes is the construction limit; refuse
     // before the counter could wrap and repeat keystream.
     if counter < 0 || len(data) > (4294967296 - counter) * 64 {
@@ -697,14 +697,14 @@ fn crypto_store64le(xs: [int], off: int, v: int) -> [int] {
 }
 
 fn crypto_aead_tag(key: [int], nonce: [int], ciphertext: [int],
-        aad: [int]) -> [int] {
+    aad: [int]) -> [int] {
     let poly_key = crypto_slice(
         crypto_chacha_block(key, nonce, 0), 0, 32)
     let mac_data = crypto_concat(aad,
         crypto_zeros(crypto_pad16_len(len(aad))))
     let with_ct = crypto_concat(mac_data, crypto_concat(
         ciphertext, crypto_zeros(crypto_pad16_len(
-            len(ciphertext)))))
+        len(ciphertext)))))
     let mut lengths = copy(crypto_zeros(16))
     lengths = copy(crypto_store64le(lengths, 0, len(aad)))
     lengths = copy(crypto_store64le(lengths, 8, len(ciphertext)))
@@ -713,7 +713,7 @@ fn crypto_aead_tag(key: [int], nonce: [int], ciphertext: [int],
 }
 
 fn crypto_chacha20poly1305_encrypt(key: [int], nonce: [int],
-        plaintext: [int], aad: [int]) -> [int] {
+    plaintext: [int], aad: [int]) -> [int] {
     crypto_check_len(key, 32, "key")
     crypto_check_len(nonce, 12, "nonce")
     crypto_check_bytes(plaintext, "plaintext")
@@ -724,7 +724,7 @@ fn crypto_chacha20poly1305_encrypt(key: [int], nonce: [int],
 }
 
 fn crypto_chacha20poly1305_decrypt(key: [int], nonce: [int],
-        sealed: [int], aad: [int]) -> [int] {
+    sealed: [int], aad: [int]) -> [int] {
     crypto_check_len(key, 32, "key")
     crypto_check_len(nonce, 12, "nonce")
     crypto_check_bytes(sealed, "sealed")
@@ -735,7 +735,7 @@ fn crypto_chacha20poly1305_decrypt(key: [int], nonce: [int],
     let ciphertext = crypto_slice(sealed, 0, len(sealed) - 16)
     let tag = crypto_slice(sealed, len(sealed) - 16, len(sealed))
     let want = crypto_aead_tag(key, nonce, ciphertext, aad)
-    if !crypto_equal(tag, want) {
+    if!crypto_equal(tag, want) {
         return crypto_trap("crypto: authentication failed")
     }
     return crypto_chacha20_xor(key, nonce, 1, ciphertext)
@@ -751,7 +751,7 @@ fn crypto_generate_key() -> [int] {
 }
 
 fn crypto_seal(key: [int], plaintext: [int],
-        aad: [int]) -> [int] {
+    aad: [int]) -> [int] {
     crypto_check_len(key, 32, "key")
     crypto_check_bytes(plaintext, "plaintext")
     crypto_check_bytes(aad, "aad")

@@ -1,3 +1,10 @@
+/* Native compiler for `ache build`. Generated from the assembled
+   native sources (compiler/check.ache, compiler/elf.ache,
+   compiler/native/lower.ache, compiler/native/cli.ache) by
+   emit-c; the C entry point is renamed so the seed can call it.
+   Do not edit by hand. tests/native.sh checks this file against
+   a fresh emit-c of those sources.
+*/
 #ifndef _XOPEN_SOURCE
 #define _XOPEN_SOURCE 700
 #endif
