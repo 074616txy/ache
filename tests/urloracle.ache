@@ -1,0 +1,445 @@
+// Oracle for the std/url.ache differential, written in
+// Ache: run the url driver (std/url.ache plus the small
+// dispatch main in tests/run.sh) once per case and compare
+// exit code, stdout and stderr exactly. This replaces the
+// python3 heredoc that used to compute the expectations
+// live with urllib.parse (urlsplit, urljoin, quote,
+// parse_qsl), with urlunsplit pinned to the current
+// Python rule so the differential never depended on the
+// host Python version.
+//
+// The expectations below are pinned vectors: the values
+// Python produced for these fixed inputs, frozen at port
+// time, including the seeded random URLs (seed 20270102)
+// split and joined both ways. Bracket and NFKC failures
+// pin the full error line, where the heredoc checked only
+// the "err " prefix. The oracle never calls std/url
+// itself, so it cannot agree with the library by
+// construction; a behavior change in the library fails
+// here until the pin is updated on purpose.
+//
+// Usage: urloracle DRIVER SCRATCH-DIR
+// Prints "url differential: N cases, M failures" and
+// exits 1 when M is nonzero. Usage errors exit 2.
+// proc_run postdates the stage0 seed, so run.sh builds
+// this with the unified compiler, like tests/run.ache.
+
+let mut driver = ""
+let mut scratch = ""
+let mut total = 0
+let mut fails = 0
+
+fn vis(s: string) -> string {
+    let mut t = replace(s, "\n", "\\n")
+    t = replace(t, "\r", "\\r")
+    if len(t) > 120 {
+        t = slice(t, 0, 120) + "..."
+    }
+    return t
+}
+
+fn range_bytes(lo: int, hi: int) -> string {
+    let mut parts: [string] = []
+    let mut b = lo
+    while b <= hi {
+        push(parts, chr(b))
+        b += 1
+    }
+    return join(parts, "")
+}
+
+fn run_case(argv: [string], input: string, want: string,
+        want_rc: int) {
+    total += 1
+    write_file(scratch + "/urloracle.in", input)
+    let mut full = [driver]
+    for a in argv {
+        push(full, a)
+    }
+    let rc = proc_run(full, scratch + "/urloracle.in",
+        scratch + "/urloracle.out",
+        scratch + "/urloracle.err", "", [], 30000, 0)
+    let got = read_file(scratch + "/urloracle.out")
+    let err = read_file(scratch + "/urloracle.err")
+    let mut err_ok = len(err) == 0
+    if want_rc != 0 {
+        err_ok = len(err) != 0
+    }
+    if rc != want_rc || got != want || !err_ok {
+        fails += 1
+        print("FAIL url [" + join(argv, " ") + "] rc=" +
+            str(rc) + " want_rc=" + str(want_rc) +
+            " want [" + vis(want) + "] got [" + vis(got) +
+            "] err [" + vis(err) + "]")
+    }
+}
+
+
+fn cases0() {
+    run_case(["split", "HTTP://User:Pass@EXAMPLE.com:8080/a/b?x=1#frag"], "", ("ok\n[http]\n[User:Pass@EXAMPLE.com:8080]\n[/a/b]\n[x=1]\n[frag]\n[http://User:Pass@EXAMPLE.com:8080/a/b?x=" +
+        "1#frag]\n"), 0)
+    run_case(["split", "//host/path"], "", "ok\n[]\n[host]\n[/path]\n[]\n[]\n[//host/path]\n", 0)
+    run_case(["split", "mailto:a@b.com"], "", "ok\n[mailto]\n[]\n[a@b.com]\n[]\n[]\n[mailto:a@b.com]\n", 0)
+    run_case(["split", "/a/b?c#d"], "", "ok\n[]\n[]\n[/a/b]\n[c]\n[d]\n[/a/b?c#d]\n", 0)
+    run_case(["split", "a/b"], "", "ok\n[]\n[]\n[a/b]\n[]\n[]\n[a/b]\n", 0)
+    run_case(["split", "?q=1"], "", "ok\n[]\n[]\n[]\n[q=1]\n[]\n[?q=1]\n", 0)
+    run_case(["split", "#f"], "", "ok\n[]\n[]\n[]\n[]\n[f]\n[#f]\n", 0)
+    run_case(["split", ""], "", "ok\n[]\n[]\n[]\n[]\n[]\n[]\n", 0)
+    run_case(["split", "http:///path"], "", "ok\n[http]\n[]\n[/path]\n[]\n[]\n[http:///path]\n", 0)
+    run_case(["split", "http://[::1]:80/x"], "", "ok\n[http]\n[[::1]:80]\n[/x]\n[]\n[]\n[http://[::1]:80/x]\n", 0)
+    run_case(["split", "http://[fe80::1%25eth0]/"], "", "ok\n[http]\n[[fe80::1%25eth0]]\n[/]\n[]\n[]\n[http://[fe80::1%25eth0]/]\n", 0)
+    run_case(["split", "http://[v1.fe80::a+en1]/"], "", "ok\n[http]\n[[v1.fe80::a+en1]]\n[/]\n[]\n[]\n[http://[v1.fe80::a+en1]/]\n", 0)
+    run_case(["split", "a:b/c"], "", "ok\n[a]\n[]\n[b/c]\n[]\n[]\n[a:b/c]\n", 0)
+    run_case(["split", "1http://x"], "", "ok\n[]\n[]\n[1http://x]\n[]\n[]\n[1http://x]\n", 0)
+    run_case(["split", "http: //x"], "", "ok\n[http]\n[]\n[ //x]\n[]\n[]\n[http: //x]\n", 0)
+    run_case(["split", " http://x/y "], "", "ok\n[http]\n[x]\n[/y ]\n[]\n[]\n[http://x/y ]\n", 0)
+    run_case(["split", "ht\ttp://x"], "", "ok\n[http]\n[x]\n[]\n[]\n[]\n[http://x]\n", 0)
+    run_case(["split", "http://a@b@c/"], "", "ok\n[http]\n[a@b@c]\n[/]\n[]\n[]\n[http://a@b@c/]\n", 0)
+    run_case(["split", "http://user@:80/"], "", "ok\n[http]\n[user@:80]\n[/]\n[]\n[]\n[http://user@:80/]\n", 0)
+    run_case(["split", "file:///etc/passwd"], "", "ok\n[file]\n[]\n[/etc/passwd]\n[]\n[]\n[file:///etc/passwd]\n", 0)
+    run_case(["split", "http://h/%zz"], "", "ok\n[http]\n[h]\n[/%zz]\n[]\n[]\n[http://h/%zz]\n", 0)
+    run_case(["split", "http://h/a b"], "", "ok\n[http]\n[h]\n[/a b]\n[]\n[]\n[http://h/a b]\n", 0)
+    run_case(["split", "https://EXAMPLE.com./"], "", "ok\n[https]\n[EXAMPLE.com.]\n[/]\n[]\n[]\n[https://EXAMPLE.com./]\n", 0)
+    run_case(["split", "http://h:080/"], "", "ok\n[http]\n[h:080]\n[/]\n[]\n[]\n[http://h:080/]\n", 0)
+    run_case(["split", "ab+c-d.e://h/p"], "", "ok\n[ab+c-d.e]\n[h]\n[/p]\n[]\n[]\n[ab+c-d.e://h/p]\n", 0)
+    run_case(["split", "a_://h/"], "", "ok\n[]\n[]\n[a_://h/]\n[]\n[]\n[a_://h/]\n", 0)
+    run_case(["split", "a/b:c"], "", "ok\n[]\n[]\n[a/b:c]\n[]\n[]\n[a/b:c]\n", 0)
+    run_case(["split", "a:://h/"], "", "ok\n[a]\n[]\n[://h/]\n[]\n[]\n[a:://h/]\n", 0)
+    run_case(["split", "mailto://host/path"], "", "ok\n[mailto]\n[host]\n[/path]\n[]\n[]\n[mailto://host/path]\n", 0)
+    run_case(["split", "unknown://host/p"], "", "ok\n[unknown]\n[host]\n[/p]\n[]\n[]\n[unknown://host/p]\n", 0)
+    run_case(["split", "///path"], "", "ok\n[]\n[]\n[/path]\n[]\n[]\n[/path]\n", 0)
+    run_case(["split", "//"], "", "ok\n[]\n[]\n[]\n[]\n[]\n[]\n", 0)
+    run_case(["split", "//?q"], "", "ok\n[]\n[]\n[]\n[q]\n[]\n[?q]\n", 0)
+    run_case(["split", "//#f"], "", "ok\n[]\n[]\n[]\n[]\n[f]\n[#f]\n", 0)
+    run_case(["split", "http:/example.com/path"], "", "ok\n[http]\n[]\n[/example.com/path]\n[]\n[]\n[http:///example.com/path]\n", 0)
+    run_case(["split", "http:example.com/path"], "", "ok\n[http]\n[]\n[example.com/path]\n[]\n[]\n[http:example.com/path]\n", 0)
+    run_case(["split", "data:text/plain;base64,SGVsbG8="], "", "ok\n[data]\n[]\n[text/plain;base64,SGVsbG8=]\n[]\n[]\n[data:text/plain;base64,SGVsbG8=]\n", 0)
+    run_case(["split", "urn:isbn:0451450523"], "", "ok\n[urn]\n[]\n[isbn:0451450523]\n[]\n[]\n[urn:isbn:0451450523]\n", 0)
+    run_case(["split", "http://h/p#f?q"], "", "ok\n[http]\n[h]\n[/p]\n[]\n[f?q]\n[http://h/p#f?q]\n", 0)
+    run_case(["split", "a?b#c?d#e"], "", "ok\n[]\n[]\n[a]\n[b]\n[c?d#e]\n[a?b#c?d#e]\n", 0)
+    run_case(["split", "../up"], "", "ok\n[]\n[]\n[../up]\n[]\n[]\n[../up]\n", 0)
+    run_case(["split", "./dot"], "", "ok\n[]\n[]\n[./dot]\n[]\n[]\n[./dot]\n", 0)
+    run_case(["split", "http://ho st/pa th"], "", "ok\n[http]\n[ho st]\n[/pa th]\n[]\n[]\n[http://ho st/pa th]\n", 0)
+    run_case(["split", "http:\\\\host\\path"], "", "ok\n[http]\n[]\n[\\\\host\\path]\n[]\n[]\n[http:\\\\host\\path]\n", 0)
+    run_case(["split", "http://good.com\\@evil.com/"], "", "ok\n[http]\n[good.com\\@evil.com]\n[/]\n[]\n[]\n[http://good.com\\@evil.com/]\n", 0)
+    run_case(["split", "http://h/p?"], "", "ok\n[http]\n[h]\n[/p]\n[]\n[]\n[http://h/p]\n", 0)
+    run_case(["split", "http://h/p#"], "", "ok\n[http]\n[h]\n[/p]\n[]\n[]\n[http://h/p]\n", 0)
+    run_case(["split", "http://h/p?#"], "", "ok\n[http]\n[h]\n[/p]\n[]\n[]\n[http://h/p]\n", 0)
+    run_case(["split", "http://h:99999/"], "", "ok\n[http]\n[h:99999]\n[/]\n[]\n[]\n[http://h:99999/]\n", 0)
+    run_case(["split", "http://h:abc/"], "", "ok\n[http]\n[h:abc]\n[/]\n[]\n[]\n[http://h:abc/]\n", 0)
+    run_case(["split", "http://h:/"], "", "ok\n[http]\n[h:]\n[/]\n[]\n[]\n[http://h:/]\n", 0)
+    run_case(["split", "ws://h/chat"], "", "ok\n[ws]\n[h]\n[/chat]\n[]\n[]\n[ws://h/chat]\n", 0)
+    run_case(["split", "git://h/repo.git"], "", "ok\n[git]\n[h]\n[/repo.git]\n[]\n[]\n[git://h/repo.git]\n", 0)
+    run_case(["split", "http://[::ffff:127.0.0.1]/"], "", "ok\n[http]\n[[::ffff:127.0.0.1]]\n[/]\n[]\n[]\n[http://[::ffff:127.0.0.1]/]\n", 0)
+    run_case(["split", "http://user:pa:ss@h/"], "", "ok\n[http]\n[user:pa:ss@h]\n[/]\n[]\n[]\n[http://user:pa:ss@h/]\n", 0)
+    run_case(["split_with", "rel/p", "HTTP", "1"], "", "ok\n[HTTP]\n[]\n[rel/p]\n[]\n[]\n[HTTP:rel/p]\n", 0)
+    run_case(["split_with", "//h/p", "ftp", "1"], "", "ok\n[ftp]\n[h]\n[/p]\n[]\n[]\n[ftp://h/p]\n", 0)
+    run_case(["split_with", "http://h/p#f?q", "", "0"], "", "ok\n[http]\n[h]\n[/p#f]\n[q]\n[]\n[http://h/p#f?q]\n", 0)
+    run_case(["split_with", "a/b", "ht tp", "1"], "", "ok\n[ht tp]\n[]\n[a/b]\n[]\n[]\n[ht tp:a/b]\n", 0)
+    run_case(["split", "http://[::1/p"], "", "err invalid IPv6 URL\n", 0)
+    run_case(["split", "http://[]/p"], "", "err invalid IPv6 URL\n", 0)
+    run_case(["split", "http://[127.0.0.1]/"], "", "err invalid IPv6 URL\n", 0)
+    run_case(["split", "http://[example.com]/"], "", "err invalid IPv6 URL\n", 0)
+    run_case(["split", "http://a[b]/"], "", "err invalid IPv6 URL\n", 0)
+    run_case(["split", "http://[::1]extra/"], "", "err invalid IPv6 URL\n", 0)
+    run_case(["split", "http://us[er]@example.com/"], "", "err invalid IPv6 URL\n", 0)
+    run_case(["split", "http://[1:2:3:4:5:6:7:8:9]/"], "", "err invalid IPv6 URL\n", 0)
+    run_case(["split", "http://[::1::2]/"], "", "err invalid IPv6 URL\n", 0)
+    run_case(["split", "http://[v1]/"], "", "err invalid IPv6 URL\n", 0)
+    run_case(["split", "http://[vG.x]/"], "", "err invalid IPv6 URL\n", 0)
+    run_case(["split", "http://" + chr(226) + chr(132) + chr(128) + "/"], "", "err netloc contains invalid characters\n", 0)
+    run_case(["split", "http://h" + chr(239) + chr(188) + chr(143) + "path/"], "", "err netloc contains invalid characters\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "g:h"], "", "[g:h]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "g"], "", "[http://a/b/c/g]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "./g"], "", "[http://a/b/c/g]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "g/"], "", "[http://a/b/c/g/]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "/g"], "", "[http://a/g]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "//g"], "", "[http://g]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "?y"], "", "[http://a/b/c/d;p?y]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "g?y"], "", "[http://a/b/c/g?y]\n", 0)
+}
+
+fn cases1() {
+    run_case(["join", "http://a/b/c/d;p?q", "#s"], "", "[http://a/b/c/d;p?q#s]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "g#s"], "", "[http://a/b/c/g#s]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "g?y#s"], "", "[http://a/b/c/g?y#s]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", ";x"], "", "[http://a/b/c/;x]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "g;x"], "", "[http://a/b/c/g;x]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "g;x?y#s"], "", "[http://a/b/c/g;x?y#s]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", ""], "", "[http://a/b/c/d;p?q]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "."], "", "[http://a/b/c/]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "./"], "", "[http://a/b/c/]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", ".."], "", "[http://a/b/]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "../"], "", "[http://a/b/]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "../g"], "", "[http://a/b/g]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "../.."], "", "[http://a/]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "../../"], "", "[http://a/]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "../../g"], "", "[http://a/g]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "../../../g"], "", "[http://a/g]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "/./g"], "", "[http://a/g]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "/../g"], "", "[http://a/g]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "g."], "", "[http://a/b/c/g.]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", ".g"], "", "[http://a/b/c/.g]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "g.."], "", "[http://a/b/c/g..]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "..g"], "", "[http://a/b/c/..g]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "./../g"], "", "[http://a/b/g]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "./g/."], "", "[http://a/b/c/g/]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "g/./h"], "", "[http://a/b/c/g/h]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "g/../h"], "", "[http://a/b/c/h]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "g;x=1/./y"], "", "[http://a/b/c/g;x=1/y]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "g;x=1/../y"], "", "[http://a/b/c/y]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "http:g"], "", "[http://a/b/c/g]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "http:"], "", "[http://a/b/c/d;p?q]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "https://x/y"], "", "[https://x/y]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "?"], "", "[http://a/b/c/d;p?q]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "#"], "", "[http://a/b/c/d;p?q]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "g?"], "", "[http://a/b/c/g]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "g#"], "", "[http://a/b/c/g]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "//g/../x"], "", "[http://g/../x]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "///g"], "", "[http://a/g]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "////g"], "", "[http://a//g]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "a//b"], "", "[http://a/b/c/a/b]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "%2e%2e/g"], "", "[http://a/b/c/%2e%2e/g]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "g%2fh"], "", "[http://a/b/c/g%2fh]\n", 0)
+    run_case(["join", "http://a/b/c/d;p?q", "g?y?z#s#t"], "", "[http://a/b/c/g?y?z#s#t]\n", 0)
+    run_case(["join", "http://a/b/c?q=1#f", ""], "", "[http://a/b/c?q=1#f]\n", 0)
+    run_case(["join", "http://a", "g"], "", "[http://a/g]\n", 0)
+    run_case(["join", "http://a/b", "g"], "", "[http://a/g]\n", 0)
+    run_case(["join", "mailto:a@b", "c"], "", "[c]\n", 0)
+    run_case(["join", "git://a/b/c", "d"], "", "[d]\n", 0)
+    run_case(["join", "ws://a/b/c", "d"], "", "[ws://a/b/d]\n", 0)
+    run_case(["join", "", "g"], "", "[g]\n", 0)
+    run_case(["join", "g", "h"], "", "[h]\n", 0)
+    run_case(["join", "/a/b/c", "d"], "", "[/a/b/d]\n", 0)
+    run_case(["join", "file:///a/b/c", "//h/d"], "", "[file://h/d]\n", 0)
+    run_case(["join", "http://user:pass@a:8080/b/c", "d"], "", "[http://user:pass@a:8080/b/d]\n", 0)
+    run_case(["netloc", "User:Pass@EXAMPLE.com:8080"], "", "[User]\n[Pass]\n1\n1\n[example.com]\n8080\n", 0)
+    run_case(["netloc", "a@b@c"], "", "[a@b]\n[]\n1\n0\n[c]\n-1\n", 0)
+    run_case(["netloc", "@h"], "", "[]\n[]\n1\n0\n[h]\n-1\n", 0)
+    run_case(["netloc", "user:@h"], "", "[user]\n[]\n1\n1\n[h]\n-1\n", 0)
+    run_case(["netloc", ":pass@h"], "", "[]\n[pass]\n1\n1\n[h]\n-1\n", 0)
+    run_case(["netloc", ":@h"], "", "[]\n[]\n1\n1\n[h]\n-1\n", 0)
+    run_case(["netloc", "@@"], "", "[@]\n[]\n1\n0\n[]\n-1\n", 0)
+    run_case(["netloc", "h:80@evil.com"], "", "[h]\n[80]\n1\n1\n[evil.com]\n-1\n", 0)
+    run_case(["netloc", "EXAMPLE%AB.COM"], "", "[]\n[]\n0\n0\n[example%AB.COM]\n-1\n", 0)
+    run_case(["netloc", "[FE80::1%25ETH0]:80"], "", "[]\n[]\n0\n0\n[fe80::1%25ETH0]\n80\n", 0)
+    run_case(["netloc", "[::1]"], "", "[]\n[]\n0\n0\n[::1]\n-1\n", 0)
+    run_case(["netloc", "example.com."], "", "[]\n[]\n0\n0\n[example.com.]\n-1\n", 0)
+    run_case(["netloc", "example.com;param"], "", "[]\n[]\n0\n0\n[example.com;param]\n-1\n", 0)
+    run_case(["netloc", ":8080"], "", "[]\n[]\n0\n0\n[]\n8080\n", 0)
+    run_case(["netloc", "user@:8080"], "", "[user]\n[]\n1\n0\n[]\n8080\n", 0)
+    run_case(["netloc", "h:"], "", "[]\n[]\n0\n0\n[h]\n-1\n", 0)
+    run_case(["netloc", "h:0"], "", "[]\n[]\n0\n0\n[h]\n0\n", 0)
+    run_case(["netloc", "h:00080"], "", "[]\n[]\n0\n0\n[h]\n80\n", 0)
+    run_case(["netloc", "h:65535"], "", "[]\n[]\n0\n0\n[h]\n65535\n", 0)
+    run_case(["netloc", "h:65536"], "", "[]\n[]\n0\n0\n[h]\n-2\n", 0)
+    run_case(["netloc", "h:+80"], "", "[]\n[]\n0\n0\n[h]\n-2\n", 0)
+    run_case(["netloc", "h:-1"], "", "[]\n[]\n0\n0\n[h]\n-2\n", 0)
+    run_case(["netloc", "h:80x"], "", "[]\n[]\n0\n0\n[h]\n-2\n", 0)
+    run_case(["netloc", "h:80:90"], "", "[]\n[]\n0\n0\n[h]\n-2\n", 0)
+    run_case(["netloc", "h::80"], "", "[]\n[]\n0\n0\n[h]\n-2\n", 0)
+    run_case(["netloc", "EXAMPLE.COM"], "", "[]\n[]\n0\n0\n[example.com]\n-1\n", 0)
+    run_case(["quote", "a/b c~d", "/"], "", "[a/b%20c~d]\n", 0)
+}
+
+fn cases2() {
+    run_case(["quote_plus", "a/b c~d", "/"], "", "[a/b+c~d]\n", 0)
+    run_case(["quote", "a/b c", ""], "", "[a%2Fb%20c]\n", 0)
+    run_case(["quote_plus", "a/b c", ""], "", "[a%2Fb+c]\n", 0)
+    run_case(["quote", "~!*()'", ""], "", "[~%21%2A%28%29%27]\n", 0)
+    run_case(["quote_plus", "~!*()'", ""], "", "[~%21%2A%28%29%27]\n", 0)
+    run_case(["quote", "/?:@&=+$,#[]", ""], "", "[%2F%3F%3A%40%26%3D%2B%24%2C%23%5B%5D]\n", 0)
+    run_case(["quote_plus", "/?:@&=+$,#[]", ""], "", "[%2F%3F%3A%40%26%3D%2B%24%2C%23%5B%5D]\n", 0)
+    run_case(["quote", "caf" + chr(195) + chr(169), ""], "", "[caf%C3%A9]\n", 0)
+    run_case(["quote_plus", "caf" + chr(195) + chr(169), ""], "", "[caf%C3%A9]\n", 0)
+    run_case(["quote", "a+b", ""], "", "[a%2Bb]\n", 0)
+    run_case(["quote_plus", "a+b", ""], "", "[a%2Bb]\n", 0)
+    run_case(["quote", "100%", "%"], "", "[100%]\n", 0)
+    run_case(["quote_plus", "100%", "%"], "", "[100%]\n", 0)
+    run_case(["unquote", "a%2Fb+c"], "", "ok 612f622b63\n", 0)
+    run_case(["unquote_plus", "a%2Fb+c"], "", "ok 612f622063\n", 0)
+    run_case(["unquote", "%41%7e"], "", "ok 417e\n", 0)
+    run_case(["unquote", "%"], "", "err 0 truncated percent escape\n", 0)
+    run_case(["unquote", "a%1"], "", "err 1 truncated percent escape\n", 0)
+    run_case(["unquote", "%G1"], "", "err 1 invalid percent escape\n", 0)
+    run_case(["unquote", "%1G"], "", "err 2 invalid percent escape\n", 0)
+    run_case(["unquote", "a%00b"], "", "err 1 result contains a NUL byte\n", 0)
+    run_case(["unquote_plus", "%zz"], "", "err 1 invalid percent escape\n", 0)
+    run_case(["query", "a=1&b=two+words&a=2"], "", "3\n61=31\n62=74776f20776f726473\n61=32\n", 0)
+    run_case(["query", "a=&b&c=3"], "", "3\n61=\n62=\n63=33\n", 0)
+    run_case(["query", "=v&a=1"], "", "2\n=76\n61=31\n", 0)
+    run_case(["query", "="], "", "1\n=\n", 0)
+    run_case(["query", "a=1&&b=2"], "", "2\n61=31\n62=32\n", 0)
+    run_case(["query", "a=1&"], "", "1\n61=31\n", 0)
+    run_case(["query", ""], "", "0\n", 0)
+    run_case(["query", "a==b"], "", "1\n61=3d62\n", 0)
+    run_case(["query", "a+b=c+d"], "", "1\n612062=632064\n", 0)
+    run_case(["query", "a=%zz"], "", "1\n61=257a7a\n", 0)
+    run_case(["query", "a=1;b=2"], "", "1\n61=313b623d32\n", 0)
+    run_case(["query", "x=%41%2f"], "", "1\n78=412f\n", 0)
+    run_case(["query", "k"], "", "1\n6b=\n", 0)
+    run_case(["query", "a=%00"], "", "1\n61=253030\n", 0)
+    run_case(["query_get", "a=1&b=2", "b"], "", "1\n32\n", 0)
+    run_case(["query_get", "a=&b=2", "a"], "", "1\n\n", 0)
+    run_case(["query_get", "a=1", "z"], "", "0\n\n", 0)
+    run_case(["query_get", "a+b=1", "a b"], "", "1\n31\n", 0)
+    run_case(["query_append", "a=1", "b c", "d/e"], "", "[a=1&b+c=d%2Fe]\n", 0)
+    run_case(["query_append", "", "a", "1"], "", "[a=1]\n", 0)
+    run_case(["query_set", "a=1&b=2&a=3", "a", "x y"], "", "[b=2&a=x+y]\n", 0)
+    run_case(["query_remove", "a=1&b=2&a=3", "a"], "", "[b=2]\n", 0)
+    run_case(["redacted", "http://user:secret@h:8080/p?q=1"], "", "[http://user:***@h:8080/p?q=1]\n", 0)
+    run_case(["redacted", "http://h/p"], "", "[http://h/p]\n", 0)
+    run_case(["absolute", "http://h/"], "", "1\n", 0)
+    run_case(["absolute", "/p"], "", "0\n", 0)
+    run_case(["default_port", "http"], "", "80\n", 0)
+    run_case(["default_port", "https"], "", "443\n", 0)
+    run_case(["default_port", "ftp"], "", "21\n", 0)
+    run_case(["default_port", "ws"], "", "80\n", 0)
+    run_case(["default_port", "wss"], "", "443\n", 0)
+    run_case(["default_port", "gopher"], "", "-1\n", 0)
+    run_case(["split", "https:/a/./b/../c#a#b"], "", "ok\n[https]\n[]\n[/a/./b/../c]\n[]\n[a#b]\n[https:///a/./b/../c#a#b]\n", 0)
+    run_case(["join", "https:/a/./b/../c#a#b", "../../g"], "", "[https:g]\n", 0)
+    run_case(["split", "git://u:p@h:81rel?a=1"], "", "ok\n[git]\n[u:p@h:81rel]\n[]\n[a=1]\n[]\n[git://u:p@h:81rel?a=1]\n", 0)
+    run_case(["join", "git://u:p@h:81rel?a=1", "//g/../x"], "", "[//g/../x]\n", 0)
+    run_case(["split", "//user@h#sec"], "", "ok\n[]\n[user@h]\n[]\n[]\n[sec]\n[//user@h#sec]\n", 0)
+    run_case(["join", "//user@h#sec", "../../g"], "", "[//user@h/g]\n", 0)
+    run_case(["split", "https://EXAMPLE.com:8080?x=%20#a#b"], "", "ok\n[https]\n[EXAMPLE.com:8080]\n[]\n[x=%20]\n[a#b]\n[https://EXAMPLE.com:8080?x=%20#a#b]\n", 0)
+    run_case(["join", "https://EXAMPLE.com:8080?x=%20#a#b", "g%2fh"], "", "[https://EXAMPLE.com:8080/g%2fh]\n", 0)
+    run_case(["split", "https:/?a=1#sec"], "", "ok\n[https]\n[]\n[/]\n[a=1]\n[sec]\n[https:///?a=1#sec]\n", 0)
+    run_case(["join", "https:/?a=1#sec", "http:"], "", "[http:]\n", 0)
+    run_case(["split", "git://[::1]:80?x=%20#sec"], "", "ok\n[git]\n[[::1]:80]\n[]\n[x=%20]\n[sec]\n[git://[::1]:80?x=%20#sec]\n", 0)
+    run_case(["join", "git://[::1]:80?x=%20#sec", "g/../h"], "", "[g/../h]\n", 0)
+    run_case(["split", "//[::1]:80a//b?x=%20#a#b"], "", "ok\n[]\n[[::1]:80a]\n[//b]\n[x=%20]\n[a#b]\n[//[::1]:80a//b?x=%20#a#b]\n", 0)
+    run_case(["join", "//[::1]:80a//b?x=%20#a#b", "../../"], "", "[//[::1]:80a/]\n", 0)
+    run_case(["split", "git:/a/b?x=%20#a#b"], "", "ok\n[git]\n[]\n[/a/b]\n[x=%20]\n[a#b]\n[git:///a/b?x=%20#a#b]\n", 0)
+    run_case(["join", "git:/a/b?x=%20#a#b", "/g"], "", "[/g]\n", 0)
+    run_case(["split", "http://h/x;y?x=%20#sec"], "", "ok\n[http]\n[h]\n[/x;y]\n[x=%20]\n[sec]\n[http://h/x;y?x=%20#sec]\n", 0)
+    run_case(["join", "http://h/x;y?x=%20#sec", "g/../h"], "", "[http://h/h]\n", 0)
+    run_case(["split", "git://example.com/x;y"], "", "ok\n[git]\n[example.com]\n[/x;y]\n[]\n[]\n[git://example.com/x;y]\n", 0)
+    run_case(["join", "git://example.com/x;y", "g;x=1/../y"], "", "[g;x=1/../y]\n", 0)
+    run_case(["split", "mailto://user@h?a=1#a#b"], "", "ok\n[mailto]\n[user@h]\n[]\n[a=1]\n[a#b]\n[mailto://user@h?a=1#a#b]\n", 0)
+    run_case(["join", "mailto://user@h?a=1#a#b", "https://x/y"], "", "[https://x/y]\n", 0)
+    run_case(["split", "http://EXAMPLE.com:8080?a=1#a#b"], "", "ok\n[http]\n[EXAMPLE.com:8080]\n[]\n[a=1]\n[a#b]\n[http://EXAMPLE.com:8080?a=1#a#b]\n", 0)
+    run_case(["join", "http://EXAMPLE.com:8080?a=1#a#b", "."], "", "[http://EXAMPLE.com:8080/]\n", 0)
+    run_case(["split", "ws://u:p@h:81/?x=%20#sec"], "", "ok\n[ws]\n[u:p@h:81]\n[/]\n[x=%20]\n[sec]\n[ws://u:p@h:81/?x=%20#sec]\n", 0)
+    run_case(["join", "ws://u:p@h:81/?x=%20#sec", "//g"], "", "[ws://g]\n", 0)
+}
+
+fn cases3() {
+    run_case(["split", "ftp://[::1]:80?a=1#a#b"], "", "ok\n[ftp]\n[[::1]:80]\n[]\n[a=1]\n[a#b]\n[ftp://[::1]:80?a=1#a#b]\n", 0)
+    run_case(["join", "ftp://[::1]:80?a=1#a#b", "http:"], "", "[http:]\n", 0)
+    run_case(["split", "ftp://user@h/a/./b/../c?x=%20#sec"], "", "ok\n[ftp]\n[user@h]\n[/a/./b/../c]\n[x=%20]\n[sec]\n[ftp://user@h/a/./b/../c?x=%20#sec]\n", 0)
+    run_case(["join", "ftp://user@h/a/./b/../c?x=%20#sec", "g#s"], "", "[ftp://user@h/a/g#s]\n", 0)
+    run_case(["split", "git://EXAMPLE.com:8080/a/b?a=1#a#b"], "", "ok\n[git]\n[EXAMPLE.com:8080]\n[/a/b]\n[a=1]\n[a#b]\n[git://EXAMPLE.com:8080/a/b?a=1#a#b]\n", 0)
+    run_case(["join", "git://EXAMPLE.com:8080/a/b?a=1#a#b", "g:h"], "", "[g:h]\n", 0)
+    run_case(["split", "ftp://user@h?a=1"], "", "ok\n[ftp]\n[user@h]\n[]\n[a=1]\n[]\n[ftp://user@h?a=1]\n", 0)
+    run_case(["join", "ftp://user@h?a=1", "g/../h"], "", "[ftp://user@h/h]\n", 0)
+    run_case(["split", "ws://u:p@h:81/x;y?a=1#a#b"], "", "ok\n[ws]\n[u:p@h:81]\n[/x;y]\n[a=1]\n[a#b]\n[ws://u:p@h:81/x;y?a=1#a#b]\n", 0)
+    run_case(["join", "ws://u:p@h:81/x;y?a=1#a#b", "../"], "", "[ws://u:p@h:81/]\n", 0)
+    run_case(["split", "http://h/x;y?a=1#a#b"], "", "ok\n[http]\n[h]\n[/x;y]\n[a=1]\n[a#b]\n[http://h/x;y?a=1#a#b]\n", 0)
+    run_case(["join", "http://h/x;y?a=1#a#b", ""], "", "[http://h/x;y?a=1#a#b]\n", 0)
+    run_case(["split", "http:///a/b?a=1#sec"], "", "ok\n[http]\n[]\n[/a/b]\n[a=1]\n[sec]\n[http:///a/b?a=1#sec]\n", 0)
+    run_case(["join", "http:///a/b?a=1#sec", "g%2fh"], "", "[http:///a/g%2fh]\n", 0)
+    run_case(["split", "git:///a/./b/../c?x=%20"], "", "ok\n[git]\n[]\n[/a/./b/../c]\n[x=%20]\n[]\n[git:///a/./b/../c?x=%20]\n", 0)
+    run_case(["join", "git:///a/./b/../c?x=%20", "g."], "", "[g.]\n", 0)
+    run_case(["split", "mailto://example.com/a/b#sec"], "", "ok\n[mailto]\n[example.com]\n[/a/b]\n[]\n[sec]\n[mailto://example.com/a/b#sec]\n", 0)
+    run_case(["join", "mailto://example.com/a/b#sec", "g/../h"], "", "[g/../h]\n", 0)
+    run_case(["split", "//example.comrel?x=%20"], "", "ok\n[]\n[example.comrel]\n[]\n[x=%20]\n[]\n[//example.comrel?x=%20]\n", 0)
+    run_case(["join", "//example.comrel?x=%20", "http:g"], "", "[http:g]\n", 0)
+    run_case(["split", "a//b"], "", "ok\n[]\n[]\n[a//b]\n[]\n[]\n[a//b]\n", 0)
+    run_case(["join", "a//b", "g#s"], "", "[a/g#s]\n", 0)
+    run_case(["split", "git://example.com/?x=%20#a#b"], "", "ok\n[git]\n[example.com]\n[/]\n[x=%20]\n[a#b]\n[git://example.com/?x=%20#a#b]\n", 0)
+    run_case(["join", "git://example.com/?x=%20#a#b", "///g"], "", "[///g]\n", 0)
+    run_case(["split", "ftp://?x=%20#sec"], "", "ok\n[ftp]\n[]\n[]\n[x=%20]\n[sec]\n[ftp://?x=%20#sec]\n", 0)
+    run_case(["join", "ftp://?x=%20#sec", "g/"], "", "[ftp:///g/]\n", 0)
+    run_case(["split", "mailto:a//b#sec"], "", "ok\n[mailto]\n[]\n[a//b]\n[]\n[sec]\n[mailto:a//b#sec]\n", 0)
+    run_case(["join", "mailto:a//b#sec", "#s"], "", "[#s]\n", 0)
+    run_case(["split", "ws://example.com/a/b#sec"], "", "ok\n[ws]\n[example.com]\n[/a/b]\n[]\n[sec]\n[ws://example.com/a/b#sec]\n", 0)
+    run_case(["join", "ws://example.com/a/b#sec", "g;x=1/../y"], "", "[ws://example.com/a/y]\n", 0)
+    run_case(["split", "git://EXAMPLE.com:8080/a/b?a=1"], "", "ok\n[git]\n[EXAMPLE.com:8080]\n[/a/b]\n[a=1]\n[]\n[git://EXAMPLE.com:8080/a/b?a=1]\n", 0)
+    run_case(["join", "git://EXAMPLE.com:8080/a/b?a=1", "g;x?y#s"], "", "[g;x?y#s]\n", 0)
+    run_case(["split", "https://u:p@h:81?x=%20#sec"], "", "ok\n[https]\n[u:p@h:81]\n[]\n[x=%20]\n[sec]\n[https://u:p@h:81?x=%20#sec]\n", 0)
+    run_case(["join", "https://u:p@h:81?x=%20#sec", "http:"], "", "[http:]\n", 0)
+    run_case(["split", "mailto://[::1]:80/a/./b/../c?x=%20#sec"], "", "ok\n[mailto]\n[[::1]:80]\n[/a/./b/../c]\n[x=%20]\n[sec]\n[mailto://[::1]:80/a/./b/../c?x=%20#sec]\n", 0)
+    run_case(["join", "mailto://[::1]:80/a/./b/../c?x=%20#sec", "g#s"], "", "[g#s]\n", 0)
+    run_case(["split", "git://rel?x=%20#a#b"], "", "ok\n[git]\n[rel]\n[]\n[x=%20]\n[a#b]\n[git://rel?x=%20#a#b]\n", 0)
+    run_case(["join", "git://rel?x=%20#a#b", "/./g"], "", "[/./g]\n", 0)
+    run_case(["split", "https://u:p@h:81/a/b?x=%20#a#b"], "", "ok\n[https]\n[u:p@h:81]\n[/a/b]\n[x=%20]\n[a#b]\n[https://u:p@h:81/a/b?x=%20#a#b]\n", 0)
+    run_case(["join", "https://u:p@h:81/a/b?x=%20#a#b", ".g"], "", "[https://u:p@h:81/a/.g]\n", 0)
+    run_case(["split", "ws://user@ha//b#a#b"], "", "ok\n[ws]\n[user@ha]\n[//b]\n[]\n[a#b]\n[ws://user@ha//b#a#b]\n", 0)
+    run_case(["join", "ws://user@ha//b#a#b", "///g"], "", "[ws://user@ha/g]\n", 0)
+    run_case(["split", "git://EXAMPLE.com:8080?x=%20"], "", "ok\n[git]\n[EXAMPLE.com:8080]\n[]\n[x=%20]\n[]\n[git://EXAMPLE.com:8080?x=%20]\n", 0)
+    run_case(["join", "git://EXAMPLE.com:8080?x=%20", "..g"], "", "[..g]\n", 0)
+    run_case(["split", "mailto://example.com/"], "", "ok\n[mailto]\n[example.com]\n[/]\n[]\n[]\n[mailto://example.com/]\n", 0)
+    run_case(["join", "mailto://example.com/", "../"], "", "[../]\n", 0)
+    run_case(["split", "ftp://example.com?x=%20#a#b"], "", "ok\n[ftp]\n[example.com]\n[]\n[x=%20]\n[a#b]\n[ftp://example.com?x=%20#a#b]\n", 0)
+    run_case(["join", "ftp://example.com?x=%20#a#b", "http:g"], "", "[http:g]\n", 0)
+    run_case(["split", "ws:///a/./b/../c?x=%20#sec"], "", "ok\n[ws]\n[]\n[/a/./b/../c]\n[x=%20]\n[sec]\n[ws:///a/./b/../c?x=%20#sec]\n", 0)
+    run_case(["join", "ws:///a/./b/../c?x=%20#sec", "////g"], "", "[ws:////g]\n", 0)
+    run_case(["split", "git://[::1]:80?x=%20#a#b"], "", "ok\n[git]\n[[::1]:80]\n[]\n[x=%20]\n[a#b]\n[git://[::1]:80?x=%20#a#b]\n", 0)
+    run_case(["join", "git://[::1]:80?x=%20#a#b", "a//b"], "", "[a//b]\n", 0)
+    run_case(["split", "mailto://example.comrel?a=1#sec"], "", "ok\n[mailto]\n[example.comrel]\n[]\n[a=1]\n[sec]\n[mailto://example.comrel?a=1#sec]\n", 0)
+    run_case(["join", "mailto://example.comrel?a=1#sec", "../.."], "", "[../..]\n", 0)
+    run_case(["split", "mailto://user@h/x;y?x=%20"], "", "ok\n[mailto]\n[user@h]\n[/x;y]\n[x=%20]\n[]\n[mailto://user@h/x;y?x=%20]\n", 0)
+    run_case(["join", "mailto://user@h/x;y?x=%20", "#"], "", "[#]\n", 0)
+    run_case(["split", "mailto://h/a/b"], "", "ok\n[mailto]\n[h]\n[/a/b]\n[]\n[]\n[mailto://h/a/b]\n", 0)
+    run_case(["join", "mailto://h/a/b", "#"], "", "[#]\n", 0)
+    run_case(["split", "mailto://[::1]:80rel?a=1#sec"], "", "ok\n[mailto]\n[[::1]:80rel]\n[]\n[a=1]\n[sec]\n[mailto://[::1]:80rel?a=1#sec]\n", 0)
+    run_case(["join", "mailto://[::1]:80rel?a=1#sec", "g?y"], "", "[g?y]\n", 0)
+    run_case(["split", "https:///?a=1#sec"], "", "ok\n[https]\n[]\n[/]\n[a=1]\n[sec]\n[https:///?a=1#sec]\n", 0)
+    run_case(["join", "https:///?a=1#sec", "g.."], "", "[https:///g..]\n", 0)
+    run_case(["split", "//example.com"], "", "ok\n[]\n[example.com]\n[]\n[]\n[]\n[//example.com]\n", 0)
+    run_case(["join", "//example.com", "g?y?z#s#t"], "", "[//example.com/g?y?z#s#t]\n", 0)
+    run_case(["split", "mailto://rel#a#b"], "", "ok\n[mailto]\n[rel]\n[]\n[]\n[a#b]\n[mailto://rel#a#b]\n", 0)
+    run_case(["join", "mailto://rel#a#b", "?"], "", "[?]\n", 0)
+    run_case(["split", "http:/?a=1#sec"], "", "ok\n[http]\n[]\n[/]\n[a=1]\n[sec]\n[http:///?a=1#sec]\n", 0)
+    run_case(["join", "http:/?a=1#sec", "g#"], "", "[http:///g]\n", 0)
+    run_case(["split", "//EXAMPLE.com:8080a//b?x=%20"], "", "ok\n[]\n[EXAMPLE.com:8080a]\n[//b]\n[x=%20]\n[]\n[//EXAMPLE.com:8080a//b?x=%20]\n", 0)
+    run_case(["join", "//EXAMPLE.com:8080a//b?x=%20", ".g"], "", "[//EXAMPLE.com:8080a/.g]\n", 0)
+    run_case(["split", "mailto://example.comrel#a#b"], "", "ok\n[mailto]\n[example.comrel]\n[]\n[]\n[a#b]\n[mailto://example.comrel#a#b]\n", 0)
+    run_case(["join", "mailto://example.comrel#a#b", "%2e%2e/g"], "", "[%2e%2e/g]\n", 0)
+    run_case(["split", "ws:/a/./b/../c"], "", "ok\n[ws]\n[]\n[/a/./b/../c]\n[]\n[]\n[ws:///a/./b/../c]\n", 0)
+    run_case(["join", "ws:/a/./b/../c", "g#"], "", "[ws:///a/g]\n", 0)
+    run_case(["split", "git://[::1]:80/x;y?x=%20#a#b"], "", "ok\n[git]\n[[::1]:80]\n[/x;y]\n[x=%20]\n[a#b]\n[git://[::1]:80/x;y?x=%20#a#b]\n", 0)
+    run_case(["join", "git://[::1]:80/x;y?x=%20#a#b", "./"], "", "[./]\n", 0)
+    run_case(["split", "http://[::1]:80/a/b?a=1"], "", "ok\n[http]\n[[::1]:80]\n[/a/b]\n[a=1]\n[]\n[http://[::1]:80/a/b?a=1]\n", 0)
+    run_case(["join", "http://[::1]:80/a/b?a=1", ".."], "", "[http://[::1]:80/]\n", 0)
+    run_case(["split", "ftp://"], "", "ok\n[ftp]\n[]\n[]\n[]\n[]\n[ftp://]\n", 0)
+    run_case(["join", "ftp://", "."], "", "[ftp:///]\n", 0)
+}
+
+fn cases4() {
+    run_case(["split", "ws://u:p@h:81/a/./b/../c?a=1"], "", "ok\n[ws]\n[u:p@h:81]\n[/a/./b/../c]\n[a=1]\n[]\n[ws://u:p@h:81/a/./b/../c?a=1]\n", 0)
+    run_case(["join", "ws://u:p@h:81/a/./b/../c?a=1", "g%2fh"], "", "[ws://u:p@h:81/a/g%2fh]\n", 0)
+    run_case(["split", "ftp://EXAMPLE.com:8080rel?a=1#sec"], "", "ok\n[ftp]\n[EXAMPLE.com:8080rel]\n[]\n[a=1]\n[sec]\n[ftp://EXAMPLE.com:8080rel?a=1#sec]\n", 0)
+    run_case(["join", "ftp://EXAMPLE.com:8080rel?a=1#sec", "../../../g"], "", "[ftp://EXAMPLE.com:8080rel/g]\n", 0)
+    run_case(["split", "//u:p@h:81/a/./b/../c#sec"], "", "ok\n[]\n[u:p@h:81]\n[/a/./b/../c]\n[]\n[sec]\n[//u:p@h:81/a/./b/../c#sec]\n", 0)
+    run_case(["join", "//u:p@h:81/a/./b/../c#sec", "%2e%2e/g"], "", "[//u:p@h:81/a/%2e%2e/g]\n", 0)
+    run_case(["split", "http:?a=1"], "", "ok\n[http]\n[]\n[]\n[a=1]\n[]\n[http://?a=1]\n", 0)
+    run_case(["join", "http:?a=1", "https://x/y"], "", "[https://x/y]\n", 0)
+    run_case(["split", "//ha//b"], "", "ok\n[]\n[ha]\n[//b]\n[]\n[]\n[//ha//b]\n", 0)
+    run_case(["join", "//ha//b", "./g"], "", "[//ha/g]\n", 0)
+    run_case(["split", "mailto://user@h/#sec"], "", "ok\n[mailto]\n[user@h]\n[/]\n[]\n[sec]\n[mailto://user@h/#sec]\n", 0)
+    run_case(["join", "mailto://user@h/#sec", "g%2fh"], "", "[g%2fh]\n", 0)
+    run_case(["split", "https:/?a=1#a#b"], "", "ok\n[https]\n[]\n[/]\n[a=1]\n[a#b]\n[https:///?a=1#a#b]\n", 0)
+    run_case(["join", "https:/?a=1#a#b", "//g/../x"], "", "[https://g/../x]\n", 0)
+}
+
+fn main() {
+    if arg_count() != 3 {
+        eprint("usage: urloracle DRIVER SCRATCH-DIR")
+        exit(2)
+    }
+    driver = arg(1)
+    scratch = arg(2)
+    cases0()
+    cases1()
+    cases2()
+    cases3()
+    cases4()
+    print("url differential: " + str(total) +
+        " cases, " + str(fails) + " failures")
+    if fails != 0 {
+        exit(1)
+    }
+}
