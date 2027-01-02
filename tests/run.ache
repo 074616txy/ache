@@ -55,7 +55,8 @@
 //     position and diverging-body corpora that follow them
 //     in run.sh, a middle slice (the map_keys /
 //     map_values / map_remove through equality-condition
-//     fixtures), the lambda-bad reject list, and the
+//     fixtures), the floats through env fixtures after
+//     them, the lambda-bad reject list, and the
 //     initializer/assignment/pattern/trim fixtures after
 //     it. Exit code, stdout and stderr must match
 //     exactly, and the exit code must be 0 or 1.
@@ -2366,6 +2367,221 @@ fn check_diff_map_eval() {
     pass("PASS check_diff map/eval corpus (proc_run)")
 }
 
+// First remaining check_diff stretch of run.sh (the
+// floats through env fixtures): str_float/parse
+// formatting, chained assignment, fields/split,
+// near-miss builtin names, for-in snapshots and
+// env_get/env_has. Sources are the shell printf
+// fixtures verbatim, in shell order, verdicts
+// pinned (the strfloatty, parsefloatty,
+// parsefloatarity, fieldsty, fieldsarity and
+// fieldsreserved fixtures reject, the rest
+// accept). The fourteen reject-file check_diff
+// sites inside this range (the parse_int_or/
+// parse_float_or and split_once/rsplit_once
+// rejects) are already ported by the reject
+// corpus above with diff=true, so they are not
+// duplicated here. The shell check_diff lines
+// for this stretch are deleted; this corpus and
+// the reject corpus own them now. The emit_diff
+// lines beside them stay in run.sh.
+fn check_diff_float_env() {
+    let labels = [
+        "floats", "printfloat", "strfloatfast", "intfmt",
+        "chainassign", "floatprint", "parseint", "strfloatty",
+        "parsefloatty", "parsefloatarity", "parseor", "assignarg",
+        "fields", "fieldsty", "fieldsarity", "fieldsreserved",
+        "splitparts", "splitonce", "nearmiss", "forsnap", "forsnap-rm",
+        "forsnap-insert", "forsnap-clear", "forsnap-mutate",
+        "forsnap-nested", "forsnap-ret", "forsnap-str",
+        "forsnap-empty", "env"
+    ]
+    let sources = [
+        "fn main() { print(str_float(0.1)); print(str_float(1.5)); "
+            + "print(str_float(100.0)); print(str_float(0.0001)); "
+            + "print(str_float(0.00001)); print(str_float(123456789.25)); "
+            + "print(parse_float(\"2.5\") + parse_float(\" .5e2 \")); "
+            + "print(str_float(parse_float(\"1e16\"))); "
+            + "print(str_float(parse_float(\"-0.0\"))); "
+            + "print(str_float(parse_float(\"inf\"))); "
+            + "print(str_float(parse_float(\"-inf\"))); "
+            + "print(str_float(parse_float(\"nan\"))); let a = "
+            + "parse_float(\"1_0\"); print(a != a); let b = "
+            + "parse_float(\"0x10\"); print(b != b); let c = "
+            + "parse_float(\"1e\"); print(c != c); let d = parse_float(\"\"); "
+            + "print(d != d); print(str_float(parse_float(\"1e999\"))); "
+            + "print(parse_float(str_float(0.1)) == 0.1) }\n",
+        "fn main() { print(0.123456789); "
+            + "print(str_float(0.123456789)); print(100.0); print(0.0); "
+            + "print(parse_float(\"-0.0\")); print(123456789.25); print(1.0 "
+            + "/ 0.0); print(0.0 / 0.0); eprint(0.123456789) }\n",
+        "fn main() { let mut bad = 0; let mut total = 0; for i in "
+            + "1..20000 { let x = i * 0.37 + 0.1; total += "
+            + "len(str_float(x)); if parse_float(str_float(x)) != x { bad "
+            + "+= 1 } } for i in 1..5000 { let x = i * 1.5; total += "
+            + "len(str_float(x)); if parse_float(str_float(x)) != x { bad "
+            + "+= 1 } } print(total); print(bad); "
+            + "print(str_float(parse_float(\"3.92112690147335e-310\"))); "
+            + "print(str_float(parse_float(\"5e-324\"))); "
+            + "print(str_float(1.7976931348623157e308)); "
+            + "print(str_float(9.999999999999999e15)); "
+            + "print(str_float(9999999999999998.0)); "
+            + "print(str_float(0.30000000000000004)); "
+            + "print(str_float(2.2250738585072014e-308)); "
+            + "print(str_float(123456789012345680.0)) }\n",
+        "fn main() { print(str(0)); print(str(-1)); "
+            + "print(str(9223372036854775807)); "
+            + "print(str(-9223372036854775807 - 1)); print(0); "
+            + "print(-42); print(9223372036854775807); "
+            + "print(-9223372036854775807 - 1); print(\"out\"); eprint(-7); "
+            + "eprint(9223372036854775807); print(true); eprint(false) }\n",
+        "struct P { x: int, y: int }\nenum E { A(int), B }\nlet mut x "
+            + "= 0\nlet mut s = \"a\"\nlet mut f = 0.5\nlet mut p = P(1, "
+            + "2)\nlet mut e = E.B\nlet mut xs = [1]\nfn main() { x = x = "
+            + "42; print(x); print(x = x = 7); s = s = \"z\"; print(s); f = "
+            + "f = 2.5; print(f); p.x = p.x = 42; print(p.x); p = p = "
+            + "P(3, 4); print(p.x + p.y); e = e = E.A(9); print(match e { "
+            + "E.A(v) => v, E.B => 0 }); xs = xs = [5, 6]; print(xs[1]); "
+            + "let mut y = 0; y = y = 11; print(y) }\n",
+        "fn side() -> float { print(\"in\"); return 0.1 + 0.2 }\nfn "
+            + "main() { print(5.0); print(0.1 + 0.2); "
+            + "print(999999999999999.0); print(-0.0); print(0.0 / 0.0); "
+            + "print(parse_float(\"inf\")); print(1.0 / 3.0); eprint(1.0 / "
+            + "3.0); print(\"out1\"); eprint(side()); print(str_float(0.1 + "
+            + "0.2)) }\n",
+        "fn main() { print(parse_int(\"42\")); print(parse_int(\" -7 "
+            + "\")); print(parse_int(\"+8\")); "
+            + "print(parse_int(\"9223372036854775807\")); "
+            + "print(parse_int(\"-9223372036854775808\")); "
+            + "print(parse_int(\"00012\")); "
+            + "print(str_float(parse_float(\"+inf\"))) }\n",
+        "fn main() { print(str_float(1)) }\n",
+        "fn main() { print(parse_float(1.5)) }\n",
+        "fn main() { print(parse_float(\"1\", \"2\")) }\n",
+        "fn main() { print(parse_int_or(\"42\", -1)); "
+            + "print(parse_int_or(\" -7 \", -1)); print(parse_int_or(\"+8\", "
+            + "-1)); print(parse_int_or(\"9223372036854775807\", -1)); "
+            + "print(parse_int_or(\"-9223372036854775808\", -1)); "
+            + "print(parse_int_or(\"\", -1)); print(parse_int_or(\"abc\", "
+            + "-1)); print(parse_int_or(\"42abc\", -1)); "
+            + "print(parse_int_or(\"0x10\", -1)); "
+            + "print(parse_int_or(\"9223372036854775808\", -1)); "
+            + "print(parse_int_or(\"-9223372036854775809\", -1)); "
+            + "print(parse_int_or(\"-\", 7)); print(parse_float_or(\"1.5\", "
+            + "9.5)); print(parse_float_or(\" -2.25e2 \", 9.5)); "
+            + "print(parse_float_or(\".5\", 9.5)); print(parse_float_or(\"\", "
+            + "9.5)); print(parse_float_or(\"abc\", 9.5)); "
+            + "print(parse_float_or(\"1.5x\", 9.5)); "
+            + "print(parse_float_or(\"1e\", 9.5)); "
+            + "print(parse_float_or(\".\", 9.5)); "
+            + "print(str_float(parse_float_or(\"inf\", 9.5))); "
+            + "print(str_float(parse_float_or(\"-inf\", 9.5))); "
+            + "print(is_nan(parse_float_or(\"nan\", 9.5))); "
+            + "print(str_float(parse_float_or(\"1e999\", 9.5))); "
+            + "print(str_float(parse_float_or(\"-1e-999\", 9.5))) }\n",
+        "struct Point { x: int, y: int }\nlet mut n = 0\nfn next() -> "
+            + "int { n = n + 1; return n }\nfn take(p: Point, k: int) -> "
+            + "int { return p.x * 10 + p.y + k }\nfn main() { let mut q = "
+            + "Point(0, 0); let p = Point(3, 4); print(take(q = p, "
+            + "next())); print(take(match next() { 2 => q = Point(5, 6), "
+            + "_ => Point(9, 9) }, next())) }\n",
+        "fn main() { print(join(fields(\"  alpha  beta\\tgamma\\n "
+            + "delta  \"), \",\")); print(len(fields(\"\"))); "
+            + "print(len(fields(\"   \\t\\n \"))); print(join(fields(\"solo\"), "
+            + "\",\")); let mut ws = fields(\"a b\"); push(ws, \"c\"); "
+            + "print(join(ws, \"-\")) }\n",
+        "fn main() { print(fields(1)) }\n",
+        "fn main() { print(fields(\"a\", \"b\")) }\n",
+        "fn fields(s: string) -> int { return 1 }\nfn main() { "
+            + "print(fields(\"a\")) }\n",
+        "fn main() { print(join(split(\"a,,b,\", \",\"), \"|\")); "
+            + "print(len(split(\"a,,b,\", \",\"))); print(join(split(\"aaa\", "
+            + "\"aa\"), \"|\")); print(join(split(\"xxxx\", \"xx\"), \"|\")); "
+            + "print(join(split(\"abc\", \"\"), \"|\")); print(len(split(\"\", "
+            + "\"x\"))); print(join(split(\"aXXbXXc\", \"XX\"), \"|\")); let mut "
+            + "ps = split(\"one,two,three\", \",\"); ps[1] = \"TWO\"; push(ps, "
+            + "\"four\"); print(join(ps, \"-\")); print(len(ps[0]) + "
+            + "len(ps[2])); let big = split(repeat(\"ab,cd,\", 5000), \",\"); "
+            + "print(len(big)); print(big[9999]); print(big[10000] == "
+            + "\"\"); print(join(fields(\"  a\\rb\\tc  d \"), \"|\")) }\n",
+        "fn main() { let mut ws = split_once(\"k=v=w\", \"=\"); "
+            + "print(len(ws)); print(join(ws, \"|\")); ws = "
+            + "rsplit_once(\"k=v=w\", \"=\"); print(len(ws)); print(join(ws, "
+            + "\"|\")); ws = split_once(\"nope\", \"=\"); print(len(ws)); "
+            + "print(join(ws, \"|\")); ws = rsplit_once(\"nope\", \"=\"); "
+            + "print(len(ws)); print(join(ws, \"|\")); ws = "
+            + "split_once(\"=v\", \"=\"); print(len(ws)); print(join(ws, "
+            + "\"|\")); ws = split_once(\"k=\", \"=\"); print(len(ws)); "
+            + "print(join(ws, \"|\")); ws = split_once(\"\", \"=\"); "
+            + "print(len(ws)); print(join(ws, \"|\")); ws = "
+            + "split_once(\"abc\", \"\"); print(len(ws)); print(join(ws, "
+            + "\"|\")); ws = rsplit_once(\"abc\", \"\"); print(len(ws)); "
+            + "print(join(ws, \"|\")); ws = split_once(\"\", \"\"); "
+            + "print(len(ws)); print(join(ws, \"|\")); ws = rsplit_once(\"\", "
+            + "\"\"); print(len(ws)); print(join(ws, \"|\")); ws = "
+            + "split_once(\"a::b::c\", \"::\"); print(len(ws)); "
+            + "print(join(ws, \"|\")); ws = rsplit_once(\"a::b::c\", \"::\"); "
+            + "print(len(ws)); print(join(ws, \"|\")); ws = "
+            + "split_once(\"aaa\", \"aa\"); print(len(ws)); print(join(ws, "
+            + "\"|\")); ws = rsplit_once(\"aaa\", \"aa\"); print(len(ws)); "
+            + "print(join(ws, \"|\")); let kv = split_once(\"port=8080\", "
+            + "\"=\"); print(kv[0]); print(parse_int(kv[1])) }\n",
+        "fn printx() -> int { return 1 } fn prin() -> int { return "
+            + "2 } fn map_getx() -> int { return 3 } fn main() { "
+            + "print(printx() + prin() + map_getx()) }\n",
+        "fn main() { let mut xs = [1, 2, 3]; let mut n = 0; for x "
+            + "in xs { n += 1; push(xs, 9) } print(n); print(len(xs)); "
+            + "let mut ws = [\"a\", \"b\"]; let mut m = 0; for w in ws { m += "
+            + "1; push(ws, \"z\") } print(m); print(len(ws)); for x in xs { "
+            + "print(x) } }\n",
+        "fn main() { let mut xs = [10, 20, 30, 40, 50]; for x in xs "
+            + "{ print(x); remove_at(xs, 0) } print(len(xs)) }\n",
+        "fn main() { let mut xs = [10, 20, 30]; for x in xs { "
+            + "print(x); insert(xs, 0, 99) } print(len(xs)); print(xs[0]) "
+            + "}\n",
+        "fn main() { let mut xs = [7, 8, 9]; let mut n = 0; for x "
+            + "in xs { print(x); if n == 0 { clear(xs); push(xs, 70); "
+            + "push(xs, 80); push(xs, 90) } n += 1 } print(len(xs)); "
+            + "print(xs[0]) }\n",
+        "fn main() { let mut xs = [10, 20, 30, 40, 50]; let mut n = "
+            + "0; let mut popped = 0; for x in xs { print(x); if n == 0 { "
+            + "swap(xs, 0, 4) } if n == 1 { xs[0] = 99 } if n == 2 { "
+            + "popped = pop(xs) } if n == 3 { truncate(xs, 1) } if n == 4 "
+            + "{ push(xs, 77) } n += 1 } print(len(xs)); print(xs[0]); "
+            + "print(xs[1]); print(popped) }\n",
+        "fn main() { let mut xs = [10, 20, 30]; let mut n = 0; for "
+            + "x in xs { print(x); for y in xs { print(y + 100); if n == "
+            + "0 { remove_at(xs, 0) } n += 1 } } print(len(xs)) }\n",
+        "fn search() -> int { let mut xs = [10, 20, 30]; for x in "
+            + "xs { for y in xs { if y == 20 { return x + y } } } return "
+            + "0 - 1 } fn main() { print(search()); print(search()) }\n",
+        "fn main() { let mut ws = [\"red\", \"green\", \"blue\", \"gold\"]; "
+            + "for w in ws { print(w); remove_at(ws, 0) } print(len(ws)) "
+            + "}\n",
+        "fn main() { let mut xs = []; let mut n = 0; for x in xs { "
+            + "n += 1; print(x) } print(n); print(len(xs)) }\n",
+        "fn main() { print(env_get(\"ACHE_TEST_SET\")); "
+            + "print(env_has(\"ACHE_TEST_SET\")); "
+            + "print(len(env_get(\"ACHE_TEST_EMPTY\"))); "
+            + "print(env_has(\"ACHE_TEST_EMPTY\")); "
+            + "print(len(env_get(\"ACHE_TEST_MISSING_XYZ\"))); "
+            + "print(env_has(\"ACHE_TEST_MISSING_XYZ\")) }\n"]
+    let wants = [0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    if len(labels) != len(sources)
+    || len(labels) != len(wants) {
+        fail("FAIL check_diff float/env length drift")
+    }
+    let mut i = 0
+    while i < len(labels) {
+        let rc = check_diff_source("float/env "
+            + labels[i], sources[i])
+        expect_rc("float/env " + labels[i],
+            wants[i], rc)
+        i += 1
+    }
+    pass("PASS check_diff float/env corpus (proc_run)")
+}
+
 fn check_check_diff_corpus() {
     build_ache_check()
     check_diff_tree_files()
@@ -2375,6 +2591,7 @@ fn check_check_diff_corpus() {
     check_diff_diverging()
     check_diff_minint_neg()
     check_diff_map_eval()
+    check_diff_float_env()
     check_diff_named_early()
     check_diff_named_types()
     check_emit_lambda_bad()
@@ -4394,11 +4611,11 @@ fn check_proc_corpus() {
     check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
-    if check_diff_count != 628
+    if check_diff_count != 657
     || emit_diff_count != 372 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 628/372")
+            + str(emit_diff_count) + " want 657/372")
     }
 }
 
@@ -4442,9 +4659,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 38 {
+    if pass_count != 39 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 38")
+            + " want 39")
     }
     print("PASS tests/run.ache shadow checks")
 }

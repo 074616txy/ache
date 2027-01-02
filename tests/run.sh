@@ -3430,7 +3430,6 @@ nan
 1
 inf
 1" ] || { echo "FAIL str_float/parse_float"; exit 1; }
-check_diff "$T/ache-floats.ache"
 emit_diff "$T/ache-floats.ache"
 # print(float) uses the same shortest round-trip formatting as
 # str_float, not %g: no six-digit truncation, integral floats keep
@@ -3446,7 +3445,6 @@ out=$("$T/ache-printfloat" 2>"$T/ache-printfloat.err") || { echo "FAIL print flo
 123456789.25
 inf
 nan" ] && [ "$(cat "$T/ache-printfloat.err")" = "0.123456789" ] || { echo "FAIL print float formatting"; exit 1; }
-check_diff "$T/ache-printfloat.ache"
 emit_diff "$T/ache-printfloat.ache"
 # powers of two have an asymmetric round-trip interval: the
 # nearest 16-digit decimal misses it, the neighbour one last-digit
@@ -3476,7 +3474,6 @@ printf 'fn main() { let mut bad = 0; let mut total = 0; for i in 1..20000 { let 
 0.30000000000000004
 2.2250738585072014e-308
 1.2345678901234568e+17" ] || { echo "FAIL str_float fast search"; "$T/ache-strfloatfast"; exit 1; }
-check_diff "$T/ache-strfloatfast.ache"
 emit_diff "$T/ache-strfloatfast.ache"
 # print and eprint keep their order when both streams land in
 # one file: stdout is fully buffered there, stderr is not, so
@@ -3508,7 +3505,6 @@ out
 9223372036854775807
 1
 0" ] || { echo "FAIL int formatting"; cat "$T/ache-intfmt.out"; exit 1; }
-check_diff "$T/ache-intfmt.ache"
 emit_diff "$T/ache-intfmt.ache"
 # a runtime trap keeps program order against earlier print
 # output when both streams land in one file, like eprint:
@@ -3548,7 +3544,6 @@ z
 9
 6
 11" ] || { echo "FAIL chained assignment"; $T/ache-chainassign; exit 1; }
-check_diff $T/ache-chainassign.ache
 emit_diff $T/ache-chainassign.ache
 # print/eprint of a float use the str_float shortest round-trip
 # spelling, never a lossy %g: integral floats keep .0, inexact
@@ -3570,7 +3565,6 @@ out1
 in
 0.30000000000000004
 0.30000000000000004" ] || { echo "FAIL exact float print"; cat $T/ache-floatprint.out; exit 1; }
-check_diff $T/ache-floatprint.ache
 emit_diff $T/ache-floatprint.ache
 # parse_int is strict like parse_float: surrounding whitespace and a
 # sign are fine, anything else traps instead of silently returning a
@@ -3585,7 +3579,6 @@ out=$("$T/ache-parseint") || { echo "FAIL parse_int valid (rc=$?)"; exit 1; }
 -9223372036854775808
 12
 inf" ] || { echo "FAIL parse_int valid"; exit 1; }
-check_diff "$T/ache-parseint.ache"
 emit_diff "$T/ache-parseint.ache"
 for bad_int in '' 'abc' '42abc' '0x10' '1_0' '4 2' '-' '+' '9223372036854775808' '-9223372036854775809' '99999999999999999999999'; do
     printf 'fn main() { print(parse_int("%s")) }\n' "$bad_int" > "$T/ache-parseint.ache"
@@ -3596,13 +3589,10 @@ for bad_int in '' 'abc' '42abc' '0x10' '1_0' '4 2' '-' '+' '9223372036854775808'
 done
 printf 'fn main() { print(str_float(1)) }\n' > "$T/ache-strfloatty.ache"
 expect_fail 1 "str_float(int) accepted" "$SEED" check "$T/ache-strfloatty.ache" 2>/dev/null
-check_diff "$T/ache-strfloatty.ache"
 printf 'fn main() { print(parse_float(1.5)) }\n' > "$T/ache-parsefloatty.ache"
 expect_fail 1 "parse_float(float) accepted" "$SEED" check "$T/ache-parsefloatty.ache" 2>/dev/null
-check_diff "$T/ache-parsefloatty.ache"
 printf 'fn main() { print(parse_float("1", "2")) }\n' > "$T/ache-parsefloatarity.ache"
 expect_fail 1 "parse_float arity accepted" "$SEED" check "$T/ache-parsefloatarity.ache" 2>/dev/null
-check_diff "$T/ache-parsefloatarity.ache"
 # parse_int_or/parse_float_or are parse_int/parse_float with a
 # caller-supplied fallback instead of a trap (int) or a NaN that
 # is indistinguishable from parsing "nan" (float). The grammar is
@@ -3636,24 +3626,15 @@ inf
 1
 inf
 -0.0" ] || { echo "FAIL parse_int_or/parse_float_or"; "$T/ache-parseor"; exit 1; }
-check_diff "$T/ache-parseor.ache"
 emit_diff "$T/ache-parseor.ache"
 reject "parse_int_or float default" 'fn main() { print(parse_int_or("1", 1.5)) }'
-check_diff "$T/ache-reject.ache"
 reject "parse_float_or int default" 'fn main() { print(parse_float_or("1", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "parse_int_or int input" 'fn main() { print(parse_int_or(1, 2)) }'
-check_diff "$T/ache-reject.ache"
 reject "parse_int_or arity" 'fn main() { print(parse_int_or("1")) }'
-check_diff "$T/ache-reject.ache"
 reject "parse_float_or arity" 'fn main() { print(parse_float_or("1", 2.0, 3.0)) }'
-check_diff "$T/ache-reject.ache"
 reject "parse_int_or redefinition" 'fn parse_int_or(s: string, d: int) -> int { return d } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "parse_float_or redefinition" 'fn parse_float_or(s: string, d: float) -> float { return d } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "let shadows parse_int_or" 'fn main() { let parse_int_or = 1; print(parse_int_or) }'
-check_diff "$T/ache-reject.ache"
 # a trapping literal operand still sequences: the left trap fires
 # before the right side runs, and a struct assignment expression
 # keeps its type name when it becomes a sequenced argument
@@ -3697,7 +3678,6 @@ printf 'struct Point { x: int, y: int }\nlet mut n = 0\nfn next() -> int { n = n
 out=$("$T/ache-assignarg") || { echo "FAIL struct assignment argument (rc=$?)"; exit 1; }
 [ "$out" = "35
 59" ] || { echo "FAIL struct assignment argument"; exit 1; }
-check_diff "$T/ache-assignarg.ache"
 emit_diff "$T/ache-assignarg.ache"
 # fields builtin: split on any run of whitespace, no empty pieces
 printf '%s\n' 'fn main() { print(join(fields("  alpha  beta\tgamma\n delta  "), ",")); print(len(fields(""))); print(len(fields("   \t\n "))); print(join(fields("solo"), ",")); let mut ws = fields("a b"); push(ws, "c"); print(join(ws, "-")) }' > "$T/ache-fields.ache"
@@ -3708,17 +3688,13 @@ out=$("$T/ache-fields") || { echo "FAIL fields builtin (rc=$?)"; exit 1; }
 0
 solo
 a-b-c" ] || { echo "FAIL fields builtin"; exit 1; }
-check_diff "$T/ache-fields.ache"
 emit_diff "$T/ache-fields.ache"
 printf 'fn main() { print(fields(1)) }\n' > "$T/ache-fieldsty.ache"
 expect_fail 1 "fields(int) accepted" "$SEED" check "$T/ache-fieldsty.ache" 2>/dev/null
-check_diff "$T/ache-fieldsty.ache"
 printf 'fn main() { print(fields("a", "b")) }\n' > "$T/ache-fieldsarity.ache"
 expect_fail 1 "fields arity accepted" "$SEED" check "$T/ache-fieldsarity.ache" 2>/dev/null
-check_diff "$T/ache-fieldsarity.ache"
 printf 'fn fields(s: string) -> int { return 1 }\nfn main() { print(fields("a")) }\n' > "$T/ache-fieldsreserved.ache"
 expect_fail 1 "fields redefinition accepted" "$SEED" check "$T/ache-fieldsreserved.ache" 2>/dev/null
-check_diff "$T/ache-fieldsreserved.ache"
 # split parts share one copied buffer, terminated in place: empty
 # pieces, a trailing separator, overlapping and multi-byte
 # separators, an empty separator, and parts used after the array
@@ -3738,7 +3714,6 @@ one-TWO-three-four
 cd
 1
 a|b|c|d" ] || { echo "FAIL split/fields shared buffer"; exit 1; }
-check_diff "$T/ache-splitparts.ache"
 emit_diff "$T/ache-splitparts.ache"
 # split_once/rsplit_once cut at the first/last separator only:
 # two pieces when it occurs (the second piece keeps any further
@@ -3779,20 +3754,13 @@ a::b|c
 a|
 port
 8080" ] || { echo "FAIL split_once/rsplit_once"; "$T/ache-splitonce"; exit 1; }
-check_diff "$T/ache-splitonce.ache"
 emit_diff "$T/ache-splitonce.ache"
 reject "split_once int sep" 'fn main() { print(len(split_once("a", 1))) }'
-check_diff "$T/ache-reject.ache"
 reject "rsplit_once int input" 'fn main() { print(len(rsplit_once(1, "a"))) }'
-check_diff "$T/ache-reject.ache"
 reject "split_once arity" 'fn main() { print(len(split_once("a"))) }'
-check_diff "$T/ache-reject.ache"
 reject "split_once redefinition" 'fn split_once(s: string, sep: string) -> int { return 0 } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "rsplit_once redefinition" 'fn rsplit_once(s: string, sep: string) -> int { return 0 } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "let shadows split_once" 'fn main() { let split_once = 1; print(split_once) }'
-check_diff "$T/ache-reject.ache"
 # every builtin name stays reserved (the seed dispatches on name
 # length; a name dropped from its length group would silently
 # become definable), and near-miss names stay definable
@@ -3803,7 +3771,6 @@ done
 printf '%s\n' 'fn printx() -> int { return 1 } fn prin() -> int { return 2 } fn map_getx() -> int { return 3 } fn main() { print(printx() + prin() + map_getx()) }' > "$T/ache-nearmiss.ache"
 "$SEED" build "$T/ache-nearmiss.ache" -o "$T/ache-nearmiss"
 [ "$("$T/ache-nearmiss")" = "6" ] || { echo "FAIL near-miss builtin names"; exit 1; }
-check_diff "$T/ache-nearmiss.ache"
 emit_diff "$T/ache-nearmiss.ache"
 # for over an array snapshots the elements at entry: pushing inside
 # the body does not extend the iteration (and cannot make it endless),
@@ -3823,7 +3790,6 @@ out=$("$T/ache-forsnap") || { echo "FAIL for length snapshot (rc=$?)"; exit 1; }
 9
 9
 9" ] || { echo "FAIL for length snapshot"; exit 1; }
-check_diff "$T/ache-forsnap.ache"
 emit_diff "$T/ache-forsnap.ache"
 # removing the head each round still visits every original element
 # in order and drains the array (a length-only snapshot would skip
@@ -3837,7 +3803,6 @@ out=$("$T/ache-forsnap-rm") || { echo "FAIL for snapshot remove_at (rc=$?)"; exi
 40
 50
 0" ] || { echo "FAIL for snapshot remove_at"; "$T/ache-forsnap-rm"; exit 1; }
-check_diff "$T/ache-forsnap-rm.ache"
 emit_diff "$T/ache-forsnap-rm.ache"
 # inserting at the head each round does not feed the new elements
 # back into the loop: only the originals are visited, even though
@@ -3850,7 +3815,6 @@ out=$("$T/ache-forsnap-insert") || { echo "FAIL for snapshot insert (rc=$?)"; ex
 30
 6
 99" ] || { echo "FAIL for snapshot insert"; "$T/ache-forsnap-insert"; exit 1; }
-check_diff "$T/ache-forsnap-insert.ache"
 emit_diff "$T/ache-forsnap-insert.ache"
 # clearing and regrowing the array on the first round does not
 # cut the loop short or leak the new elements in: the remaining
@@ -3863,7 +3827,6 @@ out=$("$T/ache-forsnap-clear") || { echo "FAIL for snapshot clear (rc=$?)"; exit
 9
 3
 70" ] || { echo "FAIL for snapshot clear"; "$T/ache-forsnap-clear"; exit 1; }
-check_diff "$T/ache-forsnap-clear.ache"
 emit_diff "$T/ache-forsnap-clear.ache"
 # swap, index assignment, pop, truncate and push in successive
 # rounds: the loop still walks the entry elements in order, while
@@ -3880,7 +3843,6 @@ out=$("$T/ache-forsnap-mutate") || { echo "FAIL for snapshot mutate (rc=$?)"; ex
 99
 77
 10" ] || { echo "FAIL for snapshot mutate"; "$T/ache-forsnap-mutate"; exit 1; }
-check_diff "$T/ache-forsnap-mutate.ache"
 emit_diff "$T/ache-forsnap-mutate.ache"
 # nested loops over the same array: the outer loop keeps its entry
 # snapshot, while each inner entry snapshots the array as it then
@@ -3902,7 +3864,6 @@ out=$("$T/ache-forsnap-nested") || { echo "FAIL for snapshot nested (rc=$?)"; ex
 120
 130
 2" ] || { echo "FAIL for snapshot nested"; "$T/ache-forsnap-nested"; exit 1; }
-check_diff "$T/ache-forsnap-nested.ache"
 emit_diff "$T/ache-forsnap-nested.ache"
 # a return inside nested for-in loops frees both snapshots,
 # innermost first, after evaluating the returned value
@@ -3911,7 +3872,6 @@ printf 'fn search() -> int { let mut xs = [10, 20, 30]; for x in xs { for y in x
 out=$("$T/ache-forsnap-ret") || { echo "FAIL for snapshot return (rc=$?)"; exit 1; }
 [ "$out" = "30
 30" ] || { echo "FAIL for snapshot return"; "$T/ache-forsnap-ret"; exit 1; }
-check_diff "$T/ache-forsnap-ret.ache"
 emit_diff "$T/ache-forsnap-ret.ache"
 # the same element snapshot holds for string arrays
 printf 'fn main() { let mut ws = ["red", "green", "blue", "gold"]; for w in ws { print(w); remove_at(ws, 0) } print(len(ws)) }\n' > "$T/ache-forsnap-str.ache"
@@ -3922,7 +3882,6 @@ green
 blue
 gold
 0" ] || { echo "FAIL for snapshot string remove_at"; "$T/ache-forsnap-str"; exit 1; }
-check_diff "$T/ache-forsnap-str.ache"
 emit_diff "$T/ache-forsnap-str.ache"
 # an empty array runs the body zero times and snapshots nothing
 printf 'fn main() { let mut xs = []; let mut n = 0; for x in xs { n += 1; print(x) } print(n); print(len(xs)) }\n' > "$T/ache-forsnap-empty.ache"
@@ -3930,7 +3889,6 @@ printf 'fn main() { let mut xs = []; let mut n = 0; for x in xs { n += 1; print(
 out=$("$T/ache-forsnap-empty") || { echo "FAIL for snapshot empty (rc=$?)"; exit 1; }
 [ "$out" = "0
 0" ] || { echo "FAIL for snapshot empty"; "$T/ache-forsnap-empty"; exit 1; }
-check_diff "$T/ache-forsnap-empty.ache"
 emit_diff "$T/ache-forsnap-empty.ache"
 # env_get/env_has: missing reads as "" without trapping; env_has
 # distinguishes missing from set-but-empty
@@ -3943,7 +3901,6 @@ out=$(ACHE_TEST_SET=hello ACHE_TEST_EMPTY= "$T/ache-env") || { echo "FAIL env bu
 1
 0
 0" ] || { echo "FAIL env builtins"; exit 1; }
-check_diff "$T/ache-env.ache"
 emit_diff "$T/ache-env.ache"
 reject "env_get int arg" 'fn main() { print(env_get(1)) }'
 check_diff "$T/ache-reject.ache"
