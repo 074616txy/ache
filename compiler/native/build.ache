@@ -31,13 +31,16 @@
 // <output>.ache-tmp candidate beside the output, made
 // executable there, and renamed over the output, so a
 // failed compile never truncates an existing file and
-// a failed write leaves no partial tmp behind. One
-// gap remains versus the native bootstrap CLI: the
-// seed-compiled dispatcher's write is not an
-// exclusive create, so a broken symlink squatting on
-// a tmp candidate (invisible to file_exists) would be
-// written through; the native CLI's write_bytes
-// creates exclusively and skips such names.
+// a failed write leaves no partial tmp behind. A
+// broken symlink squatting on a tmp candidate is
+// invisible to file_exists, so each candidate is
+// claimed with an exclusive empty create and released
+// before compiling: a candidate that cannot be
+// claimed and still does not exist is squatted by
+// such a link and is skipped, never written through
+// or removed. The same probe guards the output
+// itself, so a broken symlink there counts as an
+// existing output without --force.
 
 fn usage_build() {
     eprint("usage: ache build --target <target> " +
@@ -271,20 +274,48 @@ fn main() {
     let src = read_file(input)
     // Pick a tmp candidate beside the output that is
     // not taken and is not the input itself; an existing
-    // file is never removed to claim a name.
+    // file is never removed to claim a name. Claiming
+    // is an exclusive empty create, released at once:
+    // file_exists cannot see a broken symlink, but the
+    // exclusive create refuses its name, so squatted
+    // candidates are skipped like taken ones. A claim
+    // failure with nothing visible afterwards is
+    // ambiguous (squatter or a genuine write error),
+    // so only a bounded run of them is retried.
     let mut tmp = ""
     let mut n = 0
-    while n < 100 && tmp == "" {
+    let mut invisible = 0
+    while n < 100 && tmp == "" && invisible < 16 {
         let cand = tmp_candidate_build(output, n)
         n += 1
         if normalize_build(cand) != normalize_build(input) &&
            !file_exists(cand) {
-            tmp = cand
+            if write_bytes(cand, []) {
+                remove_file(cand)
+                tmp = cand
+            } else if !file_exists(cand) {
+                invisible += 1
+            }
         }
     }
     if tmp == "" {
         eprint("error: cannot write " + esc(output))
         exit(2)
+    }
+    // A broken symlink as the output is invisible to
+    // the exists check above and rename would replace
+    // it silently; probe with the same exclusive
+    // create. The tmp claim just proved the directory
+    // writable, so a failed probe here means something
+    // invisible already holds the name.
+    if !force && !file_exists(output) {
+        if write_bytes(output, []) {
+            remove_file(output)
+        } else {
+            eprint("error: output exists (use --force) " +
+                esc(output))
+            exit(2)
+        }
     }
     let mut rc = 0
     if target == "linux-x86_64" {
@@ -305,7 +336,8 @@ fn main() {
         rc = android_compile_to(input, tmp)
     }
     if rc == 1 {
-        if file_exists(tmp) { remove_file(tmp) }
+        // The driver writes only after a clean build,
+        // so a tmp appearing here is not ours to remove.
         if target == "wasm32-wasi" {
             eprint("error: inconsistent module")
         } else {
@@ -314,10 +346,9 @@ fn main() {
         exit(1)
     }
     if rc == 2 {
-        // A partial tmp from a failed write is ours (the
-        // candidate was free before compiling); remove it
-        // so a retry is not blocked by our own leftover.
-        if file_exists(tmp) { remove_file(tmp) }
+        // write_bytes unlinks its own partial file, so
+        // a tmp still present after a failed write
+        // belongs to someone else; leave it alone.
         eprint("error: cannot write " + esc(output))
         exit(2)
     }

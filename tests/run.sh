@@ -14349,6 +14349,39 @@ printf 'squatter' > "$T/ache-uni-squat.out.ache-tmp"
     echo "FAIL unified squatted tmp removed"; exit 1; }
 [ -x "$T/ache-uni-squat.out" ] || {
     echo "FAIL unified squatted tmp output"; exit 1; }
+# A broken symlink squatting on the tmp name is
+# invisible to file_exists; the dispatcher must skip
+# to the next candidate and leave the link alone, for
+# the x64 driver and a subset driver alike.
+ln -s no-such-target "$T/ache-uni-bsquat.out.ache-tmp"
+"$T/ache" build --target linux-x86_64 "$T/ache-uni.ache" \
+    -o "$T/ache-uni-bsquat.out" || {
+    echo "FAIL unified broken-symlink tmp build"; exit 1; }
+[ -L "$T/ache-uni-bsquat.out.ache-tmp" ] && \
+    [ ! -e "$T/no-such-target" ] && \
+    [ -x "$T/ache-uni-bsquat.out" ] || {
+    echo "FAIL unified broken-symlink tmp disturbed"; exit 1; }
+ln -s no-such-target "$T/ache-uni-bsquat2.out.ache-tmp"
+"$T/ache" build --target windows-x86_64 "$T/ache-uni.ache" \
+    -o "$T/ache-uni-bsquat2.out" || {
+    echo "FAIL unified broken-symlink tmp win build"; exit 1; }
+[ -L "$T/ache-uni-bsquat2.out.ache-tmp" ] && \
+    [ -f "$T/ache-uni-bsquat2.out" ] || {
+    echo "FAIL unified broken-symlink tmp win disturbed"; exit 1; }
+# A broken symlink as the output counts as existing:
+# refused without --force, link intact.
+ln -s no-such-target "$T/ache-uni-broken.out"
+rc=0; "$T/ache" build --target linux-x86_64 \
+    "$T/ache-uni.ache" -o "$T/ache-uni-broken.out" \
+    > /dev/null 2> "$T/ache-cli.err" || rc=$?
+[ $rc -eq 2 ] && [ -L "$T/ache-uni-broken.out" ] || {
+    echo "FAIL unified broken-symlink output rc=$rc"; exit 1; }
+"$T/ache" build --target linux-x86_64 "$T/ache-uni.ache" \
+    -o "$T/ache-uni-broken.out" --force || {
+    echo "FAIL unified broken-symlink output force"; exit 1; }
+[ -x "$T/ache-uni-broken.out" ] && \
+    [ ! -L "$T/ache-uni-broken.out" ] || {
+    echo "FAIL unified broken-symlink output not replaced"; exit 1; }
 rm -f "$T/ache-uni-fifo"; mkfifo "$T/ache-uni-fifo"
 rc=0; $TO "$T/ache" build --target linux-x86_64 \
     "$T/ache-uni-fifo" -o "$T/ache-uni-fifo.out" \
