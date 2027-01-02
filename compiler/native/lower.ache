@@ -12897,8 +12897,14 @@ fn native_proc() {
     pr_imm(rsi, 1)
     emit_call(keylen_l)
     pr_ld(rcx, -240)
-    emit_movzx_byte_indexed(rax, rcx, rax, 0, 0)
-    emit_cmp_imm8(rax, 1)
+    emit_movzx_byte_indexed(rdx, rcx, rax, 0, 0)
+    emit_cmp_imm8(rdx, 1)
+    emit_jcc(5, cp_next)
+    // The unset marker is name + \x01 + NUL: a \x01 with more
+    // name bytes after it belongs to a longer name, not to an
+    // unset of this prefix.
+    emit_movzx_byte_indexed(rdx, rcx, rax, 0, 1)
+    emit_test_rr(rdx, rdx)
     emit_jcc(5, cp_next)
     pr_ld(rdi, -104)
     emit_call(env_remove_l)

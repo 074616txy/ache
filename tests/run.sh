@@ -62,8 +62,10 @@ chmod 755 "$SEED"
 # Shadow test runner: tests/run.ache reimplements the pure
 # checks below and later in this file (sync guards, builtin
 # documentation, VS Code files, no C sources) plus a proc_run
-# helper corpus (examples, fixtures, pack/dump) in Ache. It
-# runs in addition to the shell originals, which stay
+# corpus (examples, fixtures, pack/dump, the full reject
+# corpus with check_diff parity, accept and CLI cases) in
+# Ache, on shared runtime helpers. It runs in addition to
+# the shell originals, which stay
 # authoritative until the shadow has proven itself; delete
 # nothing yet. proc_run postdates the stage0 seed, so the
 # runner is built with the unified current compiler.
@@ -83,6 +85,23 @@ $TO "$T/ache-test-runner" . "$SEED" "$T/run-proc" \
 cat "$T/ache-test-runner.out"
 grep -Fxq 'PASS tests/run.ache shadow checks' "$T/ache-test-runner.out" \
     || { echo "FAIL tests/run.ache (no PASS line)"; exit 1; }
+# Shadow platform-real suite: tests/platform-real.ache
+# reimplements host detection, target selection and
+# probe cross-builds from tests/platform-real.sh. Real
+# hardware execution stays with the shell script until
+# subset drivers dispatch everything the shadow uses;
+# delete nothing yet.
+"$T/ache-unified" build --target linux-x86_64 \
+    tests/platform-real.ache -o "$T/platform-real-runner" \
+    || { echo "FAIL tests/platform-real.ache build"; exit 1; }
+mkdir -p "$T/platform-real-proc"
+$TO "$T/platform-real-runner" "$T/ache-unified" \
+    "$T/platform-real-proc" > "$T/platform-real.out" \
+    || { cat "$T/platform-real.out"; echo "FAIL tests/platform-real.ache shadow checks"; exit 1; }
+cat "$T/platform-real.out"
+grep -Fxq 'PASS tests/platform-real.ache shadow checks' \
+    "$T/platform-real.out" \
+    || { echo "FAIL tests/platform-real.ache (no PASS line)"; exit 1; }
 # Sync guard: the builtin name set is written in is_reserved in
 # check.ache and emit.ache, plus each subset driver. The native
 # compiler runs the checker, so lower.ache keeps no copy. Adding
@@ -13753,7 +13772,18 @@ for src in \
     'fn main() { print(9223372036854775808) }' \
     'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
     'fn main(x: int) { print(x) }' \
-    'fn f() -> int { print(1) } fn main() { print(f()) }'; do
+    'fn main() { print(proc_run(["/bin/true"], "", "", "", "", [], 0)) }' \
+    'fn main() { print(proc_run([1], "", "", "", "", [], 0, 0)) }' \
+    'fn main() { print(proc_run(["/bin/true"], 1, "", "", "", [], 0, 0)) }' \
+    'fn main() { print(proc_run(["/bin/true"], "", "", "", "", [1], 0, 0)) }' \
+    'fn main() { print(proc_run(["/bin/true"], "", "", "", "", [], "x", 0)) }' \
+    'fn main() { let mut xs = [1]; print(proc_run(xs, "", "", "", "", [], 0, 0)) }' \
+    'fn f() -> int { print(1) } fn main() { print(f()) }' \
+    'fn main() { print(proc_run(["x"])) }' \
+    'fn main() { print(proc_run("x", "", "", "", "", [], 0, 0)) }' \
+    'fn main() { print(proc_run(["x"], 1, "", "", "", [], 0, 0)) }' \
+    'fn main() { print(proc_run(["x"], "", "", "", "", [1], 0, 0)) }' \
+    'fn main() { print(proc_run(["x"], "", "", "", "", [], "0", 0)) }'; do
     printf '%s\n' "$src" > "$T/ache-win-bad.ache"
     rc=0; "$T/ache-win" build --target windows-x86_64 \
         "$T/ache-win-bad.ache" -o "$T/ache-win-keep.exe" \
@@ -14125,6 +14155,79 @@ if command -v objdump > /dev/null 2>&1; then
 else
     echo "SKIP win objdump (objdump not found)"
 fi
+# proc_run widens the subset: a program using it imports
+# the CreateProcessA set (17 kernel32 names, IAT 144
+# bytes); the fib program above proves a program without
+# it keeps exactly the original three imports.
+cat > "$T/ache-win-proc.ache" <<'EOF'
+fn main() -> int {
+    print(proc_run(["cmd.exe", "/c", "echo hi"],
+        "", "", "", "", [], 0, 0))
+    print(proc_run([], "", "", "", "", [], 0, 0))
+    return 0
+}
+EOF
+$TO "$T/ache-win" build --target windows-x86_64 \
+    "$T/ache-win-proc.ache" -o "$T/ache-win-proc.exe"
+$TO "$T/ache-win" build --target windows-x86_64 \
+    "$T/ache-win-proc.ache" -o "$T/ache-win-proc2.exe"
+cmp "$T/ache-win-proc.exe" "$T/ache-win-proc2.exe"
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-win-proc.exe" <<'PYEOF' || { echo "FAIL win proc_run structure"; exit 1; }
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+def fail(m):
+    print("win proc:", m, file=sys.stderr); sys.exit(1)
+def u32(o): return struct.unpack_from("<I", d, o)[0]
+def u64(o): return struct.unpack_from("<Q", d, o)[0]
+pe = u32(0x3C); opt = pe + 24
+dirs = [(u32(opt + 112 + 8*i), u32(opt + 116 + 8*i))
+        for i in range(16)]
+secs = []
+for i in range(4):
+    so = opt + 240 + 40 * i
+    secs.append((u32(so + 8), u32(so + 12),
+                 u32(so + 16), u32(so + 20)))
+def rva_off(rva):
+    for vsize, va, raw, ptr in secs:
+        if va <= rva < va + max(vsize, raw):
+            return ptr + (rva - va)
+    fail(f"RVA {rva:#x} not in any section")
+def cstr(rva):
+    off = rva_off(rva)
+    end = d.find(b"\0", off, off + 256)
+    return d[off:end].decode("ascii", "strict")
+if dirs[12][1] != 144:
+    fail(f"IAT directory size {dirs[12][1]}, want 144")
+off = rva_off(dirs[1][0])
+oft, stamp, fwd, name_rva, ft = \
+    struct.unpack_from("<IIIII", d, off)
+if cstr(name_rva) != "kernel32.dll":
+    fail("DLL name")
+names = []
+ilt, iat = rva_off(oft), rva_off(ft)
+for j in range(32):
+    v, w = u64(ilt + 8*j), u64(iat + 8*j)
+    if w != v: fail("ILT/IAT disagree before load")
+    if v == 0: break
+    names.append(cstr((v & 0x7FFFFFFF) + 2))
+want = ["GetStdHandle", "WriteFile", "ExitProcess",
+        "CreateProcessA", "CreateFileA", "CloseHandle",
+        "GetLastError", "GetEnvironmentStringsA",
+        "FreeEnvironmentStringsA", "WaitForSingleObject",
+        "GetExitCodeProcess", "TerminateProcess",
+        "SetHandleInformation", "CreateJobObjectA",
+        "AssignProcessToJobObject", "TerminateJobObject",
+        "ResumeThread"]
+if names != want:
+    fail(f"imports {names}")
+for needle in [b"PATH", b"NUL", b"/dev/null", b"cmd.exe"]:
+    if needle not in d:
+        fail(f"{needle!r} not in image")
+PYEOF
+else
+    echo "SKIP win proc_run structural (python3 not found)"
+fi
 echo "PASS windows target driver"
 # Mach-O writer: compiler/native/macho.ache lays out an arm64
 # macOS executable (LC_MAIN, dyld and libSystem declared, raw
@@ -14480,6 +14583,27 @@ $TO "$T/ache-mac" build --target macos-arm64 \
 $TO "$T/ache-mac" "$T/ache-mac-fib.ache" "$T/ache-mac-fib2"
 cmp "$T/ache-mac-fib" "$T/ache-mac-fib2"
 [ -x "$T/ache-mac-fib" ] || { echo "FAIL mac output not executable"; exit 1; }
+# proc_run lowers on macos-arm64 too: the same source
+# shape the platform-real probe executes on hardware.
+# Here it only cross-builds (deterministically); the
+# PATH pool string proves the runtime was emitted.
+cat > "$T/ache-mac-proc.ache" <<'EOF'
+fn main() -> int {
+    print(proc_run(["/bin/echo", "hello-proc"], "",
+        "out.txt", "", "", [], 0, 0))
+    print(proc_run(["echo", "via-path"], "", "", "",
+        "", ["ACHE_PROC_TEST=from-env"], 200, 0))
+    print(proc_run([], "", "", "", "", [], 0, 0))
+    return 0
+}
+EOF
+$TO "$T/ache-mac" build --target macos-arm64 \
+    "$T/ache-mac-proc.ache" -o "$T/ache-mac-proc"
+$TO "$T/ache-mac" "$T/ache-mac-proc.ache" \
+    "$T/ache-mac-proc2"
+cmp "$T/ache-mac-proc" "$T/ache-mac-proc2"
+grep -aq 'PATH' "$T/ache-mac-proc" || {
+    echo "FAIL mac proc_run runtime not emitted"; exit 1; }
 rc=0; "$T/ache-mac" "$T/ache-mac-fib.ache" \
     "$T/ache-mac-fib" > /dev/null 2> "$T/ache-cli.err" || rc=$?
 [ $rc -eq 2 ] || { echo "FAIL mac overwrite rc=$rc"; exit 1; }
@@ -14758,6 +14882,12 @@ if [ -n "$LLVM_OBJDUMP" ]; then
     if grep -q '<unknown>' "$T/ache-mac.objdump-d"; then
         echo "FAIL mac objdump unknown instruction"; exit 1
     fi
+    $LLVM_OBJDUMP --macho --disassemble "$T/ache-mac-proc" \
+        > "$T/ache-mac-proc.objdump-d"
+    if grep -q '<unknown>' "$T/ache-mac-proc.objdump-d"; then
+        echo "FAIL mac proc_run objdump unknown instruction"
+        exit 1
+    fi
 else
     echo "SKIP mac objdump (llvm-objdump not found)"
 fi
@@ -14945,6 +15075,14 @@ for src in \
     'fn main() { print(9223372036854775808) }' \
     'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
     'fn main(x: int) { print(x) }' \
+    'fn main() { print(proc_run(["/bin/true"], "", "", "", "", [], 0)) }' \
+    'fn main() { print(proc_run(["/bin/true"], "", "", "", "", [], 0, 0, 0)) }' \
+    'fn main() { print(proc_run("/bin/true", "", "", "", "", [], 0, 0)) }' \
+    'fn main() { let xs = [1]; print(proc_run(xs, "", "", "", "", [], 0, 0)) }' \
+    'fn main() { print(proc_run(["/bin/true"], 1, "", "", "", [], 0, 0)) }' \
+    'fn main() { print(proc_run(["/bin/true"], "", "", "", "", "A=1", 0, 0)) }' \
+    'fn main() { print(proc_run(["/bin/true"], "", "", "", "", [], "0", 0)) }' \
+    'fn proc_run() { print(1) } fn main() { print(1) }' \
     'fn f() -> int { print(1) } fn main() { print(f()) }'; do
     printf '%s\n' "$src" > "$T/ache-linux-bad.ache"
     rc=0; "$T/ache-linux" build --target linux-arm64 \
@@ -15030,17 +15168,24 @@ if 0xD4000001 not in words:
     fail("no svc #0 in text segment")
 if 0xD4001001 in words:
     fail("BSD svc #0x80 leaked into linux image")
-# Entry stub ignores SIGPIPE (13) and SIGXFSZ (25)
-# via rt_sigaction (134) before anything runs, as the
-# seed does: exact prefix, so the sequence is reachable
-# and ordered, not dead code with wrong immediates.
-# Kernel acceptance is only proven under qemu/hardware.
-eq("entry sigaction prefix", words[:15],
+# Entry stub captures envp from the entry stack
+# (argc at sp, envp at sp + 8 * (argc + 2)) for
+# proc_run, then ignores SIGPIPE (13) and SIGXFSZ
+# (25) via rt_sigaction (134) before anything runs,
+# as the seed does: exact prefix, so the sequence is
+# reachable and ordered, not dead code with wrong
+# immediates. The second rt_sigaction immediate is
+# proc_run's sig_dfl helper. Kernel acceptance is
+# only proven under qemu/hardware.
+eq("entry envp capture prefix", words[:7],
+   [0xF94003E0, 0x91000800, 0xD37DF000, 0x8B2063E0,
+    0x90000091, 0x91002231, 0xF9000220])
+eq("entry sigaction prefix", words[7:22],
    [0xD10083FF, 0xD2800020, 0xF90003E0, 0xF90007FF,
     0xF9000BFF, 0xF9000FFF, 0xD28001A0, 0x910003E1,
     0xD2800002, 0xD2800103, 0xD28010C8, 0xD4000001,
     0xD2800320, 0xD4000001, 0x910083FF])
-eq("rt_sigaction count", words.count(0xD28010C8), 1)
+eq("rt_sigaction count", words.count(0xD28010C8), 2)
 bls = [w for w in words if w & 0xFC000000 == 0x94000000]
 if len(bls) < 5:
     fail(f"too few bl instructions: {len(bls)}")
@@ -15159,6 +15304,195 @@ EOF
         2> "$T/ache-linux.err" | head -c 10 > /dev/null || rc=$?
     [ $rc -eq 2 ] || { echo "FAIL linux qemu closed pipe rc=$rc"; cat "$T/ache-linux.err"; exit 1; }
     [ "$(cat "$T/ache-linux.err")" = "stdout: write failed" ] || { echo "FAIL linux qemu closed pipe message"; cat "$T/ache-linux.err"; exit 1; }
+    # proc_run under qemu: the child execve passes to
+    # the host, so /bin/sh and friends are the host's;
+    # that still proves clone/execve/wait4, redirects,
+    # env overlay, PATH search and timeout handling in
+    # the generated AArch64 code. Redirect files land
+    # in $T (the subshell cwd).
+    cat > "$T/ache-linux-proc.ache" <<'EOF'
+fn main() -> int {
+    print(proc_run(["/bin/true"], "", "", "", "", [], 0, 0))
+    print(proc_run(["/bin/false"], "", "", "", "", [], 0, 0))
+    print(proc_run(["/bin/sh", "-c", "exit 42"], "", "", "", "", [], 0, 0))
+    print(proc_run(["true"], "", "", "", "", [], 0, 0))
+    print(proc_run(["true"], "", "", "", "", ["PATH=/nonexistent"], 0, 0))
+    print(proc_run(["true"], "", "", "", "", ["PATH=/usr/bin:/bin"], 0, 1))
+    print(proc_run(["true"], "", "", "", "", ["PATH=:/bin"], 0, 1))
+    print(proc_run(["true"], "", "", "", "", ["PATH="], 0, 1))
+    print(proc_run(["true"], "", "", "", "", ["PATH=:"], 0, 1))
+    print(proc_run([], "", "", "", "", [], 0, 0))
+    print(proc_run([""], "", "", "", "", [], 0, 0))
+    print(proc_run(["/nope/x"], "", "", "", "", [], 0, 0))
+    print(proc_run(["nope-cmd-xyz"], "", "", "", "", [], 0, 0))
+    print(proc_run(["mycmd"], "", "ache-linux-proc-mycmd.txt", "", "", ["PATH=ache-linux-proc-bin1:ache-linux-proc-bin2"], 0, 1))
+    print(proc_run(["mycmd"], "", "", "", "", ["PATH=ache-linux-proc-bin1"], 0, 1))
+    print(proc_run(["/bin/echo", "hello-child"], "", "ache-linux-proc-out.txt", "", "", [], 0, 0))
+    print(proc_run(["/bin/sh", "-c", "echo o; echo e >&2"], "", "ache-linux-proc-both.txt", "ache-linux-proc-both.txt", "", [], 0, 0))
+    print(proc_run(["/bin/echo", "again"], "", "ache-linux-proc-both.txt", "ache-linux-proc-both.txt", "", [], 0, 4))
+    print(proc_run(["/bin/echo", "third"], "", "ache-linux-proc-out.txt", "", "", [], 0, 2))
+    print(proc_run(["/bin/cat"], "ache-linux-proc-out.txt", "ache-linux-proc-cat.txt", "", "", [], 0, 0))
+    print(proc_run(["/bin/sh", "-c", "pwd"], "", "ache-linux-proc-pwd.txt", "", "/tmp", [], 0, 0))
+    print(proc_run(["/bin/true"], "", "", "", "/nope-dir-xyz", [], 0, 0))
+    print(proc_run(["/bin/true"], "", "", "", "ache-linux-proc-out.txt", [], 0, 0))
+    print(proc_run(["/bin/sh", "-c", "echo $FOO-$K"], "", "ache-linux-proc-env.txt", "", "", ["FOO=bar"], 0, 0))
+    print(proc_run(["/bin/sh", "-c", "echo [$FOO]"], "", "ache-linux-proc-env2.txt", "", "", ["FOO"], 0, 0))
+    print(proc_run(["/bin/sh", "-c", "echo [$HOME]"], "", "ache-linux-proc-env3.txt", "", "", [], 0, 1))
+    print(proc_run(["/bin/sh", "-c", "echo $K"], "", "ache-linux-proc-env4.txt", "", "", ["K" + chr(1)], 0, 0))
+    print(proc_run(["/usr/bin/env"], "", "ache-linux-proc-env5.txt", "", "", ["K" + chr(1) + "=v", "K"], 0, 0))
+    print(proc_run(["/bin/true"], "", "/nope-dir-xyz/x", "", "", [], 0, 0))
+    print(proc_run(["/bin/true"], "missing-input-xyz", "", "", "", [], 0, 0))
+    print(proc_run(["./ache-linux-proc-out.txt"], "", "", "", "", [], 0, 0))
+    print(proc_run(["/bin/sh", "-c", "kill -SEGV $$"], "", "", "", "", [], 0, 0))
+    print(proc_run(["/bin/sh", "-c", "kill -TERM $$"], "", "", "", "", [], 0, 0))
+    print(proc_run(["/bin/true"], "", "", "", "", [], -1, 0))
+    print(proc_run(["/bin/true"], "", "", "", "", ["=x"], 0, 0))
+    print(proc_run([repeat("x", 131073)], "", "", "", "", [], 0, 0))
+    let mut many = ["/bin/true"]
+    let mut i = 0
+    while i < 1024 {
+        push(many, "x")
+        i += 1
+    }
+    print(proc_run(many, "", "", "", "", [], 0, 0))
+    let mut manyenv = ["A=1"]
+    i = 0
+    while i < 1024 {
+        push(manyenv, "B=2")
+        i += 1
+    }
+    print(proc_run(["/bin/true"], "", "", "", "", manyenv, 0, 0))
+    print(proc_run(["/bin/echo", "inherit-stdout"], "/dev/null", "", "", "", [], 0, 0))
+    print(proc_run(["/bin/sh", "-c", "sleep 5"], "", "", "", "", [], 200, 0))
+    print(proc_run(["/bin/sh", "-c", "trap '' TERM; echo trapped; sleep 5"], "", "ache-linux-proc-trap.txt", "", "", [], 200, 0))
+    print(proc_run(["/bin/sh", "-c", "sleep 3 & echo $! > ache-linux-proc-gc.pid; wait"], "", "", "", "", [], 200, 0))
+    print(proc_run(["/bin/true"], "", "", "", "", [], 0, 0) + 5)
+    proc_run(["/bin/true"], "", "", "", "", [], 0, 0)
+    print(proc_run(["/bin/echo", str(proc_run(["/bin/true"], "", "", "", "", [], 0, 0))], "", "ache-linux-proc-nested.txt", "", "", [], 0, 0))
+    return 3
+}
+EOF
+    $TO "$T/ache-linux" build --target linux-arm64 \
+        "$T/ache-linux-proc.ache" -o "$T/ache-linux-proc"
+    mkdir -p "$T/ache-linux-proc-bin1" "$T/ache-linux-proc-bin2"
+    printf '#!/bin/sh\necho from-bin1\nexit 9\n' \
+        > "$T/ache-linux-proc-bin1/mycmd"
+    printf '#!/bin/sh\necho from-bin2\nexit 7\n' \
+        > "$T/ache-linux-proc-bin2/mycmd"
+    chmod 644 "$T/ache-linux-proc-bin1/mycmd"
+    chmod 755 "$T/ache-linux-proc-bin2/mycmd"
+    rc=0; (cd "$T" && env FOO=inh K=keep PATH=/usr/bin:/bin \
+        $TO "$QEMU_ARM64" "$T/ache-linux-proc" \
+        > "$T/ache-linux-proc.out" \
+        2> "$T/ache-linux-proc.err") || rc=$?
+    [ $rc -eq 3 ] || { echo "FAIL linux proc qemu rc=$rc"; cat "$T/ache-linux-proc.err"; exit 1; }
+    cat > "$T/ache-linux-proc.expected" <<'EOF'
+0
+1
+42
+0
+127
+0
+0
+127
+127
+127
+127
+127
+127
+7
+126
+0
+0
+0
+0
+0
+0
+127
+-1
+0
+0
+0
+0
+0
+127
+127
+126
+139
+143
+-1
+-1
+-1
+-1
+-1
+inherit-stdout
+0
+124
+124
+124
+5
+0
+EOF
+    diff "$T/ache-linux-proc.expected" \
+        "$T/ache-linux-proc.out" || {
+        echo "FAIL linux proc qemu output"; exit 1; }
+    printf 'hello-child\nthird\n' | \
+        cmp - "$T/ache-linux-proc-out.txt" || {
+        echo "FAIL linux proc stdout redirect/append"; exit 1; }
+    printf 'o\ne\nagain\n' | \
+        cmp - "$T/ache-linux-proc-both.txt" || {
+        echo "FAIL linux proc shared stdout/stderr"; exit 1; }
+    cmp "$T/ache-linux-proc-out.txt" \
+        "$T/ache-linux-proc-cat.txt" || {
+        echo "FAIL linux proc stdin redirect"; exit 1; }
+    printf '/tmp\n' | cmp - "$T/ache-linux-proc-pwd.txt" || {
+        echo "FAIL linux proc cwd"; exit 1; }
+    printf 'from-bin2\n' | \
+        cmp - "$T/ache-linux-proc-mycmd.txt" || {
+        echo "FAIL linux proc PATH precedence"; exit 1; }
+    printf 'bar-keep\n' | cmp - "$T/ache-linux-proc-env.txt" || {
+        echo "FAIL linux proc env overlay"; exit 1; }
+    printf '[]\n' | cmp - "$T/ache-linux-proc-env2.txt" || {
+        echo "FAIL linux proc env unset"; exit 1; }
+    printf '[]\n' | cmp - "$T/ache-linux-proc-env3.txt" || {
+        echo "FAIL linux proc empty base env"; exit 1; }
+    printf 'keep\n' | cmp - "$T/ache-linux-proc-env4.txt" || {
+        echo "FAIL linux proc marker name unset"; exit 1; }
+    grep -aq $'K\x01=v' \
+        "$T/ache-linux-proc-env5.txt" || {
+        echo "FAIL linux proc marker name kept"; exit 1; }
+    if grep -aq '^K=' "$T/ache-linux-proc-env5.txt"; then
+        echo "FAIL linux proc env5 K not unset"; exit 1
+    fi
+    printf '0\n' | cmp - "$T/ache-linux-proc-nested.txt" || {
+        echo "FAIL linux proc nested call"; exit 1; }
+    printf 'trapped\n' | \
+        cmp - "$T/ache-linux-proc-trap.txt" || {
+        echo "FAIL linux proc timeout trap"; exit 1; }
+    gc_pid=$(cat "$T/ache-linux-proc-gc.pid")
+    if [ -e "/proc/$gc_pid/stat" ] && \
+       [ "$(cut -d' ' -f3 "/proc/$gc_pid/stat")" != "Z" ]; then
+        echo "FAIL linux proc timeout grandchild alive"
+        exit 1
+    fi
+    # Redirect fds normalize above 2 even when the
+    # parent's stdin/stdout are closed.
+    cat > "$T/ache-linux-proc-fd.ache" <<'EOF'
+fn main() -> int {
+    return proc_run(["/bin/echo", "closed-fds"], "",
+        "ache-linux-proc-fd.txt", "", "", [], 0, 0)
+}
+EOF
+    $TO "$T/ache-linux" build --target linux-arm64 \
+        "$T/ache-linux-proc-fd.ache" -o "$T/ache-linux-proc-fd"
+    rc=0; (cd "$T" && $TO "$QEMU_ARM64" \
+        "$T/ache-linux-proc-fd" 0<&- 1>&-) || rc=$?
+    [ $rc -eq 0 ] || {
+        echo "FAIL linux proc closed fds rc=$rc"; exit 1; }
+    printf 'closed-fds\n' | \
+        cmp - "$T/ache-linux-proc-fd.txt" || {
+        echo "FAIL linux proc closed fds output"; exit 1; }
+    echo "PASS linux proc_run qemu execution"
     echo "PASS linux qemu execution"
 else
     echo "SKIP linux qemu execution (qemu-aarch64 not found)"
@@ -16249,6 +16583,14 @@ for src in \
     'fn main() { print(9223372036854775808) }' \
     'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
     'fn main(x: int) { print(x) }' \
+    'fn main() { print(proc_run(["/bin/true"], "", "", "", "", [], 0)) }' \
+    'fn main() { print(proc_run(["/bin/true"], "", "", "", "", [], 0, 0, 0)) }' \
+    'fn main() { print(proc_run("/bin/true", "", "", "", "", [], 0, 0)) }' \
+    'fn main() { let xs = [1]; print(proc_run(xs, "", "", "", "", [], 0, 0)) }' \
+    'fn main() { print(proc_run(["/bin/true"], 1, "", "", "", [], 0, 0)) }' \
+    'fn main() { print(proc_run(["/bin/true"], "", "", "", "", "A=1", 0, 0)) }' \
+    'fn main() { print(proc_run(["/bin/true"], "", "", "", "", [], "0", 0)) }' \
+    'fn proc_run() { print(1) } fn main() { print(1) }' \
     'fn f() -> int { print(1) } fn main() { print(f()) }'; do
     printf '%s\n' "$src" > "$T/ache-android-bad.ache"
     rc=0; "$T/ache-android" build --target android-arm64 \
@@ -16365,17 +16707,24 @@ if 0xD4000001 not in words:
     fail("no svc #0 in text segment")
 if 0xD4001001 in words:
     fail("BSD svc #0x80 leaked into android image")
-# Entry stub ignores SIGPIPE (13) and SIGXFSZ (25)
-# via rt_sigaction (134) before anything runs, as the
-# seed does: exact prefix, so the sequence is reachable
-# and ordered, not dead code with wrong immediates.
-# Kernel acceptance is only proven under qemu/hardware.
-eq("entry sigaction prefix", words[:15],
+# Entry stub captures envp from the entry stack
+# (argc at sp, envp at sp + 8 * (argc + 2)) for
+# proc_run, then ignores SIGPIPE (13) and SIGXFSZ
+# (25) via rt_sigaction (134) before anything runs,
+# as the seed does: exact prefix, so the sequence is
+# reachable and ordered, not dead code with wrong
+# immediates. The second rt_sigaction immediate is
+# proc_run's sig_dfl helper. Kernel acceptance is
+# only proven under qemu/hardware.
+eq("entry envp capture prefix", words[:7],
+   [0xF94003E0, 0x91000800, 0xD37DF000, 0x8B2063E0,
+    0x90000091, 0x91026231, 0xF9000220])
+eq("entry sigaction prefix", words[7:22],
    [0xD10083FF, 0xD2800020, 0xF90003E0, 0xF90007FF,
     0xF9000BFF, 0xF9000FFF, 0xD28001A0, 0x910003E1,
     0xD2800002, 0xD2800103, 0xD28010C8, 0xD4000001,
     0xD2800320, 0xD4000001, 0x910083FF])
-eq("rt_sigaction count", words.count(0xD28010C8), 1)
+eq("rt_sigaction count", words.count(0xD28010C8), 2)
 bls = [w for w in words if w & 0xFC000000 == 0x94000000]
 if len(bls) < 5:
     fail(f"too few bl instructions: {len(bls)}")
@@ -16401,6 +16750,21 @@ if [ -n "$LLVM_OBJDUMP" ]; then
 else
     echo "SKIP android objdump (llvm-objdump not found)"
 fi
+# proc_run compiles for android too; execution stays
+# unproven without a device/emulator, so pin
+# determinism of the proc image here.
+cat > "$T/ache-android-proc.ache" <<'EOF'
+fn main() -> int {
+    return proc_run(["/system/bin/true"], "", "", "",
+        "", [], 0, 0)
+}
+EOF
+$TO "$T/ache-android" build --target android-arm64 \
+    "$T/ache-android-proc.ache" -o "$T/ache-android-proc"
+$TO "$T/ache-android" "$T/ache-android-proc.ache" \
+    "$T/ache-android-proc2"
+cmp "$T/ache-android-proc" "$T/ache-android-proc2" || {
+    echo "FAIL android proc determinism"; exit 1; }
 echo "SKIP android execution (no Android device/emulator)"
 echo "PASS android-arm64 target driver"
 
@@ -16494,6 +16858,25 @@ $TO "$T/ache" build --target linux-x86_64 \
 printf '0.30000000000000004\n3.0\n1.4142135623730951\n' | \
     cmp - "$T/ache-uni-float.txt" || {
     echo "FAIL unified float x64 output"; exit 1; }
+# proc_run runtime chunks survive the prefix renaming
+# on the arm64 targets: outputs match standalone.
+cat > "$T/ache-uni-proc.ache" <<'EOF'
+fn main() -> int {
+    return proc_run(["/bin/true"], "", "", "", "",
+        [], 0, 0)
+}
+EOF
+for pair in "linux-arm64 ache-linux" \
+            "android-arm64 ache-android"; do
+    set -- $pair
+    $TO "$T/ache" build --target "$1" \
+        "$T/ache-uni-proc.ache" -o "$T/ache-uni-proc-$1.out"
+    $TO "$T/$2" "$T/ache-uni-proc.ache" \
+        "$T/ache-uni-proc-$1.ref"
+    cmp "$T/ache-uni-proc-$1.out" \
+        "$T/ache-uni-proc-$1.ref" || {
+        echo "FAIL unified proc $1 differs"; exit 1; }
+done
 # A reserved name as a local let is rejected by every
 # target driver, like the checker rejects it; the subset
 # drivers once checked fn/param/global/for binders only.

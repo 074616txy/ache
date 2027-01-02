@@ -487,6 +487,27 @@ Files, paths, environment, time:
   -1 for any other start failure (including over-cap
   argv/env: at most 1024 entries and 1 MiB of strings each).
   Rejected while an arena mark is live, like `env_set`.
+  Linux x86-64, Linux arm64, Android arm64, macOS
+  arm64 and Windows x86-64: the other targets reject
+  it as outside their subset. The macOS timeout clock is wall time
+  (there is no raw monotonic clock syscall), so a clock
+  step can shorten or lengthen a timeout there.
+  contract maps onto `CreateProcessA`: `argv[0]`
+  containing `/`, `\`, or `:` is a direct path, otherwise
+  the child `PATH` is searched with `;` separators and an
+  extensionless candidate is retried with `.exe` appended
+  (no `PATHEXT` search). The child sees the resolved
+  candidate path as `argv[0]`, arguments are quoted with
+  the MSVC rules, and strings cross as ANSI bytes in the
+  system code page, so non-ASCII text outside that code
+  page is not preserved. Environment names match ASCII
+  case-insensitively. The environment block and the
+  command line are each capped at about 32767 bytes
+  (over-cap is -1), the exit code is the full 32-bit
+  process exit code, `/dev/null` redirects open the `NUL`
+  device, and a timeout terminates the child's job object
+  (the whole process tree) and returns 124 with no
+  SIGTERM grace period.
 - `random_bytes(n: int) -> [int]` -- n bytes (0..1048576) from
   the operating system CSPRNG, fail-closed: a bad length traps
   with exit 1 and a randomness failure exits 2; there is no

@@ -19,18 +19,18 @@ wrong machine.
 | Target | Output | Subset |
 | --- | --- | --- |
 | `linux-x86_64` | ELF64 executable | full native subset |
-| `windows-x86_64` | PE32+ executable | int/float/string/array/map/struct/enum/match |
-| `macos-arm64` | Mach-O executable, ad-hoc signed | int/float/string/array/map/struct/enum/match |
-| `linux-arm64` | ELF64 executable | int/string/array/map |
+| `windows-x86_64` | PE32+ executable | int/float/string/array/map/struct/enum/match/proc_run |
+| `macos-arm64` | Mach-O executable, ad-hoc signed | int/float/string/array/map/struct/enum/match/proc_run |
+| `linux-arm64` | ELF64 executable | int/string/array/map/proc_run |
 | `wasm32-wasi` | WebAssembly module (WASI preview1) | int/string/array/map |
 | `linux-riscv64` | ELF64 executable | int/string/array/map |
 | `freebsd-x86_64` | ELF64 executable | int/string/array/map |
-| `android-arm64` | ELF64 PIE for the Android linker | int/string/array/map |
+| `android-arm64` | ELF64 PIE for the Android linker | int/string/array/map/proc_run |
 
 A program outside a target's subset is rejected
-cleanly (`<target> subset: ...`, exit 1) before any
-output is written. See each driver header under
-`compiler/native/` for the exact subset.
+cleanly (a `<driver> subset: ...` diagnostic, exit 1)
+before any output is written. See each driver header
+under `compiler/native/` for the exact subset.
 
 ## Output rules
 
@@ -99,7 +99,9 @@ set -- recursion, arrays, maps, stderr, non-ASCII
 output, deep recursion, a trap, a closed pipe (producer
 exits 2 with the write-failure message), struct, enum
 with float payload, match, float printing, join, a
-six-argument call, and a large stack frame -- passed on
+six-argument call, a large stack frame, and `proc_run`
+(PATH search, exit codes, environment, redirection,
+timeout) -- passed on
 real Windows x86_64 hardware (Windows 11, build
 26100, MSYS2/Git Bash host, 2027-01-02), proving loader
 acceptance for those probe binaries. That run does not
@@ -113,7 +115,8 @@ signature-hash recomputation), and the
 recursion, arrays, maps, stderr, non-ASCII output,
 deep recursion, a trap, a closed pipe, struct, enum,
 match, float, a six-argument call, a large stack
-frame, and ad-hoc signature verification -- passed
+frame, proc_run, and ad-hoc signature verification --
+passed
 on real Apple Silicon hardware (macOS 26.6.2,
 Darwin arm64, 2027-01-02), proving kernel/dyld
 acceptance for those probe binaries. That run does
@@ -148,6 +151,79 @@ of the language (see each driver header under
 file IO or most builtins. Programs outside a
 target's subset are rejected before any output is
 written.
+
+## Test suites: shell originals and Ache shadows
+
+Three shell suites remain: `tests/run.sh`,
+`tests/native.sh`, and `tests/platform-real.sh`.
+Each of the first two also builds and runs an Ache
+shadow of part of itself, in addition to the shell
+originals, which stay authoritative; no shell block
+has been deleted on a shadow's say-so yet. (The
+bootstrap suite is the exception: it is already
+`tests/bootstrap.ache` only, with no shell version.
+See the bootstrap contract below.)
+
+- `tests/run.ache` shadows `tests/run.sh`. It covers
+  the pure file-reading checks (builtin-name,
+  reserved-word, reserved-type-name, and
+  `init_depth` sync guards; every builtin documented
+  in `docs/language.md`; the VS Code extension files;
+  no C sources in the tree) plus a child-process
+  corpus: examples build and run against their
+  goldens, lex/parse fixtures, the pack/dump round
+  trip, the full 375-case reject corpus (with
+  `check_diff` parity where the shell does it), the
+  accept and CLI-contract corpora, and `check_diff`
+  differential slices (examples/compiler, type-name,
+  position, diverging-body and tail corpora). The
+  bulk of `run.sh` is still shell only,
+  including the per-target driver checks and
+  structural validation described above.
+- `tests/native.ache` shadows `tests/native.sh`:
+  assembly markers, the stage0 manifest hash, the
+  three-generation fixed point, seed output
+  mode/symlink contract, size and cold self-compile,
+  the CLI contract, `check` against the seed, plain
+  builds, default output naming, building with no C
+  toolchain on `PATH`, and the selective-runtime ELF
+  format and runtime closure probes. The
+  builtin-by-builtin native corpus is still shell
+  only.
+- `tests/platform-real.ache` shadows
+  `tests/platform-real.sh`'s host detection, target
+  selection, and probe generation: non-matching
+  hosts report `SKIP`, naming a target explicitly
+  makes a host mismatch fail, and the first three
+  probes (recursion/arrays/maps, stderr with
+  non-ASCII output, deep recursion) cross-build for
+  `macos-arm64`, `windows-x86_64`, and
+  `linux-arm64`. It does not execute any probe on
+  real hardware; that stays with
+  `tests/platform-real.sh`, as described above.
+
+The shadows drive child processes through the
+`proc_run` builtin, dispatched on five targets:
+
+| Target | `proc_run` |
+| --- | --- |
+| `linux-x86_64`, `windows-x86_64`, `macos-arm64`, `linux-arm64`, `android-arm64` | dispatched (native runtime) |
+| `wasm32-wasi`, `linux-riscv64`, `freebsd-x86_64` | reserved name, not dispatched: rejected as outside the subset |
+
+The remaining subset drivers keep `proc_run` in
+their reserved name list, so a program calling it
+is rejected cleanly with that driver's subset
+diagnostic rather than miscompiled. `env_get` and
+`arg_count`, which the shadows also use, are not
+yet dispatched on every `proc_run` target, so a
+shadow cannot yet be built for every Mac, Windows,
+or arm64 host `platform-real.sh` targets, and
+real-hardware probe execution stays in shell.
+`proc_run` also postdates the stage0 seed, so the
+shadows are built with a current compiler --
+`run.ache` and `platform-real.ache` with the unified
+binary, `native.ache` with the just-proven N3
+generation -- never with the seed directly.
 
 ## Bootstrap contract
 

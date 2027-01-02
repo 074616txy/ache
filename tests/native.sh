@@ -78,6 +78,28 @@ timeout 30 env -i PATH=/none ./N2 build native.ache -o N3
 cmp N1 N2
 cmp N2 N3
 echo "PASS native fixed point: three identical generations"
+# Shadow native suite: tests/native.ache reimplements, in
+# shell order, the fixed-point and bootstrap-adjacent
+# probes above (assembly markers, stage0 manifest hash,
+# three identical generations, seed native backend behind
+# a cc shim, seed output mode and tmp-symlink contract,
+# compiler size and cold self-compile) and the CLI
+# contract, check, plain builds, default naming and
+# no-toolchain groups below, in Ache. It runs in addition
+# to the shell originals, which stay authoritative until
+# the shadow has proven itself; delete nothing yet.
+# proc_run postdates the stage0 seed, so the shadow is
+# built with the just-proven N3 binary. The timeout
+# covers its six extra compiler builds.
+mkdir -p "$tmp/native-proc"
+"$w/N3" build "$root/tests/native.ache" -o "$tmp/native-runner" \
+    || { echo "FAIL tests/native.ache build"; exit 1; }
+timeout 180 "$tmp/native-runner" "$root" "$tmp/seed" "$tmp/native-proc" \
+    > "$tmp/native-runner.out" \
+    || { cat "$tmp/native-runner.out"; echo "FAIL tests/native.ache shadow checks"; exit 1; }
+cat "$tmp/native-runner.out"
+grep -Fxq 'PASS tests/native.ache shadow checks' "$tmp/native-runner.out" \
+    || { echo "FAIL tests/native.ache (no PASS line)"; exit 1; }
 # Optional translation validation: Z3 obligations over decoded
 # integer codegen templates (branches, constant folding, shifts,
 # checked division/modulo), each with a negative control. Skips
@@ -9301,6 +9323,9 @@ fn main() {
     print(proc_run(["/usr/bin/env"], "", "env3.txt", "", "",
                    ["ACHE_ONLY=1"], 0, 1))
     print(trim(read_file("env3.txt")) == "ACHE_ONLY=1")
+    print(proc_run(["/usr/bin/env"], "", "env5.txt", "", "",
+                   ["A" + chr(1) + "B=v"], 0, 1))
+    print(trim(read_file("env5.txt")) == "A" + chr(1) + "B=v")
     print(env_unset("ACHE_PROC_OUTER"))
     print(proc_run(["/bin/sh", "-c", "echo [$ACHE_PROC_OUTER]"],
                    "", "env4.txt", "", "", [], 0, 0))
@@ -9368,6 +9393,8 @@ cat >"$tmp/expected.out" <<'EOF'
 0
 1
 127
+1
+0
 1
 0
 1

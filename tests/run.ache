@@ -1,10 +1,13 @@
 // Shadow test runner, written in Ache: the pure (file-reading
-// only) checks from tests/run.sh plus a proc_run helper corpus
+// only) checks from tests/run.sh plus a proc_run corpus
 // (examples build/run against goldens, lex/parse fixtures,
-// pack/dump round trip), reimplemented so the shell blocks can
-// eventually be deleted. For now run.sh builds and runs this
-// in addition to the shell originals, which remain
-// authoritative; nothing here replaces them yet. Building
+// pack/dump round trip, the full reject corpus, accept and
+// CLI cases), reimplemented on shared runtime helpers
+// (run_child / expect_seed / reject_one and friends) so the
+// shell blocks can eventually be deleted. For now run.sh
+// builds and runs this in addition to the shell originals,
+// which remain authoritative; nothing here replaces them
+// yet. Building
 // this file needs a current compiler (proc_run postdates the
 // stage0 seed): run.sh builds it with the unified binary.
 //
@@ -35,6 +38,18 @@
 //   - no C sources in the tree (*.c / *.h), excluding .git
 //     and tools/ache-mcp/samples, and never descending into
 //     a symlinked directory.
+//   - the reject corpus: every reject() case in run.sh, in
+//     shell order, exactly rc 1 from seed check; the cases
+//     run.sh follows with check_diff also hold the
+//     self-hosted checker to the seed on stdout, stderr and
+//     exit code, byte for byte.
+//   - check_diff differential, first portion: seed check vs
+//     the self-hosted checker (compiler/check.ache built by
+//     the seed) on examples/*.ache, the vision fixture and
+//     compiler/*.ache, plus the type-name, diagnostic
+//     position and diverging-body corpora that follow them
+//     in run.sh. Exit code, stdout and stderr must match
+//     exactly, and the exit code must be 0 or 1.
 //
 // Extraction follows the shell originals: the function body
 // runs from the line holding the marker to the first line
@@ -47,6 +62,10 @@ let mut root = "."
 let mut seed = ""
 let mut scratch = ""
 let mut c_left = split("", ",")
+let mut self_check = ""
+let mut reject_labels = split("", ",")
+let mut reject_sources = split("", ",")
+let mut reject_diffs = [true]
 
 fn fail(msg: string) {
     print(msg)
@@ -405,21 +424,52 @@ fn check_no_c_sources() {
     print("PASS no C sources")
 }
 
-// ---- proc_run helper corpus ----
-// Helpers mirroring the shell idioms they replace: run a
-// child with output to files (never a shell), compare a
-// file against a golden, and expect an exact failure code.
+// ---- shared runtime helpers ----
+// The proc_run corpus below is built on these: run a child
+// with output to files (never a shell), expect an exact exit
+// code, compare output text, and the reject / accept idioms
+// mirroring run.sh. Every corpus shares them; no corpus
+// open-codes its own child plumbing.
+
+fn scratch_path(name: string) -> string {
+    return scratch + "/" + name
+}
+
+fn write_scratch(name: string, content: string) -> string {
+    let path = scratch_path(name)
+    write_file(path, content)
+    return path
+}
 
 fn run_child(argv: [string], out_path: string,
     err_path: string, workdir: string) -> int {
-    return proc_run(argv, "", out_path, err_path, workdir,
+    return proc_run(argv, "/dev/null", out_path, err_path, workdir,
         [], 60000, 0)
+}
+
+fn expect_empty(label: string, path: string) {
+    if len(read_file(path)) != 0 {
+        fail("FAIL " + label + " not empty: "
+            + read_file(path))
+    }
 }
 
 fn expect_rc(label: string, want: int, got: int) {
     if got != want {
         fail("FAIL " + label + " rc=" + str(got)
             + " want=" + str(want))
+    }
+}
+
+fn expect_text_eq(label: string, got: string,
+    want: string) {
+    if got != want {
+        print("FAIL " + label)
+        print("--- want")
+        print(want)
+        print("--- got")
+        print(got)
+        exit(1)
     }
 }
 
@@ -443,8 +493,119 @@ fn seed_run(label: string, argv: [string],
     for a in argv {
         push(full, a)
     }
-    return run_child(full, scratch + "/" + out_name,
-        scratch + "/" + out_name + ".err", root)
+    return run_child(full, scratch_path(out_name),
+        scratch_path(out_name + ".err"), root)
+}
+
+// Seed invocation with an exact expected exit code.
+fn expect_seed(label: string, argv: [string],
+    out_name: string, want: int) {
+    expect_rc(label, want, seed_run(label, argv, out_name))
+}
+
+// Child invocation with an exact expected exit code.
+fn expect_child(label: string, argv: [string],
+    out_path: string, workdir: string, want: int) {
+    expect_rc(label, want, run_child(argv, out_path,
+        out_path + ".err", workdir))
+}
+
+// Build examples/<name>.ache with the seed, run it in
+// workdir, and compare stdout against its golden.
+fn check_example(name: string, workdir: string) {
+    let bin = scratch_path("ex-" + name)
+    expect_seed("build examples/" + name,
+        ["build", "examples/" + name + ".ache", "-o", bin],
+        "build-" + name + ".log", 0)
+    let out = scratch_path("ex-" + name + ".out")
+    expect_empty("build examples/" + name + " stdout",
+        scratch_path("build-" + name + ".log"))
+    expect_empty("build examples/" + name + " stderr",
+        scratch_path("build-" + name + ".log.err"))
+    expect_child("run examples/" + name, [bin], out,
+        workdir, 0)
+    if name == "io" {
+        if read_file(out + ".err") != "to stderr\n" {
+            fail("FAIL examples/io stderr")
+        }
+    } else {
+        expect_empty("run examples/" + name + " stderr",
+            out + ".err")
+    }
+    expect_file_eq("examples/" + name + " output", out,
+        "tests/" + name + ".expected")
+}
+
+// The self-hosted checker, built once for check_diff parity:
+// run.sh builds compiler/check.ache with the seed and holds
+// it to the seed check command exactly.
+fn build_self_check() {
+    self_check = scratch_path("ache-check")
+    expect_seed("build compiler/check.ache",
+        ["build", "compiler/check.ache", "-o", self_check],
+        "build-check.log", 0)
+}
+
+// Mirror of run.sh check_diff for a reject fixture: seed and
+// self-hosted checker agree on exit code (exactly 1 here),
+// stdout and stderr, byte for byte.
+fn check_diff_reject(label: string, path: string) {
+    let seed_rc = seed_run("check_diff seed " + label,
+        ["check", path], "reject-seed.out")
+    expect_rc("reject " + label + " check_diff seed", 1,
+        seed_rc)
+    let self_rc = run_child([self_check, path],
+        scratch_path("reject-self.out"),
+        scratch_path("reject-self.out.err"), root)
+    expect_rc("reject " + label + " check_diff self", 1,
+        self_rc)
+    expect_text_eq("reject " + label + " check_diff stdout",
+        read_file(scratch_path("reject-self.out")),
+        read_file(scratch_path("reject-seed.out")))
+    expect_text_eq("reject " + label + " check_diff stderr",
+        read_file(scratch_path("reject-self.out.err")),
+        read_file(scratch_path("reject-seed.out.err")))
+}
+
+// One reject case, mirroring run.sh reject(): the source
+// plus a trailing newline, exactly rc 1 from seed check; a
+// crash or hang is not a rejection. Cases run.sh follows
+// with check_diff carry diff=true and get that parity too.
+fn reject_one(label: string, src: string, diff: bool) {
+    let path = write_scratch("reject.ache", src + "\n")
+    expect_seed("reject " + label, ["check", path],
+        "reject.log", 1)
+    expect_empty("reject " + label + " stdout",
+        scratch_path("reject.log"))
+    if diff {
+        check_diff_reject(label, path)
+    }
+}
+
+// Reject cases register here in run.sh order; the corpus
+// runner executes them all and reports the count.
+fn add_reject(label: string, src: string, diff: bool) {
+    push(reject_labels, label)
+    push(reject_sources, src)
+    push(reject_diffs, diff)
+}
+
+// One accept case: seed build, run, exact stdout.
+fn accept_one(label: string, src: string, want: string) {
+    let path = write_scratch("accept.ache", src + "\n")
+    let bin = scratch_path("accept.bin")
+    expect_seed("accept build " + label,
+        ["build", path, "-o", bin], "accept.log", 0)
+    let out = scratch_path("accept.out")
+    expect_empty("accept build " + label + " stdout",
+        scratch_path("accept.log"))
+    expect_empty("accept build " + label + " stderr",
+        scratch_path("accept.log.err"))
+    expect_child("accept run " + label, [bin], out, root, 0)
+    expect_empty("accept run " + label + " stderr",
+        out + ".err")
+    expect_text_eq("accept output " + label,
+        read_file(out), want)
 }
 
 fn check_examples() {
@@ -452,29 +613,11 @@ fn check_examples() {
         "maps", "globals", "strings", "enums", "match",
         "types"]
     for name in names {
-        let bin = scratch + "/ex-" + name
-        let rc = seed_run("build " + name,
-            ["build", "examples/" + name + ".ache",
-             "-o", bin], "build-" + name + ".log")
-        expect_rc("build examples/" + name, 0, rc)
-        let out = scratch + "/ex-" + name + ".out"
-        let rrc = run_child([bin], out, out + ".err", root)
-        expect_rc("run examples/" + name, 0, rrc)
-        expect_file_eq("examples/" + name + " output", out,
-            "tests/" + name + ".expected")
+        check_example(name, root)
     }
     // The io example writes a scratch file in its cwd.
-    let rc = seed_run("build io",
-        ["build", "examples/io.ache", "-o",
-         scratch + "/ex-io"], "build-io.log")
-    expect_rc("build examples/io", 0, rc)
-    let out = scratch + "/ex-io.out"
-    let rrc = run_child([scratch + "/ex-io"], out,
-        out + ".err", scratch)
-    expect_rc("run examples/io", 0, rrc)
-    expect_file_eq("examples/io output", out,
-        "tests/io.expected")
-    if read_file(scratch + "/ache-io-test.txt")
+    check_example("io", scratch)
+    if read_file(scratch_path("ache-io-test.txt"))
         != "ache io works" {
         fail("FAIL io example scratch file")
     }
@@ -491,62 +634,1437 @@ fn check_fixtures() {
     for row in cases {
         let parts = split(row, "|")
         let out_name = "fixture-" + str(i) + ".out"
-        let rc = seed_run(parts[0] + " " + parts[1],
-            [parts[0], parts[1]], out_name)
-        expect_rc(parts[0] + " " + parts[1], 0, rc)
+        expect_seed(parts[0] + " " + parts[1],
+            [parts[0], parts[1]], out_name, 0)
         expect_file_eq(parts[0] + " " + parts[1],
-            scratch + "/" + out_name, parts[2])
+            scratch_path(out_name), parts[2])
         i += 1
     }
     // Negative fixtures: exact exit codes, not just failure.
-    let rc = seed_run("check vision",
-        ["check", "examples/vision/hello.ache"], "neg.out")
-    expect_rc("fixture hello accepted as runnable", 1, rc)
-    write_file(scratch + "/bad.ache",
+    expect_seed("fixture hello accepted as runnable",
+        ["check", "examples/vision/hello.ache"], "neg.out", 1)
+    let bad = write_scratch("bad.ache",
         "let x = \"unterminated\n")
-    let rc2 = seed_run("lex bad",
-        ["lex", scratch + "/bad.ache"], "neg2.out")
-    expect_rc("bad string", 1, rc2)
-    write_file(scratch + "/bad3.ache", "fn main( { }\n")
-    let rc3 = seed_run("parse bad",
-        ["parse", scratch + "/bad3.ache"], "neg3.out")
-    expect_rc("bad syntax", 1, rc3)
-    let rc4 = seed_run("lex dir", ["lex", "examples"],
-        "neg4.out")
-    expect_rc("lex directory", 2, rc4)
+    expect_seed("bad string", ["lex", bad], "neg2.out", 1)
+    let bad3 = write_scratch("bad3.ache", "fn main( { }\n")
+    expect_seed("bad syntax", ["parse", bad3], "neg3.out", 1)
+    expect_seed("lex directory", ["lex", "examples"],
+        "neg4.out", 2)
+    let mut nul_bytes = to_bytes("fn main() {}")
+    push(nul_bytes, 0)
+    for b in to_bytes("garbage\n") {
+        push(nul_bytes, b)
+    }
+    if!write_bytes(scratch_path("badnul.ache"), nul_bytes) {
+        fail("FAIL write NUL fixture")
+    }
+    expect_seed("lex NUL",
+        ["lex", scratch_path("badnul.ache")], "neg5.out", 1)
     print("PASS lex/parse fixtures (proc_run)")
 }
 
 fn check_pack_roundtrip() {
-    let pack = scratch + "/fib.acheb"
-    let rc = seed_run("pack fib",
-        ["pack", "examples/fib.ache", pack], "pack.log")
-    expect_rc("pack examples/fib", 0, rc)
-    let rc2 = seed_run("info fib", ["info", pack],
-        "info.log")
-    expect_rc("info fib.acheb", 0, rc2)
-    let rc3 = seed_run("dump fib", ["dump", pack],
-        "dump.txt")
-    expect_rc("dump fib.acheb", 0, rc3)
-    let rc4 = seed_run("parse fib",
-        ["parse", "examples/fib.ache"], "parse-fib.txt")
-    expect_rc("parse examples/fib", 0, rc4)
-    if read_file(scratch + "/dump.txt")
-        != read_file(scratch + "/parse-fib.txt") {
-        fail("FAIL pack/dump round trip differs from parse")
+    let pack = scratch_path("fib.acheb")
+    expect_seed("pack examples/fib",
+        ["pack", "examples/fib.ache", pack], "pack.log", 0)
+    expect_seed("info fib.acheb", ["info", pack],
+        "info.log", 0)
+    expect_seed("dump fib.acheb", ["dump", pack],
+        "dump.txt", 0)
+    expect_seed("parse examples/fib",
+        ["parse", "examples/fib.ache"], "parse-fib.txt", 0)
+    expect_text_eq("pack/dump round trip differs from parse",
+        read_file(scratch_path("dump.txt")),
+        read_file(scratch_path("parse-fib.txt")))
+    if!copy_file(pack, scratch_path("renamed.txt")) {
+        fail("FAIL copy renamed module")
     }
+    expect_seed("info renamed module",
+        ["info", scratch_path("renamed.txt")],
+        "renamed.log", 0)
     // A text file renamed .acheb is not a module.
-    write_file(scratch + "/fake.acheb",
+    let fake = write_scratch("fake.acheb",
         read_rel("examples/fib.ache"))
-    let rc5 = seed_run("info fake",
-        ["info", scratch + "/fake.acheb"], "fake.log")
-    expect_rc("text accepted as module", 1, rc5)
+    expect_seed("text accepted as module",
+        ["info", fake], "fake.log", 1)
     print("PASS pack/dump round trip (proc_run)")
+}
+
+// Reject corpus: every reject() case in run.sh, in shell
+// order, registered by the reject_cases_* groups below.
+// diff=true marks the cases run.sh follows with check_diff.
+fn check_reject_corpus() {
+    build_self_check()
+    clear(reject_labels)
+    clear(reject_sources)
+    clear(reject_diffs)
+    reject_cases_1()
+    reject_cases_2()
+    reject_cases_3()
+    reject_cases_4()
+    reject_cases_5()
+    if len(reject_labels) != len(reject_sources)
+    || len(reject_labels) != len(reject_diffs) {
+        fail("FAIL reject corpus length drift")
+    }
+    let mut i = 0
+    while i < len(reject_labels) {
+        reject_one(reject_labels[i], reject_sources[i],
+            reject_diffs[i])
+        i += 1
+    }
+    print("PASS reject corpus (" + str(len(reject_labels))
+        + " cases, proc_run)")
+}
+
+fn reject_cases_1() {
+    add_reject("variant without payload",
+        "enum E { A(int), B } fn main() { let e = E.A() }", false)
+    add_reject("bare payload variant",
+        "enum E { A(int), B } fn main() { let e = E.A }", false)
+    add_reject("variant of other enum",
+        "enum A { X(int) } enum B { Y } fn main() { let b = B.X(1) }", false)
+    add_reject("duplicate type",
+        "struct P { x: int } struct P { y: int } fn main() { print(1) }", false)
+    add_reject("builtin argument type",
+        "fn main() { print(read_file(123)) }", false)
+    add_reject("join int array",
+        "fn main() { print(join([1, 2], \",\")) }", false)
+    add_reject("map_set immutable",
+        "fn main() { let m = map_new(); map_set(m, \"k\", 1) }", false)
+    add_reject("unknown field",
+        "struct P { x: int } fn main() { let p = P(1); print(p.zzz) }", false)
+    add_reject("struct field type",
+        "struct P { x: int } fn main() { let p = P(\"s\") }", false)
+    add_reject("enum identity",
+        "enum S { A } enum C { R } fn f(s: S) -> int { return 1 } fn main() { print(f(C.R)) }", false)
+    add_reject("match not exhaustive",
+        "enum E { A(int), B } fn main() { let e = E.B; print(match e { E.A(v) => v }) }", false)
+    add_reject("match arm types",
+        "fn main() { print(match 1 { 1 => 10, _ => \"s\" }) }", false)
+    add_reject("wildcard not last",
+        "fn main() { print(match 1 { _ => 1, 1 => 2 }) }", false)
+    add_reject("string ordering",
+        "fn main() { print(\"a\" <= \"b\") }", false)
+    add_reject("float bitand",
+        "fn main() { print(1.5 & 2.5) }", false)
+    add_reject("float compound modulo",
+        "fn main() { let mut f = 5.5; f %= 2.0 }", false)
+    add_reject("string compound modulo",
+        "fn main() { let mut s = \"a\"; s %= \"b\" }", false)
+    add_reject("bool compound modulo",
+        "fn main() { let mut b = true; b %= true }", false)
+    add_reject("compound modulo float rhs",
+        "fn main() { let mut x = 5; x %= 2.0 }", false)
+    add_reject("if condition",
+        "fn main() { if 1 { print(1) } }", false)
+    add_reject("missing return",
+        "fn f() -> int { let x = 1 } fn main() { print(f()) }", false)
+    add_reject("reserved builtin",
+        "fn map_new() -> int { return 1 } fn main() { print(1) }", false)
+    add_reject("duplicate global",
+        "let x = 1; let x = 2; fn main() { print(x) }", false)
+    add_reject("global forward reference",
+        "let a = b; let b = 1; fn main() { print(a) }", false)
+    add_reject("void match arm",
+        "fn main() { let mut xs = [1]; match 1 { 1 => push(xs, 42), _ => push(xs, 0) } print(xs[0]) }", false)
+    add_reject("print match arm",
+        "fn main() { match 1 { 1 => print(42), _ => print(0) } }", false)
+    add_reject("nil argument",
+        "fn f(s: string) -> string { return s } fn main() { print(f(nil)) }", false)
+    add_reject("nil binding",
+        "fn main() { let x = nil; print(x) }", false)
+    add_reject("int literal range",
+        "fn main() { print(99999999999999999999999) }", false)
+    add_reject("different enum comparison",
+        "enum S { A } enum C { A } fn main() { print(S.A == C.A) }", false)
+    add_reject("struct comparison",
+        "struct P { x: int } fn main() { print(P(1) == P(1)) }", false)
+    add_reject("bool match one arm",
+        "fn main() { print(match true { true => 1 }) }", false)
+    add_reject("call of literal",
+        "fn main() { print((1)(2)) }", false)
+    add_reject("call of call result",
+        "fn f() -> int { return 1 } fn main() { print(f()(2)) }", false)
+    add_reject("lambda",
+        "fn main() { let f = |x| x + 1; print(f(1)) }", false)
+    add_reject("bare payload pattern",
+        "enum E { A(int), B } fn main() { let e = E.A(7); print(match e { E.A => 1, E.B => 2 }) }", false)
+    add_reject("map_get_or map type",
+        "fn main() { print(map_get_or(1, \"k\", 0)) }", true)
+    add_reject("map_get_or key type",
+        "fn main() { let m = map_new(); print(map_get_or(m, 1, 0)) }", true)
+    add_reject("map_get_or default type",
+        "fn main() { let m = map_new(); print(map_get_or(m, \"k\", \"x\")) }", true)
+    add_reject("map_get_or arity",
+        "fn main() { let m = map_new(); print(map_get_or(m, \"k\")) }", true)
+    add_reject("map_get_or redefinition",
+        "fn map_get_or(m: int) -> int { return m } fn main() { }", true)
+    add_reject("let shadows map_get_or",
+        "fn main() { let map_get_or = 1; print(map_get_or) }", true)
+    add_reject("map_values type",
+        "fn main() { print(len(map_values(1))) }", true)
+    add_reject("map_values arity",
+        "fn main() { let mut m = map_new(); print(len(map_values(m, m))) }", true)
+    add_reject("map_values redefinition",
+        "fn map_values(m: int) -> int { return m } fn main() { print(1) }", true)
+    add_reject("let shadows map_values",
+        "fn main() { let map_values = 1; print(map_values) }", true)
+    add_reject("map_remove immutable",
+        "fn main() { let m = map_new(); print(map_remove(m, \"k\")) }", true)
+    add_reject("map_remove key type",
+        "fn main() { let mut m = map_new(); print(map_remove(m, 1)) }", true)
+    add_reject("map_remove arity",
+        "fn main() { let mut m = map_new(); print(map_remove(m)) }", true)
+    add_reject("map_remove redefinition",
+        "fn map_remove(m: int, k: string) -> bool { return true } fn main() { }", true)
+    add_reject("parse_int_or float default",
+        "fn main() { print(parse_int_or(\"1\", 1.5)) }", true)
+    add_reject("parse_float_or int default",
+        "fn main() { print(parse_float_or(\"1\", 1)) }", true)
+    add_reject("parse_int_or int input",
+        "fn main() { print(parse_int_or(1, 2)) }", true)
+    add_reject("parse_int_or arity",
+        "fn main() { print(parse_int_or(\"1\")) }", true)
+    add_reject("parse_float_or arity",
+        "fn main() { print(parse_float_or(\"1\", 2.0, 3.0)) }", true)
+    add_reject("parse_int_or redefinition",
+        "fn parse_int_or(s: string, d: int) -> int { return d } fn main() { }", true)
+    add_reject("parse_float_or redefinition",
+        "fn parse_float_or(s: string, d: float) -> float { return d } fn main() { }", true)
+    add_reject("let shadows parse_int_or",
+        "fn main() { let parse_int_or = 1; print(parse_int_or) }", true)
+    add_reject("split_once int sep",
+        "fn main() { print(len(split_once(\"a\", 1))) }", true)
+    add_reject("rsplit_once int input",
+        "fn main() { print(len(rsplit_once(1, \"a\"))) }", true)
+    add_reject("split_once arity",
+        "fn main() { print(len(split_once(\"a\"))) }", true)
+    add_reject("split_once redefinition",
+        "fn split_once(s: string, sep: string) -> int { return 0 } fn main() { }", true)
+    add_reject("rsplit_once redefinition",
+        "fn rsplit_once(s: string, sep: string) -> int { return 0 } fn main() { }", true)
+    add_reject("let shadows split_once",
+        "fn main() { let split_once = 1; print(split_once) }", true)
+    add_reject("env_get int arg",
+        "fn main() { print(env_get(1)) }", true)
+    add_reject("env_has arity",
+        "fn main() { print(env_has(\"A\", \"B\")) }", true)
+    add_reject("env_get redefinition",
+        "fn env_get(s: string) -> string { return s } fn main() { print(env_get(\"A\")) }", true)
+    add_reject("arg arity",
+        "fn main() { print(arg()) }", true)
+    add_reject("arg string index",
+        "fn main() { print(arg(\"1\")) }", true)
+    add_reject("arg_count arity",
+        "fn main() { print(arg_count(1)) }", true)
+    add_reject("arg redefinition",
+        "fn arg(i: int) -> string { return \"x\" } fn main() { print(arg(1)) }", true)
+    add_reject("arg_count redefinition",
+        "fn arg_count() -> int { return 0 } fn main() { print(arg_count()) }", true)
+    add_reject("append_file int arg",
+        "fn main() { print(append_file(\"/tmp/x\", 1)) }", true)
+    add_reject("append_file arity",
+        "fn main() { print(append_file(\"/tmp/x\")) }", true)
+    add_reject("append_file redefinition",
+        "fn append_file(p: string, d: string) -> bool { return true } fn main() { print(append_file(\"a\", \"b\")) }", true)
+}
+
+fn reject_cases_2() {
+    add_reject("write_bytes string arg",
+        "fn main() { print(write_bytes(\"/tmp/x\", \"abc\")) }", true)
+    add_reject("write_bytes arity",
+        "fn main() { print(write_bytes(\"/tmp/x\")) }", true)
+    add_reject("write_bytes redefinition",
+        "fn write_bytes(p: string, b: int) -> bool { return true } fn main() { print(write_bytes(\"a\", [1])) }", true)
+    add_reject("make_executable int arg",
+        "fn main() { print(make_executable(1)) }", true)
+    add_reject("make_executable arity",
+        "fn main() { print(make_executable(\"a\", \"b\")) }", true)
+    add_reject("make_executable redefinition",
+        "fn make_executable(p: string) -> bool { return true } fn main() { print(make_executable(\"a\")) }", true)
+    add_reject("sort string array",
+        "fn main() { let mut xs = [\"b\", \"a\"]; sort(xs) }", true)
+    add_reject("sort immutable",
+        "fn main() { let xs = [2, 1]; sort(xs) }", true)
+    add_reject("sort temporary",
+        "fn main() { sort([2, 1]) }", true)
+    add_reject("sort arity",
+        "fn main() { let mut xs = [2, 1]; sort(xs, xs) }", true)
+    add_reject("sort int arg",
+        "fn main() { let mut x = 1; sort(x) }", true)
+    add_reject("sort redefinition",
+        "fn sort(xs: int) { } fn main() { }", true)
+    add_reject("sort is void",
+        "fn main() { let mut xs = [2, 1]; print(sort(xs)) }", true)
+    add_reject("read_line arity",
+        "fn main() { print(read_line(1)) }", true)
+    add_reject("read_stdin arity",
+        "fn main() { print(read_stdin(\"x\")) }", true)
+    add_reject("read_line redefinition",
+        "fn read_line() -> string { return \"\" } fn main() { print(read_line()) }", true)
+    add_reject("list_dir arity",
+        "fn main() { print(len(list_dir())) }", true)
+    add_reject("list_dir type",
+        "fn main() { print(len(list_dir(1))) }", true)
+    add_reject("list_dir redefinition",
+        "fn list_dir(p: string) -> int { return 0 } fn main() { print(1) }", true)
+    add_reject("path_join arity",
+        "fn main() { print(path_join(\"a\")) }", true)
+    add_reject("path_dir type",
+        "fn main() { print(path_dir(1)) }", true)
+    add_reject("path_base redefinition",
+        "fn path_base(p: string) -> string { return p } fn main() { print(1) }", true)
+    add_reject("path_ext arity",
+        "fn main() { print(path_ext(\"a\", \"b\")) }", true)
+    add_reject("path_stem type",
+        "fn main() { print(path_stem(1)) }", true)
+    add_reject("path_ext redefinition",
+        "fn path_ext(p: string) -> string { return p } fn main() { print(1) }", true)
+    add_reject("to_bytes arity",
+        "fn main() { print(len(to_bytes(\"a\", \"b\"))) }", true)
+    add_reject("from_bytes type",
+        "fn main() { print(from_bytes(\"ab\")) }", true)
+    add_reject("to_bytes redefinition",
+        "fn to_bytes(s: string) -> int { return 1 } fn main() { print(1) }", true)
+    add_reject("is_dir type",
+        "fn main() { print(is_dir(1)) }", true)
+    add_reject("file_exists redefinition",
+        "fn file_exists(p: string) -> bool { return true } fn main() { print(1) }", true)
+    add_reject("is_file type",
+        "fn main() { print(is_file(1)) }", true)
+    add_reject("is_file redefinition",
+        "fn is_file(p: string) -> bool { return true } fn main() { print(1) }", true)
+    add_reject("file_readable type",
+        "fn main() { print(file_readable(1)) }", true)
+    add_reject("file_readable redefinition",
+        "fn file_readable(p: string) -> bool { return true } fn main() { print(1) }", true)
+    add_reject("file_size type",
+        "fn main() { print(file_size(1)) }", true)
+    add_reject("file_size redefinition",
+        "fn file_size(p: string) -> int { return 1 } fn main() { print(1) }", true)
+    add_reject("let shadows builtin",
+        "fn main() { let mkdir = 1; print(mkdir) }", true)
+    add_reject("param shadows builtin",
+        "fn f(len: int) -> int { return len } fn main() { print(f(3)) }", true)
+    add_reject("for shadows builtin",
+        "fn main() { for print in 0..2 { print(print) } }", true)
+    add_reject("match bind shadows builtin",
+        "enum E { A(int), B } fn main() { let e = E.A(1); print(match e { E.A(str) => str, E.B => 0 }) }", true)
+    add_reject("struct shadows builtin",
+        "struct len { x: int } fn main() { print(1) }", true)
+    add_reject("struct named int",
+        "struct int { x: int } fn main() { print(1) }", true)
+    add_reject("enum named string",
+        "enum string { A } fn main() { print(1) }", true)
+    add_reject("struct named bool",
+        "struct bool { x: int } fn main() { print(1) }", true)
+    add_reject("enum named float",
+        "enum float { A, B } fn main() { print(1) }", true)
+    add_reject("mkdir type",
+        "fn main() { print(mkdir(1)) }", true)
+    add_reject("remove_file redefinition",
+        "fn remove_file(p: string) -> bool { return true } fn main() { print(1) }", true)
+    add_reject("mkdir_all type",
+        "fn main() { print(mkdir_all(1)) }", true)
+    add_reject("mkdir_all arity",
+        "fn main() { print(mkdir_all(\"a\", \"b\")) }", true)
+    add_reject("mkdir_all redefinition",
+        "fn mkdir_all(p: string) -> bool { return true } fn main() { }", true)
+    add_reject("rename_file type",
+        "fn main() { print(rename_file(\"a\", 1)) }", true)
+    add_reject("rename_file arity",
+        "fn main() { print(rename_file(\"a\")) }", true)
+    add_reject("rename_file redefinition",
+        "fn rename_file(a: string, b: string) -> bool { return true } fn main() { print(1) }", true)
+    add_reject("copy_file type",
+        "fn main() { print(copy_file(\"a\", 1)) }", true)
+    add_reject("copy_file arity",
+        "fn main() { print(copy_file(\"a\")) }", true)
+    add_reject("copy_file redefinition",
+        "fn copy_file(a: string, b: string) -> bool { return true } fn main() { print(1) }", false)
+    add_reject("read_bytes type",
+        "fn main() { print(len(read_bytes(1))) }", true)
+    add_reject("read_bytes arity",
+        "fn main() { print(len(read_bytes(\"a\", \"b\"))) }", true)
+    add_reject("read_bytes redefinition",
+        "fn read_bytes(p: string) -> int { return 0 } fn main() { print(1) }", true)
+    add_reject("remove_dir type",
+        "fn main() { print(remove_dir(1)) }", true)
+    add_reject("remove_dir arity",
+        "fn main() { print(remove_dir()) }", true)
+    add_reject("remove_dir redefinition",
+        "fn remove_dir(p: string) -> bool { return true } fn main() { print(1) }", true)
+    add_reject("let shadows remove_dir",
+        "fn main() { let remove_dir = 1; print(remove_dir) }", true)
+    add_reject("now_ms arity",
+        "fn main() { print(now_ms(1)) }", true)
+    add_reject("sleep_ms type",
+        "fn main() { sleep_ms(\"x\") }", true)
+    add_reject("sleep_ms is void",
+        "fn main() { print(sleep_ms(0)) }", true)
+    add_reject("monotonic_ms redefinition",
+        "fn monotonic_ms() -> int { return 0 } fn main() { }", true)
+    add_reject("abs string",
+        "fn main() { print(abs(\"x\")) }", true)
+    add_reject("abs arity",
+        "fn main() { print(abs(1, 2)) }", true)
+    add_reject("min mixed types",
+        "fn main() { print(min(1, 2.0)) }", true)
+    add_reject("max string",
+        "fn main() { print(max(\"a\", \"b\")) }", true)
+    add_reject("abs redefinition",
+        "fn abs(x: int) -> int { return x } fn main() { }", true)
+    add_reject("gcd float arg",
+        "fn main() { print(gcd(1.0, 2)) }", true)
+    add_reject("lcm string arg",
+        "fn main() { print(lcm(1, \"x\")) }", true)
+    add_reject("gcd arity",
+        "fn main() { print(gcd(1)) }", true)
+}
+
+fn reject_cases_3() {
+    add_reject("gcd redefinition",
+        "fn gcd(a: int, b: int) -> int { return a } fn main() { }", true)
+    add_reject("lcm redefinition",
+        "fn lcm(a: int, b: int) -> int { return a } fn main() { }", true)
+    add_reject("let shadows gcd",
+        "fn main() { let gcd = 1; print(gcd) }", true)
+    add_reject("sort_strings int array",
+        "fn main() { let mut xs = [2, 1]; sort_strings(xs) }", true)
+    add_reject("sort_strings immutable",
+        "fn main() { let ws = [\"b\", \"a\"]; sort_strings(ws) }", true)
+    add_reject("reverse immutable",
+        "fn main() { let xs = [1, 2]; reverse(xs) }", true)
+    add_reject("reverse string",
+        "fn main() { let mut s = \"ab\"; reverse(s) }", true)
+    add_reject("reverse is void",
+        "fn main() { let mut xs = [1]; print(reverse(xs)) }", true)
+    add_reject("sort_strings redefinition",
+        "fn sort_strings(xs: int) { } fn main() { }", true)
+    add_reject("pop immutable",
+        "fn main() { let xs = [1, 2]; print(pop(xs)) }", true)
+    add_reject("pop string",
+        "fn main() { let mut s = \"ab\"; print(pop(s)) }", true)
+    add_reject("pop arity",
+        "fn main() { let mut xs = [1]; print(pop(xs, xs)) }", true)
+    add_reject("pop redefinition",
+        "fn pop(xs: int) -> int { return xs } fn main() { }", true)
+    add_reject("remove_at immutable",
+        "fn main() { let xs = [1, 2]; print(remove_at(xs, 0)) }", true)
+    add_reject("remove_at string",
+        "fn main() { let mut s = \"ab\"; print(remove_at(s, 0)) }", true)
+    add_reject("remove_at index type",
+        "fn main() { let mut xs = [1]; print(remove_at(xs, \"0\")) }", true)
+    add_reject("remove_at arity",
+        "fn main() { let mut xs = [1]; print(remove_at(xs)) }", true)
+    add_reject("remove_at redefinition",
+        "fn remove_at(xs: int, i: int) -> int { return i } fn main() { }", true)
+    add_reject("insert immutable",
+        "fn main() { let xs = [1, 2]; insert(xs, 0, 9) }", true)
+    add_reject("insert string",
+        "fn main() { let mut s = \"ab\"; insert(s, 0, 9) }", true)
+    add_reject("insert index type",
+        "fn main() { let mut xs = [1]; insert(xs, \"0\", 9) }", true)
+    add_reject("insert value type",
+        "fn main() { let mut xs = [1]; insert(xs, 0, \"9\") }", true)
+    add_reject("insert string value type",
+        "fn main() { let mut ws = [\"a\"]; insert(ws, 0, 9) }", true)
+    add_reject("insert arity",
+        "fn main() { let mut xs = [1]; insert(xs, 0) }", true)
+    add_reject("insert is void",
+        "fn main() { let mut xs = [1]; print(insert(xs, 0, 9)) }", true)
+    add_reject("insert redefinition",
+        "fn insert(xs: int, i: int, v: int) { } fn main() { }", true)
+    add_reject("clear immutable",
+        "fn main() { let xs = [1, 2]; clear(xs) }", true)
+    add_reject("clear string",
+        "fn main() { let mut s = \"ab\"; clear(s) }", true)
+    add_reject("clear arity",
+        "fn main() { let mut xs = [1]; clear(xs, xs) }", true)
+    add_reject("clear is void",
+        "fn main() { let mut xs = [1]; print(clear(xs)) }", true)
+    add_reject("clear redefinition",
+        "fn clear(xs: int) { } fn main() { }", true)
+    add_reject("truncate immutable",
+        "fn main() { let xs = [1, 2]; truncate(xs, 1) }", true)
+    add_reject("truncate string",
+        "fn main() { let mut s = \"ab\"; truncate(s, 1) }", true)
+    add_reject("truncate length type",
+        "fn main() { let mut xs = [1]; truncate(xs, \"1\") }", true)
+    add_reject("truncate arity",
+        "fn main() { let mut xs = [1]; truncate(xs) }", true)
+    add_reject("truncate is void",
+        "fn main() { let mut xs = [1]; print(truncate(xs, 0)) }", true)
+    add_reject("truncate redefinition",
+        "fn truncate(xs: int, n: int) { } fn main() { }", true)
+    add_reject("swap immutable",
+        "fn main() { let xs = [1, 2]; swap(xs, 0, 1) }", true)
+    add_reject("swap string",
+        "fn main() { let mut s = \"ab\"; swap(s, 0, 1) }", true)
+    add_reject("swap index type",
+        "fn main() { let mut xs = [1]; swap(xs, 0, \"1\") }", true)
+    add_reject("swap arity",
+        "fn main() { let mut xs = [1]; swap(xs, 0) }", true)
+    add_reject("swap is void",
+        "fn main() { let mut xs = [1]; print(swap(xs, 0, 0)) }", true)
+    add_reject("swap redefinition",
+        "fn swap(xs: int, i: int, j: int) { } fn main() { }", true)
+    add_reject("ends_with arity",
+        "fn main() { print(ends_with(\"a\")) }", true)
+    add_reject("ends_with int arg",
+        "fn main() { print(ends_with(\"a\", 1)) }", true)
+    add_reject("ends_with redefinition",
+        "fn ends_with(a: string, b: string) -> bool { return true } fn main() { }", true)
+    add_reject("replace arity",
+        "fn main() { print(replace(\"a\", \"b\")) }", true)
+    add_reject("replace int arg",
+        "fn main() { print(replace(\"a\", \"b\", 1)) }", true)
+    add_reject("replace redefinition",
+        "fn replace(a: string, b: string, c: string) -> string { return a } fn main() { }", true)
+    add_reject("split arity",
+        "fn main() { print(len(split(\"a\"))) }", true)
+    add_reject("split int separator",
+        "fn main() { print(len(split(\"a\", 1))) }", true)
+    add_reject("split redefinition",
+        "fn split(s: string, sep: string) -> string { return s } fn main() { print(len(split(\"a\", \",\"))) }", true)
+    add_reject("starts_with arity",
+        "fn main() { print(starts_with(\"a\")) }", true)
+    add_reject("starts_with int arg",
+        "fn main() { print(starts_with(\"a\", 1)) }", true)
+    add_reject("starts_with redefinition",
+        "fn starts_with(a: string, b: string) -> bool { return true } fn main() { }", false)
+    add_reject("strip_prefix arity",
+        "fn main() { print(strip_prefix(\"a\")) }", true)
+    add_reject("strip_prefix int arg",
+        "fn main() { print(strip_prefix(\"a\", 1)) }", true)
+    add_reject("strip_prefix redefinition",
+        "fn strip_prefix(a: string, b: string) -> string { return a } fn main() { }", true)
+    add_reject("strip_suffix arity",
+        "fn main() { print(strip_suffix(\"a\")) }", true)
+    add_reject("strip_suffix int arg",
+        "fn main() { print(strip_suffix(\"a\", 1)) }", true)
+    add_reject("strip_suffix redefinition",
+        "fn strip_suffix(a: string, b: string) -> string { return a } fn main() { }", true)
+    add_reject("index_of arity",
+        "fn main() { print(index_of(\"a\")) }", true)
+    add_reject("index_of int arg",
+        "fn main() { print(index_of(\"a\", 1)) }", true)
+    add_reject("index_of redefinition",
+        "fn index_of(a: string, b: string) -> int { return 0 } fn main() { }", true)
+    add_reject("last_index_of arity",
+        "fn main() { print(last_index_of(\"a\")) }", true)
+    add_reject("last_index_of int arg",
+        "fn main() { print(last_index_of(\"a\", 1)) }", true)
+    add_reject("last_index_of redefinition",
+        "fn last_index_of(a: string, b: string) -> int { return 0 } fn main() { }", true)
+    add_reject("index_of_from arity",
+        "fn main() { print(index_of_from(\"a\", \"b\")) }", true)
+    add_reject("index_of_from int arg",
+        "fn main() { print(index_of_from(\"a\", 1, 0)) }", true)
+    add_reject("index_of_from string start",
+        "fn main() { print(index_of_from(\"a\", \"b\", \"c\")) }", true)
+    add_reject("index_of_from redefinition",
+        "fn index_of_from(a: string, b: string, c: int) -> int { return 0 } fn main() { }", true)
+    add_reject("count arity",
+        "fn main() { print(count(\"a\")) }", true)
+    add_reject("count int arg",
+        "fn main() { print(count(\"a\", 1)) }", true)
+    add_reject("count redefinition",
+        "fn count(a: string, b: string) -> int { return 0 } fn main() { }", true)
+    add_reject("is_digit string arg",
+        "fn main() { print(is_digit(\"a\")) }", true)
+}
+
+fn reject_cases_4() {
+    add_reject("is_alpha arity",
+        "fn main() { print(is_alpha(65, 66)) }", true)
+    add_reject("is_space redefinition",
+        "fn is_space(c: int) -> bool { return true } fn main() { }", true)
+    add_reject("is_upper string arg",
+        "fn main() { print(is_upper(\"A\")) }", true)
+    add_reject("is_lower arity",
+        "fn main() { print(is_lower(97, 98)) }", true)
+    add_reject("is_hex_digit redefinition",
+        "fn is_hex_digit(c: int) -> bool { return true } fn main() { }", true)
+    add_reject("is_nan int arg",
+        "fn main() { print(is_nan(1)) }", true)
+    add_reject("is_inf arity",
+        "fn main() { print(is_inf(1.0, 2.0)) }", true)
+    add_reject("is_finite redefinition",
+        "fn is_finite(x: float) -> bool { return true } fn main() { }", true)
+    add_reject("floor int arg",
+        "fn main() { print(floor(1)) }", true)
+    add_reject("ceil arity",
+        "fn main() { print(ceil(1.0, 2.0)) }", true)
+    add_reject("floor redefinition",
+        "fn floor(x: float) -> float { return x } fn main() { }", true)
+    add_reject("to_int int arg",
+        "fn main() { print(to_int(1)) }", true)
+    add_reject("to_float float arg",
+        "fn main() { print(to_float(1.0)) }", true)
+    add_reject("to_int arity",
+        "fn main() { print(to_int(1.0, 2.0)) }", true)
+    add_reject("to_float arity",
+        "fn main() { print(to_float()) }", true)
+    add_reject("to_int redefinition",
+        "fn to_int(x: float) -> int { return 0 } fn main() { }", true)
+    add_reject("to_float redefinition",
+        "fn to_float(x: int) -> float { return 0.0 } fn main() { }", true)
+    add_reject("let shadows to_int",
+        "fn main() { let to_int = 1; print(to_int) }", true)
+    add_reject("sqrt int arg",
+        "fn main() { print(sqrt(4)) }", true)
+    add_reject("sqrt redefinition",
+        "fn sqrt(x: float) -> float { return x } fn main() { }", true)
+    add_reject("upper arity",
+        "fn main() { print(upper()) }", true)
+    add_reject("lower int arg",
+        "fn main() { print(lower(1)) }", true)
+    add_reject("upper redefinition",
+        "fn upper(s: string) -> string { return s } fn main() { }", true)
+    add_reject("lower redefinition",
+        "fn lower(s: string) -> string { return s } fn main() { }", true)
+    add_reject("repeat arity",
+        "fn main() { print(repeat(\"a\")) }", true)
+    add_reject("repeat string count",
+        "fn main() { print(repeat(\"a\", \"b\")) }", true)
+    add_reject("repeat redefinition",
+        "fn repeat(s: string, n: int) -> string { return s } fn main() { }", true)
+    add_reject("arena_mark not direct let",
+        "fn main() { print(arena_mark()) }", true)
+    add_reject("arena_mark arity",
+        "fn main() { let m = arena_mark(1); arena_reset(m) }", true)
+    add_reject("arena_reset arity",
+        "fn main() { let m = arena_mark(); arena_reset() }", true)
+    add_reject("arena_reset non-innermost",
+        "fn main() { let m = arena_mark(); let n = arena_mark(); arena_reset(m); arena_reset(n) }", true)
+    add_reject("arena mark not reset",
+        "fn main() { let m = arena_mark(); print(1) }", true)
+    add_reject("arena reset in nested block",
+        "fn main() { let m = arena_mark(); if true { arena_reset(m) } }", true)
+    add_reject("arena break while live",
+        "fn main() { while true { let m = arena_mark(); break } }", true)
+    add_reject("arena return while live",
+        "fn f() -> int { let m = arena_mark(); return 1 } fn main() { print(f()) }", true)
+    add_reject("arena lambda while live",
+        "fn main() { let m = arena_mark(); let f = |x| x + 1; arena_reset(m); print(f(1)) }", true)
+    add_reject("arena escape to older binding",
+        "fn main() { let mut out = \"\"; let m = arena_mark(); out = repeat(\"x\", 3); arena_reset(m); print(out) }", true)
+    add_reject("arena escape to global",
+        "let mut g = \"\"\nfn main() { let m = arena_mark(); g = repeat(\"x\", 3); arena_reset(m); print(g) }", true)
+    add_reject("arena push into older array",
+        "fn main() { let mut xs = [\"a\"]; let m = arena_mark(); push(xs, repeat(\"x\", 2)); arena_reset(m); print(xs[1]) }", true)
+    add_reject("arena map key escape",
+        "fn main() { let mut mp = map_new(); let m = arena_mark(); map_set(mp, repeat(\"k\", 2), 1); arena_reset(m); print(map_len(mp)) }", true)
+    add_reject("arena use after reset",
+        "fn main() { let m = arena_mark(); let s = repeat(\"x\", 3); arena_reset(m); print(s) }", true)
+    add_reject("arena float conversion",
+        "fn main() { let m = arena_mark(); print(parse_float(\"1.5\")); arena_reset(m) }", true)
+    add_reject("arena env mutation",
+        "fn main() { let m = arena_mark(); print(env_set(\"A\", \"b\")); arena_reset(m) }", true)
+    add_reject("arena eprint float",
+        "fn main() { let m = arena_mark(); eprint(1.5); arena_reset(m) }", true)
+    add_reject("arena assign to live mark",
+        "fn main() { let mut m = arena_mark(); m = 3; arena_reset(m) }", true)
+    add_reject("arena_promote type",
+        "fn main() { print(arena_promote(1)) }", true)
+    add_reject("arena_promote arity",
+        "fn main() { print(arena_promote()) }", true)
+    add_reject("arena_mark redefinition",
+        "fn arena_mark() -> int { return 0 } fn main() { }", true)
+    add_reject("let shadows arena_reset",
+        "fn main() { let arena_reset = 1; print(arena_reset) }", true)
+    add_reject("arena_mark in global initializer",
+        "let g = arena_mark()\nfn main() { print(g) }", true)
+    add_reject("trim_chars arity",
+        "fn main() { print(trim_chars(\"a\")) }", true)
+    add_reject("trim_chars int cutset",
+        "fn main() { print(trim_chars(\"a\", 1)) }", true)
+    add_reject("trim_chars redefinition",
+        "fn trim_chars(s: string, c: string) -> string { return s } fn main() { }", true)
+    add_reject("pad_left arity",
+        "fn main() { print(pad_left(\"a\", 5)) }", true)
+    add_reject("pad_right string width",
+        "fn main() { print(pad_right(\"a\", \"5\", \"x\")) }", true)
+    add_reject("pad_left redefinition",
+        "fn pad_left(s: string, w: int, p: string) -> string { return s } fn main() { }", true)
+    add_reject("zerolit out of range",
+        "fn main() { print(0_9223372036854775808) }", true)
+    add_reject("zerolit negative out of range",
+        "fn main() { print(-0_9223372036854775809) }", true)
+    add_reject("hex underscore only",
+        "fn main() { print(0x_) }", true)
+    add_reject("hex out of range",
+        "fn main() { print(0x8000000000000000) }", false)
+    add_reject("float bare exponent",
+        "fn main() { print(1e) }", true)
+    add_reject("float exponent sign only",
+        "fn main() { print(1.5e+) }", true)
+    add_reject("float exponent overflow",
+        "fn main() { print(1e999) }", true)
+    add_reject("float exponent underflow",
+        "fn main() { print(1e-999) }", true)
+    add_reject("exponent duplicate arm",
+        "fn main() { print(match 1000.0 { 1e3 => 1, 1000.0 => 2, _ => 3 }) }", true)
+    add_reject("exponent case duplicate arm",
+        "fn main() { print(match 1000.0 { 1E3 => 1, 1e3 => 2, _ => 3 }) }", true)
+    add_reject("negative zero exponent arm",
+        "fn main() { print(match 0.0 { -0e5 => 1, 0.0 => 2, _ => 3 }) }", true)
+    add_reject("hex duplicate arm",
+        "fn main() { let x = 16; print(match x { 0x10 => 1, 16 => 2, _ => 3 }) }", true)
+    add_reject("hex negative zero arm",
+        "fn main() { let x = 0; print(match x { -0x0 => 1, 0 => 2, _ => 3 }) }", true)
+    add_reject("hex trailing ident",
+        "fn main() { print(0x1g) }", true)
+    add_reject("slice int arg",
+        "fn main() { print(slice(1, 0, 1)) }", true)
+    add_reject("slice map arg",
+        "fn main() { let m = map_new(); print(slice(m, 0, 1)) }", true)
+    add_reject("slice float bound",
+        "fn main() { print(slice([1], 0.0, 1)) }", true)
+    add_reject("slice string bound",
+        "fn main() { print(slice(\"abc\", \"0\", 1)) }", true)
+    add_reject("slice arity",
+        "fn main() { print(slice([1], 0)) }", true)
+}
+
+fn reject_cases_5() {
+    add_reject("env_set arity",
+        "fn main() { print(env_set(\"A\")) }", true)
+    add_reject("env_set type",
+        "fn main() { print(env_set(\"A\", 1)) }", true)
+    add_reject("env_unset type",
+        "fn main() { print(env_unset(1)) }", true)
+    add_reject("env_set redefinition",
+        "fn env_set(a: string, b: string) -> bool { return true } fn main() { print(env_set(\"A\", \"B\")) }", true)
+    add_reject("cwd arity",
+        "fn main() { print(cwd(1)) }", true)
+    add_reject("pid arity",
+        "fn main() { print(pid(1)) }", true)
+    add_reject("chdir type",
+        "fn main() { print(chdir(1)) }", true)
+    add_reject("cwd redefinition",
+        "fn cwd() -> string { return \"\" } fn main() { print(cwd()) }", true)
+    add_reject("pid shadow",
+        "fn main() { let pid = 1; print(pid) }", true)
+    add_reject("mutable alias direct",
+        "fn main() { let a = [1]; let mut b = a; push(b, 2) }", true)
+    add_reject("mutable alias map",
+        "fn main() { let m = map_new(); let mut n = m; map_set(n, \"k\", 1) }", true)
+    add_reject("mutable alias string array",
+        "fn main() { let a = [\"x\"]; let mut b = a; push(b, \"y\") }", true)
+    add_reject("mutable alias chain",
+        "fn main() { let a = [1]; let b = a; let mut c = b; push(c, 2) }", true)
+    add_reject("mutable alias match",
+        "fn main() { let a = [1]; let mut b = match 1 { 1 => [9], _ => a } push(b, 2) }", true)
+    add_reject("mutable alias nested match",
+        "fn main() { let a = [1]; let mut b = match 1 { 1 => match 2 { 2 => a, _ => [9] }, _ => [8] } push(b, 2) }", true)
+    add_reject("mutable alias assignment expr",
+        "fn main() { let a = [1]; let mut b = [0]; let mut c = (b = a); push(c, 2) }", true)
+    add_reject("mutable alias rebind",
+        "fn main() { let a = [1]; let mut b = [0]; b = a; push(b, 2) }", true)
+    add_reject("mutable alias rebind match",
+        "fn main() { let a = [1]; let mut b = [0]; b = match 1 { 1 => a, _ => [9] } push(b, 2) }", true)
+    add_reject("mutable alias global",
+        "let G = [1]; fn main() { let mut b = G; push(b, 2) }", true)
+    add_reject("mutable alias global init",
+        "let G = [1]; let mut H = G; fn main() { push(H, 2) }", true)
+    add_reject("mutable alias global rebind",
+        "let G = [1]; let mut H = [0]; fn main() { H = G; push(H, 2) }", true)
+    add_reject("copy int arg",
+        "fn main() { print(copy(1)) }", true)
+    add_reject("copy arity",
+        "fn main() { let a = [1]; print(copy(a, a)) }", true)
+    add_reject("copy redefinition",
+        "fn copy(x: int) -> int { return x } fn main() { print(1) }", true)
+    add_reject("copy shadow",
+        "fn main() { let copy = [1]; print(len(copy)) }", true)
+    add_reject("mutable alias nested binder",
+        "enum E { A(int), B } fn main() { let a = [1]; let mut b = match E.A(5) { E.A(x) => match E.A(6) { E.A(y) => a, _ => [9] }, _ => [8] } push(b, 2) }", true)
+    add_reject("copy float arg",
+        "fn main() { print(copy(1.5)) }", true)
+    add_reject("copy bool arg",
+        "fn main() { print(copy(true)) }", true)
+    add_reject("push array parameter",
+        "fn f(xs: [int]) -> int { push(xs, 2); return len(xs) } fn main() { print(f([1])) }", true)
+    add_reject("assign through array parameter",
+        "fn f(xs: [int]) -> int { xs[0] = 2; return xs[0] } fn main() { print(f([1])) }", true)
+    add_reject("mutable alias parameter",
+        "fn f(xs: [int]) -> int { let mut ys = xs; push(ys, 2); return len(ys) } fn main() { print(f([1])) }", true)
+    add_reject("mutable alias call result",
+        "fn make() -> [int] { return [1] } fn main() { let mut xs = make(); push(xs, 2) }", true)
+    add_reject("mutable alias returned parameter",
+        "fn id(xs: [int]) -> [int] { return xs } fn main() { let a = [1]; let mut b = id(a); push(b, 2) }", true)
+    add_reject("mutable alias struct construction",
+        "struct Bag { xs: [int] } fn main() { let a = [1]; let mut b = Bag(a); push(b.xs, 2) }", true)
+    add_reject("mutable alias nested construction",
+        "struct Inner { xs: [int] } struct Outer { inner: Inner } fn main() { let a = [1]; let mut o = Outer(Inner(a)); push(o.inner.xs, 2) }", true)
+    add_reject("mutable alias field assignment",
+        "struct Bag { xs: [int] } fn main() { let a = [1]; let mut b = Bag([0]); b.xs = a; push(b.xs, 2) }", true)
+    add_reject("mutable alias payload construction",
+        "enum E { V([int]), N } fn main() { let a = [1]; let mut e = E.V(a); print(0) }", true)
+    add_reject("mutable alias field extraction",
+        "struct Bag { xs: [int] } fn main() { let mut b = Bag([1]); let mut xs = b.xs; push(xs, 2) }", true)
+    add_reject("mutable alias match binder",
+        "enum E { V([int]), N } fn main() { let e = E.V([1]); let mut xs = match e { E.V(ys) => ys, E.N => [0] } push(xs, 2) }", true)
+    add_reject("mutable alias call assignment",
+        "fn make() -> [int] { return [1] } fn main() { let mut xs = [0]; xs = make(); push(xs, 2) }", true)
+    add_reject("contains int array string value",
+        "fn main() { let xs = [1, 2]; print(contains(xs, \"a\")) }", true)
+    add_reject("index_of string array int value",
+        "fn main() { let ws = [\"a\"]; print(index_of(ws, 1)) }", true)
+    add_reject("count int haystack",
+        "fn main() { print(count(1, 2)) }", true)
+    add_reject("last_index_of array arity",
+        "fn main() { let xs = [1]; print(last_index_of(xs)) }", true)
+    add_reject("clamp arity",
+        "fn main() { print(clamp(1, 2)) }", true)
+    add_reject("clamp mixed types",
+        "fn main() { print(clamp(1, 0, 2.0)) }", true)
+    add_reject("clamp string",
+        "fn main() { print(clamp(\"a\", \"b\", \"c\")) }", true)
+    add_reject("signum string",
+        "fn main() { print(signum(\"x\")) }", true)
+    add_reject("signum arity",
+        "fn main() { print(signum(1, 2)) }", true)
+    add_reject("pow_int float base",
+        "fn main() { print(pow_int(2.0, 3)) }", true)
+    add_reject("pow_int arity",
+        "fn main() { print(pow_int(2)) }", true)
+    add_reject("capitalize int arg",
+        "fn main() { print(capitalize(1)) }", true)
+    add_reject("is_alnum string arg",
+        "fn main() { print(is_alnum(\"a\")) }", true)
+    add_reject("clamp redefinition",
+        "fn clamp(x: int, lo: int, hi: int) -> int { return x } fn main() { }", true)
+    add_reject("signum redefinition",
+        "fn signum(x: int) -> int { return x } fn main() { }", true)
+    add_reject("pow_int redefinition",
+        "fn pow_int(a: int, b: int) -> int { return a } fn main() { }", true)
+    add_reject("capitalize redefinition",
+        "fn capitalize(s: string) -> string { return s } fn main() { }", true)
+    add_reject("is_alnum redefinition",
+        "fn is_alnum(c: int) -> bool { return true } fn main() { }", true)
+    add_reject("trim_start int arg",
+        "fn main() { print(trim_start(1)) }", true)
+    add_reject("trim_end arity",
+        "fn main() { print(trim_end(\"a\", \"b\")) }", true)
+    add_reject("trim_start redefinition",
+        "fn trim_start(s: string) -> string { return s } fn main() { }", true)
+    add_reject("int compound float rhs",
+        "fn main() { let mut x = 1; x += 1.5 }", false)
+    add_reject("plain assign int to float",
+        "fn main() { let mut f = 1.5; f = 2 }", false)
+    add_reject("float compound string rhs",
+        "fn main() { let mut f = 1.5; f += \"s\" }", false)
+    add_reject("round int arg",
+        "fn main() { print(round(1)) }", true)
+    add_reject("trunc arity",
+        "fn main() { print(trunc(1.0, 2.0)) }", true)
+    add_reject("round redefinition",
+        "fn round(x: float) -> float { return x } fn main() { }", false)
+    add_reject("lines int arg",
+        "fn main() { print(len(lines(1))) }", true)
+    add_reject("lines arity",
+        "fn main() { print(len(lines(\"a\", \"b\"))) }", true)
+    add_reject("lines redefinition",
+        "fn lines(s: string) -> int { return 1 } fn main() { }", true)
+    add_reject("float compound bitand",
+        "fn main() { let mut f = 5.5; f &= 2.5 }", false)
+    add_reject("float compound shl",
+        "fn main() { let mut f = 5.5; f <<= 2.5 }", false)
+    add_reject("string compound shl",
+        "fn main() { let mut s = \"a\"; s <<= \"b\" }", false)
+    add_reject("bool compound bitor",
+        "fn main() { let mut b = true; b |= false }", false)
+    add_reject("compound shl float rhs",
+        "fn main() { let mut x = 5; x <<= 2.0 }", false)
+}
+
+
+// Accept corpus: programs the checker must take and the
+// native backend must run to the exact output, mirroring
+// the build-and-run idioms scattered through run.sh.
+fn check_accept_corpus() {
+    let labels = ["bool match exhaustive",
+        "bare payload wildcard", "struct field",
+        "enum payload match", "string concat",
+        "array growth", "map round trip",
+        "recursion"]
+    let sources = [
+        "fn main() { print(match true { true => \"yes\", false => \"no\" }); print(match false { false => \"no\", true => \"yes\" }) }",
+        "enum E { A(int), B } fn main() { let e = E.A(7); print(match e { E.A(_) => 1, E.B => 2 }) }",
+        "struct P { x: int, y: int } fn main() { let p = P(3, 4); print(p.x + p.y) }",
+        "enum S { C(int), P } fn area(s: S) -> int { return match s { S.C(r) => r * r, S.P => 0 } } fn main() { print(area(S.C(5))) }",
+        "fn main() { print(\"a\" + \"b\" + str(3)) }",
+        "fn main() { let mut xs = [1]; push(xs, 2); push(xs, 3); print(len(xs)); print(xs[2]) }",
+        "fn main() { let mut m = map_new(); map_set(m, \"k\", 42); print(map_get(m, \"k\")) }",
+        "fn fib(n: int) -> int { if n < 2 { return n } return fib(n - 1) + fib(n - 2) } fn main() { print(fib(15)) }"]
+    let wants = ["yes\nno\n", "1\n", "7\n", "25\n",
+        "ab3\n", "3\n3\n", "42\n", "610\n"]
+    if len(labels) != len(sources)
+    || len(labels) != len(wants) {
+        fail("FAIL accept corpus length drift")
+    }
+    let mut i = 0
+    while i < len(labels) {
+        accept_one(labels[i], sources[i], wants[i])
+        i += 1
+    }
+    print("PASS accept corpus (proc_run)")
+}
+
+// CLI contract of the seed binary: exact stdout, stderr
+// and exit code for version, help and usage errors,
+// mirroring the expect_cli group of native.sh.
+fn expect_seed_cli(label: string, argv: [string],
+    want_rc: int, want_out: string, want_err: string) {
+    let rc = seed_run(label, argv, "cli.log")
+    expect_rc(label, want_rc, rc)
+    if read_file(scratch_path("cli.log")) != want_out {
+        fail("FAIL " + label + " stdout")
+    }
+    if read_file(scratch_path("cli.log.err")) != want_err {
+        fail("FAIL " + label + " stderr")
+    }
+}
+
+fn check_cli_contract() {
+    let usage = "usage: ache lex|parse|check <file> | build <file.ache> [-o <output>] | pack <in> <out.acheb> | info|dump <file.acheb>\n"
+    expect_seed_cli("cli version", ["--version"], 0,
+        "ache 0.1.0-dev\n", "")
+    expect_seed_cli("cli -V", ["-V"], 0,
+        "ache 0.1.0-dev\n", "")
+    expect_seed_cli("cli help", ["--help"], 0, usage, "")
+    expect_seed_cli("cli -h", ["-h"], 0, usage, "")
+    expect_seed_cli("cli no args", [], 2, "", usage)
+    expect_seed_cli("cli unknown command",
+        ["frobnicate"], 2, "",
+        "unknown command frobnicate\n" + usage)
+    expect_seed_cli("cli unknown flag", ["--bogus"], 2,
+        "", "unknown flag --bogus\n" + usage)
+    expect_seed_cli("cli build no input", ["build"], 2,
+        "", usage)
+    expect_seed_cli("cli build -o no value",
+        ["build", "hello.ache", "-o"], 2, "", usage)
+    expect_seed_cli("cli build extra positional",
+        ["build", "hello.ache", "recur.ache"], 2, "",
+        usage)
+    expect_seed_cli("cli build unknown flag",
+        ["build", "hello.ache", "--bogus"], 2, "",
+        "unknown flag --bogus\n" + usage)
+    expect_seed_cli("cli check no input", ["check"], 2,
+        "", usage)
+    expect_seed_cli("cli check extra positional",
+        ["check", "hello.ache", "recur.ache"], 2, "",
+        usage)
+    expect_seed_cli("cli check missing file",
+        ["check", "nope-no-such.ache"], 2, "",
+        "nope-no-such.ache: No such file or directory\n")
+    print("PASS cli contract (proc_run)")
+}
+
+// check_diff differential, first portion of run.sh: the
+// checker written in Ache must match the seed check command
+// exactly -- exit code, stdout and stderr -- on every
+// examples/compiler source and on the type-name, position
+// and diverging corpora. Equal is not enough: both sides
+// crashing, hanging or missing identically must not pass,
+// so only 0 (accept) and 1 (reject) are clean exits.
+let mut ache_check = ""
+
+fn build_ache_check() {
+    ache_check = scratch + "/ache-check"
+    let rc = seed_run("build ache-check",
+        ["build", "compiler/check.ache", "-o", ache_check],
+        "build-ache-check.log")
+    expect_rc("build compiler/check.ache", 0, rc)
+}
+
+// Returns the shared exit code so callers can also pin the
+// expected accept/reject verdict where run.sh does.
+fn check_diff(label: string, path: string) -> int {
+    let se = seed_run("check " + label, ["check", path],
+        "check-seed.log")
+    let ee = run_child([ache_check, path],
+        scratch + "/check-self.log",
+        scratch + "/check-self.log.err", root)
+    if se != ee {
+        fail("FAIL check exit differs: " + label
+            + " seed=" + str(se) + " self=" + str(ee))
+    }
+    if se < 0 || se > 1 {
+        fail("FAIL check exit not clean: " + label
+            + " (rc=" + str(se) + ")")
+    }
+    if read_file(scratch + "/check-seed.log")
+        != read_file(scratch + "/check-self.log") {
+        print("FAIL check stdout differs: " + label)
+        print("--- seed")
+        print(read_file(scratch + "/check-seed.log"))
+        print("--- self")
+        print(read_file(scratch + "/check-self.log"))
+        exit(1)
+    }
+    if read_file(scratch + "/check-seed.log.err")
+        != read_file(scratch + "/check-self.log.err") {
+        print("FAIL check stderr differs: " + label)
+        print("--- seed")
+        print(read_file(scratch + "/check-seed.log.err"))
+        print("--- self")
+        print(read_file(scratch + "/check-self.log.err"))
+        exit(1)
+    }
+    return se
+}
+
+fn check_diff_source(label: string, source: string) -> int {
+    let path = scratch + "/checkdiff.ache"
+    write_file(path, source)
+    return check_diff(label, path)
+}
+
+// A diagnostic corpus row: exact stderr (run.sh compares
+// the command-substituted text, so one trailing newline),
+// empty stdout, rc 1, and check_diff parity on top.
+fn expect_check_diag(label: string, source: string,
+    want_err: string) {
+    let rc = check_diff_source(label, source)
+    expect_rc(label, 1, rc)
+    if read_file(scratch + "/check-seed.log") != "" {
+        fail("FAIL " + label + " stdout not empty")
+    }
+    if read_file(scratch + "/check-seed.log.err")
+        != want_err + "\n" {
+        print("FAIL " + label + " stderr")
+        print("--- want")
+        print(want_err)
+        print("--- got")
+        print(read_file(scratch + "/check-seed.log.err"))
+        exit(1)
+    }
+}
+
+fn ache_files_in(dir_rel: string) -> [string] {
+    let names = list_dir(join_path(dir_rel))
+    let mut out = split("", ",")
+    for name in names {
+        if ends_with(name, ".ache")
+        && is_file(join_path(dir_rel + "/" + name)) {
+            push(out, name)
+        }
+    }
+    sort_strings(out)
+    if len(out) == 0 {
+        fail("FAIL no .ache files in " + dir_rel)
+    }
+    return out
+}
+
+fn check_diff_tree_files() {
+    for name in ache_files_in("examples") {
+        check_diff("examples/" + name, "examples/" + name)
+    }
+    check_diff("examples/vision/hello.ache",
+        "examples/vision/hello.ache")
+    for name in ache_files_in("compiler") {
+        check_diff("compiler/" + name, "compiler/" + name)
+    }
+    print("PASS check_diff examples/compiler (proc_run)")
+}
+
+// A struct/enum type-name mismatch quotes the context, like
+// the scalar mismatch beside it: the function called, the
+// struct constructed, "return", the operator, "match".
+fn check_diff_type_names() {
+    let pre = ("struct A { x: int }\n"
+        + "struct B { x: int }\n"
+        + "struct Holder { a: A }\n"
+        + "enum E { P, Q }\n"
+        + "enum F { P, Q }\n"
+        + "fn take(a: A) -> int { return a.x }\n")
+    let tails = [
+        "fn main() { print(take(B(1))) }\n",
+        ("fn main() { let h = Holder(B(1))\n"
+            + "    print(h.a.x) }\n"),
+        ("fn give() -> A { return B(1) }\n"
+            + "fn main() { print(give().x) }\n"),
+        ("fn main() { let mut a = A(0)\n"
+            + "    a = B(1)\n    print(a.x) }\n"),
+        "fn main() { print(E.P == F.P) }\n",
+        ("fn main() { let s = match 1 { 1 => A(1),"
+            + " _ => B(2) }\n    print(s.x) }\n")]
+    let wants = [
+        "error 7:19: argument type mismatch in call to 'take'",
+        "error 7:21: field type mismatch in construction of 'Holder'",
+        "error 7:18: return type mismatch in 'return'",
+        "error 8:7: assignment type mismatch with '='",
+        "error 7:28: comparing different enum types with '=='",
+        "error 7:21: match arms have different types in 'B'"]
+    let mut i = 0
+    while i < len(tails) {
+        expect_check_diag("type-name diagnostic "
+            + str(i + 1), pre + tails[i], wants[i])
+        i += 1
+    }
+    print("PASS check_diff type-name corpus (proc_run)")
+}
+
+// Diagnostic positions name the offending token, not the
+// one after it, including errors raised after checking
+// children. Exact stderr, held to both checkers.
+fn check_diff_positions() {
+    let sources = [
+        "fn main() {\n    print(nope + 1)\n}\n",
+        "let a = -nope\nfn main() { print(a) }\n",
+        ("fn f() -> int {\n    return nope\n}\n"
+            + "fn main() { print(f()) }\n"),
+        "fn main() {\n    for print in 0..2 { print(1) }\n}\n",
+        "fn main() {\n    let v = print(1)\n}\n",
+        "fn main() {\n    if 1 { print(1) }\n}\n",
+        ("struct P { x: int }\nfn main() {\n  let p = P(1)\n"
+            + "  print(p\n.\nnosuch\n)\n}\n"),
+        "fn main() {\n  nosuchfn\n(\n1\n)\n}\n",
+        ("fn f(a: int) -> int { return a }\nfn main() {\n"
+            + "  print(f(\n1,\n2\n))\n}\n"),
+        "fn main() {\n  for\ni\nin\n5\n  { print(i) }\n}\n",
+        "fn main() {\n  let mut x = 1\n  (x + 1)\n=\n3\n}\n",
+        "fn main() { print(\"s\"\n+\n1) }\n",
+        ("fn main() {\n  let mut xs = [1]\n  push(\n"
+            + "    xs,\n    \"s\")\n}\n"),
+        ("fn main() {\n  let mut x = 1\n  x\n  =\n"
+            + "  \"a\"\n  +\n  \"b\"\n}\n"),
+        ("fn take(a: int, b: string) -> int { return a }\n"
+            + "fn main() {\n  print(take(\n    \"bad\",\n"
+            + "    \"ok\"))\n}\n"),
+        ("fn f() -> int {\n  return\n    \"s\"\n}\n"
+            + "fn main() { print(f()) }\n"),
+        ("let g =\n  print(\n    1\n  )\n"
+            + "fn main() { print(0) }\n"),
+        ("enum Shape { Circle(float), Point }\nfn main() {\n"
+            + "  let s = Shape\n    .\n    Nope\n    (\n"
+            + "    1.0)\n  print(1)\n}\n"),
+        ("enum Shape { Circle(float), Point }\nfn main() {\n"
+            + "  let s = Shape(1)\n  print(1)\n}\n"),
+        "fn f() {}\nfn f() {}\nfn main() {}\n",
+        ("fn g() { print(1 + 2) }\nfn f(print: int) {}\n"
+            + "fn main() {}\n"),
+        ("fn f() -> int {\n  print(1 + 2)\n}\n"
+            + "fn main() {}\n"),
+        ("struct S { x: int, y: int,\n  x: int }\n"
+            + "fn main() {}\n"),
+        ("fn main() {\n  let mut m = map_new()\n  print(\n"
+            + "    map_set(\n      m,\n      \"k\", 1))\n}\n")]
+    let wants = [
+        "error 2:11: undefined name 'nope'",
+        "error 1:10: undefined name 'nope'",
+        "error 2:12: undefined name 'nope'",
+        "error 2:9: reserved builtin name 'print'",
+        "error 2:9: cannot bind a void value to 'v'",
+        "error 2:5: if condition must be bool in 'if'",
+        "error 6:1: struct has no field 'nosuch'",
+        "error 2:3: undefined name 'nosuchfn'",
+        "error 3:9: wrong argument count for 'f'",
+        "error 5:1: for needs a range or array in 'for'",
+        "error 4:1 expected expression, got '='",
+        "error 2:1: cannot add these types with '+'",
+        "error 3:3: push value type mismatch: 'push'",
+        "error 4:3 expected expression, got '='",
+        "error 3:9: argument type mismatch in call to 'take'",
+        "error 2:3: missing return value in 'return'",
+        "error 1:5: cannot bind a void value to 'g'",
+        "error 4:5 expected expression, got '.'",
+        "error 3:11: cannot call enum type, construct a variant of 'Shape'",
+        "error 2:4: duplicate function 'f'",
+        "error 2:6: reserved builtin name 'print'",
+        "error 1:4: function may finish without returning a value: 'f'",
+        "error 2:3: duplicate field 'x' in 'S'",
+        "error 3:3: cannot print this type with 'print'"]
+    let mut i = 0
+    while i < len(sources) {
+        expect_check_diag("diagnostic position "
+            + str(i + 1), sources[i], wants[i])
+        i += 1
+    }
+    print("PASS check_diff position corpus (proc_run)")
+}
+
+// Diverging bodies satisfy definite return: while-true
+// with no escaping break, exit(...), and an if whose taken
+// branch returns. A break that cannot execute does not
+// defeat divergence; a reachable conditional break does.
+// run.sh runs div1-7 through check_diff, then div1-14;
+// each fixture runs once here, with its verdict pinned.
+fn check_diff_diverging() {
+    let sources = [
+        "fn f() -> int { while true { return 1 } } fn main() { print(f()) }\n",
+        "fn f() -> int { exit(1) } fn main() { print(f()) }\n",
+        "fn f() -> int { if true { return 1 } } fn main() { print(f()) }\n",
+        "fn f() -> int { if false { print(1) } else { return 2 } } fn main() { print(f()) }\n",
+        "fn f() -> int { while true { for i in 0..3 { break } return 1 } } fn main() { print(f()) }\n",
+        "fn f() -> int { while true { break } } fn main() { print(f()) }\n",
+        "fn f() -> int { if false { return 1 } } fn main() { print(f()) }\n",
+        "fn f() -> int { while true { } } fn main() { print(f()) }\n",
+        "fn f() -> int { while true { if false { break } } } fn main() { print(f()) }\n",
+        "fn f() -> int { while true { return 1; break } } fn main() { print(f()) }\n",
+        "fn f() -> int { while true { exit(1); break } } fn main() { print(f()) }\n",
+        "fn f() -> int { while true { while true { } break } } fn main() { print(f()) }\n",
+        "fn f(x: bool) -> int { while true { if x { break } } } fn main() { print(f(true)) }\n",
+        "fn f(x: bool) -> int { while true { if x { break } else { return 1 } } } fn main() { print(f(true)) }\n"]
+    let wants = [0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 1]
+    let mut i = 0
+    while i < len(sources) {
+        let rc = check_diff_source("diverging body "
+            + str(i + 1), sources[i])
+        expect_rc("diverging body " + str(i + 1),
+            wants[i], rc)
+        i += 1
+    }
+    print("PASS check_diff diverging corpus (proc_run)")
+}
+
+fn check_check_diff_corpus() {
+    build_ache_check()
+    check_diff_tree_files()
+    check_diff_type_names()
+    check_diff_positions()
+    check_diff_diverging()
+}
+// check_diff audit (run.sh at the time of porting): 622
+// mentions = 1 definition (line 937) + 1 comment (982) +
+// 620 call sites. By argument: 328 on the shared reject
+// file ($T/ache-reject.ache, rewritten by each reject()),
+// 271 on a named $T fixture, 10 with a loop variable in
+// the $T name, 3 on a $f loop variable (the examples/
+// compiler glob, the neg list, the shadow list), 7 on a
+// checked-in examples/ file, and 1 on "$1" inside the
+// deep_reject helper. Call sites undercount executions:
+// the glob, list and helper sites each expand to many
+// files.
+//
+// Ported here: the last 37 call sites (run.sh lines
+// 16646-16903, the array-search through bitwise2
+// regression blocks): 11 named fixtures and 26 reject
+// fixtures, sources verbatim and in order. The shell
+// originals stay authoritative; this is a shadow.
+//
+// Remaining 583 call sites, by blocker: 302 reject-file
+// sites are mechanical (the source sits in the preceding
+// reject() call) but belong to earlier sections; 260
+// named-$T sites need their fixture generation ported
+// with them (printf/heredoc/awk/cat earlier in the file,
+// often reused or mutated between checks and interleaved
+// with build/run/emit_diff assertions; 15 are std/*
+// drivers built by concatenating a std file with a main,
+// 2 are module-test entries needing sibling files); the
+// 10 var-in-name, 3 $f and 1 helper sites need their
+// loop/helper fixture generation; the 7 examples sites
+// are checked in and easy, but also earlier-section.
+fn check_checker_agrees(label: string, path: string,
+    self_bin: string, want_reject: bool) {
+    let seed_rc = seed_run("check-diff seed " + label,
+        ["check", path], "checkdiff-seed.log")
+    let self_rc = run_child([self_bin, path],
+        scratch + "/checkdiff-self.log",
+        scratch + "/checkdiff-self.log.err", root)
+    // Equal is not enough: both sides crashing, hanging
+    // or missing identically must not pass. The fixture
+    // exists, so only 0 (accept) and 1 (reject) are
+    // clean; reject fixtures must be exactly 1, as the
+    // shell reject() already asserted before check_diff.
+    if seed_rc > 1 {
+        fail("FAIL check-diff " + label + " seed rc="
+            + str(seed_rc))
+    }
+    if want_reject && seed_rc != 1 {
+        fail("FAIL check-diff " + label
+            + " reject accepted")
+    }
+    if self_rc != seed_rc {
+        fail("FAIL check-diff " + label + " rc seed="
+            + str(seed_rc) + " self=" + str(self_rc))
+    }
+    if read_file(scratch + "/checkdiff-seed.log")
+        != read_file(scratch + "/checkdiff-self.log") {
+        fail("FAIL check-diff " + label + " stdout")
+    }
+    if read_file(scratch + "/checkdiff-seed.log.err")
+        != read_file(scratch + "/checkdiff-self.log.err") {
+        fail("FAIL check-diff " + label + " stderr")
+    }
+}
+
+fn check_check_diff_tail() {
+    let self_bin = scratch + "/ache-check"
+    let brc = seed_run("build compiler/check.ache",
+        ["build", "compiler/check.ache", "-o", self_bin],
+        "checkdiff-build.log")
+    expect_rc("build compiler/check.ache", 0, brc)
+    let labels = [
+        "arrsearch",
+        "contains int array string value",
+        "index_of string array int value",
+        "count int haystack",
+        "last_index_of array arity",
+        "clampsign",
+        "clamp arity",
+        "clamp mixed types",
+        "clamp string",
+        "signum string",
+        "signum arity",
+        "pow_int float base",
+        "pow_int arity",
+        "capitalize int arg",
+        "is_alnum string arg",
+        "clamp redefinition",
+        "signum redefinition",
+        "pow_int redefinition",
+        "capitalize redefinition",
+        "is_alnum redefinition",
+        "trimsides",
+        "trim_start int arg",
+        "trim_end arity",
+        "trim_start redefinition",
+        "cmppromo",
+        "cmppromoneg",
+        "roundtrunc",
+        "round int arg",
+        "trunc arity",
+        "lines",
+        "lines int arg",
+        "lines arity",
+        "lines redefinition",
+        "cmpbit",
+        "cmpshl64",
+        "cmpbitfloat",
+        "cmpbitstr"
+    ]
+    let sources = [
+        "fn main() { let xs = [10, 20, 30, 20]; print(contains(xs, 20)); " +
+            "print(contains(xs, 99)); print(index_of(xs, 20)); " +
+            "print(last_index_of(xs, 20)); print(index_of(xs, 99)); " +
+            "print(last_index_of(xs, 99)); print(count(xs, 20)); " +
+            "print(count(xs, 99)); let ws = [\"ab\", \"cd\", \"ab\"]; " +
+            "print(contains(ws, \"a\" + \"b\")); print(index_of(ws, \"cd\")); " +
+            "print(last_index_of(ws, \"ab\")); print(count(ws, \"ab\")); " +
+            "print(contains(ws, \"zz\")); let mut empty = split(\"\", \",\"); " +
+            "print(contains(empty, \"x\")); print(index_of(empty, \"x\")); " +
+            "print(count(empty, \"x\")); print(contains(\"hello\", \"ell\")); " +
+            "print(index_of(\"hello\", \"l\")) }\n",
+        "fn main() { let xs = [1, 2]; print(contains(xs, \"a\")) }\n",
+        "fn main() { let ws = [\"a\"]; print(index_of(ws, 1)) }\n",
+        "fn main() { print(count(1, 2)) }\n",
+        "fn main() { let xs = [1]; print(last_index_of(xs)) }\n",
+        "fn main() { print(clamp(5, 1, 3)); print(clamp(-5, 1, 3)); " +
+            "print(clamp(2, 1, 3)); print(clamp(2.5, 0.0, 2.0)); " +
+            "print(clamp(-1.5, 0.0, 2.0)); print(clamp(1.5, 0.0, 2.0)); " +
+            "let nan = 0.0 / 0.0; " +
+            "print(clamp(nan, 0.0, 1.0) != clamp(nan, 0.0, 1.0)); " +
+            "print(clamp(0.5, nan, 1.0) != clamp(0.5, nan, 1.0)); " +
+            "print(clamp(0.5, 0.0, nan) != clamp(0.5, 0.0, nan)); " +
+            "print(str_float(clamp(-0.0, 0.0, 1.0))); " +
+            "print(str_float(clamp(0.0, -1.0, -0.0))); print(signum(-7)); " +
+            "print(signum(0)); print(signum(7)); print(signum(-2.5)); " +
+            "print(signum(0.0)); print(signum(-0.0)); print(signum(2.5)); " +
+            "print(pow_int(2, 10)); print(pow_int(2, 0)); print(pow_int(0, 0)); " +
+            "print(pow_int(0, 5)); print(pow_int(-2, 3)); print(pow_int(-2, 62)); " +
+            "print(pow_int(-2, 63)); print(pow_int(10, 18)); " +
+            "print(pow_int(1, 9223372036854775807)); " +
+            "print(pow_int(-1, 9223372036854775807)); print(capitalize(\"hello\")); " +
+            "print(capitalize(\"hELLO\")); print(capitalize(\"Hello\")); " +
+            "print(len(capitalize(\"\"))); print(capitalize(\"9lives\")); " +
+            "print(capitalize(\" hello\")); print(is_alnum(48)); print(is_alnum(57)); " +
+            "print(is_alnum(65)); print(is_alnum(122)); print(is_alnum(95)); " +
+            "print(is_alnum(32)); print(is_alnum(-1)); print(is_alnum(200)) }\n",
+        "fn main() { print(clamp(1, 2)) }\n",
+        "fn main() { print(clamp(1, 0, 2.0)) }\n",
+        "fn main() { print(clamp(\"a\", \"b\", \"c\")) }\n",
+        "fn main() { print(signum(\"x\")) }\n",
+        "fn main() { print(signum(1, 2)) }\n",
+        "fn main() { print(pow_int(2.0, 3)) }\n",
+        "fn main() { print(pow_int(2)) }\n",
+        "fn main() { print(capitalize(1)) }\n",
+        "fn main() { print(is_alnum(\"a\")) }\n",
+        "fn clamp(x: int, lo: int, hi: int) -> int { return x } fn main() { }\n",
+        "fn signum(x: int) -> int { return x } fn main() { }\n",
+        "fn pow_int(a: int, b: int) -> int { return a } fn main() { }\n",
+        "fn capitalize(s: string) -> string { return s } fn main() { }\n",
+        "fn is_alnum(c: int) -> bool { return true } fn main() { }\n",
+        "fn main() { print(\"[\" + trim_start(\"  hi  \") + \"]\"); " +
+            "print(\"[\" + trim_end(\"  hi  \") + \"]\"); " +
+            "print(\"[\" + trim_start(\"\\t\\n hi x\") + \"]\"); " +
+            "print(\"[\" + trim_end(\"\\t hi \\n\\r\") + \"]\"); " +
+            "print(len(trim_start(\"   \"))); print(len(trim_end(\"   \"))); " +
+            "print(\"[\" + trim_start(\"\") + \"]\"); print(\"[\" + trim_end(\"x\") + \"]\"); " +
+            "print(trim_start(trim_end(\"  hi  \"))) }\n",
+        "fn main() { print(trim_start(1)) }\n",
+        "fn main() { print(trim_end(\"a\", \"b\")) }\n",
+        "fn trim_start(s: string) -> string { return s } fn main() { }\n",
+        "struct G { f: float }\nlet mut g = G(1.5)\nlet mut gf = 0.5\n" +
+            "fn bump() -> int { g.f = 99.5; return 2 }\nfn main() { let mut f = 1.5; " +
+            "f += 1; print(f); print(f -= 1); f *= 3; print(f); f /= 3; print(f); " +
+            "gf += 2; print(gf); g.f += bump(); print(g.f) }\n",
+        "fn main() { let mut x = 1; x += 1.5; print(x) }\n",
+        "fn main() { print(round(2.5)); print(round(-2.5)); print(round(2.4)); " +
+            "print(round(-2.6)); print(round(0.5)); print(round(-0.5)); " +
+            "print(round(-0.4)); print(round(0.49999999999999994)); " +
+            "print(round(-0.49999999999999994)); print(trunc(1.9)); " +
+            "print(trunc(-1.9)); print(trunc(-0.5)); print(trunc(0.5)); " +
+            "print(trunc(-0.0)); " +
+            "print(round(4503599627370495.5) == 4503599627370496.0); " +
+            "print(round(-4503599627370495.5) == -4503599627370496.0); " +
+            "print(trunc(parse_float(\"1e308\"))); print(is_nan(round(0.0 / 0.0))); " +
+            "print(is_inf(trunc(parse_float(\"inf\")))); " +
+            "print(round(parse_float(\"5e-324\"))); " +
+            "print(round(parse_float(\"-5e-324\"))) }\n",
+        "fn main() { print(round(1)) }\n",
+        "fn main() { print(trunc(1.0, 2.0)) }\n",
+        "fn main() { print(join(lines(\"a\\nb\\nc\"), \"|\")); " +
+            "print(join(lines(\"a\\nb\\n\"), \"|\")); print(len(lines(\"\"))); " +
+            "print(len(lines(\"\\n\"))); print(join(lines(\"a\\n\\n\"), \"|\")); " +
+            "print(join(lines(\"a\\r\\nb\\r\\n\"), \"|\")); print(len(lines(\"a\\rb\"))); " +
+            "print(byte_at(lines(\"a\\rb\")[0], 1)); print(join(lines(\"solo\"), \"|\")); " +
+            "print(len(lines(\"a\\r\"))); print(lines(\"x\\ny\")[1]) }\n",
+        "fn main() { print(len(lines(1))) }\n",
+        "fn main() { print(len(lines(\"a\", \"b\"))) }\n",
+        "fn lines(s: string) -> int { return 1 } fn main() { }\n",
+        "struct G { s: int }\nlet mut g = G(29)\nlet mut n = 0\n" +
+            "fn idx() -> int { n = n + 1; return n }\nfn bump() -> int { g.s = 99; " +
+            "return 1 }\nfn main() { let mut x = 12; x &= 10; print(x); x |= 3; " +
+            "print(x); x ^= 5; print(x); print(x <<= 2); x >>= 3; print(x); " +
+            "let mut y = 0 - 8; y >>= 2; print(y); let mut z = 1; z <<= 63; " +
+            "print(z); g.s &= 12; print(g.s); g.s <<= bump(); print(g.s); " +
+            "let mut xs = [10, 23, 30]; xs[idx()] &= 12; print(xs[0]); print(xs[1]); " +
+            "print(xs[2]); print(n); xs[0] <<= 2; print(xs[0]); xs[2] >>= 2; " +
+            "print(xs[2]); xs[1] |= 8; print(xs[1]); xs[1] ^= 15; print(xs[1]) }\n",
+        "fn main() { let mut x = 1; x <<= 64; print(x) }\n",
+        "fn main() { let mut f = 5.5; f &= 2.5; print(f) }\n",
+        "fn main() { let mut s = \"a\"; s <<= \"b\" }\n"
+    ]
+    // 1 where the shell site was reject() + check_diff,
+    // 0 where it was a named fixture + check_diff.
+    let rejects = [0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0]
+    let path = scratch + "/checkdiff-tail.ache"
+    let mut i = 0
+    while i < len(labels) {
+        write_file(path, sources[i])
+        check_checker_agrees(labels[i], path, self_bin,
+            rejects[i] == 1)
+        i += 1
+    }
+    print("PASS check_diff tail corpus (proc_run)")
 }
 
 fn check_proc_corpus() {
     if seed == "" {
         seed = join_path("bootstrap/ache-linux-x86_64")
+    }
+    if!starts_with(seed, "/") {
+        seed = cwd() + "/" + seed
+    }
+    if scratch != "" && !starts_with(scratch, "/") {
+        scratch = cwd() + "/" + scratch
     }
     if scratch == "" {
         scratch = "/tmp/ache-run-proc-" + str(pid())
@@ -554,9 +2072,17 @@ fn check_proc_corpus() {
     if!mkdir_all(scratch) {
         fail("FAIL cannot create scratch " + scratch)
     }
+    if len(list_dir(scratch)) != 0 {
+        fail("FAIL scratch not empty " + scratch)
+    }
     check_examples()
     check_fixtures()
     check_pack_roundtrip()
+    check_reject_corpus()
+    check_accept_corpus()
+    check_check_diff_tail()
+    check_cli_contract()
+    check_check_diff_corpus()
 }
 
 
