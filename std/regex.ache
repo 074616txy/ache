@@ -863,8 +863,8 @@ fn regex_emit(node: int, cont: int) -> int {
         if a == 0 {
             return regex_emit(b, cont)
         }
-        let close = regex_ins_eps(6, 2 * a + 1, cont)
-        let body = regex_emit(b, close)
+        let close_pc = regex_ins_eps(6, 2 * a + 1, cont)
+        let body = regex_emit(b, close_pc)
         return regex_ins_eps(6, 2 * a, body)
     }
     return cont
@@ -900,8 +900,8 @@ fn regex_compile(pattern: string) -> int {
     regex_emit_err = 0
     regex_nprog = 0
     let match_pc = regex_ins(9, 0, 0)
-    let close = regex_ins_eps(6, 1, match_pc)
-    let body = regex_emit(root, close)
+    let close_pc = regex_ins_eps(6, 1, match_pc)
+    let body = regex_emit(root, close_pc)
     regex_start_pc = regex_ins_eps(6, 0, body)
     if regex_emit_err == 1 {
         regex_err = "pattern too large when expanded"

@@ -399,8 +399,8 @@ fn url_netloc_nfkc_bad(netloc: string) -> bool {
 // "" when the netloc passes Python's bracket and NFKC checks.
 fn url_check_netloc(netloc: string) -> string {
     let open = index_of(netloc, "[")
-    let close = index_of(netloc, "]")
-    if (open >= 0 && close < 0) || (close >= 0 && open < 0) {
+    let close_at = index_of(netloc, "]")
+    if (open >= 0 && close_at < 0) || (close_at >= 0 && open < 0) {
         return "invalid IPv6 URL"
     }
     if open >= 0 {

@@ -3499,14 +3499,14 @@ fn call_win(i: int, stmt_pos: bool) -> int {
     let nargs = count_args(first_arg)
     if nkind[f] == "field" {
         // Enum variant with payload: E.A(value).
-        let recv = nchild[f]
+        let receiver = nchild[f]
         // Payload construction resolves the enum name
         // even when a variable shadows it, as in the
         // checker; only the bare form is shadowed.
-        if nkind[recv] != "ident" {
+        if nkind[receiver] != "ident" {
             fail_win("indirect call")
         }
-        let eid = find_enum(ntext[recv])
+        let eid = find_enum(ntext[receiver])
         if eid < 0 {
             fail_win("indirect call")
         }
