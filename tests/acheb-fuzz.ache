@@ -875,6 +875,35 @@ fn crafted_param_amp() {
     module_bytes(strs, 4001)
 }
 
+// Duplicate-check hashing amplification: 4000 functions
+// each carrying the same 400 KB parameter name. Keying the
+// duplicate map by text hashed 1.6 GB here and timed out;
+// keying by string-table id keeps it near module size.
+fn crafted_param_hash_amp() {
+    let name = "f" + repeat("f", 399999)
+    let mut strs = ["f0", name, "int", "f1"]
+    let mut i = 2
+    while i < 4000 {
+        push(strs, "f" + str(i))
+        i += 1
+    }
+    ast_reset()
+    ast_node(0, 0, 4000)
+    i = 0
+    while i < 4000 {
+        let mut tid = i + 3
+        if i == 0 {
+            tid = 1
+        }
+        ast_node(2, tid, 2)
+        ast_node(3, 2, 1)
+        ast_node(18, 3, 0)
+        ast_node(4, 0, 0)
+        i += 1
+    }
+    module_bytes(strs, 16001)
+}
+
 fn crafted_variant_arm_amp() {
     let base = "E" + repeat("e", 99999)
     let mut strs = ["main", "x", "A0", base]
@@ -1038,6 +1067,10 @@ fn crafted_all() {
     hash_blob("param-amp", out_buf)
     write_case(out_buf)
     judge("param-amp", 0, true)
+    crafted_param_hash_amp()
+    hash_blob("param-hash-amp", out_buf)
+    write_case(out_buf)
+    judge("param-hash-amp", 0, true)
     crafted_variant_arm_amp()
     hash_blob("variant-arm-amp", out_buf)
     write_case(out_buf)

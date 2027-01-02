@@ -3457,12 +3457,19 @@ fn check_modules() {
         "pub use \"math.ache\" as math\nfn main() { print(math.base) }\n")
     write_or_fail(dir + "/bad-alias.ache",
         "use \"math.ache\" as Option\nfn main() { print(1) }\n")
+    write_or_fail(dir + "/bad-alias-chan.ache",
+        "use \"math.ache\" as chan\nfn main() { print(1) }\n")
+    write_or_fail(dir + "/bad-alias-select.ache",
+        "use \"math.ache\" as select\nfn main() { print(1) }\n")
+    write_or_fail(dir + "/bad-alias-future.ache",
+        "use \"math.ache\" as Future\nfn main() { print(1) }\n")
     write_or_fail(dir + "/shadow.ache",
         "use \"math.ache\" as math\nfn main() { let math = 3; print(math) }\n")
     for name in ["bad-private", "bad-unknown",
         "bad-hidden", "a", "self", "bad-dupalias",
         "bad-collide", "bad-main", "bad-pubuse",
-        "bad-alias"] {
+        "bad-alias", "bad-alias-chan", "bad-alias-select",
+        "bad-alias-future"] {
         expect_rc("modtest " + name + " check", 1,
             check_diff("modtest-" + name,
                 dir + "/" + name + ".ache"))
@@ -6274,11 +6281,11 @@ fn check_proc_corpus() {
     check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
-    if check_diff_count != 833
-    || emit_diff_count != 705 {
+    if check_diff_count != 836
+    || emit_diff_count != 708 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 833/705")
+            + str(emit_diff_count) + " want 836/708")
     }
 }
 
