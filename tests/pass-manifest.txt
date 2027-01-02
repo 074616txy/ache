@@ -96,7 +96,7 @@ pass	tests/native.sh	PASS native bool/void builtin positions
 pass	tests/native.sh	PASS native gcd/lcm/case/convert/parse-or/map_get_or probes
 pass	tests/native.sh	PASS native mkdir_all/copy_file against stage0 reference
 pass	tests/native.sh	PASS native last-eleven arity/kind rejections
-pass	tests/native.sh	PASS native builtin coverage: 134 of 134 reserved names dispatched
+pass	tests/native.sh	PASS native builtin coverage: 135 of 135 reserved names dispatched
 pass	tests/native.sh	PASS native final-twelve builtin probes
 pass	tests/native.sh	PASS native last-six builtin probes
 pass	tests/native.sh	PASS native last argument register probes

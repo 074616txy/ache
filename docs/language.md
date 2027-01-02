@@ -366,7 +366,7 @@ ache
 
 ## Builtins
 
-There are 134 builtin functions. Their names are reserved: you
+There are 135 builtin functions. Their names are reserved: you
 cannot declare a function, variable, field, or variant with one
 of these names. Signatures below use `[int]` and `[string]` for
 the two array types and `map[string,int]` for the string-to-int
