@@ -18,7 +18,11 @@
 // bitwise/deferred/register, env/cwd,
 // evaluation-order, builtin-arity, crypto,
 // env-marker, scoped-arena, arena-reuse and SIMD
-// probe groups, the lambda/generics/traits/patterns/
+// probe groups, the pad/replace/fields, pad trap,
+// path builtin, time/abs/min/max, array mutator,
+// for-in shrink, sort, env_get/env_has,
+// write_file/append_file and list_dir probe groups,
+// the lambda/generics/traits/patterns/
 // interp/defer/async/channel/future/float-runtime
 // subset rejections and copy-aggregate groups, the
 // no-toolchain cc-shim/strace group, the closed-pipe
@@ -6067,6 +6071,1177 @@ fn check_subset_reject_groups() {
     pass("PASS native copy struct and enum (proc_run)")
 }
 
+// Pad/replace/fields, path, time/abs/min/max, array
+// mutator, for-in shrink and sort probe groups moved
+// from native.sh: every probe builds with the native
+// compiler and the seed and both runs must agree byte
+// for byte on stdout, stderr and exit status, with
+// the status and (except the 1000-element sort probe,
+// whose full order the differential covers) the exact
+// output pinned, as the shell traps pinned theirs.
+fn check_pad_path_array_groups() {
+    diff_probe("nb3-pad",
+        "let g = pad_left(\"g\", 4, \".\")\n" +
+        "fn main() {\n" +
+        "    print(g)\n" +
+        "    print(pad_left(\"ab\", 7, \"xy\"))\n" +
+        "    print(pad_right(\"ab\", 7, \"xy\"))\n" +
+        "    print(pad_left(\"ab\", 5, \"xyz\"))\n" +
+        "    print(pad_right(\"ab\", 5, \"xyz\"))\n" +
+        "    print(pad_left(\"ab\", 3, \"longpad\"))\n" +
+        "    print(pad_right(\"ab\", 3, \"longpad\"))\n" +
+        "    print(pad_left(\"abcdef\", 6, \"x\"))\n" +
+        "    print(pad_right(\"abcdef\", 3, \"x\"))\n" +
+        "    print(pad_left(\"abcdef\", 0, \"x\"))\n" +
+        "    print(pad_right(\"ab\", -5, \"x\"))\n" +
+        "    print(pad_left(\"ab\", -9223372036854775807 - 1, \"\"))\n" +
+        "    print(pad_left(\"abcdef\", 3, \"\"))\n" +
+        "    print(pad_right(\"abcdef\", 6, \"\"))\n" +
+        "    print(pad_left(\"\", 3, \"0\"))\n" +
+        "    print(pad_right(\"\", 4, \"ab\"))\n" +
+        "    print(pad_left(\"\", 0, \"\"))\n" +
+        "    print(pad_right(\"\", -1, \"\"))\n" +
+        "    print(pad_left(\"x\", 4, chr(200)))\n" +
+        "    print(len(pad_left(\"x\", 4, chr(200))))\n" +
+        "    print(pad_left(pad_right(\"mid\", 6, \"-\"), 9, \"=\"))\n" +
+        "    print(pad_left(\"7\", 3, \"0\") == \"007\")\n" +
+        "    print(len(pad_right(\"\", 1000, \"abc\")))\n" +
+        "    print(slice(pad_right(\"\", 1000, \"abc\"), 997, 1000))\n" +
+        "    print(slice(pad_left(\"\", 1000, \"abc\"), 0, 3))\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("nb3-pad", "...g\nxyxyxab\nabxyxyx\nxyzab\nabxyz\nlab\nabl\nabcdef\nabcdef\nabcdef\nab\nab\nabcdef\nabcdef\n000\nabab\n\n\n" + chr(200) + chr(200) + chr(200) + "x\n4\n===mid---\n1\n1000\nbca\nabc\n")
+    probe_err("nb3-pad", "")
+    diff_probe("nb3-replace",
+        "fn main() {\n" +
+        "    print(replace(\"aaa\", \"aa\", \"b\"))\n" +
+        "    print(replace(\"aaaa\", \"aa\", \"bb\"))\n" +
+        "    print(replace(\"aaaaa\", \"aa\", \"aaa\"))\n" +
+        "    print(replace(\"ababab\", \"aba\", \"X\"))\n" +
+        "    print(replace(\"aaaaab\", \"aaab\", \"X\"))\n" +
+        "    print(replace(\"a\", \"a\", \"aa\"))\n" +
+        "    print(replace(\"aa\", \"a\", \"aa\"))\n" +
+        "    print(replace(\"hello\", \"\", \"x\"))\n" +
+        "    print(replace(\"\", \"\", \"x\"))\n" +
+        "    print(replace(\"\", \"a\", \"b\"))\n" +
+        "    print(replace(\"abcabc\", \"abc\", \"\"))\n" +
+        "    print(replace(\"xyz\", \"q\", \"w\"))\n" +
+        "    print(replace(\"ab\", \"abc\", \"w\"))\n" +
+        "    print(replace(\"whole\", \"whole\", \"replaced\"))\n" +
+        "    print(replace(\"aabaa\", \"aa\", \"c\"))\n" +
+        "    print(replace(\"one two one\", \"one\", \"three\"))\n" +
+        "    print(replace(replace(\"a-b-c\", \"-\", \"_\"), \"_\", \"+\"))\n" +
+        "    let mut big = \"\"\n" +
+        "    let mut i = 0\n" +
+        "    while i < 1000 {\n" +
+        "        big += \"ab\"\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(len(replace(big, \"ab\", \"xyz\")))\n" +
+        "    print(len(replace(big, \"ba\", \"\")))\n" +
+        "    print(slice(replace(big, \"ab\", \"xyz\"), 0, 9))\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("nb3-replace", "ba\nbbbb\naaaaaaa\nXbab\naaX\naa\naaaa\nhello\n\n\n\nxyz\nab\nreplaced\ncbc\nthree two three\na+b+c\n3000\n2\nxyzxyzxyz\n")
+    probe_err("nb3-replace", "")
+    diff_probe("nb3-fields",
+        "let g = fields(\"global fields here\")\n" +
+        "fn show(s: string) {\n" +
+        "    let fs = fields(s)\n" +
+        "    print(len(fs))\n" +
+        "    for i in 0..len(fs) {\n" +
+        "        print(\"[\" + fs[i] + \"]\")\n" +
+        "    }\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(len(g))\n" +
+        "    print(g[1])\n" +
+        "    show(\"\")\n" +
+        "    show(\"   \")\n" +
+        "    show(\" \\t\\n\\r \")\n" +
+        "    show(\"one\")\n" +
+        "    show(\"  one  two\\tthree\\nfour\\rfive  \")\n" +
+        "    show(\"a\\t\\tb\\n\\nc\\r\\rd   e\")\n" +
+        "    show(\"\\tx\\n\")\n" +
+        "    show(\"a\" + chr(11) + \"b c\" + chr(12) + \"d\")\n" +
+        "    let fs = fields(\"x yy zzz\")\n" +
+        "    print(len(fs))\n" +
+        "    print(fs[0] + fs[1] + fs[2])\n" +
+        "    for w in fields(\"for in fields\") {\n" +
+        "        print(w)\n" +
+        "    }\n" +
+        "    let mut mut_fs = fields(\"push onto me\")\n" +
+        "    push(mut_fs, \"!\")\n" +
+        "    print(len(mut_fs))\n" +
+        "    print(mut_fs[3])\n" +
+        "    print(join(fields(\"join these fields\"), \"\"))\n" +
+        "    print(fields(replace(\"a,b,c\", \",\", \" \"))[1])\n" +
+        "    print(fields(pad_right(\"pad\", 7, \" x\"))[1])\n" +
+        "    let mut big = \"\"\n" +
+        "    let mut i = 0\n" +
+        "    while i < 1000 {\n" +
+        "        big += \" w\" + str(i)\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    let many = fields(big)\n" +
+        "    print(len(many))\n" +
+        "    print(many[0])\n" +
+        "    print(many[999])\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("nb3-fields", "3\nfields\n0\n0\n0\n1\n[one]\n5\n[one]\n[two]\n[three]\n[four]\n[five]\n5\n[a]\n[b]\n[c]\n[d]\n[e]\n1\n[x]\n2\n[a" + chr(11) + "b]\n[c" + chr(12) + "d]\n3\nxyyzzz\nfor\nin\nfields\n4\n!\njointhesefields\nb\nx\n1000\nw0\nw999\n")
+    probe_err("nb3-fields", "")
+    pass("PASS native pad/replace/fields probes against stage0 reference (proc_run)")
+    diff_probe("nb3-pad-left-empty",
+        "fn main() {\n" +
+        "    print(\"before\")\n" +
+        "    print(pad_left(\"ab\", 5, \"\"))\n" +
+        "    print(\"after\")\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("nb3-pad-left-empty", "before\n")
+    probe_err("nb3-pad-left-empty", "pad_left: empty pad\n")
+    diff_probe("nb3-pad-right-empty",
+        "fn main() {\n" +
+        "    print(\"before\")\n" +
+        "    print(pad_right(\"ab\", 5, \"\"))\n" +
+        "    print(\"after\")\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("nb3-pad-right-empty", "before\n")
+    probe_err("nb3-pad-right-empty", "pad_right: empty pad\n")
+    diff_probe("nb3-pad-left-large",
+        "fn main() {\n" +
+        "    print(\"before\")\n" +
+        "    print(pad_left(\"ab\", 4611686018427387904, \"x\"))\n" +
+        "    print(\"after\")\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("nb3-pad-left-large", "before\n")
+    probe_err("nb3-pad-left-large", "pad_left: result too large\n")
+    diff_probe("nb3-pad-right-large",
+        "fn main() {\n" +
+        "    print(\"before\")\n" +
+        "    print(pad_right(\"ab\", 4611686018427387904, \"x\"))\n" +
+        "    print(\"after\")\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("nb3-pad-right-large", "before\n")
+    probe_err("nb3-pad-right-large", "pad_right: result too large\n")
+    pass("PASS native pad traps (proc_run)")
+    diff_probe("nb4-join",
+        "fn show(a: string, b: string) {\n" +
+        "    print(\"[\" + path_join(a, b) + \"]\")\n" +
+        "    print(len(path_join(a, b)))\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    show(\"a\", \"b\")\n" +
+        "    show(\"a/\", \"b\")\n" +
+        "    show(\"a//\", \"b\")\n" +
+        "    show(\"a///\", \"b\")\n" +
+        "    show(\"/\", \"b\")\n" +
+        "    show(\"//\", \"b\")\n" +
+        "    show(\"///\", \"b\")\n" +
+        "    show(\"\", \"b\")\n" +
+        "    show(\"a\", \"\")\n" +
+        "    show(\"a/\", \"\")\n" +
+        "    show(\"a//\", \"\")\n" +
+        "    show(\"/\", \"\")\n" +
+        "    show(\"//\", \"\")\n" +
+        "    show(\"\", \"\")\n" +
+        "    show(\"\", \"/x\")\n" +
+        "    show(\"a\", \"/x\")\n" +
+        "    show(\"/a/b\", \"/c/d\")\n" +
+        "    show(\"a\", \"/\")\n" +
+        "    show(\"a\", \"//\")\n" +
+        "    show(\"a\", \"b/c\")\n" +
+        "    show(\"a\", \"b/\")\n" +
+        "    show(\"a/\", \"/b/\")\n" +
+        "    show(\".\", \"b\")\n" +
+        "    show(\"..\", \"b\")\n" +
+        "    show(\"a\", \"..\")\n" +
+        "    show(\"a\", \".\")\n" +
+        "    show(\"a/./b\", \"c\")\n" +
+        "    show(\"a/../b\", \"c\")\n" +
+        "    show(\" \", \" \")\n" +
+        "    show(\"a b\", \"c d\")\n" +
+        "    show(\"a\\\\b\", \"c\")\n" +
+        "    print(path_join(\"a\", \"/x\") == \"/x\")\n" +
+        "    print(path_join(\"\", \"b\") == \"b\")\n" +
+        "    print(path_join(\"a/\", \"\") == \"a\")\n" +
+        "    print(path_join(\"/\", \"b\") == \"/b\")\n" +
+        "    print(path_join(\"a\", \"b\") == \"a/b\")\n" +
+        "    print(path_join(\"a\", \"b\") == \"a//b\")\n" +
+        "    print(path_join(path_join(\"a\", \"b\"), \"c\"))\n" +
+        "    print(path_join(\"a\", path_join(\"b\", \"c\")))\n" +
+        "    print(path_join(path_join(\"/a/\", \"/b/\"), \"c\"))\n" +
+        "    let mut p = path_join(\"home\", \"user\")\n" +
+        "    p = path_join(p, \"docs\")\n" +
+        "    print(p)\n" +
+        "    print(path_join(p, \"\"))\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("nb4-join", "[a/b]\n3\n[a/b]\n3\n[a/b]\n3\n[a/b]\n3\n[/b]\n2\n[/b]\n2\n[/b]\n2\n[b]\n1\n[a]\n1\n[a]\n1\n[a]\n1\n[/]\n1\n[/]\n1\n[]\n0\n[/x]\n2\n[/x]\n2\n[/c/d]\n4\n[/]\n1\n[//]\n2\n[a/b/c]\n5\n[a/b/]\n4\n[/b/]\n3\n[./b]\n3\n[../b]\n4\n[a/..]\n4\n[a/.]\n3\n[a/./b/c]\n7\n[a/../b/c]\n8\n[ / ]\n3\n[a b/c d]\n7\n[a\\b/c]\n5\n1\n1\n1\n1\n1\n0\na/b/c\na/b/c\n/b/c\nhome/user/docs\nhome/user/docs\n")
+    probe_err("nb4-join", "")
+    diff_probe("nb4-dirbase",
+        "fn show(p: string) {\n" +
+        "    print(\"[\" + path_dir(p) + \"][\" + path_base(p) + \"]\")\n" +
+        "    print(len(path_dir(p)))\n" +
+        "    print(len(path_base(p)))\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    show(\"\")\n" +
+        "    show(\"/\")\n" +
+        "    show(\"//\")\n" +
+        "    show(\"///\")\n" +
+        "    show(\"a\")\n" +
+        "    show(\"a/\")\n" +
+        "    show(\"a//\")\n" +
+        "    show(\"/a\")\n" +
+        "    show(\"/a/\")\n" +
+        "    show(\"/a/b\")\n" +
+        "    show(\"a/b\")\n" +
+        "    show(\"a/b/\")\n" +
+        "    show(\"a/b//\")\n" +
+        "    show(\"a//b\")\n" +
+        "    show(\"a///b\")\n" +
+        "    show(\"//a//b//\")\n" +
+        "    show(\"/a//b\")\n" +
+        "    show(\"////a\")\n" +
+        "    show(\"a////\")\n" +
+        "    show(\".\")\n" +
+        "    show(\"..\")\n" +
+        "    show(\"./a\")\n" +
+        "    show(\"../a\")\n" +
+        "    show(\"a/.\")\n" +
+        "    show(\"a/..\")\n" +
+        "    show(\".hidden\")\n" +
+        "    show(\"a/.hidden\")\n" +
+        "    show(\"a.b/c\")\n" +
+        "    show(\"a/b.c\")\n" +
+        "    show(\" \")\n" +
+        "    show(\"a b/c d\")\n" +
+        "    show(\"a\\\\b\")\n" +
+        "    show(\"a/b/c/d/e\")\n" +
+        "    print(path_dir(\"a\") == \"\")\n" +
+        "    print(path_dir(\"/x\") == \"/\")\n" +
+        "    print(path_dir(\"/\") == \"/\")\n" +
+        "    print(path_dir(\"\") == \"\")\n" +
+        "    print(path_base(\"/\") == \"\")\n" +
+        "    print(path_base(\"\") == \"\")\n" +
+        "    print(path_base(\"a/b/\") == \"b\")\n" +
+        "    print(path_dir(\"a//b\") == \"a\")\n" +
+        "    print(path_dir(path_dir(\"a/b/c\")))\n" +
+        "    print(path_base(path_dir(\"a/b/c\")))\n" +
+        "    print(path_dir(path_base(\"a/b/c\")) == \"\")\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("nb4-dirbase", "[][]\n0\n0\n[/][]\n1\n0\n[/][]\n1\n0\n[/][]\n1\n0\n[][a]\n0\n1\n[][a]\n0\n1\n[][a]\n0\n1\n[/][a]\n1\n1\n[/][a]\n1\n1\n[/a][b]\n2\n1\n[a][b]\n1\n1\n[a][b]\n1\n1\n[a][b]\n1\n1\n[a][b]\n1\n1\n[a][b]\n1\n1\n[//a][b]\n3\n1\n[/a][b]\n2\n1\n[/][a]\n1\n1\n[][a]\n0\n1\n[][.]\n0\n1\n[][..]\n0\n2\n[.][a]\n1\n1\n[..][a]\n2\n1\n[a][.]\n1\n1\n[a][..]\n1\n2\n[][.hidden]\n0\n7\n[a][.hidden]\n1\n7\n[a.b][c]\n3\n1\n[a][b.c]\n1\n3\n[][ ]\n0\n1\n[a b][c d]\n3\n3\n[][a\\b]\n0\n3\n[a/b/c/d][e]\n7\n1\n1\n1\n1\n1\n1\n1\n1\n1\na\nb\n1\n")
+    probe_err("nb4-dirbase", "")
+    diff_probe("nb4-extstem",
+        "fn show(p: string) {\n" +
+        "    print(\"[\" + path_ext(p) + \"][\" + path_stem(p) + \"]\")\n" +
+        "    print(len(path_ext(p)))\n" +
+        "    print(len(path_stem(p)))\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    show(\"a.txt\")\n" +
+        "    show(\"a.tar.gz\")\n" +
+        "    show(\"a\")\n" +
+        "    show(\"a.\")\n" +
+        "    show(\".gitignore\")\n" +
+        "    show(\"..\")\n" +
+        "    show(\".\")\n" +
+        "    show(\"...\")\n" +
+        "    show(\"..a\")\n" +
+        "    show(\"..a.txt\")\n" +
+        "    show(\".a.b\")\n" +
+        "    show(\"a.b/c\")\n" +
+        "    show(\"a.b/c.d\")\n" +
+        "    show(\"dir/.hidden\")\n" +
+        "    show(\"dir/.hidden.txt\")\n" +
+        "    show(\"a/b.txt/\")\n" +
+        "    show(\"a/b.txt//\")\n" +
+        "    show(\"\")\n" +
+        "    show(\"/\")\n" +
+        "    show(\"//\")\n" +
+        "    show(\"a/\")\n" +
+        "    show(\".txt\")\n" +
+        "    show(\"x/.txt\")\n" +
+        "    show(\"a..b\")\n" +
+        "    show(\"a...\")\n" +
+        "    show(\"..txt.\")\n" +
+        "    show(\"a.b.\")\n" +
+        "    show(\"noext/\")\n" +
+        "    show(\"a. b\")\n" +
+        "    show(\"/a.b/c.tar.gz\")\n" +
+        "    print(path_ext(\"a.tar.gz\") == \".gz\")\n" +
+        "    print(path_stem(\"a.tar.gz\") == \"a.tar\")\n" +
+        "    print(path_ext(\".gitignore\") == \"\")\n" +
+        "    print(path_stem(\".gitignore\") == \".gitignore\")\n" +
+        "    print(path_ext(\"a.b/c\") == \"\")\n" +
+        "    print(path_stem(\"a.b/c\") == \"c\")\n" +
+        "    print(path_ext(\"a.\") == \".\")\n" +
+        "    print(path_stem(\"a.\") == \"a\")\n" +
+        "    print(path_stem(path_base(\"x/y.txt\")))\n" +
+        "    print(path_ext(path_join(\"x\", \"y.txt\")))\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("nb4-extstem", "[.txt][a]\n4\n1\n[.gz][a.tar]\n3\n5\n[][a]\n0\n1\n[.][a]\n1\n1\n[][.gitignore]\n0\n10\n[][..]\n0\n2\n[][.]\n0\n1\n[][...]\n0\n3\n[][..a]\n0\n3\n[.txt][..a]\n4\n3\n[.b][.a]\n2\n2\n[][c]\n0\n1\n[.d][c]\n2\n1\n[][.hidden]\n0\n7\n[.txt][.hidden]\n4\n7\n[.txt][b]\n4\n1\n[.txt][b]\n4\n1\n[][]\n0\n0\n[][]\n0\n0\n[][]\n0\n0\n[][a]\n0\n1\n[][.txt]\n0\n4\n[][.txt]\n0\n4\n[.b][a.]\n2\n2\n[.][a..]\n1\n3\n[.][..txt]\n1\n5\n[.][a.b]\n1\n3\n[][noext]\n0\n5\n[. b][a]\n3\n1\n[.gz][c.tar]\n3\n5\n1\n1\n1\n1\n1\n1\n1\n1\ny\n.txt\n")
+    probe_err("nb4-extstem", "")
+    diff_probe("nb4-compose",
+        "let g = path_join(\"/etc\", \"ache.conf\")\n" +
+        "let h = path_dir(\"/x/y\")\n" +
+        "fn leaf(p: string) -> string {\n" +
+        "    return path_stem(path_base(p))\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(g)\n" +
+        "    print(h)\n" +
+        "    print(path_ext(g))\n" +
+        "    print(leaf(\"/a/b/c.txt\"))\n" +
+        "    print(leaf(\"plain\"))\n" +
+        "    print(path_base(path_join(\"a/b\", \"c.txt\")))\n" +
+        "    print(path_dir(path_join(\"a\", \"b/c\")))\n" +
+        "    print(path_join(path_dir(\"/a/b.txt\"), path_stem(\"/a/b.txt\")))\n" +
+        "    let ps = [\"/a/b.txt\", \"c\", \".hidden\", \"d/e.tar.gz\", \"/\", \"\"]\n" +
+        "    for p in ps {\n" +
+        "        print(\"[\" + path_dir(p) + \"][\" + path_base(p) + \"][\" +\n" +
+        "              path_ext(p) + \"][\" + path_stem(p) + \"]\")\n" +
+        "    }\n" +
+        "    let mut m = map_new()\n" +
+        "    map_set(m, path_join(\"a\", \"b\"), 7)\n" +
+        "    print(map_get(m, \"a/b\"))\n" +
+        "    print(map_has(m, path_join(\"a/\", \"b\")))\n" +
+        "    let mut s = \"\"\n" +
+        "    let mut i = 0\n" +
+        "    while i < 2000 {\n" +
+        "        s += \"abcd/\"\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(len(s))\n" +
+        "    print(len(path_join(s, \"leaf.txt\")))\n" +
+        "    print(path_base(s))\n" +
+        "    print(len(path_dir(s)))\n" +
+        "    print(path_ext(path_join(s, \"leaf.txt\")))\n" +
+        "    print(path_stem(path_join(s, \"leaf.txt\")))\n" +
+        "    print(path_join(s, \"/abs\") == \"/abs\")\n" +
+        "    let mut q = \"a\"\n" +
+        "    q = path_join(q, \"b\")\n" +
+        "    q = path_join(q, \"c.txt\")\n" +
+        "    print(q)\n" +
+        "    print(path_dir(q) + \"|\" + path_base(q))\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("nb4-compose", "/etc/ache.conf\n/x\n.conf\nc\nplain\nc.txt\na/b\n/a/b\n[/a][b.txt][.txt][b]\n[][c][][c]\n[][.hidden][][.hidden]\n[d][e.tar.gz][.gz][e.tar]\n[/][][][]\n[][][][]\n7\n1\n10000\n10008\nabcd\n9994\n.txt\nleaf\n1\na/b/c.txt\na/b|c.txt\n")
+    probe_err("nb4-compose", "")
+    pass("PASS native path builtins (proc_run)")
+    diff_probe("nb5-absminmax",
+        "let mut n = 0\n" +
+        "fn bump(v: int) -> int { n += 1; return v + n }\n" +
+        "fn main() {\n" +
+        "    print(abs(0))\n" +
+        "    print(abs(7))\n" +
+        "    print(abs(-7))\n" +
+        "    print(abs(9223372036854775807))\n" +
+        "    print(abs(-9223372036854775807))\n" +
+        "    print(min(3, 9))\n" +
+        "    print(min(9, 3))\n" +
+        "    print(min(-5, -5))\n" +
+        "    print(min(0, -1))\n" +
+        "    print(max(3, 9))\n" +
+        "    print(max(9, 3))\n" +
+        "    print(max(-5, -5))\n" +
+        "    print(max(0, -1))\n" +
+        "    print(min(-9223372036854775807 - 1, 9223372036854775807))\n" +
+        "    print(max(-9223372036854775807 - 1, 9223372036854775807))\n" +
+        "    print(abs(min(-3, 2)))\n" +
+        "    print(max(abs(-10), min(4, 20)))\n" +
+        "    print(min(bump(10), bump(0)))\n" +
+        "    print(n)\n" +
+        "    print(max(bump(0), bump(10)))\n" +
+        "    print(n)\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("nb5-absminmax", "0\n7\n7\n9223372036854775807\n9223372036854775807\n3\n3\n-5\n-1\n9\n9\n-5\n0\n-9223372036854775808\n9223372036854775807\n3\n10\n2\n2\n14\n4\n")
+    probe_err("nb5-absminmax", "")
+    diff_probe("nb5-abs-overflow",
+        "fn main() {\n" +
+        "    print(1)\n" +
+        "    print(abs(-9223372036854775807 - 1))\n" +
+        "    print(2)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("nb5-abs-overflow", "1\n")
+    probe_err("nb5-abs-overflow", "abs: overflow\n")
+    diff_probe("nb5-sleep",
+        "fn main() {\n" +
+        "    sleep_ms(0)\n" +
+        "    print(1)\n" +
+        "    sleep_ms(5)\n" +
+        "    print(2)\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("nb5-sleep", "1\n2\n")
+    probe_err("nb5-sleep", "")
+    diff_probe("nb5-sleep-negative",
+        "fn main() {\n" +
+        "    print(1)\n" +
+        "    sleep_ms(-1)\n" +
+        "    print(2)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("nb5-sleep-negative", "1\n")
+    probe_err("nb5-sleep-negative", "sleep_ms: negative duration\n")
+    diff_probe("nb5-clock",
+        "fn main() {\n" +
+        "    print(now_ms() > 1700000000000)\n" +
+        "    let a = monotonic_ms()\n" +
+        "    sleep_ms(5)\n" +
+        "    let b = monotonic_ms()\n" +
+        "    print(b >= a)\n" +
+        "    print(monotonic_ms() >= b)\n" +
+        "    print(now_ms() > 1700000000000)\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("nb5-clock", "1\n1\n1\n1\n")
+    probe_err("nb5-clock", "")
+    pass("PASS native time and abs/min/max probes against stage0 reference (proc_run)")
+    diff_probe("nb6-basic",
+        "let mut shown = [0]\n" +
+        "fn show() {\n" +
+        "    let a = shown\n" +
+        "    let mut i = 0\n" +
+        "    while i < len(a) { print(a[i]); i += 1 }\n" +
+        "    print(len(a))\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let mut a = [10, 20, 30]\n" +
+        "    insert(a, 0, 5)\n" +
+        "    insert(a, 2, 15)\n" +
+        "    insert(a, len(a), 40)\n" +
+        "    shown = a\n" +
+        "    show()\n" +
+        "    print(pop(a))\n" +
+        "    print(remove_at(a, 0))\n" +
+        "    print(remove_at(a, 1))\n" +
+        "    swap(a, 0, 2)\n" +
+        "    swap(a, 1, 1)\n" +
+        "    shown = a\n" +
+        "    show()\n" +
+        "    truncate(a, 2)\n" +
+        "    shown = a\n" +
+        "    show()\n" +
+        "    truncate(a, 2)\n" +
+        "    print(len(a))\n" +
+        "    clear(a)\n" +
+        "    shown = a\n" +
+        "    show()\n" +
+        "    insert(a, 0, 7)\n" +
+        "    print(a[0])\n" +
+        "    truncate(a, 0)\n" +
+        "    print(len(a))\n" +
+        "    insert(a, len(a), 8)\n" +
+        "    print(a[0])\n" +
+        "    let mut r = [1, 2, 3, 4, 5]\n" +
+        "    swap(r, 0, 4)\n" +
+        "    swap(r, 1, 3)\n" +
+        "    shown = r\n" +
+        "    show()\n" +
+        "    let mut s = [\"b\", \"d\"]\n" +
+        "    insert(s, 0, \"a\")\n" +
+        "    insert(s, 2, \"c\")\n" +
+        "    insert(s, len(s), \"e\")\n" +
+        "    print(pop(s))\n" +
+        "    print(remove_at(s, 1))\n" +
+        "    swap(s, 0, 2)\n" +
+        "    print(s[0])\n" +
+        "    print(s[1])\n" +
+        "    print(s[2])\n" +
+        "    truncate(s, 1)\n" +
+        "    print(len(s))\n" +
+        "    print(s[0])\n" +
+        "    clear(s)\n" +
+        "    print(len(s))\n" +
+        "    insert(s, 0, \"z\")\n" +
+        "    print(s[0])\n" +
+        "    let mut g = [0]\n" +
+        "    let mut i = 1\n" +
+        "    while i < 50 { insert(g, 0, i); i += 1 }\n" +
+        "    print(len(g))\n" +
+        "    print(g[0])\n" +
+        "    print(g[49])\n" +
+        "    let mut h = [0]\n" +
+        "    i = 1\n" +
+        "    while i < 50 { insert(h, len(h), i); i += 1 }\n" +
+        "    print(len(h))\n" +
+        "    print(h[0])\n" +
+        "    print(h[49])\n" +
+        "    let mut m = [0]\n" +
+        "    i = 1\n" +
+        "    while i < 40 { insert(m, len(m) / 2, i); i += 1 }\n" +
+        "    print(len(m))\n" +
+        "    let mut sum = 0\n" +
+        "    i = 0\n" +
+        "    while i < len(m) { sum += m[i]; i += 1 }\n" +
+        "    print(sum)\n" +
+        "    let mut total = 0\n" +
+        "    while len(h) > 0 { total += pop(h) }\n" +
+        "    print(total)\n" +
+        "    print(len(h))\n" +
+        "    insert(h, 0, 3)\n" +
+        "    print(h[0])\n" +
+        "    total = 0\n" +
+        "    while len(m) > 0 { total += remove_at(m, 0) }\n" +
+        "    print(total)\n" +
+        "    print(len(m))\n" +
+        "    clear(g)\n" +
+        "    print(len(g))\n" +
+        "    i = 0\n" +
+        "    while i < 20 { insert(g, len(g), i * i); i += 1 }\n" +
+        "    print(len(g))\n" +
+        "    print(g[19])\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("nb6-basic", "5\n10\n15\n20\n30\n40\n6\n40\n5\n15\n30\n20\n10\n3\n30\n20\n2\n2\n0\n7\n0\n8\n5\n4\n3\n2\n1\n5\ne\nb\nd\nc\na\n1\nd\n0\nz\n50\n49\n0\n50\n0\n49\n40\n780\n1225\n0\n3\n780\n0\n0\n20\n361\n")
+    probe_err("nb6-basic", "")
+    diff_probe("nb6-alias",
+        "let mut g = [1, 2, 3]\n" +
+        "fn grow_global() {\n" +
+        "    insert(g, 0, 0)\n" +
+        "    print(pop(g))\n" +
+        "    print(remove_at(g, 0))\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let mut a = [10, 20, 30]\n" +
+        "    let mut b = a\n" +
+        "    insert(b, 1, 15)\n" +
+        "    print(len(a))\n" +
+        "    print(a[1])\n" +
+        "    print(pop(b))\n" +
+        "    print(len(a))\n" +
+        "    print(remove_at(b, 0))\n" +
+        "    print(a[0])\n" +
+        "    swap(b, 0, 1)\n" +
+        "    print(a[0])\n" +
+        "    print(a[1])\n" +
+        "    truncate(b, 1)\n" +
+        "    print(len(a))\n" +
+        "    clear(b)\n" +
+        "    print(len(a))\n" +
+        "    insert(a, 0, 7)\n" +
+        "    print(b[0])\n" +
+        "    grow_global()\n" +
+        "    print(len(g))\n" +
+        "    print(g[0])\n" +
+        "    print(g[1])\n" +
+        "    let mut e = [0, 1, 2]\n" +
+        "    insert(e, pop(e), 99)\n" +
+        "    print(len(e))\n" +
+        "    print(e[0])\n" +
+        "    print(e[1])\n" +
+        "    print(e[2])\n" +
+        "    let mut f = [5, 6, 1]\n" +
+        "    print(remove_at(f, pop(f)))\n" +
+        "    print(len(f))\n" +
+        "    print(f[0])\n" +
+        "    let mut t = [9, 9, 1]\n" +
+        "    truncate(t, pop(t))\n" +
+        "    print(len(t))\n" +
+        "    print(t[0])\n" +
+        "    let mut w = [2, 20, 30, 1]\n" +
+        "    swap(w, 0, pop(w))\n" +
+        "    print(len(w))\n" +
+        "    print(w[0])\n" +
+        "    print(w[1])\n" +
+        "    print(w[2])\n" +
+        "    let mut s = [\"a\", \"b\", \"c\"]\n" +
+        "    insert(s, len(s), remove_at(s, 0))\n" +
+        "    print(s[0])\n" +
+        "    print(s[1])\n" +
+        "    print(s[2])\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("nb6-alias", "4\n15\n30\n3\n10\n15\n20\n15\n1\n0\n7\n3\n0\n2\n1\n2\n3\n0\n1\n99\n6\n1\n5\n1\n9\n3\n20\n2\n30\n")
+    probe_err("nb6-alias", "index out of bounds: 3 (len 2)\n")
+    diff_probe("nb6-trap-pop-empty",
+        "fn main() {\n" +
+        "    print(\"before\")\n" +
+        "    let mut a = [1]\n" +
+        "    clear(a)\n" +
+        "    print(pop(a))\n" +
+        "    print(\"after\")\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("nb6-trap-pop-empty", "before\n")
+    probe_err("nb6-trap-pop-empty", "pop from empty array\n")
+    diff_probe("nb6-trap-pop-empty-string",
+        "fn main() {\n" +
+        "    print(\"before\")\n" +
+        "    let mut s = [\"x\"]\n" +
+        "    let first = pop(s)\n" +
+        "    print(pop(s))\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("nb6-trap-pop-empty-string", "before\n")
+    probe_err("nb6-trap-pop-empty-string", "pop from empty array\n")
+    diff_probe("nb6-trap-remove-at-oob",
+        "fn main() {\n" +
+        "    print(\"before\")\n" +
+        "    let mut a = [1, 2]\n" +
+        "    print(remove_at(a, 2))\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("nb6-trap-remove-at-oob", "before\n")
+    probe_err("nb6-trap-remove-at-oob", "index out of bounds: 2 (len 2)\n")
+    diff_probe("nb6-trap-remove-at-negative",
+        "fn main() {\n" +
+        "    print(\"before\")\n" +
+        "    let mut a = [1, 2]\n" +
+        "    print(remove_at(a, 0 - 3))\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("nb6-trap-remove-at-negative", "before\n")
+    probe_err("nb6-trap-remove-at-negative", "index out of bounds: -3 (len 2)\n")
+    diff_probe("nb6-trap-insert-past-end",
+        "fn main() {\n" +
+        "    print(\"before\")\n" +
+        "    let mut a = [1, 2]\n" +
+        "    insert(a, 3, 9)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("nb6-trap-insert-past-end", "before\n")
+    probe_err("nb6-trap-insert-past-end", "index out of bounds: 3 (len 2)\n")
+    diff_probe("nb6-trap-insert-negative",
+        "fn main() {\n" +
+        "    print(\"before\")\n" +
+        "    let mut s = [\"a\", \"b\", \"c\"]\n" +
+        "    insert(s, 0 - 1, \"x\")\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("nb6-trap-insert-negative", "before\n")
+    probe_err("nb6-trap-insert-negative", "index out of bounds: -1 (len 3)\n")
+    diff_probe("nb6-trap-truncate-oob",
+        "fn main() {\n" +
+        "    print(\"before\")\n" +
+        "    let mut a = [1, 2]\n" +
+        "    truncate(a, 3)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("nb6-trap-truncate-oob", "before\n")
+    probe_err("nb6-trap-truncate-oob", "truncate out of bounds: 3 (len 2)\n")
+    diff_probe("nb6-trap-truncate-negative",
+        "fn main() {\n" +
+        "    print(\"before\")\n" +
+        "    let mut a = [1, 2]\n" +
+        "    truncate(a, 0 - 1)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("nb6-trap-truncate-negative", "before\n")
+    probe_err("nb6-trap-truncate-negative", "truncate out of bounds: -1 (len 2)\n")
+    diff_probe("nb6-trap-swap-oob-i",
+        "fn main() {\n" +
+        "    print(\"before\")\n" +
+        "    let mut a = [1, 2]\n" +
+        "    swap(a, 2, 0)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("nb6-trap-swap-oob-i", "before\n")
+    probe_err("nb6-trap-swap-oob-i", "index out of bounds: 2 (len 2)\n")
+    diff_probe("nb6-trap-swap-oob-j",
+        "fn main() {\n" +
+        "    print(\"before\")\n" +
+        "    let mut a = [1, 2]\n" +
+        "    swap(a, 0, 5)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("nb6-trap-swap-oob-j", "before\n")
+    probe_err("nb6-trap-swap-oob-j", "index out of bounds: 5 (len 2)\n")
+    diff_probe("nb6-trap-swap-negative",
+        "fn main() {\n" +
+        "    print(\"before\")\n" +
+        "    let mut a = [1, 2]\n" +
+        "    swap(a, 0, 0 - 2)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("nb6-trap-swap-negative", "before\n")
+    probe_err("nb6-trap-swap-negative", "index out of bounds: -2 (len 2)\n")
+    pass("PASS native array mutators (proc_run)")
+    diff_probe("nb6-forin-shrink",
+        "fn main() {\n" +
+        "    let mut a = [10, 20, 30, 40]\n" +
+        "    for x in a {\n" +
+        "        print(x)\n" +
+        "        print(pop(a))\n" +
+        "    }\n" +
+        "    print(len(a))\n" +
+        "    let mut b = [\"p\", \"q\", \"r\"]\n" +
+        "    for y in b {\n" +
+        "        print(y)\n" +
+        "        clear(b)\n" +
+        "    }\n" +
+        "    print(len(b))\n" +
+        "    let mut c = [1, 2, 3]\n" +
+        "    for z in c {\n" +
+        "        print(z)\n" +
+        "        print(remove_at(c, 0))\n" +
+        "    }\n" +
+        "    print(len(c))\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("nb6-forin-shrink", "10\n40\n20\n30\n30\n20\n40\n10\n0\np\nq\nr\n0\n1\n1\n2\n2\n3\n3\n0\n")
+    probe_err("nb6-forin-shrink", "")
+    pass("PASS native for-in shrink snapshot differential (proc_run)")
+    diff_probe("nb7-sort",
+        "let mut g = [9, -9, 9, 0]\n" +
+        "fn sort_g() {\n" +
+        "    sort(g)\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let mut xs = [5, -1, 3, 3, 0, 9223372036854775807,\n" +
+        "                  -9223372036854775807 - 1, -5, 9223372036854775807,\n" +
+        "                  -9223372036854775807 - 1]\n" +
+        "    sort(xs)\n" +
+        "    print(len(xs))\n" +
+        "    for x in xs { print(x) }\n" +
+        "    let mut sorted = [-3, -3, 0, 7, 7, 100]\n" +
+        "    sort(sorted)\n" +
+        "    for x in sorted { print(x) }\n" +
+        "    let mut backwards = [100, 7, 7, 0, -3, -3]\n" +
+        "    sort(backwards)\n" +
+        "    for x in backwards { print(x) }\n" +
+        "    let mut empty = []\n" +
+        "    sort(empty)\n" +
+        "    print(len(empty))\n" +
+        "    let mut one = [42]\n" +
+        "    sort(one)\n" +
+        "    print(one[0])\n" +
+        "    let mut ys = [3, 1, 2]\n" +
+        "    let zs = ys\n" +
+        "    sort(ys)\n" +
+        "    print(zs[0])\n" +
+        "    print(zs[1])\n" +
+        "    print(zs[2])\n" +
+        "    sort_g()\n" +
+        "    for x in g { print(x) }\n" +
+        "    push(ys, 0)\n" +
+        "    push(ys, 2)\n" +
+        "    sort(ys)\n" +
+        "    print(len(ys))\n" +
+        "    for x in ys { print(x) }\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("nb7-sort", "10\n-9223372036854775808\n-9223372036854775808\n-5\n-1\n0\n3\n3\n5\n9223372036854775807\n9223372036854775807\n-3\n-3\n0\n7\n7\n100\n-3\n-3\n0\n7\n7\n100\n0\n42\n1\n2\n3\n-9\n0\n9\n9\n5\n0\n1\n2\n2\n3\n")
+    probe_err("nb7-sort", "")
+    diff_probe("nb7-sortstrings",
+        "fn main() {\n" +
+        "    let mut ws = [\"pear\", \"Apple\", \"apple\", \"pear\", \"\", \"app\",\n" +
+        "                  \"apple\", \"Z\", \"z\", \"10\", \"2\", \"_x\", \"a\", \"aa\", \"aA\"]\n" +
+        "    sort_strings(ws)\n" +
+        "    print(len(ws))\n" +
+        "    for w in ws { print(w) }\n" +
+        "    let mut hi = [chr(255), \"z\", chr(128), chr(127), \"zz\"]\n" +
+        "    sort_strings(hi)\n" +
+        "    print(len(hi))\n" +
+        "    for w in hi { print(byte_at(w, 0)) }\n" +
+        "    let mut m = map_new()\n" +
+        "    let mut none = map_keys(m)\n" +
+        "    sort_strings(none)\n" +
+        "    print(len(none))\n" +
+        "    let mut one = [\"x\"]\n" +
+        "    sort_strings(one)\n" +
+        "    print(one[0])\n" +
+        "    let mut ys = [\"c\", \"a\", \"b\"]\n" +
+        "    let zs = ys\n" +
+        "    sort_strings(ys)\n" +
+        "    print(zs[0])\n" +
+        "    print(zs[1])\n" +
+        "    print(zs[2])\n" +
+        "    push(ys, \"aa\")\n" +
+        "    sort_strings(ys)\n" +
+        "    for w in ys { print(w) }\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("nb7-sortstrings", "15\n\n10\n2\nApple\nZ\n_x\na\naA\naa\napp\napple\napple\npear\npear\nz\n5\n122\n122\n127\n128\n255\n0\nx\na\nb\nc\na\naa\nb\nc\n")
+    probe_err("nb7-sortstrings", "")
+    diff_probe("nb7-reverse",
+        "let mut g = [1, 2, 3]\n" +
+        "fn reverse_g() {\n" +
+        "    reverse(g)\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let mut xs = [1, 2, 3, 4]\n" +
+        "    reverse(xs)\n" +
+        "    for x in xs { print(x) }\n" +
+        "    let mut ys = [1, 2, 3]\n" +
+        "    reverse(ys)\n" +
+        "    for y in ys { print(y) }\n" +
+        "    reverse(ys)\n" +
+        "    for y in ys { print(y) }\n" +
+        "    let mut empty = []\n" +
+        "    reverse(empty)\n" +
+        "    print(len(empty))\n" +
+        "    let mut one = [42]\n" +
+        "    reverse(one)\n" +
+        "    print(one[0])\n" +
+        "    let mut ws = [\"a\", \"b\", \"c\", \"d\", \"e\"]\n" +
+        "    reverse(ws)\n" +
+        "    for w in ws { print(w) }\n" +
+        "    let mut m = map_new()\n" +
+        "    let mut none = map_keys(m)\n" +
+        "    reverse(none)\n" +
+        "    print(len(none))\n" +
+        "    let mut one_s = [\"x\"]\n" +
+        "    reverse(one_s)\n" +
+        "    print(one_s[0])\n" +
+        "    let mut zs = [10, 20, 30]\n" +
+        "    let alias = zs\n" +
+        "    reverse(zs)\n" +
+        "    print(alias[0])\n" +
+        "    print(alias[2])\n" +
+        "    reverse_g()\n" +
+        "    for x in g { print(x) }\n" +
+        "    let mut extremes = [9223372036854775807, 0,\n" +
+        "                        -9223372036854775807 - 1]\n" +
+        "    sort(extremes)\n" +
+        "    reverse(extremes)\n" +
+        "    for x in extremes { print(x) }\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("nb7-reverse", "4\n3\n2\n1\n3\n2\n1\n1\n2\n3\n0\n42\ne\nd\nc\nb\na\n0\nx\n30\n10\n3\n2\n1\n9223372036854775807\n0\n-9223372036854775808\n")
+    probe_err("nb7-reverse", "")
+    diff_probe("nb7-large",
+        "fn main() {\n" +
+        "    let mut big = []\n" +
+        "    let mut s = 123456789\n" +
+        "    let mut i = 0\n" +
+        "    while i < 1000 {\n" +
+        "        s = (s * 1103515245 + 12345) % 2000000000\n" +
+        "        push(big, s - 1000000000)\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    sort(big)\n" +
+        "    print(len(big))\n" +
+        "    let mut bad = 0\n" +
+        "    let mut sum = 0\n" +
+        "    i = 0\n" +
+        "    while i < len(big) {\n" +
+        "        if i > 0 && big[i] < big[i - 1] { bad += 1 }\n" +
+        "        sum += big[i]\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(bad)\n" +
+        "    print(sum)\n" +
+        "    print(big[0])\n" +
+        "    print(big[1])\n" +
+        "    print(big[500])\n" +
+        "    print(big[998])\n" +
+        "    print(big[999])\n" +
+        "    reverse(big)\n" +
+        "    bad = 0\n" +
+        "    i = 1\n" +
+        "    while i < len(big) {\n" +
+        "        if big[i] > big[i - 1] { bad += 1 }\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(bad)\n" +
+        "    print(big[0])\n" +
+        "    print(big[999])\n" +
+        "    let mut narrow = []\n" +
+        "    s = 987654321\n" +
+        "    i = 0\n" +
+        "    while i < 1000 {\n" +
+        "        s = (s * 1103515245 + 12345) % 2000000000\n" +
+        "        push(narrow, s % 7 - 3)\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    sort(narrow)\n" +
+        "    bad = 0\n" +
+        "    sum = 0\n" +
+        "    i = 0\n" +
+        "    while i < len(narrow) {\n" +
+        "        if i > 0 && narrow[i] < narrow[i - 1] { bad += 1 }\n" +
+        "        sum += narrow[i] * (i + 1)\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(bad)\n" +
+        "    print(sum)\n" +
+        "    print(narrow[0])\n" +
+        "    print(narrow[999])\n" +
+        "    let mut asc = []\n" +
+        "    let mut desc = []\n" +
+        "    i = 0\n" +
+        "    while i < 1000 {\n" +
+        "        push(asc, i - 500)\n" +
+        "        push(desc, 499 - i)\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    sort(asc)\n" +
+        "    sort(desc)\n" +
+        "    bad = 0\n" +
+        "    i = 0\n" +
+        "    while i < 1000 {\n" +
+        "        if asc[i] != i - 500 { bad += 1 }\n" +
+        "        if desc[i] != i - 500 { bad += 1 }\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(bad)\n" +
+        "    print(asc[0])\n" +
+        "    print(desc[999])\n" +
+        "    let mut ws = [\"k0\"]\n" +
+        "    i = 1\n" +
+        "    while i < 1000 {\n" +
+        "        push(ws, \"k\" + str((i * 7919) % 1000))\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    sort_strings(ws)\n" +
+        "    print(len(ws))\n" +
+        "    for w in ws { print(w) }\n" +
+        "    reverse(ws)\n" +
+        "    print(ws[0])\n" +
+        "    print(ws[1])\n" +
+        "    print(ws[500])\n" +
+        "    print(ws[999])\n" +
+        "}\n", 0, ["PATH=/none"])
+    pass("PASS native sort/sort_strings/reverse probes against stage0 reference (proc_run)")
+}
+
+// env_get/env_has under an exactly controlled
+// environment and under a bare one, write_file and
+// append_file in twin directories, and list_dir,
+// is_dir and mkdir in twin directories with the open
+// trap, moved from native.sh with the seed
+// differential, resulting files and created modes
+// kept. proc_run refuses an env entry with an empty
+// name, so the env probe runs through env -i exactly
+// as the shell did, which also sets the '=x=eq' entry
+// proc_run cannot carry. The list_dir output itself
+// is differential only: it prints 300 sorted names.
+fn check_env_file_dir_groups() {
+    build_native_probe("nb8-env",
+        "fn main() {\n" +
+        "    print(\"[\" + env_get(\"NB8_A\") + \"]\")\n" +
+        "    print(env_has(\"NB8_A\"))\n" +
+        "    print(len(env_get(\"NB8_EMPTY\")))\n" +
+        "    print(env_has(\"NB8_EMPTY\"))\n" +
+        "    print(len(env_get(\"NB8_MISSING\")))\n" +
+        "    print(env_has(\"NB8_MISSING\"))\n" +
+        "    print(len(env_get(\"\")))\n" +
+        "    print(env_has(\"\"))\n" +
+        "    print(\"[\" + env_get(\"A=B\") + \"]\")\n" +
+        "    print(env_has(\"A=B\"))\n" +
+        "    print(\"[\" + env_get(\"A\") + \"]\")\n" +
+        "    print(\"[\" + env_get(\"=x\") + \"]\")\n" +
+        "    print(env_has(\"=\"))\n" +
+        "    print(env_has(\"PATH\"))\n" +
+        "    print(env_get(\"NB8_A\") + env_get(\"NB8_A\"))\n" +
+        "}\n")
+    build_seed_probe("nb8-env")
+    let env_rc = run_child(["/usr/bin/env", "-i",
+        "PATH=/none", "NB8_A=hello", "NB8_EMPTY=",
+        "A=B=val", "=x=eq", scratch + "/nb8-env.bin"],
+        scratch + "/nb8-env.out",
+        scratch + "/nb8-env.out.err", scratch, [], 0)
+    expect_rc("native run nb8-env", 0, env_rc)
+    let env_ref_rc = run_child(["/usr/bin/env", "-i",
+        "PATH=/none", "NB8_A=hello", "NB8_EMPTY=",
+        "A=B=val", "=x=eq", scratch + "/nb8-env.ref"],
+        scratch + "/nb8-env-ref.out",
+        scratch + "/nb8-env-ref.out.err", scratch, [], 0)
+    expect_rc("native run nb8-env-ref", 0, env_ref_rc)
+    expect_probe_same("nb8-env")
+    probe_out("nb8-env", "[hello]\n1\n0\n1\n0\n0\n0\n0\n[val]\n1\n[B=val]\n[eq]\n0\n1\nhellohello\n")
+    probe_err("nb8-env", "")
+    let bare_rc = run_child(["/usr/bin/env", "-i",
+        scratch + "/nb8-env.bin"],
+        scratch + "/nb8-env-bare.out",
+        scratch + "/nb8-env-bare.out.err", scratch, [], 0)
+    expect_rc("native run nb8-env-bare", 0, bare_rc)
+    let bare_ref_rc = run_child(["/usr/bin/env", "-i",
+        scratch + "/nb8-env.ref"],
+        scratch + "/nb8-env-bare-ref.out",
+        scratch + "/nb8-env-bare-ref.out.err", scratch,
+        [], 0)
+    expect_rc("native run nb8-env-bare-ref", 0,
+        bare_ref_rc)
+    expect_probe_same("nb8-env-bare")
+    probe_out("nb8-env-bare", "[]\n0\n0\n0\n0\n0\n0\n0\n[]\n0\n[]\n[]\n0\n0\n\n")
+    probe_err("nb8-env-bare", "")
+    pass("PASS native env_get/env_has against stage0 reference (proc_run)")
+    build_native_probe("nb8-file",
+        "fn main() {\n" +
+        "    print(write_file(\"nb8-a.txt\", \"hello\"))\n" +
+        "    print(read_file(\"nb8-a.txt\"))\n" +
+        "    print(write_file(\"nb8-a.txt\", \"x\"))\n" +
+        "    print(read_file(\"nb8-a.txt\"))\n" +
+        "    print(append_file(\"nb8-a.txt\", \"yz\"))\n" +
+        "    print(read_file(\"nb8-a.txt\"))\n" +
+        "    print(append_file(\"nb8-new.txt\", \"born-append\"))\n" +
+        "    print(read_file(\"nb8-new.txt\"))\n" +
+        "    print(write_file(\"nb8-a.txt\", \"\"))\n" +
+        "    print(len(read_file(\"nb8-a.txt\")))\n" +
+        "    print(append_file(\"nb8-a.txt\", \"again\"))\n" +
+        "    print(read_file(\"nb8-a.txt\"))\n" +
+        "    print(write_file(\"no-dir/x.txt\", \"x\"))\n" +
+        "    print(append_file(\"no-dir/x.txt\", \"x\"))\n" +
+        "    print(write_file(\"sub\", \"x\"))\n" +
+        "    print(append_file(\"sub\", \"x\"))\n" +
+        "    print(write_file(\"/dev/full\", \"data\"))\n" +
+        "    print(append_file(\"/dev/full\", \"data\"))\n" +
+        "    print(write_file(\"/dev/full\", \"\"))\n" +
+        "    print(write_file(\"/dev/stdin\", \"x\"))\n" +
+        "    print(append_file(\"/dev/stdin\", \"x\"))\n" +
+        "    print(write_file(\"/dev/stdout\", \"to-stdout\"))\n" +
+        "    print(append_file(\"/dev/stdout\", \"append-stdout\"))\n" +
+        "    print(write_file(\"/dev/stderr\", \"to-stderr\"))\n" +
+        "    print(append_file(\"/dev/stderr\", \"append-stderr\"))\n" +
+        "    print(write_file(\"\", \"x\"))\n" +
+        "    print(append_file(\"\", \"x\"))\n" +
+        "}\n")
+    build_seed_probe("nb8-file")
+    let wf_native = make_probe_dir("nb8native")
+    let wf_ref = make_probe_dir("nb8ref")
+    for dir in [wf_native, wf_ref] {
+        if!mkdir_all(dir + "/sub") {
+            fail("FAIL cannot create scratch " + dir)
+        }
+        write_or_fail(dir + "/nb8-a.txt",
+            "pre-existing longer content")
+    }
+    if!copy_file(scratch + "/nb8-file.bin",
+        wf_native + "/nb8-file.bin") {
+        fail("FAIL cannot copy nb8-file.bin")
+    }
+    if!make_executable(wf_native + "/nb8-file.bin") {
+        fail("FAIL cannot chmod nb8-file.bin")
+    }
+    if!copy_file(scratch + "/nb8-file.ref",
+        wf_ref + "/nb8-file.ref") {
+        fail("FAIL cannot copy nb8-file.ref")
+    }
+    if!make_executable(wf_ref + "/nb8-file.ref") {
+        fail("FAIL cannot chmod nb8-file.ref")
+    }
+    probe_run_dir("nb8-file",
+        wf_native + "/nb8-file.bin", wf_native, 0)
+    probe_run_dir("nb8-file-ref",
+        wf_ref + "/nb8-file.ref", wf_ref, 0)
+    expect_probe_same("nb8-file")
+    probe_out("nb8-file", "1\nhello\n1\nx\n1\nxyz\n1\nborn-append\n1\n0\n1\nagain\n0\n0\n0\n0\n0\n0\n1\n0\n0\nto-stdout1\nappend-stdout1\n1\n1\n0\n0\n")
+    probe_err("nb8-file", "to-stderrappend-stderr")
+    if len(list_dir(wf_native)) != 4
+        || len(list_dir(wf_ref)) != 4 {
+        fail("FAIL native nb8-file twin entries")
+    }
+    if read_file(wf_native + "/nb8-a.txt")
+        != read_file(wf_ref + "/nb8-a.txt")
+        || read_file(wf_native + "/nb8-a.txt") != "again" {
+        fail("FAIL native nb8-file nb8-a.txt")
+    }
+    if read_file(wf_native + "/nb8-new.txt")
+        != read_file(wf_ref + "/nb8-new.txt")
+        || read_file(wf_native + "/nb8-new.txt")
+            != "born-append" {
+        fail("FAIL native nb8-file nb8-new.txt")
+    }
+    if!is_dir(wf_native + "/sub") || !is_dir(wf_ref + "/sub")
+        || len(list_dir(wf_native + "/sub")) != 0
+        || len(list_dir(wf_ref + "/sub")) != 0 {
+        fail("FAIL native nb8-file sub")
+    }
+    if file_mode(wf_native + "/nb8-new.txt")
+        != file_mode(wf_ref + "/nb8-new.txt") {
+        fail("FAIL native nb8-file created mode")
+    }
+    pass("PASS native write_file/append_file against stage0 reference (proc_run)")
+    build_native_probe("nb9-dir",
+        "fn main() {\n" +
+        "    print(is_dir(\"d\"))\n" +
+        "    print(is_dir(\"d/a.txt\"))\n" +
+        "    print(is_dir(\"nope\"))\n" +
+        "    print(is_dir(\".\"))\n" +
+        "    print(is_dir(\"d/linkdir\"))\n" +
+        "    print(is_dir(\"d/linkfile\"))\n" +
+        "    print(is_dir(\"d/broken\"))\n" +
+        "    let here = list_dir(\".\")\n" +
+        "    print(len(here))\n" +
+        "    for n in here { print(n) }\n" +
+        "    print(len(list_dir(\"d/\")))\n" +
+        "    let mut names = list_dir(\"d\")\n" +
+        "    print(len(names))\n" +
+        "    for n in names { print(n) }\n" +
+        "    push(names, \"zzz\")\n" +
+        "    print(len(names))\n" +
+        "    print(names[len(names) - 1])\n" +
+        "    print(mkdir(\"d/newdir\"))\n" +
+        "    print(is_dir(\"d/newdir\"))\n" +
+        "    print(mkdir(\"d/newdir\"))\n" +
+        "    print(mkdir(\"d/a.txt\"))\n" +
+        "    print(mkdir(\"nope/sub\"))\n" +
+        "    print(len(list_dir(\"d/newdir\")))\n" +
+        "    let many = list_dir(\"many\")\n" +
+        "    print(len(many))\n" +
+        "    print(many[0])\n" +
+        "    print(many[len(many) - 1])\n" +
+        "    for n in many { print(n) }\n" +
+        "}\n")
+    build_seed_probe("nb9-dir")
+    let dir_native = make_probe_dir("nb9-native")
+    let dir_ref = make_probe_dir("nb9-ref")
+    for dir in [dir_native, dir_ref] {
+        if!mkdir_all(dir + "/d/sub")
+            || !mkdir_all(dir + "/many") {
+            fail("FAIL cannot create scratch " + dir)
+        }
+        write_or_fail(dir + "/d/a.txt", "")
+        write_or_fail(dir + "/d/B.txt", "")
+        write_or_fail(dir + "/d/.hidden", "")
+        write_or_fail(dir + "/d/z", "")
+        write_or_fail(dir + "/d/" + chr(195) + chr(169)
+            + ".txt", "")
+        let ln_rc = run_child(["ln", "-s", "sub",
+            dir + "/d/linkdir"], scratch + "/nb9-ln.log",
+            scratch + "/nb9-ln.log.err", scratch, [], 0)
+        expect_rc("native nb9-dir ln linkdir", 0, ln_rc)
+        let ln2_rc = run_child(["ln", "-s", "a.txt",
+            dir + "/d/linkfile"], scratch + "/nb9-ln.log",
+            scratch + "/nb9-ln.log.err", scratch, [], 0)
+        expect_rc("native nb9-dir ln linkfile", 0, ln2_rc)
+        let ln3_rc = run_child(["ln", "-s", "nope",
+            dir + "/d/broken"], scratch + "/nb9-ln.log",
+            scratch + "/nb9-ln.log.err", scratch, [], 0)
+        expect_rc("native nb9-dir ln broken", 0, ln3_rc)
+        let mut i = 299
+        while i >= 0 {
+            write_or_fail(dir + "/many/f"
+                + pad_left(str(i), 3, "0"), "")
+            i -= 1
+        }
+    }
+    if!copy_file(scratch + "/nb9-dir.bin",
+        dir_native + "/prog") {
+        fail("FAIL cannot copy nb9-dir.bin")
+    }
+    if!make_executable(dir_native + "/prog") {
+        fail("FAIL cannot chmod nb9-dir.bin")
+    }
+    if!copy_file(scratch + "/nb9-dir.ref",
+        dir_ref + "/prog") {
+        fail("FAIL cannot copy nb9-dir.ref")
+    }
+    if!make_executable(dir_ref + "/prog") {
+        fail("FAIL cannot chmod nb9-dir.ref")
+    }
+    probe_run_dir("nb9-dir", dir_native + "/prog",
+        dir_native, 0)
+    probe_run_dir("nb9-dir-ref", dir_ref + "/prog",
+        dir_ref, 0)
+    expect_probe_same("nb9-dir")
+    if file_mode(dir_native + "/d/newdir")
+        != file_mode(dir_ref + "/d/newdir") {
+        fail("FAIL native nb9-dir created mode")
+    }
+    pass("PASS native list_dir/is_dir/mkdir against stage0 reference (proc_run)")
+    build_native_probe("nb9-open",
+        "fn main() {\n" +
+        "    print(\"before\")\n" +
+        "    let names = list_dir(arg(1))\n" +
+        "    print(len(names))\n" +
+        "}\n")
+    build_seed_probe("nb9-open")
+    let open_args = ["nope", "d/a.txt", ""]
+    let mut oi = 0
+    while oi < len(open_args) {
+        let label = "nb9-open-" + str(oi)
+        let open_rc = run_child(
+            [scratch + "/nb9-open.bin", open_args[oi]],
+            scratch + "/" + label + ".out",
+            scratch + "/" + label + ".out.err",
+            dir_native, ["PATH=/none"], 1)
+        expect_rc("native run " + label, 2, open_rc)
+        let open_ref_rc = run_child(
+            [scratch + "/nb9-open.ref", open_args[oi]],
+            scratch + "/" + label + "-ref.out",
+            scratch + "/" + label + "-ref.out.err",
+            dir_ref, ["PATH=/none"], 1)
+        expect_rc("native run " + label + "-ref", 2,
+            open_ref_rc)
+        expect_probe_same(label)
+        probe_out(label, "before\n")
+        probe_err(label, "cannot open directory "
+            + open_args[oi] + "\n")
+        oi += 1
+    }
+    pass("PASS native list_dir open trap against stage0 reference (proc_run)")
+}
+
 fn main() {
     if arg_count() > 4 {
         eprint("usage: native [repo-root] [seed] [scratch]")
@@ -6144,6 +7319,8 @@ fn main() {
     check_map_struct_example_groups()
     check_struct_enum_string_groups()
     check_subset_reject_groups()
+    check_pad_path_array_groups()
+    check_env_file_dir_groups()
     // Exact size, so a dropped case or group fails
     // here instead of shrinking the corpus. Bump when
     // adding cases.
@@ -6155,9 +7332,9 @@ fn main() {
         fail("FAIL subset_reject corpus size "
             + str(subset_reject_count) + " want 25")
     }
-    if pass_count != 98 {
+    if pass_count != 109 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 98")
+            + " want 109")
     }
     print("PASS tests/native.ache shadow checks")
 }

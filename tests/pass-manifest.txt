@@ -68,17 +68,17 @@ pass	tests/run.sh	ALL TESTS PASS
 conditional	tests/native.sh	PASS z3 proof	SKIP z3 proof: python3 not found|SKIP z3 proof (libz3 not found)
 conditional	tests/native.sh	PASS native differential fuzz	SKIP native differential fuzz
 pass	tests/native.sh	PASS native fixed point: three identical generations
-pass	tests/native.sh	PASS native pad/replace/fields probes against stage0 reference
-pass	tests/native.sh	PASS native pad traps
-pass	tests/native.sh	PASS native path builtins
-pass	tests/native.sh	PASS native time and abs/min/max probes against stage0 reference
-pass	tests/native.sh	PASS native array mutators
-pass	tests/native.sh	PASS native for-in shrink snapshot differential
-pass	tests/native.sh	PASS native sort/sort_strings/reverse probes against stage0 reference
-pass	tests/native.sh	PASS native env_get/env_has against stage0 reference
-pass	tests/native.sh	PASS native write_file/append_file against stage0 reference
-pass	tests/native.sh	PASS native list_dir/is_dir/mkdir against stage0 reference
-pass	tests/native.sh	PASS native list_dir open trap against stage0 reference
+pass	tests/native.ache	PASS native pad/replace/fields probes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native pad traps (proc_run)
+pass	tests/native.ache	PASS native path builtins (proc_run)
+pass	tests/native.ache	PASS native time and abs/min/max probes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native array mutators (proc_run)
+pass	tests/native.ache	PASS native for-in shrink snapshot differential (proc_run)
+pass	tests/native.ache	PASS native sort/sort_strings/reverse probes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native env_get/env_has against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native write_file/append_file against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native list_dir/is_dir/mkdir against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native list_dir open trap against stage0 reference (proc_run)
 pass	tests/native.sh	PASS native to_bytes/from_bytes against stage0 reference
 pass	tests/native.sh	PASS native from_bytes range trap against stage0 reference
 pass	tests/native.sh	PASS native stdin probes against stage0 reference
@@ -330,14 +330,14 @@ count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
 count	tests/run.ache	5	^[[:space:]]*check_emit_one\(
 count	tests/native.ache	295	^[[:space:]]*seed_reject\(
 count	tests/native.ache	25	^[[:space:]]*subset_reject\(
-count	tests/native.ache	110	^[[:space:]]*probe_out\(
-count	tests/native.ache	110	^[[:space:]]*probe_err\(
+count	tests/native.ache	147	^[[:space:]]*probe_out\(
+count	tests/native.ache	147	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	107	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	79	^[[:space:]]*diag_golden\(
 count	tests/native.sh	34	^run_probe[[:space:]]
-count	tests/native.sh	60	^[a-z_]+_(probe|reject|trap)[[:space:]]
+count	tests/native.sh	38	^[a-z_]+_(probe|reject|trap)[[:space:]]
 count	tests/native.sh	11	^[[:space:]]*seed_reject[[:space:]]
 count	tests/native-reject.cases	271	^===[[:space:]]
 count	tests/platform-real.ache	11	^[[:space:]]*build_one\(target, "probe
