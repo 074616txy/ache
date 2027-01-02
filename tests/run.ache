@@ -695,8 +695,8 @@ fn accept_one(label: string, src: string, want: string) {
 fn check_examples() {
     let names = ["hello", "fib", "arrays", "structs",
         "maps", "globals", "strings", "enums", "match",
-        "types"]
-    if len(names) != 10 {
+        "types", "defer"]
+    if len(names) != 11 {
         fail("FAIL examples list truncated")
     }
     for name in names {
@@ -708,6 +708,62 @@ fn check_examples() {
         != "ache io works" {
         fail("FAIL io example scratch file")
     }
+    // The modules example is a directory entry, not
+    // examples/<name>.ache; build and run it against its
+    // golden the same way.
+    let mod_bin = scratch_path("ex-modules")
+    expect_seed("build examples/modules",
+        ["build", "examples/modules/main.ache", "-o", mod_bin],
+        "build-modules.log", 0)
+    let mod_out = scratch_path("ex-modules.out")
+    expect_child("run examples/modules", [mod_bin], mod_out,
+        root, 0)
+    expect_file_eq("examples/modules output", mod_out,
+        "tests/modules.expected")
+    // Every tests/*.expected golden is accounted for: either
+    // run above, or listed here as check-only because the
+    // example is outside the native build subset today
+    // (ache build rejects it with a native subset:
+    // diagnostic). A new golden that nobody runs, or a
+    // pending example that starts building, fails here
+    // instead of silently rotting.
+    let pending = ["async", "channels", "generics", "interp",
+        "lambdas", "patterns", "traits"]
+    let mut goldens = split("", ",")
+    for entry in list_dir(join_path("tests")) {
+        if ends_with(entry, ".expected") {
+            push(goldens,
+                slice(entry, 0, len(entry) - len(".expected")))
+        }
+    }
+    sort_strings(goldens)
+    let mut accounted = split("", ",")
+    for name in names {
+        push(accounted, name)
+    }
+    push(accounted, "io")
+    push(accounted, "modules")
+    for name in pending {
+        push(accounted, name)
+        // Pin the reason: still outside the native subset.
+        let bin = scratch_path("ex-pending-" + name)
+        let rc = seed_run("build pending examples/" + name,
+            ["build", "examples/" + name + ".ache", "-o", bin],
+            "build-pending-" + name + ".log")
+        if rc == 0 {
+            fail("FAIL pending example now builds: " + name
+                + " (move it to the runnable list)")
+        }
+        if!contains(read_file(scratch_path(
+                "build-pending-" + name + ".log.err")),
+                "native subset:") {
+            fail("FAIL pending example rejected for a new "
+                + "reason: " + name)
+        }
+    }
+    sort_strings(accounted)
+    check_same("example goldens", "tests/*.expected", goldens,
+        "runnable+pending", accounted)
     pass("PASS examples build and run (proc_run)")
 }
 
