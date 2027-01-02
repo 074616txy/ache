@@ -23,7 +23,12 @@ error, 2 usage/IO error. Only `fetch` and `update` may touch
 the network or rewrite the lockfile, and only for git
 dependencies. `build` and `verify` are fully offline: they read
 only ache.toml, ache.lock, and the vendored tree, and never
-mutate the lock.
+mutate the lock. A package entry may not use `use` imports:
+concatenation is the linking model, and an import in the
+concatenated unit would resolve against the build directory
+(or an absolute host path), reading files outside the hashed
+vendored payload that `verify` just vouched for. `build`
+rejects any `use` token in the unit before checking it.
 
 Environment:
   ACHE_BIN   ache checker binary (default: <repo>/bootstrap/ache-linux-x86_64,
@@ -346,6 +351,17 @@ def resolve(root_manifest, fetch_dir):
         if name in stack:
             cycle = stack[stack.index(name):] + [name]
             err("error: dependency cycle: %s" % " -> ".join(cycle))
+        # The local-filesystem fence is checked before the
+        # diamond cache: a package first reached from a
+        # local (root/path) parent must not silently satisfy
+        # the same requirement from a git parent, or whether
+        # a git dependency may reach path/file:// sources
+        # would depend on alphabetical visit order.
+        if not local_parent and ("path" in spec or
+                                 spec.get("git", "").startswith("file://")):
+            err("error: dependency %s: a git dependency may not "
+                "reach the local filesystem with path or file://"
+                % name)
         if name in nodes:
             if nodes[name]["key"] != key:
                 err("error: dependency %s required from two sources: "
@@ -353,11 +369,6 @@ def resolve(root_manifest, fetch_dir):
                     % (name, nodes[name]["key"], nodes[name]["chain"],
                        key, chain))
             return
-        if not local_parent and ("path" in spec or
-                                 spec.get("git", "").startswith("file://")):
-            err("error: dependency %s: a git dependency may not "
-                "reach the local filesystem with path or file://"
-                % name)
         commit = None
         if "path" in spec:
             dep_root = os.path.normpath(
@@ -880,6 +891,30 @@ def cmd_build(args):
     with open(unit_path, "w", errors="surrogateescape") as f:
         f.write(unit)
     seed = find_seed()
+    # No `use` imports in the concatenated unit. The checker
+    # expands imports relative to the unit file (target/) or
+    # by absolute path, so a dependency entry carrying
+    # `use "/host/secret.ache" as s` would compile host code
+    # that is in neither the lockfile nor the hashed vendored
+    # payload, and `verify` would still pass. Ask the same
+    # checker to lex the unit -- its token stream is exact
+    # where a text scan would guess at strings and comments
+    # -- and refuse any `use` keyword token. A lex failure is
+    # a source error, reported like a check failure.
+    r = subprocess.run([seed, "lex", unit_path],
+                       capture_output=True, text=True,
+                       errors="surrogateescape")
+    if r.returncode != 0:
+        sys.stderr.write(r.stderr)
+        err("error: check failed for %s" % unit_path)
+    for line in r.stdout.splitlines():
+        parts = line.split(" ", 2)
+        if len(parts) == 3 and parts[0] == "KW" \
+                and parts[2] == "use":
+            err("error: %s: package entries may not use "
+                "`use` imports (concatenation is the linking "
+                "model; an import would read outside the "
+                "vendored, hashed payload)" % unit_path)
     r = subprocess.run([seed, "check", unit_path],
                        capture_output=True, text=True,
                        errors="surrogateescape")

@@ -1,6 +1,7 @@
 // text.ache -- text utilities in pure Ache.
 //
-// There is no module system yet, so use this file by concatenation:
+// This file is not an importable module (it has no pub
+// exports), so use it by concatenation:
 // put its contents above your own code in one .ache file. It defines
 // no main of its own.
 //
@@ -83,9 +84,9 @@
 // - text_title is ASCII only; accented and other non-ASCII
 //   letters pass through unchanged, where Python would fold
 //   them.
-// - text_count_overlapping is quadratic in the worst case
-//   (repetitive text, short needle). The count builtin is the
-//   fast non-overlapping path.
+// - text_count_overlapping is a single KMP scan, linear in
+//   len(s) + len(sub) even on repetitive text. The count
+//   builtin is the fast non-overlapping path.
 // - Nothing is freed, as everywhere in Ache; the intermediate
 //   pieces live until the process exits.
 //
@@ -302,15 +303,46 @@ fn text_count_overlapping(s: string, sub: string) -> int {
     if sub == "" {
         return len(s) + 1
     }
-    let mut total = 0
-    let mut pos = 0
-    while pos <= len(s) {
-        let hit = index_of_from(s, sub, pos)
-        if hit < 0 {
-            return total
+    let m = len(sub)
+    if m > len(s) {
+        return 0
+    }
+    // One KMP scan. Restarting index_of_from at hit + 1 (the
+    // previous implementation) rebuilt the needle's prefix
+    // table and rescanned the matched span on every hit, so
+    // repetitive text with a long needle -- "a" * 200000
+    // against "a" * 2000 -- cost O(len(s) * len(sub)). Here
+    // the table is built once and a full match falls back
+    // through it, which is what makes overlapping hits
+    // countable in the same pass.
+    let mut pi = [0]
+    let mut k = 0
+    let mut i = 1
+    while i < m {
+        while k > 0 && byte_at(sub, i) != byte_at(sub, k) {
+            k = pi[k - 1]
         }
-        total += 1
-        pos = hit + 1
+        if byte_at(sub, i) == byte_at(sub, k) {
+            k += 1
+        }
+        push(pi, k)
+        i += 1
+    }
+    let mut total = 0
+    let mut j = 0
+    i = 0
+    while i < len(s) {
+        while j > 0 && byte_at(s, i) != byte_at(sub, j) {
+            j = pi[j - 1]
+        }
+        if byte_at(s, i) == byte_at(sub, j) {
+            j += 1
+        }
+        if j == m {
+            total += 1
+            j = pi[j - 1]
+        }
+        i += 1
     }
     return total
 }

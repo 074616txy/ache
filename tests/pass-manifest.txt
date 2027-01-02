@@ -59,6 +59,7 @@ conditional	tests/run.sh	PASS freebsd execution	SKIP freebsd execution
 pass	tests/run.sh	PASS freebsd-x86_64 target driver
 pass	tests/run.sh	PASS android-arm64 target driver
 pass	tests/run.sh	PASS unified build dispatch
+pass	tests/run.sh	PASS accumulator recursion
 pass	tests/run.sh	PASS path escaping in diagnostics
 pass	tests/run.sh	PASS echo escaping in diagnostics and traps
 pass	tests/run.sh	PASS standard stream aliases keep program order
@@ -261,6 +262,7 @@ pass	tests/native.ache	PASS native lex/parse differential against seed (proc_run
 pass	tests/native.ache	PASS native bitwise compound assignment differential (proc_run)
 pass	tests/native.ache	PASS native deferred local loads (proc_run)
 pass	tests/native.ache	PASS native register compare (proc_run)
+pass	tests/native.ache	PASS native two-address compound and folds (proc_run)
 pass	tests/native.ache	PASS native env_set/env_unset/cwd/chdir/pid (proc_run)
 pass	tests/native.ache	PASS native evaluation order (proc_run)
 pass	tests/native.ache	PASS native builtin arity (proc_run)
@@ -334,13 +336,13 @@ skip	tests/native.sh	1	SKIP native: Linux x86-64 required
 skip	tests/platform-real.ache	3	SKIP
 count	tests/run.ache	406	^[[:space:]]*add_reject\(
 count	tests/run.ache	70	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )?check_diff_source\(
-count	tests/run.ache	22	^[[:space:]]*expect_seed\(
+count	tests/run.ache	23	^[[:space:]]*expect_seed\(
 count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
 count	tests/run.ache	5	^[[:space:]]*check_emit_one\(
 count	tests/native.ache	352	^[[:space:]]*seed_reject\(
 count	tests/native.ache	25	^[[:space:]]*subset_reject\(
-count	tests/native.ache	193	^[[:space:]]*probe_out\(
-count	tests/native.ache	196	^[[:space:]]*probe_err\(
+count	tests/native.ache	194	^[[:space:]]*probe_out\(
+count	tests/native.ache	197	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
@@ -348,7 +350,7 @@ count	tests/run.ache	100	^[[:space:]]*diag_golden\(
 count	tests/native.sh	0	^run_probe[[:space:]]
 count	tests/native.sh	0	^[a-z_]+_(probe|reject|trap)[[:space:]]
 count	tests/native.sh	0	^[[:space:]]*seed_reject[[:space:]]
-count	tests/native-reject.cases	271	^===[[:space:]]
+count	tests/native-reject.cases	274	^===[[:space:]]
 count	tests/platform-real.ache	11	^[[:space:]]*build_one\(target, "probe
 count	tests/platform-real.ache	11	^[[:space:]]*check_probe_run\(target, "probe
 pass	tests/diff-fuzz.ache	PASS differential fuzz (

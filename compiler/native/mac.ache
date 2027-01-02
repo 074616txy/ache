@@ -5864,6 +5864,9 @@ fn call_mac(i: int, stmt_pos: bool) -> int {
     if find_local(name) >= 0 {
         fail_mac("variable shadows function " + name)
     }
+    if name == "main" {
+        fail_mac("cannot call main")
+    }
     let id = find_fn(name)
     if id < 0 {
         fail_mac("unsupported function " + name)
@@ -6313,7 +6316,7 @@ fn collect_types_mac(prog: int) {
             while fi < struct_nfield[cur] {
                 let fk = field_kinds[
                     struct_field_at[cur] + fi]
-                if fk >= 100 && fk < 200 {
+                if fk >= 100 && fk < 100000 {
                     if fk - 100 == sid {
                         fail_mac("cyclic struct " +
                             struct_names[sid])

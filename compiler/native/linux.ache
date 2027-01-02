@@ -4717,6 +4717,9 @@ fn call_linux(i: int, stmt_pos: bool) -> int {
     if find_local(name) >= 0 {
         fail_linux("variable shadows function " + name)
     }
+    if name == "main" {
+        fail_linux("cannot call main")
+    }
     let id = find_fn(name)
     if id < 0 {
         fail_linux("unsupported function " + name)

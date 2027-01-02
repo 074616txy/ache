@@ -6243,6 +6243,9 @@ fn call_win(i: int, stmt_pos: bool) -> int {
     if find_local(name) >= 0 {
         fail_win("variable shadows function " + name)
     }
+    if name == "main" {
+        fail_win("cannot call main")
+    }
     let id = find_fn(name)
     if id < 0 {
         fail_win("unsupported function " + name)
@@ -6802,7 +6805,7 @@ fn collect_types_win(prog: int) {
             while fi < struct_nfield[cur] {
                 let fk = field_kinds[
                     struct_field_at[cur] + fi]
-                if fk >= 100 && fk < 200 {
+                if fk >= 100 && fk < 100000 {
                     if fk - 100 == sid {
                         fail_win("cyclic struct " +
                             struct_names[sid])

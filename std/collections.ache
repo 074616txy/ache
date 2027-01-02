@@ -1,7 +1,8 @@
 // collections.ache -- deques, heaps, disjoint-set union, an LRU
 // cache and bitsets in pure Ache.
 //
-// There is no module system yet, so use this file by concatenation:
+// This file is not an importable module (it has no pub
+// exports), so use it by concatenation:
 // put its contents above your own code in one .ache file. It defines
 // no main of its own. The deque_, heap_, dsu_, lru_ and bitset_
 // prefixes are reserved by this file, along with collections_reset

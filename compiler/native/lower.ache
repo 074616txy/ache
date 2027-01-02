@@ -156,6 +156,20 @@ let mut fold_val = [0]
 let mut fold_str = [""]
 let mut fold_out_val = 0
 let mut fold_out_str = ""
+// Accumulator-recursion transform state (see ar_transform_fn
+// near lower_fn_body). The tables are 1-based with a sentinel
+// at index 0 and are reset for every candidate function, so a
+// rejected candidate leaves nothing behind for the next one.
+let mut ar_name = ""
+let mut ar_op = ""
+let mut ar_call = -1
+let mut ar_rec_cond = -1
+let mut ar_last_base = -1
+let mut ar_params = [""]
+let mut ar_terms = [0]
+let mut ar_conds = [0]
+let mut ar_bases = [0]
+let mut ar_nexts = [0]
 // Name indexes over the type tables above, in the same spirit as
 // the function/global indexes: the dense tables keep declaration
 // order and kinds, these only map a name to its table position,
@@ -193,6 +207,23 @@ let mut defer_live = [0]
 let mut ndefers = 0
 let mut loop_defer_base = 0
 let mut defer_expand_depth = 0
+// Bounded recursive inlining state (see inline_call below):
+// the current expansion nesting depth, the end label each
+// nesting level's returns jump to, and the expansion-node
+// budget left for the function being lowered. The scope
+// arrays are validator scratch, rebuilt per candidate.
+let mut inl_depth = 0
+let mut inl_ends = [0]
+let mut inl_budget = 900
+let mut inl_scope_names = [""]
+let mut inl_scope_kinds = [0]
+let mut inl_scope_muts = [0]
+let mut inl_scope_n = 0
+let mut inl_nodes = 0
+let mut inl_self_calls = 0
+let mut inl_tail_calls = 0
+let mut inl_self_name = ""
+let mut inl_self_arity = 0
 
 fn fail_native(msg: string) {
     eprint("native subset: " + esc_path(msg))
@@ -3317,8 +3348,12 @@ fn combine(s: string, lk: int, rk: int) -> int {
     }
     if s == "+" && k == 2 { call_rt(6);
         return 2 }
-    if k == 2 && s != "==" && s != "!=" && s != "<" && s != ">=" &&
-       s != "<=" && s != ">" {
+    // Strings concatenate and compare for equality only: the
+    // checker rejects ordering on strings, so <, <=, > and >=
+    // reject here too instead of silently ordering by strcmp
+    // when lower runs on unchecked source. Every platform
+    // driver already rejects them the same way.
+    if k == 2 && s != "==" && s != "!=" {
         fail_native("operator " + s + " on string")
     }
     // Int arith/bitwise and int/bool comparisons combine
@@ -3646,13 +3681,19 @@ fn bin_native(i: int) -> int {
                     else if op == "|=" { emit_or_rr(dreg, dreg) }
                     else { emit_xor_rr(dreg, dreg) }
                 } else {
-                    load_ident(rcx, rid)
-                    if op == "+=" { emit_add_rr(dreg, rcx) }
-                    else if op == "-=" { emit_sub_rr(dreg, rcx) }
-                    else if op == "*=" { emit_imul_rr(dreg, rcx) }
-                    else if op == "&=" { emit_and_rr(dreg, rcx) }
-                    else if op == "|=" { emit_or_rr(dreg, rcx) }
-                    else { emit_xor_rr(dreg, rcx) }
+                    // A register-resident right side is already
+                    // the operand; only a slot or global loads
+                    // through rcx.
+                    let mut sreg = rcx
+                    if rid > 0 && local_regs[rid] != 0 {
+                        sreg = local_regs[rid]
+                    } else { load_ident(rcx, rid) }
+                    if op == "+=" { emit_add_rr(dreg, sreg) }
+                    else if op == "-=" { emit_sub_rr(dreg, sreg) }
+                    else if op == "*=" { emit_imul_rr(dreg, sreg) }
+                    else if op == "&=" { emit_and_rr(dreg, sreg) }
+                    else if op == "|=" { emit_or_rr(dreg, sreg) }
+                    else { emit_xor_rr(dreg, sreg) }
                 }
                 emit_mov_rr(rax, dreg)
                 return k
@@ -3683,6 +3724,41 @@ fn bin_native(i: int) -> int {
                 }
             }
             if op != "=" {
+                // Two-address form for a general right side:
+                // a register-resident int destination operates
+                // on the right value in rax in place, with no
+                // rsi/rdi staging and no store back. The
+                // destination register is callee-saved, so it
+                // still holds the old value after the right
+                // side runs, provided the right side neither
+                // assigns nor rebinds the name (assigns_name
+                // is budgeted and conservative, so an
+                // over-budget or shadowing right side keeps
+                // the snapshot path). A trap on the right
+                // leaves the binding untouched either way,
+                // and division, modulo and shifts keep the
+                // checked combine path.
+                let mut two_addr = 0
+                if k == 1 && dest_id > 0 &&
+                   local_regs[dest_id] != 0 &&
+                   (op == "+=" || op == "-=" || op == "*=" ||
+                    op == "&=" || op == "|=" || op == "^=") {
+                    defer_visits = 0
+                    if assigns_name(b, ntext[a]) == 0 {
+                        two_addr = 1
+                    }
+                }
+                if two_addr == 1 {
+                    let dreg = local_regs[dest_id]
+                    if op == "+=" { emit_add_rr(dreg, rax) }
+                    else if op == "-=" { emit_sub_rr(dreg, rax) }
+                    else if op == "*=" { emit_imul_rr(dreg, rax) }
+                    else if op == "&=" { emit_and_rr(dreg, rax) }
+                    else if op == "|=" { emit_or_rr(dreg, rax) }
+                    else { emit_xor_rr(dreg, rax) }
+                    emit_mov_rr(rax, dreg)
+                    return k
+                }
                 emit_mov_rr(rsi, rax)
                 if defer_old == 1 { load_ident(rdi, dest_id) }
                 else { emit_mov_load_rbp(rdi, old) }
@@ -3813,6 +3889,24 @@ fn bin_native(i: int) -> int {
     }
     let slot = save_result()
     let right = expr_native(b)
+    // A commutative int operator folds the spilled left
+    // value straight into the right value in rax as a
+    // memory operand, instead of staging both sides
+    // through rsi and rdi for combine. Kinds are checked
+    // here exactly as combine would: both int, and the
+    // operator is one int arithmetic accepts, so no
+    // rejection moves or disappears. Non-commutative and
+    // checked operators keep the combine path.
+    if left == 1 && right == 1 &&
+       (op == "+" || op == "*" || op == "&" || op == "|" ||
+        op == "^") {
+        if op == "+" { emit_add_mem(rax, rbp, slot) }
+        else if op == "*" { emit_imul_mem(rax, rbp, slot) }
+        else if op == "&" { emit_alu_mem(0x23, rax, rbp, slot) }
+        else if op == "|" { emit_alu_mem(0x0B, rax, rbp, slot) }
+        else { emit_alu_mem(0x33, rax, rbp, slot) }
+        return 1
+    }
     emit_mov_rr(rsi, rax)
     emit_mov_load_rbp(rdi, slot)
     return combine(op, left, right)
@@ -4256,17 +4350,49 @@ fn emit_gcd_loop() {
     label_define(done)
 }
 
-// Small leaf inlining: a user function whose whole body is
-// one return of a small pure int expression over its int
-// parameters (no calls, no globals, no indexing) expands at
-// the call site. Arguments evaluate left to right into fresh
-// slots exactly as a call would snapshot them, parameters
-// bind only after every argument ran (so an argument naming
-// a caller local the parameter shadows still reads the
-// caller binding), and the body expression then lowers with
-// the ordinary machinery, traps included. Anything outside
-// the shape returns -1 before emitting a byte and the call
-// proceeds as before.
+// Small-function inlining, two shapes. A leaf function whose
+// whole body is one return of a small pure int expression
+// over its int parameters (no calls, no globals, no
+// indexing) expands at the call site. A small self-recursive
+// int function expands too, but only a bounded number of
+// levels deep: each expansion's self calls may expand again
+// until the depth cap, where they become ordinary calls, so
+// the recursion itself is never unrolled without limit and
+// the deepest frame is the real function. A per-function
+// expansion budget (in body nodes, reset by reserve_frame)
+// caps the total growth one enclosing function can take on,
+// however many call sites it has, and a body-node cap keeps
+// any single candidate small. Arguments evaluate left to
+// right into fresh slots exactly as a call would snapshot
+// them, parameters bind only after every argument ran (so
+// an argument naming a caller local the parameter shadows
+// still reads the caller binding), and the body then lowers
+// with the ordinary machinery, traps and evaluation order
+// included. Anything outside the shapes returns -1 before
+// emitting a byte and the call proceeds as before.
+//
+// The recursive shape is deliberately narrow so that
+// lowering the body in place cannot change semantics:
+// int parameters and return, int/bool locals, if/else,
+// let, assignment to a mutable local, and return; int and
+// bool expressions over parameters and locals, with the
+// only calls being self calls. No loops, defer, match, ?,
+// globals, indexing, or other calls: a body using any of
+// those is simply not inlined, which preserves their
+// semantics exactly. The body must return on every path,
+// so an expansion never falls through with a stale rax.
+// Returns inside an expansion jump to that expansion's end
+// label (see stmt_native): they run no defers (the body
+// has none, and the caller's belong to the caller's own
+// return) and never take the tail-call jump. A self call
+// in tail position of the real function is not inlined at
+// all, so tail recursion keeps its constant stack; inside
+// an expansion the depth cap ends in an ordinary call to
+// the real function, whose own tail calls then jump as
+// before. A purely tail-recursive function (every self
+// call is the whole returned expression) is not inlined
+// anywhere: its real body already jumps, and an expansion
+// would only move one iteration's work into the caller.
 fn inline_expr_ok(node: int, names: [string], budget: int) -> int {
     if budget <= 0 {
         return 0 }
@@ -4298,7 +4424,204 @@ fn inline_expr_ok(node: int, names: [string], budget: int) -> int {
     return 0
 }
 
-fn inline_leaf(i: int, name: string, nargs: int) -> int {
+// Validator scope lookup, innermost first; 0 when absent.
+fn inl_scope_find(name: string) -> int {
+    let mut j = inl_scope_n
+    while j >= 1 {
+        if inl_scope_names[j] == name {
+            return j }
+        j -= 1
+    }
+    return 0
+}
+
+fn inl_scope_push(name: string, kind: int, mut_flag: int) {
+    inl_scope_n += 1
+    if inl_scope_n == len(inl_scope_names) {
+        push(inl_scope_names, name)
+        push(inl_scope_kinds, kind)
+        push(inl_scope_muts, mut_flag)
+    } else {
+        inl_scope_names[inl_scope_n] = name
+        inl_scope_kinds[inl_scope_n] = kind
+        inl_scope_muts[inl_scope_n] = mut_flag
+    }
+}
+
+// Kind of an expression in the recursive shape (1 int,
+// 6 bool), or 0 when the expression is outside it. Every
+// node charges the body-node cap, so validation itself is
+// bounded however the body is written.
+fn inl_expr_kind(node: int) -> int {
+    inl_nodes += 1
+    if inl_nodes > 64 || node < 0 {
+        return 0 }
+    let k = nkind[node]
+    let a = nchild[node]
+    if k == "int" {
+        return 1 }
+    if k == "bool" {
+        return 6 }
+    if k == "ident" {
+        let at = inl_scope_find(ntext[node])
+        if at == 0 {
+            return 0 }
+        return inl_scope_kinds[at]
+    }
+    if k == "un" {
+        let t = inl_expr_kind(a)
+        if ntext[node] == "!" && t == 6 {
+            return 6 }
+        if (ntext[node] == "-" || ntext[node] == "~") && t == 1 {
+            return 1 }
+        return 0
+    }
+    if k == "call" {
+        if a < 0 || nkind[a] != "ident" ||
+           ntext[a] != inl_self_name ||
+           inl_scope_find(inl_self_name) != 0 {
+            return 0 }
+        let mut seen_args = 0
+        let mut argn = nnext[a]
+        while argn >= 0 {
+            if inl_expr_kind(argn) != 1 {
+                return 0 }
+            seen_args += 1
+            argn = nnext[argn]
+        }
+        if seen_args != inl_self_arity {
+            return 0 }
+        inl_self_calls += 1
+        return 1
+    }
+    if k == "bin" {
+        let op = ntext[node]
+        let b = nnext[a]
+        if op == "=" || op == "+=" || op == "-=" || op == "*=" ||
+           op == "/=" || op == "%=" || op == "&=" || op == "|=" ||
+           op == "^=" || op == "<<=" || op == ">>=" {
+            if nkind[a] != "ident" {
+                return 0 }
+            let at = inl_scope_find(ntext[a])
+            if at == 0 || inl_scope_muts[at] == 0 {
+                return 0 }
+            let want = inl_scope_kinds[at]
+            if op != "=" && want != 1 {
+                return 0 }
+            if inl_expr_kind(b) != want {
+                return 0 }
+            return want
+        }
+        let lk = inl_expr_kind(a)
+        if lk == 0 {
+            return 0 }
+        let rk = inl_expr_kind(b)
+        if rk == 0 {
+            return 0 }
+        if op == "&&" || op == "||" {
+            if lk == 6 && rk == 6 {
+                return 6 }
+            return 0
+        }
+        if op == "==" || op == "!=" {
+            if lk == rk {
+                return 6 }
+            return 0
+        }
+        if op == "<" || op == "<=" || op == ">" || op == ">=" {
+            if lk == 1 && rk == 1 {
+                return 6 }
+            return 0
+        }
+        if op == "+" || op == "-" || op == "*" || op == "/" ||
+           op == "%" || op == "<<" || op == ">>" || op == "&" ||
+           op == "|" || op == "^" {
+            if lk == 1 && rk == 1 {
+                return 1 }
+            return 0
+        }
+        return 0
+    }
+    return 0
+}
+
+// Whether a statement is in the recursive shape and always
+// returns: 1 always returns, 0 may fall through, -1 outside
+// the shape.
+fn inl_stmt_ok(node: int) -> int {
+    inl_nodes += 1
+    if inl_nodes > 64 || node < 0 {
+        return -1 }
+    let k = nkind[node]
+    let a = nchild[node]
+    if k == "block" {
+        let saved = inl_scope_n
+        let mut returns = 0
+        let mut c = a
+        while c >= 0 {
+            let r = inl_stmt_ok(c)
+            if r < 0 {
+                inl_scope_n = saved
+                return -1 }
+            returns = r
+            c = nnext[c]
+        }
+        inl_scope_n = saved
+        return returns
+    }
+    if k == "return" {
+        if a >= 0 && nkind[a] == "call" && nchild[a] >= 0 &&
+           nkind[nchild[a]] == "ident" &&
+           ntext[nchild[a]] == inl_self_name {
+            inl_tail_calls += 1
+        }
+        if a < 0 || inl_expr_kind(a) != 1 {
+            return -1 }
+        return 1
+    }
+    if k == "if" {
+        if inl_expr_kind(a) != 6 {
+            return -1 }
+        let then_r = inl_stmt_ok(nnext[a])
+        if then_r < 0 {
+            return -1 }
+        let else_node = nnext[nnext[a]]
+        if else_node < 0 {
+            return 0 }
+        let else_r = inl_stmt_ok(else_node)
+        if else_r < 0 {
+            return -1 }
+        if then_r == 1 && else_r == 1 {
+            return 1 }
+        return 0
+    }
+    if k == "let" {
+        let t = inl_expr_kind(a)
+        if t != 1 && t != 6 {
+            return -1 }
+        let annot = nnext[a]
+        if annot >= 0 {
+            if nkind[annot] != "ident" {
+                return -1 }
+            if ntext[annot] == "int" && t != 1 {
+                return -1 }
+            if ntext[annot] == "bool" && t != 6 {
+                return -1 }
+            if ntext[annot] != "int" && ntext[annot] != "bool" {
+                return -1 }
+        }
+        inl_scope_push(ntext[node], t, nflag[node])
+        return 0
+    }
+    if k == "expr" {
+        if inl_expr_kind(a) == 0 {
+            return -1 }
+        return 0
+    }
+    return -1
+}
+
+fn inline_call(i: int, name: string, nargs: int, tail: int) -> int {
     if nargs < 1 || nargs > 3 || name_is_var(name) {
         return -1 }
     let mut id = 0
@@ -4322,14 +4645,48 @@ fn inline_leaf(i: int, name: string, nargs: int) -> int {
         if ntext[p] != "->" { push(names, ntext[p]) }
         p = nnext[p]
     }
-    if p < 0 || nkind[p] != "block" {
+    if p < 0 || nkind[p] != "block" || len(names) != nargs {
         return -1 }
     let stmt = nchild[p]
-    if stmt < 0 || nnext[stmt] >= 0 || nkind[stmt] != "return" {
-        return -1 }
-    let body = nchild[stmt]
-    if body < 0 || inline_expr_ok(body, names, 21) == 0 {
-        return -1 }
+    let mut leaf_body = -1
+    if stmt >= 0 && nnext[stmt] < 0 && nkind[stmt] == "return" {
+        let body = nchild[stmt]
+        if body >= 0 && inline_expr_ok(body, names, 21) == 1 {
+            leaf_body = body
+        }
+    }
+    if leaf_body < 0 {
+        // Recursive shape: no tail position (the tail jump
+        // is worth more than the expansion), a depth cap,
+        // and enough of this function's budget left for the
+        // whole body. Validation runs before any byte is
+        // emitted, so a rejection leaves the call untouched.
+        // The cap is three levels for a small body and two
+        // for a larger one: the expansion tree grows with
+        // body size times branching, and past roughly
+        // twenty nodes the third level's code and register
+        // pressure cost more than the calls it saves.
+        if tail == 1 || inl_depth >= 3 {
+            return -1 }
+        inl_scope_n = 0
+        j = 0
+        while j < nargs {
+            inl_scope_push(names[j], 1, 0)
+            j += 1
+        }
+        inl_nodes = 0
+        inl_self_calls = 0
+        inl_tail_calls = 0
+        inl_self_name = name
+        inl_self_arity = nargs
+        if inl_stmt_ok(p) != 1 || inl_self_calls == 0 ||
+           inl_self_calls == inl_tail_calls ||
+           inl_nodes > inl_budget {
+            return -1 }
+        if inl_nodes > 20 && inl_depth >= 2 {
+            return -1 }
+        inl_budget -= inl_nodes
+    }
     let saved_live = live
     let saved_slot = next_slot
     let mut slots: [int] = []
@@ -4342,14 +4699,52 @@ fn inline_leaf(i: int, name: string, nargs: int) -> int {
     }
     j = 0
     while j < nargs {
-        native_local(names[j], 1, slots[j], 0)
+        // A recursive expansion's parameters take a free
+        // callee-saved register when the frame reserved
+        // placeholders for them: the body reads its
+        // parameters several times and they must survive
+        // the ordinary calls at the depth cap, which a
+        // callee-saved register does without a spill. The
+        // allocator only hands out registers no live
+        // binding holds, so nested expansions spill to
+        // their slots once the five are taken. Inside a
+        // defer expansion the caller's locals are
+        // temporarily unbound while their registers still
+        // hold live values, so parameters stay in slots
+        // there.
+        let mut reg = 0
+        if leaf_body < 0 && defer_expand_depth == 0 {
+            reg = alloc_free_reg_except(0)
+        }
+        if reg != 0 {
+            emit_mov_load_rbp(reg, slots[j])
+            native_local(names[j], 1, 0, 0)
+            local_regs[live] = reg
+        } else {
+            native_local(names[j], 1, slots[j], 0)
+        }
         j += 1
     }
-    let k = expr_native(body)
+    if leaf_body >= 0 {
+        let k = expr_native(leaf_body)
+        locals_truncate_native(saved_live)
+        next_slot = saved_slot
+        if k != 1 {
+            fail_native("return type " + name) }
+        return 1
+    }
+    let end = label_new()
+    inl_depth += 1
+    if inl_depth == len(inl_ends) {
+        push(inl_ends, end)
+    } else {
+        inl_ends[inl_depth] = end
+    }
+    stmt_native(p)
+    label_define(end)
+    inl_depth -= 1
     locals_truncate_native(saved_live)
     next_slot = saved_slot
-    if k != 1 {
-        fail_native("return type " + name) }
     return 1
 }
 
@@ -4478,7 +4873,7 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     if nargs > 64 { fail_native("more than 64 arguments") }
     let want = native_arity(name)
     if want >= 0 && want != nargs { fail_native("arity " + name) }
-    let inl = inline_leaf(i, name, nargs)
+    let inl = inline_call(i, name, nargs, tail)
     if inl >= 0 {
         return inl }
     // Arguments that are not plain loads are snapshotted in
@@ -6217,18 +6612,18 @@ fn fold_expr(i: int) -> int {
                 // longer happens.
                 kind = 2
                 sval = ls + rs
-            } else if is_compare_op(s) == 1 &&
+            } else if (s == "==" || s == "!=") &&
                       len(ls) <= 1024 && len(rs) <= 1024 &&
                       fold_has_nul(ls) == 0 &&
                       fold_has_nul(rs) == 0 {
+                // Equality only: ordering on strings is a
+                // checker rejection, so it refuses here and
+                // combine rejects it on the unfolded path
+                // instead of the fold silently ordering.
                 let c = fold_str_cmp(ls, rs)
                 kind = 6
                 if s == "==" && c == 0 { val = 1 }
                 else if s == "!=" && c != 0 { val = 1 }
-                else if s == "<" && c < 0 { val = 1 }
-                else if s == ">=" && c >= 0 { val = 1 }
-                else if s == "<=" && c <= 0 { val = 1 }
-                else if s == ">" && c > 0 { val = 1 }
             }
         }
     } else if k == "call" && a >= 0 && nkind[a] == "ident" &&
@@ -6563,12 +6958,29 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
             }
             if nkind[a] == "ident" && nkind[b] == "ident" &&
                name_is_var(ntext[a]) && name_is_var(ntext[b]) {
+                // Two int identifiers compare straight from
+                // their storage, register, slot or global:
+                // loads neither trap nor run user code, so
+                // no spill slot stages the left value while
+                // the right side is materialized. Other
+                // kinds keep the general path and its
+                // validation order.
                 let reg_lid = native_find(ntext[a])
                 let reg_rid = native_find(ntext[b])
-                if reg_lid > 0 && reg_rid > 0 &&
-                   local_regs[reg_lid] != 0 && local_regs[reg_rid] != 0 &&
-                   ident_kind(reg_lid) == 1 && ident_kind(reg_rid) == 1 {
-                    emit_cmp_rr(local_regs[reg_lid], local_regs[reg_rid])
+                if ident_kind(reg_lid) == 1 &&
+                   ident_kind(reg_rid) == 1 {
+                    if reg_lid > 0 && reg_rid > 0 &&
+                       local_regs[reg_lid] != 0 &&
+                       local_regs[reg_rid] != 0 {
+                        emit_cmp_rr(local_regs[reg_lid],
+                                    local_regs[reg_rid])
+                    } else {
+                        load_ident(rdi, reg_lid)
+                        if reg_rid == reg_lid {
+                            emit_mov_rr(rsi, rdi)
+                        } else { load_ident(rsi, reg_rid) }
+                        emit_cmp_rr(rdi, rsi)
+                    }
                     emit_jcc(branch_cc(op, sense), label)
                     return
                 }
@@ -6590,6 +7002,12 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
                 }
             }
             if left == 2 && nkind[b] == "string" {
+                // Equality only, as in combine: ordering on
+                // strings rejects instead of branching on
+                // strcmp when lower runs unchecked.
+                if op != "==" && op != "!=" {
+                    fail_native("operator " + op + " on string")
+                }
                 emit_mov_rr(rdi, rax)
                 emit_lea_rip(rsi, pool(literal_bytes(ntext[b])))
                 call_rt(7)
@@ -6629,6 +7047,9 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
                 fail_native("operand type mismatch")
             }
             if left == 2 {
+                if op != "==" && op != "!=" {
+                    fail_native("operator " + op + " on string")
+                }
                 call_rt(7)
                 emit_test_rr(rax, rax)
                 emit_jcc(branch_cc(op, sense), label)
@@ -7632,6 +8053,26 @@ fn stmt_native(i: int) {
         ndefers += 1
     }
     else if k == "return" {
+        if inl_depth > 0 {
+            // A return inside an inlined recursive body: the
+            // value stays in rax and control jumps to the
+            // expansion's end. No defers run (the inlined
+            // body has none; the caller's belong to its own
+            // return), no tail jump, no epilogue, and the
+            // kind is the inlined function's int, never the
+            // enclosing function's cur_ret. This is checked
+            // before the defer rule: an expansion inside a
+            // defer body returns to its own end label, not
+            // out of the defer.
+            if a < 0 {
+                fail_native("return type") }
+            void_ok = 0
+            tail_ok = 0
+            if expr_native(a) != 1 {
+                fail_native("return type") }
+            emit_jmp(inl_ends[inl_depth])
+            return
+        }
         if defer_expand_depth > 0 {
             fail_native("return in defer")
         }
@@ -13042,6 +13483,16 @@ fn emit_add_mem(reg: int, ptr: int, disp: int) {
     emit_disp(ptr, disp)
 }
 
+// alu reg, [ptr + disp] for the reg, r/m opcode forms
+// (add 0x03, or 0x0B, and 0x23, xor 0x33).
+fn emit_alu_mem(op: int, reg: int, ptr: int, disp: int) {
+    emit_rex(true, reg >= 8, false, ptr >= 8)
+    emit_u8(op)
+    emit_modrm(disp_mod(ptr, disp), reg, ptr)
+    if (ptr & 7) == 4 { emit_u8(0x24) }
+    emit_disp(ptr, disp)
+}
+
 fn emit_imul_mem(reg: int, ptr: int, disp: int) {
     emit_rex(true, reg >= 8, false, ptr >= 8)
     emit_u8(0x0F)
@@ -15915,6 +16366,8 @@ fn reserve_frame() -> int {
         ndefers = 0
         loop_defer_base = 0
         defer_expand_depth = 0
+        inl_depth = 0
+        inl_budget = 900
     emit_prologue(1)
     let pos = len(code) - 4
     frame_hot = cur_hot
@@ -16306,6 +16759,532 @@ fn discard_dead(fn_label: int) {
     simd_needed = snap_simd
 }
 
+// Accumulator recursion: a linear self-recursive int function
+// whose one recursive result is combined with pure terms by a
+// single associative, commutative operator becomes a loop
+// carrying an accumulator, instead of one call frame per level:
+//
+//   fn f(n: int) -> int {          fn f(n: int) -> int {
+//       if n <= 1 { return 1 }         let mut @acc = 1
+//       return n * f(n - 1)            while !(n <= 1) {
+//   }                                      @acc *= n
+//                                          n = n - 1
+//                                      }
+//                                      if n <= 1 {
+//                                          return @acc * 1
+//                                      }
+//                                      return @acc
+//                                  }
+//
+// The rewrite is an AST rewrite run after checking, so every
+// diagnostic has already fired on the source as written, and
+// the loop then goes through the ordinary statement lowering,
+// register allocation included. It fires only when the whole
+// function is provably in the shape above; anything else is
+// left exactly as it was. The proof obligations, all checked
+// below before any node is touched:
+//
+// - Every parameter and the result are int. Float addition and
+//   multiplication are not associative, and string, bool and
+//   aggregate results have no wrapping algebra to lean on.
+// - The operator is one of + * & | ^, which are associative
+//   and commutative on wrapping int64 values (add and imul in
+//   combine() do not trap on overflow), so folding the terms
+//   into an accumulator on the way down, in any grouping,
+//   gives the value the nested returns would have combined on
+//   the way up. -, /, %, shifts and comparisons are not, and
+//   a recursive result under any other operator, a unary
+//   operator, or a second recursive call rejects the function:
+//   branching recursion keeps its calls.
+// - The body is only base guards and the one recursive return:
+//   if cond { return base } guards (else-if chains and an
+//   if/else whose branches are the base and recursive returns,
+//   either way round, included), then the recursive return.
+//   No let, defer, loop, assignment or other statement, so
+//   nothing runs per level besides the expressions below.
+// - Every guard condition, base, combined term and recursive
+//   argument is a pure, trap-free int or bool expression over
+//   the parameters alone (ar_pure_kind): literals, parameter
+//   reads, wrapping + - * & | ^, comparisons, &&, ||, !, unary
+//   - and ~. A call (side effects, or a second recursion), a
+//   global read (a callee could have written it, and the loop
+//   reads at a different point), an index, field, match or
+//   aggregate (traps, allocation), and /, % and shifts (they
+//   trap: zero divisor, INT_MIN / -1, count outside 0..63) all
+//   reject. With no traps and no side effects anywhere, the
+//   changed evaluation order -- terms fold on the way down
+//   instead of combining on the way up, guard conditions are
+//   re-read once after the loop to pick the base -- is
+//   unobservable, and the guard sequence each iteration is the
+//   one the recursive call would have tested, in order, with
+//   the same short-circuiting.
+// - Recursive arguments are evaluated into temporaries before
+//   any parameter is overwritten (a single parameter needs
+//   none: the assignment reads it before storing), so a step
+//   like f(m, n) swaps exactly as the call would have.
+//
+// What does change, as with the existing tail calls, is the
+// stack: a recursion that would have trapped on stack overflow
+// now loops, and a terminating deep recursion returns its
+// value instead of trapping. That is the point of the
+// transform. Caps on parameters, guards, terms and expression
+// depth keep the analysis itself bounded; past them the
+// function simply keeps its recursive lowering. The
+// accumulator and temporaries take @-names no source identifier
+// can spell, and the parameters are bound mutable in
+// lower_fn_body (nflag bit 4, set only here, after checking)
+// so the loop can step them in place, register homes included.
+
+fn ar_is_param(name: string) -> int {
+    let mut i = 1
+    while i < len(ar_params) {
+        if ar_params[i] == name {
+            return 1 }
+        i += 1
+    }
+    return 0
+}
+
+// The kind of a pure, trap-free expression over the parameters
+// alone: 1 int, 6 bool, 0 anything else. This is stricter
+// than pure_expr above, which still allows the trapping
+// operators and global reads; here either one rejects.
+fn ar_pure_kind(i: int, depth: int) -> int {
+    if i < 0 || depth > 128 {
+        return 0 }
+    let k = nkind[i]
+    if k == "int" {
+        return 1 }
+    if k == "bool" {
+        return 6 }
+    if k == "ident" {
+        return ar_is_param(ntext[i]) }
+    if k == "un" {
+        let ck = ar_pure_kind(nchild[i], depth + 1)
+        if (ntext[i] == "-" || ntext[i] == "~") && ck == 1 {
+            return 1 }
+        if ntext[i] == "!" && ck == 6 {
+            return 6 }
+        return 0
+    }
+    if k == "bin" {
+        let a = nchild[i]
+        if a < 0 || nnext[a] < 0 || nnext[nnext[a]] >= 0 {
+            return 0 }
+        let lk = ar_pure_kind(a, depth + 1)
+        let rk = ar_pure_kind(nnext[a], depth + 1)
+        let op = ntext[i]
+        if lk == 1 && rk == 1 {
+            if op == "+" || op == "-" || op == "*" ||
+               op == "&" || op == "|" || op == "^" {
+                return 1 }
+            if op == "==" || op == "!=" || op == "<" ||
+               op == "<=" || op == ">" || op == ">=" {
+                return 6 }
+            return 0
+        }
+        if lk == 6 && rk == 6 {
+            if op == "&&" || op == "||" ||
+               op == "==" || op == "!=" {
+                return 6 }
+        }
+        return 0
+    }
+    return 0
+}
+
+// One self call with the right arity and pure, trap-free int
+// arguments. The callee is the function's own name and no
+// parameter shadows it (checked in ar_transform_fn), so the
+// call cannot be a builtin, constructor or local instead.
+fn ar_is_self_call(i: int) -> int {
+    if nkind[i] != "call" {
+        return 0 }
+    let callee = nchild[i]
+    if callee < 0 || nkind[callee] != "ident" ||
+       ntext[callee] != ar_name {
+        return 0 }
+    let mut arg_node = nnext[callee]
+    let mut nargs_seen = 0
+    while arg_node >= 0 {
+        if ar_pure_kind(arg_node, 0) != 1 {
+            return 0 }
+        nargs_seen += 1
+        arg_node = nnext[arg_node]
+    }
+    if nargs_seen != len(ar_params) - 1 {
+        return 0 }
+    return 1
+}
+
+// Flatten one associative operator tree: exactly one leaf is
+// the self call, every other leaf is a pure int term. A leaf
+// under any other operator is judged by ar_pure_kind, which
+// rejects it if the self call hides inside it.
+fn ar_collect(i: int, depth: int) -> int {
+    if i < 0 || depth > 64 {
+        return 0 }
+    if nkind[i] == "bin" && ntext[i] == ar_op {
+        let a = nchild[i]
+        if a < 0 || nnext[a] < 0 || nnext[nnext[a]] >= 0 {
+            return 0 }
+        if ar_collect(a, depth + 1) == 0 {
+            return 0 }
+        return ar_collect(nnext[a], depth + 1)
+    }
+    if ar_is_self_call(i) == 1 {
+        if ar_call >= 0 {
+            return 0 }
+        ar_call = i
+        return 1
+    }
+    if ar_pure_kind(i, 0) != 1 {
+        return 0 }
+    if len(ar_terms) > 32 {
+        return 0 }
+    push(ar_terms, i)
+    return 1
+}
+
+// A return of the recursive form: one associative operator
+// over the self call and at least one pure term. On failure
+// the collected state is cleared, so the caller may still
+// judge the same return as a base.
+fn ar_try_rec(stmt: int) -> int {
+    truncate(ar_terms, 1)
+    ar_call = -1
+    ar_op = ""
+    if nkind[stmt] != "return" {
+        return 0 }
+    let e = nchild[stmt]
+    if e < 0 || nkind[e] != "bin" {
+        return 0 }
+    let op = ntext[e]
+    if op != "+" && op != "*" && op != "&" &&
+       op != "|" && op != "^" {
+        return 0 }
+    ar_op = op
+    if ar_collect(e, 0) == 0 || ar_call < 0 ||
+       len(ar_terms) < 2 {
+        truncate(ar_terms, 1)
+        ar_call = -1
+        ar_op = ""
+        return 0
+    }
+    return 1
+}
+
+fn ar_try_base(stmt: int) -> int {
+    if nkind[stmt] != "return" {
+        return 0 }
+    let e = nchild[stmt]
+    if e < 0 || ar_pure_kind(e, 0) != 1 {
+        return 0 }
+    ar_last_base = e
+    return 1
+}
+
+fn ar_single_return(block: int) -> int {
+    if block < 0 || nkind[block] != "block" {
+        return -1 }
+    let stmt = nchild[block]
+    if stmt < 0 || nnext[stmt] >= 0 ||
+       nkind[stmt] != "return" {
+        return -1 }
+    return stmt
+}
+
+fn ar_push_guard(cond: int, base: int) -> int {
+    if len(ar_conds) > 16 {
+        return 0 }
+    push(ar_conds, cond)
+    push(ar_bases, base)
+    return 1
+}
+
+fn ar_node(kind: string, text: string, src: int) -> int {
+    let node = new_node_at(kind, text, nline[src], ncol[src])
+    nfile[node] = nfile[src]
+    return node
+}
+
+fn ar_ident(name: string, src: int) -> int {
+    return ar_node("ident", name, src)
+}
+
+fn ar_bin(op: string, a: int, b: int, src: int) -> int {
+    let node = ar_node("bin", op, src)
+    add_child(node, a)
+    add_child(node, b)
+    nnext[b] = -1
+    return node
+}
+
+fn ar_un(op: string, a: int, src: int) -> int {
+    let node = ar_node("un", op, src)
+    add_child(node, a)
+    nnext[a] = -1
+    return node
+}
+
+// Judge one if statement (an else-if chain is one statement
+// whose else branch is the next if). Returns 1 when it is
+// only base guards and control falls through to the next
+// statement, 2 when it also contains the recursive return and
+// the function is fully described, 3 when the recursive return
+// sits under its condition with no else, so the caller owes
+// one final base return, and 0 to leave the function alone.
+fn ar_walk_if(stmt: int) -> int {
+    let cond = nchild[stmt]
+    if cond < 0 {
+        return 0 }
+    let then_block = nnext[cond]
+    if then_block < 0 {
+        return 0 }
+    let else_node = nnext[then_block]
+    if ar_pure_kind(cond, 0) != 6 {
+        return 0 }
+    let then_ret = ar_single_return(then_block)
+    if then_ret < 0 {
+        return 0 }
+    if ar_try_rec(then_ret) == 1 {
+        if else_node < 0 {
+            ar_rec_cond = cond
+            return 3
+        }
+        let else_ret = ar_single_return(else_node)
+        if else_ret >= 0 && ar_try_base(else_ret) == 1 {
+            if ar_push_guard(ar_un("!", cond, stmt),
+                             ar_last_base) == 1 {
+                return 2 }
+        }
+        return 0
+    }
+    if ar_try_base(then_ret) == 0 {
+        return 0 }
+    if ar_push_guard(cond, ar_last_base) == 0 {
+        return 0 }
+    if else_node < 0 {
+        return 1 }
+    if nkind[else_node] == "if" {
+        return ar_walk_if(else_node) }
+    let else_ret = ar_single_return(else_node)
+    if else_ret >= 0 && ar_try_rec(else_ret) == 1 {
+        return 2 }
+    return 0
+}
+
+// A fresh copy of a pure expression, for the loop condition:
+// the guard conditions are read again after the loop to pick
+// the base, and one node cannot sit in both places, because
+// its nnext link belongs to whichever parent holds it.
+fn ar_clone(i: int, depth: int) -> int {
+    let node = ar_node(nkind[i], ntext[i], i)
+    nflag[node] = nflag[i]
+    if depth <= 128 {
+        let mut child = nchild[i]
+        let mut last = -1
+        while child >= 0 {
+            let copy_node = ar_clone(child, depth + 1)
+            add_child(node, copy_node)
+            last = copy_node
+            child = nnext[child]
+        }
+        if last >= 0 {
+            nnext[last] = -1 }
+    }
+    return node
+}
+
+fn ar_let_mut(name: string, init: int, src: int) -> int {
+    let node = ar_node("let", name, src)
+    nflag[node] = 1
+    add_child(node, init)
+    nnext[init] = -1
+    return node
+}
+
+fn ar_expr_stmt(e: int, src: int) -> int {
+    let node = ar_node("expr", "", src)
+    add_child(node, e)
+    nnext[e] = -1
+    return node
+}
+
+fn ar_return_stmt(e: int, src: int) -> int {
+    let node = ar_node("return", "", src)
+    add_child(node, e)
+    nnext[e] = -1
+    return node
+}
+
+// Build the loop body in place of the old one. The guard,
+// base, term and argument subtrees are reused where they now
+// belong; everything else of the old body is orphaned. Each
+// reused node's nnext is reset by the constructor that adopts
+// it, since it still points at its old sibling.
+fn ar_rewrite(body: int) {
+    truncate(ar_nexts, 1)
+    let mut arg_node = nnext[nchild[ar_call]]
+    while arg_node >= 0 {
+        push(ar_nexts, arg_node)
+        arg_node = nnext[arg_node]
+    }
+    nchild[body] = -1
+    nlast[body] = -1
+    let mut identity = ar_node("int", "0", body)
+    if ar_op == "*" {
+        identity = ar_node("int", "1", body)
+    } else if ar_op == "&" {
+        identity = ar_un("~", ar_node("int", "0", body), body)
+    }
+    add_child(body, ar_let_mut("@acc", identity, body))
+    let loop_block = ar_node("block", "", body)
+    let mut t = 1
+    while t < len(ar_terms) {
+        let step = ar_bin(ar_op + "=", ar_ident("@acc", body),
+                          ar_terms[t], body)
+        add_child(loop_block, ar_expr_stmt(step, body))
+        t += 1
+    }
+    if len(ar_params) == 2 {
+        let step = ar_bin("=", ar_ident(ar_params[1], body),
+                          ar_nexts[1], body)
+        add_child(loop_block, ar_expr_stmt(step, body))
+    } else {
+        let mut j = 1
+        while j < len(ar_params) {
+            let temp = "@next" + str(j)
+            add_child(loop_block,
+                      ar_let_mut(temp, ar_nexts[j], body))
+            j += 1
+        }
+        j = 1
+        while j < len(ar_params) {
+            let temp = "@next" + str(j)
+            let step = ar_bin("=",
+                              ar_ident(ar_params[j], body),
+                              ar_ident(temp, body), body)
+            add_child(loop_block, ar_expr_stmt(step, body))
+            j += 1
+        }
+    }
+    nnext[nlast[loop_block]] = -1
+    // Continue while no guard fires, testing the guards in
+    // their original order with the same short-circuiting:
+    // !(g1) && !(g2) reads g2 only when g1 did not fire.
+    let mut loop_cond = ar_un("!", ar_clone(ar_conds[1], 0),
+                              body)
+    let mut g = 2
+    while g < len(ar_conds) {
+        let neg = ar_un("!", ar_clone(ar_conds[g], 0), body)
+        loop_cond = ar_bin("&&", loop_cond, neg, body)
+        g += 1
+    }
+    let loop_node = ar_node("while", "", body)
+    add_child(loop_node, loop_cond)
+    add_child(loop_node, loop_block)
+    nnext[loop_block] = -1
+    add_child(body, loop_node)
+    g = 1
+    while g < len(ar_conds) {
+        let result = ar_bin(ar_op, ar_ident("@acc", body),
+                            ar_bases[g], body)
+        let then_block = ar_node("block", "", body)
+        add_child(then_block, ar_return_stmt(result, body))
+        nnext[nlast[then_block]] = -1
+        let if_node = ar_node("if", "", body)
+        add_child(if_node, ar_conds[g])
+        add_child(if_node, then_block)
+        nnext[then_block] = -1
+        add_child(body, if_node)
+        g += 1
+    }
+    // Unreachable: the loop only exits through a guard above.
+    // It keeps a return on every path through the body.
+    add_child(body,
+              ar_return_stmt(ar_ident("@acc", body), body))
+    nnext[nlast[body]] = -1
+}
+
+fn ar_transform_fn(i: int) {
+    if nflag[i] % 2 == 1 || has_rt_prefix(ntext[i]) {
+        return }
+    truncate(ar_params, 1)
+    truncate(ar_terms, 1)
+    truncate(ar_conds, 1)
+    truncate(ar_bases, 1)
+    ar_name = ntext[i]
+    ar_op = ""
+    ar_call = -1
+    ar_rec_cond = -1
+    let mut p = nchild[i]
+    let mut ret_int = 0
+    while p >= 0 && nkind[p] == "param" {
+        let type_node = nchild[p]
+        if type_node < 0 || nkind[type_node] != "ident" ||
+           ntext[type_node] != "int" {
+            return }
+        if ntext[p] == "->" {
+            ret_int = 1
+        } else {
+            if ntext[p] == ar_name || len(ar_params) > 16 {
+                return }
+            push(ar_params, ntext[p])
+        }
+        p = nnext[p]
+    }
+    if ret_int == 0 || len(ar_params) < 2 || p < 0 ||
+       nkind[p] != "block" || nnext[p] >= 0 {
+        return }
+    let body = p
+    let mut stmt = nchild[body]
+    let mut done = 0
+    while stmt >= 0 {
+        if done == 1 {
+            return }
+        if nkind[stmt] == "if" {
+            let status = ar_walk_if(stmt)
+            if status == 1 || status == 2 {
+                if status == 2 {
+                    done = 1 }
+                stmt = nnext[stmt]
+            } else if status == 3 {
+                let next_stmt = nnext[stmt]
+                if next_stmt < 0 ||
+                   nkind[next_stmt] != "return" ||
+                   ar_try_base(next_stmt) == 0 {
+                    return }
+                let guard = ar_un("!", ar_rec_cond, stmt)
+                if ar_push_guard(guard, ar_last_base) == 0 {
+                    return }
+                done = 1
+                stmt = nnext[next_stmt]
+            } else {
+                return }
+        } else if nkind[stmt] == "return" {
+            if ar_try_rec(stmt) == 0 {
+                return }
+            done = 1
+            stmt = nnext[stmt]
+        } else {
+            return }
+    }
+    if done == 0 || len(ar_conds) < 2 {
+        return }
+    ar_rewrite(body)
+    nflag[i] += 4
+}
+
+fn ar_transform_program(prog: int) {
+    let mut i = nchild[prog]
+    while i >= 0 {
+        if nkind[i] == "fn" {
+            ar_transform_fn(i) }
+        i = nnext[i]
+    }
+}
+
 fn lower_fn_body(i: int) {
     let id = native_fn(ntext[i])
     label_define(fn_labels[id])
@@ -16367,9 +17346,16 @@ fn lower_fn_body(i: int) {
     }
     p = nchild[i]
     argi = 0
+    // nflag bit 4 marks an accumulator-recursion rewrite: its
+    // loop steps the parameters in place, so they bind mutable
+    // here. Checking already ran on the source, where they were
+    // immutable as written; no other function sets the bit.
+    let mut param_mut = 0
+    if nflag[i] >= 4 { param_mut = 1 }
     while p >= 0 && nkind[p] == "param" {
         if ntext[p] != "->" {
-            native_local(ntext[p], p_kinds[argi], p_slots[argi], 0)
+            native_local(ntext[p], p_kinds[argi], p_slots[argi],
+                         param_mut)
             if p_regs[argi] != 0 {
                 local_regs[live] = p_regs[argi]
                 local_last[live] = p_lasts[argi]
@@ -16403,6 +17389,10 @@ fn lower_program(prog: int) {
     build_name_indexes()
     let entry = native_fn("main")
     mark_reachable(prog)
+    // After collection and reachability, so function tables and
+    // liveness describe the source as written; the rewrite only
+    // replaces bodies with loops over the same parameters.
+    ar_transform_program(prog)
     let init = label_new()
     emit_mov_load_mem(rax, rsp, 0)
     emit_mov_store_rip_add(rax, rt[0], 16)

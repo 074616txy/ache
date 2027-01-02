@@ -11546,6 +11546,9 @@ fn main() -> int {
     print(map_get(m, "apple"))
     print(map_get(cloned, "apple"))
     print(len(map_keys(map_new())))
+    print(21990232555520)
+    print(str(5629499534213120))
+    print(-7036874417766400)
     return 7
 }
 EOF
@@ -11703,6 +11706,9 @@ cherry=1
 7
 99
 0
+21990232555520
+5629499534213120
+-7036874417766400
 EOF
     diff "$T/ache-wasm.expected" "$T/ache-wasm.out" || { echo "FAIL wasm node output"; exit 1; }
     [ "$(cat "$T/ache-wasm.err")" = "to stderr" ] || { echo "FAIL wasm node stderr"; exit 1; }
@@ -11720,6 +11726,7 @@ EOF
     for spec in \
         'fn main() -> int { let xs = [1, 2]; print(xs[5]); return 0 }|index out of bounds: 5 (len 2)' \
         'fn main() -> int { let xs = [1, 2]; print(xs[-1]); return 0 }|index out of bounds: -1 (len 2)' \
+        'fn main() -> int { let xs = [1, 2]; print(xs[21990232555520]); return 0 }|index out of bounds: 21990232555520 (len 2)' \
         'fn main() -> int { let mut xs = [1]; xs[1] = 2; return 0 }|index out of bounds' \
         'fn main() -> int { let mut xs = [1]; xs[3] += 2; return 0 }|index out of bounds: 3 (len 1)' \
         'fn main() -> int { print(slice("abc", 2, 9)); return 0 }|slice out of bounds' \
@@ -12496,6 +12503,21 @@ for t in windows-x86_64 macos-arm64 linux-x86_64 linux-arm64 \
     [ $rc -ne 0 ] || {
         echo "FAIL unified $t accepted reserved let"; exit 1; }
 done
+# Calling main is rejected by every target driver, like
+# the checker rejects it; the subset drivers once
+# resolved it as an ordinary user function.
+printf 'fn f() { main() }\nfn main() { f() }\n' \
+    > "$T/ache-uni-callmain.ache"
+for t in windows-x86_64 macos-arm64 linux-x86_64 linux-arm64 \
+         wasm32-wasi linux-riscv64 freebsd-x86_64 \
+         android-arm64; do
+    rc=0; $TO "$T/ache" build --target "$t" \
+        "$T/ache-uni-callmain.ache" \
+        -o "$T/ache-uni-callmain.out" --force \
+        > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 1 ] || {
+        echo "FAIL unified $t accepted call to main rc=$rc"; exit 1; }
+done
 # join of an empty array literal fits [string] on every
 # target, as it does in the checker, the C emitter, and
 # the linux-x86_64 lowerer; an int array still rejects
@@ -12745,6 +12767,156 @@ rc=0; "$T/ache" build --target linux-x86_64 \
     "$T/ache-cli.err" || {
     echo "FAIL unified annotation checker rc=$rc"; exit 1; }
 echo "PASS unified build dispatch"
+
+# Accumulator recursion (linux-x86_64 lowering): a linear
+# self-recursive int function whose one recursive result is
+# combined by +, *, &, | or ^ with pure, trap-free terms
+# becomes an accumulator loop, so a million levels return
+# instead of trapping on stack overflow. Every shape that
+# could observe the changed evaluation order -- a side-effect
+# or trapping term, a global read, a non-associative operator,
+# float arithmetic, branching recursion -- keeps its calls and
+# its exact seed semantics, order and traps included.
+cat > "$T/ache-accum.ache" <<'EOF'
+fn fact(n: int) -> int {
+    if n <= 1 { return 1 }
+    return n * fact(n - 1)
+}
+fn sumr(n: int) -> int {
+    if n <= 0 { return 0 }
+    return sumr(n - 1) + n
+}
+fn chain(n: int) -> int {
+    if n <= 0 {
+        return 0
+    } else if n == 1 {
+        return 10
+    } else {
+        return n + chain(n - 1)
+    }
+}
+fn inverted(n: int) -> int {
+    if n > 0 {
+        return n + inverted(n - 1)
+    }
+    return 0
+}
+fn swap_step(n: int, m: int) -> int {
+    if n <= 0 { return m }
+    return swap_step(m - 1, n) + 1
+}
+fn bits(n: int) -> int {
+    if n <= 0 { return 255 }
+    return bits(n - 1) & (n | 16)
+}
+fn main() {
+    print(fact(20))
+    print(sumr(100))
+    print(chain(5))
+    print(inverted(100))
+    print(swap_step(3, 2))
+    print(bits(6))
+    print(sumr(1000000))
+    print(fact(1000000))
+}
+EOF
+$TO "$T/ache" build --target linux-x86_64 \
+    "$T/ache-accum.ache" -o "$T/ache-accum"
+out=$($TO "$T/ache-accum") || {
+    echo "FAIL accumulator recursion run"; exit 1; }
+[ "$out" = "2432902008176640000
+5050
+24
+5050
+5
+16
+500000500000
+0" ] || { echo "FAIL accumulator recursion: $out"; exit 1; }
+cat > "$T/ache-accum-neg.ache" <<'EOF'
+let mut g = 100
+fn note(n: int) -> int {
+    print(n)
+    return n
+}
+fn side_term(n: int) -> int {
+    if n <= 0 { return 0 }
+    return side_term(n - 1) + note(n)
+}
+fn global_term(n: int) -> int {
+    if n <= 0 { return 0 }
+    return global_term(n - 1) + g
+}
+fn subr(n: int) -> int {
+    if n <= 0 { return 0 }
+    return n - subr(n - 1)
+}
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+fn floatr(n: int) -> float {
+    if n <= 0 { return 0.5 }
+    return floatr(n - 1) + 0.25
+}
+fn main() {
+    print(side_term(4))
+    print(global_term(3))
+    print(subr(5))
+    print(fib(20))
+    print(floatr(4))
+}
+EOF
+$TO "$T/ache" build --target linux-x86_64 \
+    "$T/ache-accum-neg.ache" -o "$T/ache-accum-neg"
+out=$($TO "$T/ache-accum-neg") || {
+    echo "FAIL accumulator negative run"; exit 1; }
+[ "$out" = "1
+2
+3
+4
+10
+300
+3
+6765
+1.5" ] || { echo "FAIL accumulator negative: $out"; exit 1; }
+# A trapping term keeps its trap, at the same point: the
+# division is reached on the way back up, after "start".
+cat > "$T/ache-accum-trap.ache" <<'EOF'
+fn f(n: int) -> int {
+    if n <= 0 { return 0 }
+    return f(n - 1) + 60 / (n - 2)
+}
+fn main() {
+    print("start")
+    print(f(4))
+    print("end")
+}
+EOF
+$TO "$T/ache" build --target linux-x86_64 \
+    "$T/ache-accum-trap.ache" -o "$T/ache-accum-trap"
+rc=0; out=$($TO "$T/ache-accum-trap" 2> "$T/ache-accum.err") \
+    || rc=$?
+[ $rc -eq 1 ] && [ "$out" = "start" ] && \
+    grep -Fxq "division by zero" "$T/ache-accum.err" || {
+    echo "FAIL accumulator trap rc=$rc out=$out"; exit 1; }
+# And a non-associative recursion a million deep still traps
+# on the stack, proving it was not turned into a loop.
+cat > "$T/ache-accum-deep.ache" <<'EOF'
+fn subr(n: int) -> int {
+    if n <= 0 { return 0 }
+    return n - subr(n - 1)
+}
+fn main() { print(subr(1000000)) }
+EOF
+$TO "$T/ache" build --target linux-x86_64 \
+    "$T/ache-accum-deep.ache" -o "$T/ache-accum-deep"
+rc=0; $TO "$T/ache-accum-deep" > /dev/null \
+    2> "$T/ache-accum.err" || rc=$?
+[ $rc -eq 1 ] && \
+    grep -Fxq "stack overflow" "$T/ache-accum.err" || {
+    echo "FAIL accumulator deep negative rc=$rc"; exit 1; }
+echo "PASS accumulator recursion"
+
 
 # Native subset bootstrap is opt-in (ACHE_NATIVE=1): it needs
 # Linux x86-64, so the default suite stays portable. Opting in

@@ -214,14 +214,21 @@ def tokenize(source, line0=1):
                 while j < n and (source[j] in "0123456789abcdefABCDEF_"):
                     j += 1
                 raw = source[i:j].replace("_", "")
+                if len(raw) <= 2:
+                    err("hex literal with no digits", start_line)
                 toks.append(Tok("num", int(raw, 16), start_line, False))
                 i = j
             elif source.startswith(("0b", "0B", "0o", "0O"), i):
                 base = 2 if source[i + 1] in "bB" else 8
+                digits = "01" if base == 2 else "01234567"
                 j = i + 2
                 while j < n and (source[j].isdigit() or source[j] == "_"):
                     j += 1
                 raw = source[i + 2:j].replace("_", "")
+                if not raw or any(d not in digits for d in raw):
+                    err("invalid %s literal"
+                        % ("binary" if base == 2 else "octal"),
+                        start_line)
                 toks.append(Tok("num", int(raw, base), start_line, False))
                 i = j
             else:
@@ -452,7 +459,7 @@ class Parser:
         t = self.peek()
         if t.kind == "id" and t.value in ("enum", "debugger"):
             self.fail(t, "syntax",
-                      "%r is a reserved word in JS" % t.value)
+                      "%r is a reserved word in JS" % (t.value,))
         if t.kind == "id" or (t.kind == "kw"
                               and t.value in IDENT_KWS):
             return self.next()
@@ -676,7 +683,7 @@ class Parser:
             self.next()
             if t.value in ("&=", "|=", "^=", "**="):
                 self.fail(t, "unsupported",
-                          "operator %s is not converted" % t.value)
+                          "operator %s is not converted" % (t.value,))
             value = self.assign_expr()
             return node("assign", t.line, op=t.value, target=left,
                         value=value)
@@ -709,7 +716,7 @@ class Parser:
             t = self.peek()
             if t.kind == "kw" and t.value in ("in", "instanceof"):
                 self.fail(t, "unsupported",
-                          "the %s operator is not converted" % t.value)
+                          "the %s operator is not converted" % (t.value,))
             if t.kind != "op" or t.value not in \
                     self.PRECEDENCE[level - 1]:
                 return left
@@ -830,18 +837,18 @@ class Parser:
             if t.value in ("null", "undefined"):
                 self.fail(t, "unsupported",
                           "%s is not converted; Ache has no null"
-                          % t.value)
+                          % (t.value,))
             if t.value == "function":
                 self.fail(t, "unsupported",
                           "function expressions/closures are not "
                           "converted; use a top-level declaration")
             if t.value in IDENT_KWS:
                 return node("name", t.line, name=t.value)
-            self.fail(t, "syntax", "unexpected %r" % t.value)
+            self.fail(t, "syntax", "unexpected %r" % (t.value,))
         if t.kind == "id":
             if t.value in ("enum", "debugger"):
                 self.fail(t, "syntax",
-                          "%r is a reserved word in JS" % t.value)
+                          "%r is a reserved word in JS" % (t.value,))
             if self.at_op("=>"):
                 self.fail(t, "unsupported",
                           "arrow functions/closures are not "

@@ -867,12 +867,56 @@ fn build_and_run(label: string, src: string,
 
 fn check_builds() {
     build_and_run("hello", "hello.ache", "hello\n")
+    // Small self-recursive functions expand a bounded
+    // number of levels at call sites; the shapes here pin
+    // the semantics that expansion must preserve: nested
+    // self calls in arguments, a shadowed parameter name,
+    // a mutable local assigned from a self call, constant
+    // stack for a tail-recursive function, and a caller
+    // defer running at the caller's return, not at an
+    // expanded return.
     write_or_fail(scratch + "/recur.ache",
         "fn fib(n: int) -> int {\n"
         + "    if n < 2 { return n }\n"
         + "    return fib(n - 1) + fib(n - 2)\n}\n"
-        + "fn main() {\n    print(fib(20))\n}\n")
-    build_and_run("recur", "recur.ache", "6765\n")
+        + "fn ack(m: int, n: int) -> int {\n"
+        + "    if m == 0 { return n + 1 }\n"
+        + "    if n == 0 { return ack(m - 1, 1) }\n"
+        + "    return ack(m - 1, ack(m, n - 1))\n}\n"
+        + "fn tak(x: int, y: int, z: int) -> int {\n"
+        + "    if y < x {\n"
+        + "        return tak(tak(x - 1, y, z),\n"
+        + "            tak(y - 1, z, x), tak(z - 1, x, y))\n"
+        + "    }\n"
+        + "    return z\n}\n"
+        + "fn shadow(n: int) -> int {\n"
+        + "    if n <= 0 { return 1 }\n"
+        + "    let n = n - 1\n"
+        + "    return shadow(n) + n\n}\n"
+        + "fn assigner(n: int) -> int {\n"
+        + "    if n <= 0 { return 0 }\n"
+        + "    let mut x = 0\n"
+        + "    x = assigner(n - 1) + n\n"
+        + "    return x\n}\n"
+        + "fn sum_tail(n: int, acc: int) -> int {\n"
+        + "    if n == 0 { return acc }\n"
+        + "    return sum_tail(n - 1, acc + n)\n}\n"
+        + "fn caller_defer(n: int) -> int {\n"
+        + "    defer print(777)\n"
+        + "    return fib(n) + 1\n}\n"
+        + "fn main() {\n"
+        + "    print(fib(20))\n"
+        + "    print(ack(3, 7))\n"
+        + "    print(tak(18, 12, 6))\n"
+        + "    print(shadow(10))\n"
+        + "    print(assigner(100))\n"
+        + "    print(sum_tail(100000, 0))\n"
+        + "    let n = 10\n"
+        + "    print(caller_defer(n) + n)\n"
+        + "    defer print(fib(12))\n"
+        + "    print(n)\n}\n")
+    build_and_run("recur", "recur.ache",
+        "6765\n1021\n7\n46\n5050\n5000050000\n777\n66\n10\n144\n")
     let arrays = read_file(join_path("examples/arrays.ache"))
     write_or_fail(scratch + "/arrays.ache", arrays)
     let want = read_file(join_path("tests/arrays.expected"))
@@ -1536,7 +1580,11 @@ fn check_selective_runtime_sizes() {
     // reaches. Before selective emission recur's RX
     // segment was about 21.5 KB and hello's about
     // 21.2 KB (the full runtime); the bounds sit far
-    // under those and above the selective sizes.
+    // under those and above the selective sizes. The
+    // recur bound also leaves room for bounded recursive
+    // inlining, which expands fib's body a few levels at
+    // its call sites (about 5.8 KB of RX in total, still
+    // far under the full-runtime size).
     write_or_fail(scratch + "/sel-recur.ache",
         "fn fib(n: int) -> int {\n"
         + "    if n < 2 { return n }\n"
@@ -1545,7 +1593,7 @@ fn check_selective_runtime_sizes() {
         + "    print(fib(20))\n    return 0\n}\n")
     build_and_run("selrecur", "sel-recur.ache", "6765\n")
     if elf_rx_size("recur", scratch + "/selrecur.bin")
-        >= 4500 {
+        >= 6500 {
         fail("FAIL native selective runtime recur size")
     }
     write_or_fail(scratch + "/hello-small.ache",
@@ -4384,6 +4432,57 @@ fn check_early_probe_groups() {
     probe_out("regcmp", "4999950000\n1\n2\n3\n4\n6\n7\n5\n")
     probe_err("regcmp", "")
     pass("PASS native register compare (proc_run)")
+    // Two-address compound assignment, commutative
+    // memory-operand folds and identifier compares from
+    // any storage, pinned exactly: a call right side
+    // updates a register destination in place, a right
+    // side that assigns the destination keeps the
+    // snapshot semantics, spilled left operands fold
+    // into rax for + * & | ^ with evaluation order
+    // intact, and slot/global identifiers compare
+    // without a staging slot.
+    native_probe("twoaddr", "let mut g = 7\n" +
+        "fn mix(a: int, b: int) -> int {\n" +
+        "    if a > b { return a - b }\n" +
+        "    if a == b { return 100 }\n" +
+        "    return b - a\n" +
+        "}\n" +
+        "fn side(v: int) -> int { print(v); return v }\n" +
+        "fn main() {\n" +
+        "    let mut total = 0\n" +
+        "    let mut i = 0\n" +
+        "    while i < 1000 {\n" +
+        "        total += mix(i, 37)\n" +
+        "        total ^= i & 15\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(total)\n" +
+        "    let mut x = 10\n" +
+        "    x += (x = 3)\n" +
+        "    print(x)\n" +
+        "    let mut y = 20\n" +
+        "    y -= side(5)\n" +
+        "    print(y)\n" +
+        "    y *= side(2) + 1\n" +
+        "    print(y)\n" +
+        "    print(side(6) + side(7))\n" +
+        "    print(side(6) * side(7))\n" +
+        "    print(side(12) & side(10))\n" +
+        "    print(side(12) | side(3))\n" +
+        "    print(side(12) ^ side(10))\n" +
+        "    print(mix(5, 5))\n" +
+        "    print(mix(9, 4))\n" +
+        "    if g > x { print(1) } else { print(2) }\n" +
+        "    if x < g { print(3) } else { print(4) }\n" +
+        "    g = 100\n" +
+        "    if g >= x { print(5) }\n" +
+        "    if g == g { print(6) }\n" +
+        "}\n", 0)
+    probe_out("twoaddr", "461458\n13\n5\n15\n2\n45\n" +
+        "6\n7\n13\n6\n7\n42\n12\n10\n8\n12\n3\n15\n" +
+        "12\n10\n6\n100\n5\n2\n4\n5\n6\n")
+    probe_err("twoaddr", "")
+    pass("PASS native two-address compound and folds (proc_run)")
 }
 
 // Mirror of the shell arity_reject: the native build
@@ -11433,17 +11532,17 @@ fn main() {
     // Exact size, so a dropped case or group fails
     // here instead of shrinking the corpus. Bump when
     // adding cases.
-    if seed_reject_count != 623 {
+    if seed_reject_count != 626 {
         fail("FAIL seed_reject corpus size "
-            + str(seed_reject_count) + " want 623")
+            + str(seed_reject_count) + " want 626")
     }
     if subset_reject_count != 25 {
         fail("FAIL subset_reject corpus size "
             + str(subset_reject_count) + " want 25")
     }
-    if pass_count != 177 {
+    if pass_count != 178 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 177")
+            + " want 178")
     }
     print("PASS tests/native.ache shadow checks")
 }

@@ -219,7 +219,7 @@ See the bootstrap contract below.)
   no C sources in the tree) plus a child-process
   corpus: examples build and run against their
   goldens, lex/parse fixtures, the pack/dump round
-  trip, the full 375-case reject corpus (with
+  trip, the full reject corpus (with
   `check_diff` parity where the shell does it), the
   accept and CLI-contract corpora, and `check_diff`
   differential slices (examples/compiler, type-name,

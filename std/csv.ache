@@ -1,6 +1,7 @@
 // csv.ache -- CSV parse and stringify in pure Ache (RFC 4180).
 //
-// There is no module system yet, so use this file by concatenation:
+// This file is not an importable module (it has no pub
+// exports), so use it by concatenation:
 // put its contents above your own code in one .ache file. It defines
 // no main of its own.
 //
