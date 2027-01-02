@@ -8571,7 +8571,7 @@ fn has_own_break(idx: int) -> bool {
             if has_own_break(c) {
                 return true
             }
-            if stmt_returns(c) {
+            if stmt_never_falls_through(c) {
                 return false
             }
             c = nnext[c]
@@ -8586,6 +8586,41 @@ fn has_own_break(idx: int) -> bool {
         c = nnext[c]
     }
     return false
+}
+
+// Like stmt_returns, but break and continue also never fall
+// through to the next statement, so a break after one is
+// unreachable. Only the has_own_break pruning uses this: a
+// break does not satisfy a missing return.
+fn stmt_never_falls_through(idx: int) -> bool {
+    if nkind[idx] == "break" || nkind[idx] == "continue" {
+        return true
+    }
+    if nkind[idx] == "block" {
+        let mut c = nchild[idx]
+        while c >= 0 {
+            if stmt_never_falls_through(c) {
+                return true
+            }
+            c = nnext[c]
+        }
+        return false
+    }
+    if nkind[idx] == "if" && !stmt_returns(idx) {
+        let els = child_at(idx, 2)
+        if els < 0 {
+            return false
+        }
+        let else_ok = stmt_never_falls_through(els)
+        if is_lit_bool(child_at(idx, 0), "true") {
+            return stmt_never_falls_through(child_at(idx, 1))
+        }
+        if is_lit_bool(child_at(idx, 0), "false") {
+            return else_ok
+        }
+        return stmt_never_falls_through(child_at(idx, 1)) && else_ok
+    }
+    return stmt_returns(idx)
 }
 
 fn stmt_returns(idx: int) -> bool {

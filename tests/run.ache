@@ -2048,8 +2048,11 @@ fn check_diff_diverging() {
         "fn f() -> int { while true { exit(1); break } } fn main() { print(f()) }\n",
         "fn f() -> int { while true { while true { } break } } fn main() { print(f()) }\n",
         "fn f(x: bool) -> int { while true { if x { break } } } fn main() { print(f(true)) }\n",
-        "fn f(x: bool) -> int { while true { if x { break } else { return 1 } } } fn main() { print(f(true)) }\n"]
-    let wants = [0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 1]
+        "fn f(x: bool) -> int { while true { if x { break } else { return 1 } } } fn main() { print(f(true)) }\n",
+        "fn f() -> int { while true { continue; break } } fn main() { print(f()) }\n",
+        "fn f(x: bool) -> int { while true { if x { continue } else { continue } break } } fn main() { print(f(true)) }\n",
+        "fn f(x: bool) -> int { while true { if x { return 1 } else { continue } break } } fn main() { print(f(true)) }\n"]
+    let wants = [0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0]
     if len(sources) != len(wants) {
         fail("FAIL diverging corpus length drift")
     }
