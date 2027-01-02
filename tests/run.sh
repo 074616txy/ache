@@ -2082,7 +2082,6 @@ done
 # Declaration order does not matter; Self may stand alone in a
 # parameter or return type; trait and impl stay ordinary names
 # outside top-level declaration position.
-emit_diff examples/traits.ache
 "$SEED" parse examples/traits.ache > "$T/ache-seed.ast"
 "$T/ache-parse" examples/traits.ache > "$T/ache-self.ast"
 diff "$T/ache-seed.ast" "$T/ache-self.ast"
@@ -2122,7 +2121,6 @@ printf '%s\n' 'fn show[T: Area](v: T) -> int { return v.area() }' \
   '    let impl = 4' \
   '    print(trait + impl)' \
   '}' > "$T/ache-traits-ok.ache"
-emit_diff "$T/ache-traits-ok.ache"
 "$SEED" parse "$T/ache-traits-ok.ache" > "$T/ache-seed.ast"
 "$T/ache-parse" "$T/ache-traits-ok.ache" > "$T/ache-self.ast"
 diff "$T/ache-seed.ast" "$T/ache-self.ast"
@@ -2181,7 +2179,6 @@ for src in \
   'trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn get[T: A](v: T) -> int { return later } let a = get(P(1)) let later = 2 fn main() { print(a) }'; do
     printf '%s\n' "$src" > "$T/ache-traits-bad.ache"
     expect_fail 1 "bad traits program accepted: $src" "$SEED" check "$T/ache-traits-bad.ache" 2>/dev/null
-    emit_diff "$T/ache-traits-bad.ache"
 done
 
 # match guards, or-patterns, nested patterns: a guarded arm

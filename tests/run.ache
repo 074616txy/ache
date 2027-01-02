@@ -63,7 +63,8 @@
 //     in run.sh, the CR fixtures, the separator/greediness
 //     corpora, the map_get_or/readbig fixtures, and the
 //     annotation/array/Option/match/map/try/lambda type
-//     fixtures (the last three groups share their source
+//     fixtures, the lambda-bad list, and the generics
+//     and traits fixtures (most share their source
 //     with the check_diff corpus below). Exit code and
 //     stderr must match exactly, output non-empty exactly
 //     on accept, verdicts pinned. The examples/compiler
@@ -2818,22 +2819,25 @@ fn check_diff_generics() {
 
 fn check_diff_named_traits() {
     // Traits fixtures from run.sh, in shell order:
-    // the accepting traits-ok program, the two
+    // the examples/traits.ache emit row, the
+    // accepting traits-ok program, the two
     // single-file module entries (sibling files
     // written beside the entry, as the shell
     // writes them), and the traits-bad reject
     // list. Their parse, build/run and pack
-    // assertions stay in the shell; the
-    // check_diff lines move here and the verdict
+    // assertions stay in the shell; the check_diff
+    // and emit_diff lines move here and the verdict
     // is pinned as the shell pins it.
-    // examples/traits.ache needs no row: the
-    // examples glob above already check_diffs
-    // it, so its shell line is deleted as
-    // shadowed. The lambda-field row shares the
-    // traits-bad shell loop, so it moves with
-    // the loop.
+    // examples/traits.ache is emit-only here: the
+    // examples glob above already check_diffs it.
+    // The lambda-field row shares the traits-bad
+    // shell loop, so it moves with the loop.
+    build_ache_emit()
+    expect_rc("traits-example", 0,
+        emit_diff("traits-example",
+            "examples/traits.ache"))
     expect_rc("traits-ok", 0,
-        check_diff_source("traits-ok", "fn show[T: Area](v: T) -> int { return v.area() }\nimpl Area for Point { fn area(self: Point) -> int { return self.x * self.y } fn scaled(self: Point, k: int) -> int { return self.area() * k } }\nstruct Point { x: int, y: int }\ntrait Area { fn area(self: Self) -> int fn scaled(self: Self, k: int) -> int }\ntrait Shape { fn bigger(self: Self, other: Self) -> bool fn clone(self: Self) -> Self fn tag(self: Self) }\nimpl Shape for Point { fn bigger(self: Point, other: Point) -> bool { return self.x > other.x } fn clone(self: Point) -> Point { return Point(self.x + 1, self.y) } fn tag(self: Point) { print(self.x) } }\ntrait Marker { }\nstruct Square { s: int }\nimpl Marker for Square { }\nfn mark[T: Marker](v: T) -> int { return 9 }\nenum Kind { Box(int), Dot }\nfn get_point() -> Point { print(1); return Point(2, 3) }\nfn next_k() -> int { print(2); return 10 }\nfn main() {\n    print(show(Point(3, 4)))\n    print(Point(3, 4).bigger(Point(2, 9)))\n    print(Point(3, 4).clone().x)\n    Point(5, 6).tag()\n    print(mark(Square(1)))\n    let kind = Kind.Box(7)\n    print(match kind { Kind.Box(v) => v, _ => 0 })\n    print(get_point().scaled(next_k()))\n    let trait = 3\n    let impl = 4\n    print(trait + impl)\n}\n"))
+        check_emit_diff_source("traits-ok", "fn show[T: Area](v: T) -> int { return v.area() }\nimpl Area for Point { fn area(self: Point) -> int { return self.x * self.y } fn scaled(self: Point, k: int) -> int { return self.area() * k } }\nstruct Point { x: int, y: int }\ntrait Area { fn area(self: Self) -> int fn scaled(self: Self, k: int) -> int }\ntrait Shape { fn bigger(self: Self, other: Self) -> bool fn clone(self: Self) -> Self fn tag(self: Self) }\nimpl Shape for Point { fn bigger(self: Point, other: Point) -> bool { return self.x > other.x } fn clone(self: Point) -> Point { return Point(self.x + 1, self.y) } fn tag(self: Point) { print(self.x) } }\ntrait Marker { }\nstruct Square { s: int }\nimpl Marker for Square { }\nfn mark[T: Marker](v: T) -> int { return 9 }\nenum Kind { Box(int), Dot }\nfn get_point() -> Point { print(1); return Point(2, 3) }\nfn next_k() -> int { print(2); return 10 }\nfn main() {\n    print(show(Point(3, 4)))\n    print(Point(3, 4).bigger(Point(2, 9)))\n    print(Point(3, 4).clone().x)\n    Point(5, 6).tag()\n    print(mark(Square(1)))\n    let kind = Kind.Box(7)\n    print(match kind { Kind.Box(v) => v, _ => 0 })\n    print(get_point().scaled(next_k()))\n    let trait = 3\n    let impl = 4\n    print(trait + impl)\n}\n"))
     let dir = scratch + "/traittest"
     if!mkdir_all(dir) {
         fail("FAIL cannot create " + dir)
@@ -2843,10 +2847,10 @@ fn check_diff_named_traits() {
     write_file(dir + "/plain.ache", "pub struct Point { x: int }\n")
     write_file(dir + "/entry.ache", "use \"plain.ache\" as plain\ntrait Area { fn area(self: Self) -> int }\nfn main() { print(plain.Point(1).x) }\n")
     expect_rc("traits-module-main", 1,
-        check_diff("traits-module-main",
+        check_emit_diff("traits-module-main",
             dir + "/main.ache"))
     expect_rc("traits-module-entry", 1,
-        check_diff("traits-module-entry",
+        check_emit_diff("traits-module-entry",
             dir + "/entry.ache"))
     // The shell expect_fail + emit_diff lines for the
     // same two entries: seed check already pinned rc 1
@@ -2858,86 +2862,86 @@ fn check_diff_named_traits() {
         emit_diff("traits-module-entry",
             dir + "/entry.ache"))
     expect_rc("traits-bad 1", 1,
-        check_diff_source("traits-bad 1", "trait A { fn m(self: Self) -> int } trait A { fn m(self: Self) -> int } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 1", "trait A { fn m(self: Self) -> int } trait A { fn m(self: Self) -> int } fn main() { print(1) }\n"))
     expect_rc("traits-bad 2", 1,
-        check_diff_source("traits-bad 2", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } impl A for P { fn m(self: P) -> int { return 2 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 2", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } impl A for P { fn m(self: P) -> int { return 2 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 3", 1,
-        check_diff_source("traits-bad 3", "trait A { fn m(self: Self) -> int fn m(self: Self) -> int } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 3", "trait A { fn m(self: Self) -> int fn m(self: Self) -> int } fn main() { print(1) }\n"))
     expect_rc("traits-bad 4", 1,
-        check_diff_source("traits-bad 4", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } fn m(self: P) -> int { return 2 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 4", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } fn m(self: P) -> int { return 2 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 5", 1,
-        check_diff_source("traits-bad 5", "trait A { fn m(self: Self) -> int fn n(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 5", "trait A { fn m(self: Self) -> int fn n(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 6", 1,
-        check_diff_source("traits-bad 6", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } fn n(self: P) -> int { return 2 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 6", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } fn n(self: P) -> int { return 2 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 7", 1,
-        check_diff_source("traits-bad 7", "trait A { fn m(self: Self, k: int) -> int } struct P { x: int } impl A for P { fn m(self: P, k: string) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 7", "trait A { fn m(self: Self, k: int) -> int } struct P { x: int } impl A for P { fn m(self: P, k: string) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 8", 1,
-        check_diff_source("traits-bad 8", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> string { return \"x\" } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 8", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> string { return \"x\" } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 9", 1,
-        check_diff_source("traits-bad 9", "trait A { fn m(self: Self, k: int) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 9", "trait A { fn m(self: Self, k: int) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 10", 1,
-        check_diff_source("traits-bad 10", "trait A { fn m(self: Self) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 10", "trait A { fn m(self: Self) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 11", 1,
-        check_diff_source("traits-bad 11", "trait A { fn m[T](self: Self, x: T) -> int } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 11", "trait A { fn m[T](self: Self, x: T) -> int } fn main() { print(1) }\n"))
     expect_rc("traits-bad 12", 1,
-        check_diff_source("traits-bad 12", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m[T](self: P) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 12", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m[T](self: P) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 13", 1,
-        check_diff_source("traits-bad 13", "trait A { fn m(x: int) -> int } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 13", "trait A { fn m(x: int) -> int } fn main() { print(1) }\n"))
     expect_rc("traits-bad 14", 1,
-        check_diff_source("traits-bad 14", "trait A { fn m(self: int) -> int } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 14", "trait A { fn m(self: int) -> int } fn main() { print(1) }\n"))
     expect_rc("traits-bad 15", 1,
-        check_diff_source("traits-bad 15", "trait A { fn m(self: Self) -> int } struct P { x: int } struct Q { x: int } impl A for P { fn m(self: Q) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 15", "trait A { fn m(self: Self) -> int } struct P { x: int } struct Q { x: int } impl A for P { fn m(self: Q) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 16", 1,
-        check_diff_source("traits-bad 16", "trait A { fn m(self: Self, xs: [Self]) -> int } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 16", "trait A { fn m(self: Self, xs: [Self]) -> int } fn main() { print(1) }\n"))
     expect_rc("traits-bad 17", 1,
-        check_diff_source("traits-bad 17", "trait A { fn m(self: Self) -> int } enum E { X } impl A for E { fn m(self: E) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 17", "trait A { fn m(self: Self) -> int } enum E { X } impl A for E { fn m(self: E) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 18", 1,
-        check_diff_source("traits-bad 18", "trait A { fn m(self: Self) -> int } impl A for int { fn m(self: int) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 18", "trait A { fn m(self: Self) -> int } impl A for int { fn m(self: int) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 19", 1,
-        check_diff_source("traits-bad 19", "trait A { fn m(self: Self) -> int } struct Box[T] { v: T } impl A for Box { fn m(self: Box) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 19", "trait A { fn m(self: Self) -> int } struct Box[T] { v: T } impl A for Box { fn m(self: Box) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 20", 1,
-        check_diff_source("traits-bad 20", "trait A { fn m(self: Self) -> int } impl A for Nope { fn m(self: Nope) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 20", "trait A { fn m(self: Self) -> int } impl A for Nope { fn m(self: Nope) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 21", 1,
-        check_diff_source("traits-bad 21", "struct P { x: int } fn f[T: Nope](v: T) -> int { return 1 } fn main() { print(f(P(1))) }\n"))
+        check_emit_diff_source("traits-bad 21", "struct P { x: int } fn f[T: Nope](v: T) -> int { return 1 } fn main() { print(f(P(1))) }\n"))
     expect_rc("traits-bad 22", 1,
-        check_diff_source("traits-bad 22", "trait A { fn m(self: Self) -> int } struct Box[T: A] { v: T } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 22", "trait A { fn m(self: Self) -> int } struct Box[T: A] { v: T } fn main() { print(1) }\n"))
     expect_rc("traits-bad 23", 1,
-        check_diff_source("traits-bad 23", "trait A { fn m(self: Self) -> int } fn f[T: A, U](v: T, u: U) -> int { return 1 } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 23", "trait A { fn m(self: Self) -> int } fn f[T: A, U](v: T, u: U) -> int { return 1 } fn main() { print(1) }\n"))
     expect_rc("traits-bad 24", 1,
-        check_diff_source("traits-bad 24", "trait A { fn m(self: Self) -> int } trait B { fn n(self: Self) -> int } struct P { x: int } fn f[T: A + B](v: T) -> int { return 1 } fn main() { print(f(P(1))) }\n"))
+        check_emit_diff_source("traits-bad 24", "trait A { fn m(self: Self) -> int } trait B { fn n(self: Self) -> int } struct P { x: int } fn f[T: A + B](v: T) -> int { return 1 } fn main() { print(f(P(1))) }\n"))
     expect_rc("traits-bad 25", 1,
-        check_diff_source("traits-bad 25", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } struct Box[T] { v: T } fn f[T: A](b: Box[T]) -> int { return 1 } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 25", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } struct Box[T] { v: T } fn f[T: A](b: Box[T]) -> int { return 1 } fn main() { print(1) }\n"))
     expect_rc("traits-bad 26", 1,
-        check_diff_source("traits-bad 26", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn show[T: A](v: T) -> int { return v.m() } fn main() { print(show(1)) }\n"))
+        check_emit_diff_source("traits-bad 26", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn show[T: A](v: T) -> int { return v.m() } fn main() { print(show(1)) }\n"))
     expect_rc("traits-bad 27", 1,
-        check_diff_source("traits-bad 27", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn show[T: A](v: T) -> int { return v.m() } fn main() { print(show([1])) }\n"))
+        check_emit_diff_source("traits-bad 27", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn show[T: A](v: T) -> int { return v.m() } fn main() { print(show([1])) }\n"))
     expect_rc("traits-bad 28", 1,
-        check_diff_source("traits-bad 28", "trait A { fn m(self: Self) -> int } struct P { x: int } struct Q { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn show[T: A](v: T) -> int { return v.m() } fn main() { print(show(Q(1))) }\n"))
+        check_emit_diff_source("traits-bad 28", "trait A { fn m(self: Self) -> int } struct P { x: int } struct Q { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn show[T: A](v: T) -> int { return v.m() } fn main() { print(show(Q(1))) }\n"))
     expect_rc("traits-bad 29", 1,
-        check_diff_source("traits-bad 29", "trait A { fn m(self: Self) -> int } struct P { x: int } struct Q { x: int } impl A for P { fn m(self: P) -> int { return 1 } } impl A for Q { fn m(self: Q) -> int { return 2 } } fn same[T: A](a: T, b: T) -> int { return a.m() } fn main() { print(same(P(1), Q(2))) }\n"))
+        check_emit_diff_source("traits-bad 29", "trait A { fn m(self: Self) -> int } struct P { x: int } struct Q { x: int } impl A for P { fn m(self: P) -> int { return 1 } } impl A for Q { fn m(self: Q) -> int { return 2 } } fn same[T: A](a: T, b: T) -> int { return a.m() } fn main() { print(same(P(1), Q(2))) }\n"))
     expect_rc("traits-bad 30", 1,
-        check_diff_source("traits-bad 30", "trait A { fn m(self: Self) -> int } fn f(v: A) -> int { return 1 } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 30", "trait A { fn m(self: Self) -> int } fn f(v: A) -> int { return 1 } fn main() { print(1) }\n"))
     expect_rc("traits-bad 31", 1,
-        check_diff_source("traits-bad 31", "trait A { fn x(self: Self) -> int } struct P { x: int } impl A for P { fn x(self: P) -> int { return self.x } } fn main() { print(P(1).x()) }\n"))
+        check_emit_diff_source("traits-bad 31", "trait A { fn x(self: Self) -> int } struct P { x: int } impl A for P { fn x(self: P) -> int { return self.x } } fn main() { print(P(1).x()) }\n"))
     expect_rc("traits-bad 32", 1,
-        check_diff_source("traits-bad 32", "trait A { fn m(self: Self) -> int } trait B { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } impl B for P { fn m(self: P) -> int { return 2 } } fn main() { print(P(1).m()) }\n"))
+        check_emit_diff_source("traits-bad 32", "trait A { fn m(self: Self) -> int } trait B { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } impl B for P { fn m(self: P) -> int { return 2 } } fn main() { print(P(1).m()) }\n"))
     expect_rc("traits-bad 33", 1,
-        check_diff_source("traits-bad 33", "pub trait A { fn m(self: Self) -> int } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 33", "pub trait A { fn m(self: Self) -> int } fn main() { print(1) }\n"))
     expect_rc("traits-bad 34", 1,
-        check_diff_source("traits-bad 34", "trait A { fn m(self: Self) -> int } struct P { x: int } pub impl A for P { fn m(self: P) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 34", "trait A { fn m(self: Self) -> int } struct P { x: int } pub impl A for P { fn m(self: P) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 35", 1,
-        check_diff_source("traits-bad 35", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn main() { let p = P(1) print(p.m) }\n"))
+        check_emit_diff_source("traits-bad 35", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn main() { let p = P(1) print(p.m) }\n"))
     expect_rc("traits-bad 36", 1,
-        check_diff_source("traits-bad 36", "struct S { f: fn(int) -> int } fn main() { let s = S(|x: int| -> int { return x + 1 }) print(s.f(1)) }\n"))
+        check_emit_diff_source("traits-bad 36", "struct S { f: fn(int) -> int } fn main() { let s = S(|x: int| -> int { return x + 1 }) print(s.f(1)) }\n"))
     expect_rc("traits-bad 37", 1,
-        check_diff_source("traits-bad 37", "trait A { fn set(self: Self, v: int) } struct P { x: int } impl A for P { fn set(self: P, v: int) { self.x = v } } fn main() { let p = P(1) p.set(2) print(p.x) }\n"))
+        check_emit_diff_source("traits-bad 37", "trait A { fn set(self: Self, v: int) } struct P { x: int } impl A for P { fn set(self: P, v: int) { self.x = v } } fn main() { let p = P(1) p.set(2) print(p.x) }\n"))
     expect_rc("traits-bad 38", 1,
-        check_diff_source("traits-bad 38", "trait A { fn get(self: Self) -> [int] } struct Bag { xs: [int] } impl A for Bag { fn get(self: Bag) -> [int] { return self.xs } } fn main() { let bag = Bag([1]) let mut ys = bag.get() push(ys, 2) print(len(bag.xs)) }\n"))
+        check_emit_diff_source("traits-bad 38", "trait A { fn get(self: Self) -> [int] } struct Bag { xs: [int] } impl A for Bag { fn get(self: Bag) -> [int] { return self.xs } } fn main() { let bag = Bag([1]) let mut ys = bag.get() push(ys, 2) print(len(bag.xs)) }\n"))
     expect_rc("traits-bad 39", 1,
-        check_diff_source("traits-bad 39", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return later } } let a = P(1).m() let later = 2 fn main() { print(a) }\n"))
+        check_emit_diff_source("traits-bad 39", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return later } } let a = P(1).m() let later = 2 fn main() { print(a) }\n"))
     expect_rc("traits-bad 40", 1,
-        check_diff_source("traits-bad 40", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn get[T: A](v: T) -> int { return later } let a = get(P(1)) let later = 2 fn main() { print(a) }\n"))
-    print("PASS check_diff named traits corpus (proc_run)")
+        check_emit_diff_source("traits-bad 40", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn get[T: A](v: T) -> int { return later } let a = get(P(1)) let later = 2 fn main() { print(a) }\n"))
+    print("PASS check_diff/emit_diff named traits corpus (proc_run)")
 }
 
 
@@ -3779,6 +3783,21 @@ fn check_emit_diff_source(label: string,
     source: string) -> int {
     let crc = check_diff_source(label, source)
     let erc = emit_diff_source(label, source)
+    if crc != erc {
+        fail("FAIL check/emit verdict differs: " + label
+            + " check=" + str(crc)
+            + " emit=" + str(erc))
+    }
+    return crc
+}
+
+// check_diff and emit_diff over one shared file, for
+// fixtures whose sibling files matter. Same verdict
+// contract as check_emit_diff_source.
+fn check_emit_diff(label: string, path: string) -> int {
+    let crc = check_diff(label, path)
+    build_ache_emit()
+    let erc = emit_diff(label, path)
     if crc != erc {
         fail("FAIL check/emit verdict differs: " + label
             + " check=" + str(crc)
