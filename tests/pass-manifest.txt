@@ -336,26 +336,15 @@ count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
 count	tests/run.ache	5	^[[:space:]]*check_emit_one\(
 count	tests/native.ache	324	^[[:space:]]*seed_reject\(
 count	tests/native.ache	25	^[[:space:]]*subset_reject\(
-count	tests/native.ache	174	^[[:space:]]*probe_out\(
-count	tests/native.ache	174	^[[:space:]]*probe_err\(
-count	tests/native.ache	151	^[[:space:]]*probe_out\(
-count	tests/native.ache	150	^[[:space:]]*probe_err\(
-count	tests/native.ache	154	^[[:space:]]*probe_out\(
-count	tests/native.ache	152	^[[:space:]]*probe_err\(
-count	tests/native.ache	156	^[[:space:]]*probe_out\(
-count	tests/native.ache	154	^[[:space:]]*probe_err\(
+count	tests/native.ache	183	^[[:space:]]*probe_out\(
+count	tests/native.ache	181	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	79	^[[:space:]]*diag_golden\(
-count	tests/native.sh	25	^run_probe[[:space:]]
-count	tests/native.sh	28	^[a-z_]+_(probe|reject|trap)[[:space:]]
+count	tests/native.sh	19	^run_probe[[:space:]]
+count	tests/native.sh	22	^[a-z_]+_(probe|reject|trap)[[:space:]]
 count	tests/native.sh	6	^[[:space:]]*seed_reject[[:space:]]
-count	tests/native.sh	29	^run_probe[[:space:]]
-count	tests/native.sh	33	^[a-z_]+_(probe|reject|trap)[[:space:]]
-count	tests/native.sh	28	^run_probe[[:space:]]
-count	tests/native.sh	32	^[a-z_]+_(probe|reject|trap)[[:space:]]
-count	tests/native.sh	11	^[[:space:]]*seed_reject[[:space:]]
 count	tests/native-reject.cases	271	^===[[:space:]]
 count	tests/platform-real.ache	11	^[[:space:]]*build_one\(target, "probe
 count	tests/platform-real.ache	11	^[[:space:]]*check_probe_run\(target, "probe

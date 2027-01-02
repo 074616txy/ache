@@ -9245,13 +9245,9 @@ fn main() {
         fail("FAIL subset_reject corpus size "
             + str(subset_reject_count) + " want 25")
     }
-    if pass_count != 127 {
+    if pass_count != 145 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 127")
-    if pass_count != 115 {
-    if pass_count != 121 {
-        fail("FAIL PASS count " + str(pass_count)
-            + " want 127")
+            + " want 145")
     }
     print("PASS tests/native.ache shadow checks")
 }
