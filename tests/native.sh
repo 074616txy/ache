@@ -6514,8 +6514,6 @@ integer literal out of range 92233720368547758081|fn main() -> int { print(-9223
 integer literal out of range 9223372036854775808_0|fn main() -> int { print(-9223372036854775808_0) return 0 }
 integer literal out of range 0x80000000000000000|fn main() -> int { print(match 0 { -0x80000000000000000 => 1, _ => 2 }) return 0 }
 EOF
-cat >intmin.ache <<'EOF'
-
 # Lambda and fn-type shapes reject cleanly in the native subset:
 # rc 1, no output file, named diagnostic.
 while IFS='@' read -r name src; do
@@ -6532,10 +6530,7 @@ expression lambda at line 1@fn main() -> int { let f: fn(int) -> int = |x: int| 
 type fn@fn main() -> int { let f: fn(int) -> int = [1] print(1) return 0 }
 EOF
 echo "PASS native lambda rejections"
-# copy() duplicates arrays (int and string) and strings; a mutable
-# binding may not alias an immutable array, and pushing to an
-# immutable array rejects, matching the checker.
-cat >copy.ache <<'EOF'
+cat >intmin.ache <<'EOF'
 fn main() -> int {
     print(-9223372036854775808)
     print(-0x8000000000000000)
