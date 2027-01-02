@@ -2627,7 +2627,11 @@ for src in \
   'enum E { A(Future[int]) }; fn main() { print(1) }' \
   'async fn a() -> int { return 1 }; async fn b() -> string { return "x" }; fn main() { let f = match 1 { 1 => spawn a(), _ => spawn b() }; print(await f) }' \
   'async fn a() -> int { return 1 }; fn main() { let c = chan[int](1); select { send(c, await a()) => { print(1) } default => { print(2) } } }' \
-  'async fn a() -> int { return 1 }; fn main() { let c = chan[int](1); select { send(c, spawn a()) => { print(1) } default => { print(2) } } }'; do
+  'async fn a() -> int { return 1 }; fn main() { let c = chan[int](1); select { send(c, spawn a()) => { print(1) } default => { print(2) } } }' \
+  'async fn bg() { yield }; fn main() { let f: Future[int] = spawn bg(); print(await f) }' \
+  'async fn bg() { yield }; fn take(f: Future[int]) -> int { return 1 }; fn main() { print(take(spawn bg())) }' \
+  'struct Box { f: Future[int] }; async fn bg() { yield }; fn main() { let b = Box(spawn bg()); print(await b.f) }' \
+  'async fn bg() { yield }; fn main() { let f = spawn bg(); print(await f) }'; do
     printf '%s\n' "$src" > "$T/ache-future-bad.ache"
     expect_fail 1 "bad future program accepted: $src" "$SEED" check "$T/ache-future-bad.ache" 2>/dev/null
 done
@@ -3061,13 +3065,16 @@ printf 'fn f() -> int { let q = 2; return q }\nfn g(later: int) -> int { let t =
 "$SEED" check "$T/ache-initframe1.ache" > /dev/null || { echo "FAIL init frame shadow"; exit 1; }
 printf 'fn f() -> int { let later = 2; return later }\nfn g(p: int) -> int { let t = f(); return later + t + p }\nlet a = g(1)\nlet later = 10\nfn main() { print(a) }\n' > "$T/ache-initframe2.ache"
 expect_fail 1 "init frame hides uninitialized global" "$SEED" check "$T/ache-initframe2.ache" 2>/dev/null
-# a lambda reachable from a global initializer is rejected as
-# supported, and not misreported by the initializer walk: its
-# parameter shadowing a later global is a binder, not a use
-# before initialization
+# a lambda reachable from a global initializer is walked like
+# the function that creates it (that function can call it at
+# once): its parameter shadowing a later global is a binder,
+# not a use before initialization, but a body that touches
+# the later global itself is rejected
 printf 'fn g() -> int { let f = |later: int| -> int { return later + 1 } return f(5) }\nlet a = g()\nlet later = 10\nfn main() { print(a) }\n' > "$T/ache-initlambda.ache"
 rc=0; "$SEED" check "$T/ache-initlambda.ache" 2> "$T/ache-initlambda.err" || rc=$?
 [ $rc -eq 0 ] || { echo "FAIL init lambda diagnostic rc=$rc"; cat "$T/ache-initlambda.err"; exit 1; }
+printf 'fn g() -> int { let f = |x: int| -> int { return later + x } return f(5) }\nlet a = g()\nlet later = 10\nfn main() { print(a) }\n' > "$T/ache-initlambda2.ache"
+expect_fail 1 "init lambda touches later global" "$SEED" check "$T/ache-initlambda2.ache" 2>/dev/null
 # a direct forward or self reference names the real problem, not
 # "undefined name": the global exists, it is just not initialized yet
 printf 'let a = b + 1\nlet b = 2\nfn main() { print(a) }\n' > $T/ache-initfwd.ache
@@ -5876,6 +5883,7 @@ reject "arena mark not reset" 'fn main() { let m = arena_mark(); print(1) }'
 reject "arena reset in nested block" 'fn main() { let m = arena_mark(); if true { arena_reset(m) } }'
 reject "arena break while live" 'fn main() { while true { let m = arena_mark(); break } }'
 reject "arena return while live" 'fn f() -> int { let m = arena_mark(); return 1 } fn main() { print(f()) }'
+reject "arena try while live" 'fn f() -> Option[int] { let m = arena_mark(); let v = Some(1)?; arena_reset(m); return Some(v) } fn main() { print(match f() { Some(v) => v, None => 0 }) }'
 reject "arena lambda while live" 'fn main() { let m = arena_mark(); let f = |x| x + 1; arena_reset(m); print(f(1)) }'
 reject "arena escape to older binding" 'fn main() { let mut out = ""; let m = arena_mark(); out = repeat("x", 3); arena_reset(m); print(out) }'
 reject "arena escape to global" 'let mut g = ""
