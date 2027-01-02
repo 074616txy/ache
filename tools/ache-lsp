@@ -173,9 +173,25 @@ KEYWORDS = {
     "true": "bool literal", "false": "bool literal",
     "nil": "nil literal", "break": "break out of loop",
     "continue": "next loop iteration", "use": "module import",
+    "defer": "run at function exit", "async": "async function",
+    "await": "await a future", "spawn": "spawn an async call",
+    "select": "wait on channel arms", "trait": "trait declaration",
+    "impl": "trait implementation", "pub": "public declaration",
+    "as": "import alias",
 }
 
-DECL_RE = re.compile(r"^(fn|struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+# Top-level declarations may be indented and may carry pub/async;
+# trait/impl bodies hold method declarations one level in.
+DECL_RE = re.compile(
+    r"^\s*(?:pub\s+)?(?:async\s+)?(fn|struct|enum|trait)"
+    r"\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+IMPL_RE = re.compile(
+    r"^(\s*(?:pub\s+)?impl\s+([A-Za-z_][A-Za-z0-9_]*)"
+    r"\s+for\s+([A-Za-z_][A-Za-z0-9_]*)\b)")
+LET_RE = re.compile(
+    r"^\s*(?:pub\s+)?let\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\b")
+SYMBOL_KINDS = {"fn": 12, "method": 6, "struct": 23, "enum": 10,
+                "trait": 11, "impl": 5, "let": 13}
 DIAG_RE = re.compile(r"^error (\d+):(\d+):?\s+(.*)$")
 WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -368,12 +384,49 @@ class Server:
     def declarations(self, uri):
         text = self.docs.get(uri, "")
         out = []
+        depth = 0
+        # [container kind, brace depth of its body, body seen]
+        # for the trait/impl block we are directly inside, if
+        # any; the opening brace may sit on a later line.
+        container = None
         for i, line in enumerate(text.split("\n")):
-            m = DECL_RE.match(line)
-            if m:
-                kind = {"fn": 12, "struct": 23, "enum": 10}[m.group(1)]
-                out.append((m.group(1), m.group(2), i,
-                            m.start(2), m.end(2), line.strip()))
+            code = re.sub(r'"(?:\\.|[^"\\])*"', '""',
+                          line.split("//", 1)[0])
+            if depth == 0:
+                m = IMPL_RE.match(line)
+                if m:
+                    out.append(("impl",
+                                "impl %s for %s" % (m.group(2),
+                                                    m.group(3)),
+                                i, m.start(1), m.end(1),
+                                line.strip()))
+                    container = ["impl", 1, False]
+                else:
+                    m = DECL_RE.match(line)
+                    if m:
+                        out.append((m.group(1), m.group(2), i,
+                                    m.start(2), m.end(2),
+                                    line.strip()))
+                        if m.group(1) == "trait":
+                            container = ["trait", 1, False]
+                    else:
+                        m = LET_RE.match(line)
+                        if m:
+                            out.append(("let", m.group(1), i,
+                                        m.start(1), m.end(1),
+                                        line.strip()))
+            elif container and depth == container[1]:
+                m = DECL_RE.match(line)
+                if m and m.group(1) == "fn":
+                    out.append(("method", m.group(2), i,
+                                m.start(2), m.end(2), line.strip()))
+            depth += code.count("{") - code.count("}")
+            if depth < 0:
+                depth = 0
+            if container and depth >= container[1]:
+                container[2] = True
+            if container and container[2] and depth < container[1]:
+                container = None
         return out
 
     def get_fmt(self):
@@ -462,10 +515,14 @@ class Server:
                     value = "**%s** — %s" % (word, KEYWORDS[word])
                 else:
                     value = None
+                    # A name may be declared more than once
+                    # (trait method and its impl); hovering a
+                    # declaration line shows that declaration.
                     for kind, name, ln, a, b, sig in self.declarations(uri):
                         if name == word:
                             value = "```ache\n%s\n```" % sig
-                            break
+                            if span and ln == span[0]:
+                                break
                 if value:
                     result = {"contents": {"kind": "markdown",
                                            "value": value}}
@@ -476,7 +533,7 @@ class Server:
             for kind, name, ln, a, b, sig in self.declarations(uri):
                 rng = {"start": {"line": ln, "character": a},
                        "end": {"line": ln, "character": b}}
-                k = {"fn": 12, "struct": 23, "enum": 10}[kind]
+                k = SYMBOL_KINDS[kind]
                 if self.hierarchical:
                     syms.append({"name": name, "kind": k, "detail": sig,
                                  "range": rng, "selectionRange": rng})
