@@ -5830,6 +5830,7 @@ echo "PASS native source budget and env"
 # Path escaping, native-compiled: lex.bin carries esc_path, so a
 # crafted filename in its NUL and source-budget diagnostics is
 # rendered \xNN, never raw terminal bytes.
+timeout 30 env -i PATH=/none ./N3 build lex.ache -o lex.bin
 pe_nul=$(printf 'pe-nul\033\007.ache')
 printf 'fn main() {}\0' >"$pe_nul"
 status=0
