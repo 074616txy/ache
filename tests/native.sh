@@ -35,6 +35,14 @@ trap 'rc=$?; rm -rf -- "$tmp" || true; exit "$rc"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# PASS manifest guard: a deleted PASS group or corpus
+# entry fails here instead of silently shrinking the
+# suite; the runtime half at the end requires every
+# required PASS line to have actually been printed.
+. "$root/tests/pass-manifest.sh"
+PASS_MANIFEST_LOG="$tmp/pass-manifest.log"
+: > "$PASS_MANIFEST_LOG"
+pass_manifest_static "$root" || exit 1
 w=$tmp/work
 mkdir "$w"
 # The entry marker must occur exactly once, with main right
@@ -64,6 +72,11 @@ cp examples/vision/hello.ache "$w/vision-hello.ache"
 # stage0 is the checked-in bootstrap compiler. Its hash is the
 # trust root: tests refuse a different binary, and stage0 must
 # rebuild the compiler sources to a byte-identical generation.
+for key in stage0_file stage0_sha256; do
+    [[ $(grep -Ec "^[[:space:]]*\"?$key\"?[[:space:]]*=" \
+        bootstrap/manifest.toml || true) == 1 ]] \
+        || { echo "FAIL manifest duplicate or missing $key"; exit 1; }
+done
 stage0_file=$(sed -n 's/^stage0_file = "\([^"]*\)"$/\1/p' bootstrap/manifest.toml)
 stage0_hash=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' bootstrap/manifest.toml)
 [[ $(sha256sum "$stage0_file" | awk '{print $1}') == "$stage0_hash" ]]
@@ -78,45 +91,29 @@ timeout 30 env -i PATH=/none ./N2 build native.ache -o N3
 cmp N1 N2
 cmp N2 N3
 echo "PASS native fixed point: three identical generations"
-# Shadow native suite: tests/native.ache reimplements, in
-# shell order, the fixed-point and bootstrap-adjacent
-# probes above (assembly markers, stage0 manifest hash,
-# three identical generations, seed native backend behind
-# a cc shim, seed output mode and tmp-symlink contract,
-# compiler size and cold self-compile) and the CLI
-# contract, check, plain builds, default naming, the
-# CLI output-contract groups (unreadable input, bad
-# source keeping an existing output, refusing output
-# onto the input, broken-symlink temp with long-name
-# and mode, rebuild and unwritable output) and the
-# no-toolchain group below, in Ache. It runs in addition
-# to the shell originals, which stay authoritative until
-# the shadow has proven itself; delete nothing yet.
-# contract, check, plain builds, default naming,
-# no-toolchain and output-path-guard groups below, in
-# Ache. It runs in addition to the shell originals,
-# which stay authoritative until the shadow has
-# proven itself; delete nothing yet.
-# proc_run postdates the stage0 seed, so the shadow is
-# built with the just-proven N3 binary. The timeout
-# covers its six extra compiler builds.
 # Native suite in Ache: tests/native.ache is authoritative
 # for the groups whose shell originals were deleted once
 # fully shadowed: seed native backend behind a cc shim,
-# compiler size and cold self-compile, the CLI contract,
-# check against the seed, plain builds, default output
-# naming, recursion/arrays/hello, selective-runtime sizes,
-# the closure probes and the arity, string-kind and
-# sleep_ms void rejection groups. It also re-proves the fixed
-# point and seed output contract, whose shell forms above
-# and below stay as scaffolding (the manifest hash gates
-# trusting the seed, the fixed point gates trusting N3 to
-# build this runner, and the umask variants have no Ache
-# equivalent). The no-toolchain cc-shim/strace group below
-# likewise stays shell-only. A failure here fails the
-# suite. proc_run postdates the stage0 seed, so the
-# runner is built with the just-proven N3 binary. The
-# timeout covers its extra compiler builds.
+# seed output tmp-symlink contract, compiler size and
+# cold self-compile, the CLI contract, check against the
+# seed, plain builds, default output naming, the CLI
+# output-contract groups, the output path guard,
+# selective-runtime sizes and closure probes, the
+# search/string and string/path/env groups, and the
+# arity, string-kind, sleep_ms void, map, struct,
+# enum/match, merged-kind, string, pad/replace/fields,
+# path, time/abs/min/max, array mutator, sort, env/write,
+# directory/byte, stdin-arity and bool/void rejection
+# groups. It also re-proves the fixed point, whose shell
+# form above stays as scaffolding (the manifest hash
+# gates trusting the seed and the fixed point gates
+# trusting N3 to build this runner). The umask variants,
+# the no-toolchain cc-shim/strace group and the trap-only
+# runtime paths below have no Ache equivalent and stay
+# shell-only. A failure here fails the suite. proc_run
+# postdates the stage0 seed, so the runner is built with
+# the just-proven N3 binary. The timeout covers its
+# extra compiler builds.
 mkdir -p "$tmp/native-proc"
 "$w/N3" build "$root/tests/native.ache" -o "$tmp/native-runner" \
     || { echo "FAIL tests/native.ache build"; exit 1; }
@@ -126,6 +123,8 @@ timeout 180 "$tmp/native-runner" "$root" "$tmp/seed" "$tmp/native-proc" \
 cat "$tmp/native-runner.out"
 grep -Fxq 'PASS tests/native.ache shadow checks' "$tmp/native-runner.out" \
     || { echo "FAIL tests/native.ache (no PASS line)"; exit 1; }
+pass_manifest_runtime "$root" tests/native.ache \
+    "$tmp/native-runner.out" || exit 1
 # Optional translation validation: Z3 obligations over decoded
 # integer codegen templates (branches, constant folding, shifts,
 # checked division/modulo), each with a negative control. Skips
@@ -139,23 +138,22 @@ else
     echo "SKIP z3 proof: python3 not found"
 fi
 # The seed path gets the same output contract as the native
-# binary: mode 711 regardless of umask, and a broken symlink
-# squatting on the tmp name is skipped, never followed.
+# binary: mode 711 regardless of umask. The umask variants
+# stay shell-only (no umask builtin); the tmp-symlink half
+# of the contract lives in tests/native.ache, run above.
 (umask 022; timeout 30 env -i PATH=/none "$tmp/seed" build hello.ache -o seed-mode022.bin)
 [[ $(stat -c %a seed-mode022.bin) == 711 ]]
 (umask 000; timeout 30 env -i PATH=/none "$tmp/seed" build hello.ache -o seed-mode000.bin)
 [[ $(stat -c %a seed-mode000.bin) == 711 ]]
-ln -s seed-no-such-target seed-squat.bin.ache-tmp
-timeout 30 env -i PATH=/none "$tmp/seed" build hello.ache -o seed-squat.bin
-[[ -f seed-squat.bin && ! -L seed-squat.bin && -x seed-squat.bin ]]
-[[ -L seed-squat.bin.ache-tmp && ! -e seed-no-such-target ]]
-[[ ! -e seed-squat.bin.ache-tmp1 ]]
-echo "PASS seed build output mode and tmp symlink contract"
-# CLI groups that stay in shell (unreadable input, bad
-# source, output-onto-input, temp-symlink, rebuild and
-# unwritable output, no-toolchain shim/strace). The CLI
-# contract, check, plain builds and default naming groups
-# live in tests/native.ache, run above. Builds write
+echo "PASS seed build output mode under umask"
+# The CLI output-contract groups (unreadable input, bad
+# source, output-onto-input, temp-symlink, long name,
+# rebuild and unwritable output) live in
+# tests/native.ache, run above, as do the CLI contract,
+# check, plain builds and default naming groups. What
+# stays in shell here is what has no Ache equivalent:
+# the output mode under a pinned umask, and the
+# no-toolchain cc-shim/strace group below. Builds write
 # <output>.ache-tmp and rename it over the output, so a
 # failed build never touches an existing output and never
 # leaves the temp file behind.
@@ -176,6 +174,11 @@ fn main() {
     print(fib(20))
 }
 EOF
+cat >bad.ache <<'EOF'
+fn main() {
+    print(sort_strings(["b", "a"]))
+}
+EOF
 : >"$tmp/cli-empty.expected"
 cli_status=0
 run_cli() {
@@ -189,161 +192,18 @@ expect_cli() {
     cmp "$2" "$tmp/cli.out"
     cmp "$3" "$tmp/cli.err"
 }
-# Missing input and a directory as input: rc 2, exact stderr,
-# and no output or temp file created.
-printf 'ache: cannot read nope.ache\n' >"$tmp/cli-err.expected"
-run_cli build nope.ache -o nope.bin
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-[[ ! -e nope.bin && ! -e nope.bin.ache-tmp ]]
-printf 'ache: cannot read ghost.ache\n' >"$tmp/cli-err.expected"
-run_cli build ghost.ache
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-[[ ! -e ghost && ! -e ghost.ache-tmp ]]
-mkdir indir
-printf 'ache: cannot read indir\n' >"$tmp/cli-err.expected"
-run_cli build indir -o indir.bin
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-[[ ! -e indir.bin && ! -e indir.bin.ache-tmp ]]
-echo "PASS native CLI unreadable input"
-# Bad source: rc 1 with the checker's diagnostic (exact bytes,
-# as the seed reports it), empty stdout, a pre-existing output
-# left byte for byte untouched, and no temp file left behind.
-cat >bad.ache <<'EOF'
-fn main() {
-    print(sort_strings(["b", "a"]))
-}
-EOF
-printf 'sentinel\n' >bad.bin
-cp bad.bin "$tmp/cli-sentinel.expected"
-run_cli build bad.ache -o bad.bin
-[[ $cli_status == 1 && ! -s "$tmp/cli.out" && ! -e bad.bin.ache-tmp ]]
-"$tmp/seed" check bad.ache >"$tmp/cli-err-first.out" 2>&1 || true
-cmp "$tmp/cli-err-first.out" "$tmp/cli.err"
-cmp bad.bin "$tmp/cli-sentinel.expected"
-run_cli build bad.ache -o bad2.bin
-[[ $cli_status == 1 && ! -e bad2.bin && ! -e bad2.bin.ache-tmp ]]
-echo "PASS native CLI bad source keeps existing output"
-# -o onto the input file itself, however it is spelled or
-# reached: rc 2, exact stderr, input byte for byte unchanged.
-cp hello.ache self.ache
-cp self.ache "$tmp/cli-self.expected"
-printf 'ache: output is the input file\n' >"$tmp/cli-err.expected"
-run_cli build self.ache -o self.ache
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-cmp self.ache "$tmp/cli-self.expected"
-[[ ! -e self.ache.ache-tmp ]]
-run_cli build self.ache -o ./self.ache
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-cmp self.ache "$tmp/cli-self.expected"
-[[ ! -e self.ache.ache-tmp ]]
-run_cli build ./self.ache -o self.ache
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-cmp self.ache "$tmp/cli-self.expected"
-ln -s self.ache link.ache
-run_cli build self.ache -o link.ache
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-cmp self.ache "$tmp/cli-self.expected"
-[[ -L link.ache && ! -e link.ache.ache-tmp ]]
-run_cli build link.ache -o self.ache
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-cmp self.ache "$tmp/cli-self.expected"
-[[ -L link.ache ]]
-ln self.ache hard.ache
-run_cli build self.ache -o hard.ache
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-cmp self.ache "$tmp/cli-self.expected"
-# The temp name must not be the input either: building
-# prog.ache-tmp to prog would otherwise delete the source.
-cp hello.ache prog.ache-tmp
-run_cli build prog.ache-tmp -o prog
-expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
-cmp prog.ache-tmp "$tmp/cli-self.expected"
-timeout 30 env -i PATH=/none ./prog >"$tmp/actual.out"
-printf 'hello\n' | cmp - "$tmp/actual.out"
-[[ ! -e prog.ache-tmp1 ]]
-# A pre-existing file at the temp name is left alone; the
-# build takes the next suffix and cleans it up by renaming.
-printf 'keep\n' >keep.bin.ache-tmp
-run_cli build hello.ache -o keep.bin
-expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
-printf 'keep\n' | cmp - keep.bin.ache-tmp
-[[ -x keep.bin && ! -e keep.bin.ache-tmp1 ]]
-# A fifo as input is refused promptly, never opened.
-mkfifo in.fifo
-printf 'ache: cannot read in.fifo\n' >"$tmp/cli-err.expected"
-run_cli build in.fifo -o fifo.bin
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-[[ ! -e fifo.bin ]]
-# Paths echoed in diagnostics are escaped: no raw control
-# bytes reach the terminal.
-printf 'ache: cannot read miss\\x1b[31m.ache\n' >"$tmp/cli-err.expected"
-run_cli build "$(printf 'miss\033[31m.ache')" -o evil.bin
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-echo "PASS native CLI refuses output onto input"
-# A broken symlink squatting on the temp name must not block
-# the build: file_exists cannot see it, the exclusive create
-# refuses it, and the build takes the next suffix, leaving the
-# symlink itself untouched.
-ln -s no-such-target broken.bin.ache-tmp
-run_cli build hello.ache -o broken.bin
-expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
-[[ -L broken.bin.ache-tmp && ! -e broken.bin.ache-tmp1 && -x broken.bin ]]
-timeout 30 env -i PATH=/none ./broken.bin >"$tmp/actual.out"
-printf 'hello\n' | cmp - "$tmp/actual.out"
-# An input that exists but is unreadable: rc 2 cannot-read,
-# probed before read_file, no output created. (Root reads
-# regardless of mode bits, so skip there.)
-if [[ $(id -u) != 0 ]]; then
-    cp hello.ache noperm.ache
-    chmod 000 noperm.ache
-    printf 'ache: cannot read noperm.ache\n' >"$tmp/cli-err.expected"
-    run_cli build noperm.ache -o noperm.bin
-    expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-    [[ ! -e noperm.bin && ! -e noperm.bin.ache-tmp ]]
-    chmod 644 noperm.ache
-fi
-# A 250-byte output basename leaves no room for the
-# .ache-tmp suffix within the 255-byte name limit: the temp
-# file falls back to a plain .ache-tmp beside it and is
-# renamed away, so the build still succeeds.
-long=$(head -c 250 /dev/zero | tr '\0' 'a')
-run_cli build hello.ache -o "$long"
-expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
-[[ -x $long && ! -e .ache-tmp ]]
-timeout 30 env -i PATH=/none "./$long" >"$tmp/actual.out"
-printf 'hello\n' | cmp - "$tmp/actual.out"
-# Output mode: temp created 0600, execute bits added, so 0711
-# under umask 022 (owner read/write, execute for anyone).
+# Output mode under a pinned umask: temp created 0600,
+# execute bits added, so 0711 under umask 022 (owner
+# read/write, execute for anyone). The broken-symlink
+# temp, unreadable-input and long-name probes that used
+# to sit here live in tests/native.ache.
 old_umask=$(umask)
 umask 022
 run_cli build hello.ache -o mode.bin
 umask "$old_umask"
 expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
 [[ $(stat -c %a mode.bin) == 711 ]]
-echo "PASS native CLI broken-symlink temp, unreadable input, long name, mode"
-# A successful rebuild replaces an existing output (and makes
-# it executable), leaving no temp file behind.
-printf 'sentinel\n' >rebuild.bin
-run_cli build hello.ache -o rebuild.bin
-expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
-[[ -x rebuild.bin && ! -e rebuild.bin.ache-tmp ]]
-timeout 30 env -i PATH=/none ./rebuild.bin >"$tmp/actual.out"
-printf 'hello\n' | cmp - "$tmp/actual.out"
-# -o into a missing directory and -o onto an existing
-# directory: rc 2, exact stderr, nothing created or harmed,
-# no temp file left behind.
-printf 'ache: cannot write nodir/out.bin\n' >"$tmp/cli-err.expected"
-run_cli build hello.ache -o nodir/out.bin
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-[[ ! -e nodir ]]
-mkdir outdir
-printf 'keep\n' >outdir/keep
-printf 'ache: cannot write outdir\n' >"$tmp/cli-err.expected"
-run_cli build hello.ache -o outdir
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-[[ -d outdir && ! -e outdir.ache-tmp ]]
-printf 'keep\n' | cmp - outdir/keep
-echo "PASS native CLI rebuild and unwritable output"
+echo "PASS native CLI output mode under umask"
 # No C toolchain: a cc shim that fails loudly sits alone on
 # PATH. The CLI still builds, and what it built still runs.
 # (The fixed-point generations above already ran under
@@ -538,54 +398,6 @@ seed_reject() {
         exit 1
     fi
 }
-# A non-regular output (fifo, device, directory), a
-# standard-stream name, or the input itself is refused before
-# anything is read or written: without the guard a fifo output
-# would hang, /dev/null would report success, the ELF image
-# would dump to /dev/stdout, and input == output would replace
-# the source. All are IO errors (exit 2) with no binary on
-# stdout, and the source survives. An existing regular output
-# is replaced atomically (the rebuild rule), and a new output
-# compiles and runs.
-cat >outguard.ache <<'EOF'
-fn main() -> int {
-    print("guard")
-    return 0
-}
-EOF
-mkfifo outguard.fifo
-mkdir outguard.dir
-printf 'old\n' >outguard.old
-for out in outguard.fifo /dev/null /dev/stdout /dev/stderr \
-           outguard.dir; do
-    status=0
-    timeout 30 env -i PATH=/none ./N3 build outguard.ache -o "$out" \
-        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
-    [[ $status == 2 && ! -s "$tmp/out" ]]
-    grep -Fxq "ache: cannot write $out" "$tmp/err"
-done
-printf 'old\n' | cmp - outguard.old
-timeout 30 env -i PATH=/none ./N3 build outguard.ache -o outguard.old
-timeout 30 env -i PATH=/none ./outguard.old >"$tmp/actual.out"
-printf 'guard\n' | cmp - "$tmp/actual.out"
-status=0
-timeout 30 env -i PATH=/none ./N3 build outguard.ache -o outguard.ache \
-    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
-[[ $status == 2 && ! -s "$tmp/out" ]]
-grep -Fxq "ache: output is the input file" "$tmp/err"
-grep -Fq 'print("guard")' outguard.ache
-mkdir "outguard$(printf '\033')[31m.dir"
-status=0
-timeout 30 env -i PATH=/none ./N3 build outguard.ache \
-    -o "outguard$(printf '\033')[31m.dir" \
-    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
-[[ $status == 2 && ! -s "$tmp/out" ]]
-printf 'ache: cannot write outguard\\x1b[31m.dir\n' \
-    | cmp - "$tmp/err"
-timeout 30 env -i PATH=/none ./N3 build outguard.ache -o outguard.bin
-timeout 30 env -i PATH=/none ./outguard.bin >"$tmp/actual.out"
-printf 'guard\n' | cmp - "$tmp/actual.out"
-echo "PASS native output path guard"
 # The stat probes the guard uses are native builtins now, with
 # the C backend's contract: follow symlinks, a missing path or
 # broken symlink is false (or -1 for size), never a trap.
@@ -761,30 +573,6 @@ rx_size() {
     phoff=$(od -An -tu8 -j 32 -N 8 "$1" | tr -d ' ')
     od -An -tu8 -j $((phoff + 32)) -N 8 "$1" | tr -d ' '
 }
-# Closure probe source, staged for the closure/trap group
-# below; the closure probes themselves live in
-# tests/native.ache. Each call reaches a helper only
-# through another helper, so a missing dependency edge
-# either fails the compile or breaks the run.
-cat >closure.ache <<'EOF'
-fn main() -> int {
-    if contains("hello", "ell") { print("contains") }
-    let parts = ["a", "b"]
-    print(join(parts, ""))
-    let mut m = map_new()
-    map_set(m, "a", 1)
-    let mut c = copy(m)
-    map_set(c, "a", 2)
-    print(map_get(m, "a"))
-    print(map_get(c, "a"))
-    let mut words = ["pear", "apple", "fig"]
-    sort_strings(words)
-    print(join(words, ""))
-    print(parse_float("2.5") + 1.25)
-    print(str_float(0.1))
-    return 0
-}
-EOF
 # Deep recursion fails with a diagnostic, not a bare SIGSEGV:
 # the native runtime installs the seed C runtime's SIGSEGV
 # handler on a 64KiB alternate stack, so infinite self- and
@@ -866,21 +654,11 @@ fn main() {
     }
 }
 EOF
-timeout 30 env -i PATH=/none ./N3 build closure.ache -o closure.bin
-timeout 30 env -i PATH=/none ./closure.bin >"$tmp/actual.out"
-printf 'contains\nab\n1\n2\napplefigpear\n3.75\n0.1\n' | cmp - "$tmp/actual.out"
-# read_line alone must still pull the shared stdin body in
-# through rt[121]; read_stdin alone stands on its own.
-printf 'fn main() -> int { print(read_line()); return 0 }\n' >stdin-line.ache
-timeout 30 env -i PATH=/none ./N3 build stdin-line.ache -o stdin-line.bin
-printf 'only line\n' | timeout 30 env -i PATH=/none ./stdin-line.bin >"$tmp/actual.out"
-printf 'only line\n\n' | cmp - "$tmp/actual.out"
-printf 'fn main() -> int { print(read_stdin()); return 0 }\n' >stdin-all.ache
-timeout 30 env -i PATH=/none ./N3 build stdin-all.ache -o stdin-all.bin
-printf 'only stdin\n' | timeout 30 env -i PATH=/none ./stdin-all.bin >"$tmp/actual.out"
-printf 'only stdin\n\n' | cmp - "$tmp/actual.out"
 # Trap-only paths, print-free: each trap carries its own
-# message, as in the C backend.
+# message, as in the C backend. The selective-runtime
+# closure and stdin probes that used to sit here live in
+# tests/native.ache; these trap paths have no Ache
+# equivalent yet, so they stay in shell.
 for probe in index arg div; do
     case $probe in
         index) body='let a = [1]; return a[5]' want='index out of bounds: 5 (len 1)' ;;
@@ -895,7 +673,7 @@ for probe in index arg div; do
     [[ $status != 0 ]]
     grep -Fxq "$want" "$tmp/err"
 done
-echo "PASS native selective runtime closure"
+echo "PASS native trap-only runtime paths"
 # Bitwise/shift compound assignment matches the C backend,
 # including field and index targets and the shift trap.
 cat >cmpbit.ache <<'EOF'
@@ -1259,153 +1037,13 @@ run_probe mapmiss 1
 printf '1\nbefore\n' | cmp - "$tmp/actual.out"
 printf 'key not found: nope\n' | cmp - "$tmp/actual.err"
 echo "PASS native map_get miss"
-# Unsupported map shapes must reject at compile time: rc 1, no
-# output file, and the seed checker's diagnostic byte for byte:
-# the grafted checker decides legality before lowering.
-# That includes len(map) and map_set used as a value: map_set is
-# void, statement position only.
+# The rejection helper under a short name for the
+# checker-shape rejection group below; the map,
+# struct, enum and builtin rejection groups live in
+# tests/native.ache.
 map_reject() {
     seed_reject "$1.ache"
 }
-cat >rej-arity.ache <<'EOF'
-fn main() {
-    let mut m = map_new()
-    map_set(m, "a")
-}
-EOF
-cat >rej-get-int.ache <<'EOF'
-fn main() {
-    print(map_get(3, "a"))
-}
-EOF
-cat >rej-set-string.ache <<'EOF'
-fn main() {
-    let mut m = map_new()
-    map_set(m, "a", "hi")
-}
-EOF
-cat >rej-set-key-int.ache <<'EOF'
-fn main() {
-    let mut m = map_new()
-    map_set(m, 1, 2)
-}
-EOF
-cat >rej-len-map.ache <<'EOF'
-fn main() {
-    let mut m = map_new()
-    map_set(m, "a", 1)
-    print(len(m))
-}
-EOF
-cat >rej-set-print.ache <<'EOF'
-fn main() {
-    let mut m = map_new()
-    print(map_set(m, "a", 1))
-}
-EOF
-cat >rej-set-let.ache <<'EOF'
-fn main() {
-    let mut m = map_new()
-    let x = map_set(m, "a", 1)
-    print(x)
-}
-EOF
-cat >rej-print.ache <<'EOF'
-fn main() {
-    let mut m = map_new()
-    print(m)
-}
-EOF
-cat >rej-arith.ache <<'EOF'
-fn main() {
-    let mut m = map_new()
-    print(m + 1)
-}
-EOF
-cat >rej-compare.ache <<'EOF'
-fn main() {
-    let mut m = map_new()
-    let mut n = map_new()
-    print(m == n)
-}
-EOF
-cat >rej-index.ache <<'EOF'
-fn main() {
-    let mut m = map_new()
-    print(m[0])
-}
-EOF
-cat >rej-for.ache <<'EOF'
-fn main() {
-    let mut m = map_new()
-    for x in m {
-        print(x)
-    }
-}
-EOF
-cat >rej-array.ache <<'EOF'
-fn main() {
-    let a = [map_new()]
-    print(len(a))
-}
-EOF
-cat >rej-pass.ache <<'EOF'
-fn add(m: map) {
-    map_set(m, "x", 9)
-}
-fn main() {
-    let mut m = map_new()
-    add(m)
-    print(map_get(m, "x"))
-}
-EOF
-cat >rej-return.ache <<'EOF'
-fn mk() {
-    let mut m = map_new()
-    map_set(m, "x", 7)
-    return m
-}
-fn main() {
-    let m = mk()
-    print(map_len(m))
-}
-EOF
-cat >rej-reserved.ache <<'EOF'
-fn map_new() -> int {
-    return 7
-}
-fn main() {
-    print(map_new())
-}
-EOF
-cat >rej-immutable.ache <<'EOF'
-fn main() {
-    let m = map_new()
-    map_set(m, "a", 1)
-    print(map_len(m))
-}
-EOF
-cat >rej-temp.ache <<'EOF'
-fn main() {
-    map_set(map_new(), "a", 1)
-    print(1)
-}
-EOF
-cat >rej-duplicate.ache <<'EOF'
-let mut m = map_new()
-let mut m = map_new()
-fn main() {
-    print(map_len(m))
-}
-EOF
-for name in rej-arity rej-get-int rej-set-string rej-set-key-int \
-            rej-len-map rej-set-print rej-set-let rej-print \
-            rej-arith rej-compare rej-index rej-for rej-array \
-            rej-pass rej-return rej-reserved rej-immutable \
-            rej-temp rej-duplicate; do
-    map_reject "$name"
-done
-echo "PASS native map rejections"
 # Structs: the example must match its expected output, and each
 # probe below must match the seed C backend byte for byte (stdout,
 # stderr and exit status).
@@ -1703,132 +1341,6 @@ fn main() {
 EOF
 struct_probe structshadow
 echo "PASS native struct probes against stage0 reference"
-# Unsupported struct shapes must reject at compile time: rc 1, no
-# output file, and the seed checker's diagnostic byte for byte:
-# the grafted checker decides legality before lowering.
-# Every case here is already rejected by the checker -- unknown
-# field, wrong
-# construction arity or field kind, print(struct), struct ==
-# struct, writing through an immutable binding, and an array of
-# structs (array elements are int or string only).
-struct_reject() {
-    seed_reject "$1.ache"
-}
-cat >srej-unknown-field.ache <<'EOF'
-struct Point {
-    x: int,
-    y: int
-}
-fn main() {
-    let p = Point(1, 2)
-    print(p.zzz)
-}
-EOF
-cat >srej-arity-few.ache <<'EOF'
-struct Point {
-    x: int,
-    y: int
-}
-fn main() {
-    let p = Point(1)
-    print(p.x)
-}
-EOF
-cat >srej-arity-many.ache <<'EOF'
-struct Point {
-    x: int,
-    y: int
-}
-fn main() {
-    let p = Point(1, 2, 3)
-    print(p.x)
-}
-EOF
-cat >srej-kind.ache <<'EOF'
-struct Point {
-    x: int,
-    y: int
-}
-fn main() {
-    let p = Point("s", 2)
-    print(p.x)
-}
-EOF
-cat >srej-kind-nested.ache <<'EOF'
-struct Inner {
-    x: int
-}
-struct Outer {
-    inner: Inner
-}
-fn main() {
-    let o = Outer(1)
-    print(o.inner.x)
-}
-EOF
-cat >srej-print.ache <<'EOF'
-struct Point {
-    x: int,
-    y: int
-}
-fn main() {
-    let p = Point(1, 2)
-    print(p)
-}
-EOF
-cat >srej-compare.ache <<'EOF'
-struct Point {
-    x: int,
-    y: int
-}
-fn main() {
-    let p = Point(1, 2)
-    let q = Point(1, 2)
-    print(p == q)
-}
-EOF
-cat >srej-immutable.ache <<'EOF'
-struct Point {
-    x: int,
-    y: int
-}
-fn main() {
-    let p = Point(1, 2)
-    p.x = 3
-    print(p.x)
-}
-EOF
-cat >srej-immutable-nested.ache <<'EOF'
-struct Inner {
-    x: int
-}
-struct Outer {
-    inner: Inner
-}
-fn main() {
-    let o = Outer(Inner(1))
-    o.inner.x = 2
-    print(o.inner.x)
-}
-EOF
-cat >srej-array.ache <<'EOF'
-struct Point {
-    x: int,
-    y: int
-}
-fn main() {
-    let a = [Point(1, 2), Point(3, 4)]
-    print(a[0].x)
-    print(a[1].y)
-}
-EOF
-for name in srej-unknown-field srej-arity-few \
-            srej-arity-many srej-kind srej-kind-nested \
-            srej-print srej-compare srej-immutable \
-            srej-immutable-nested srej-array; do
-    struct_reject "$name"
-done
-echo "PASS native struct rejections"
 # Enums and match: the int-match example must match its expected
 # output, and each probe below must match the seed C backend byte
 # for byte (stdout, stderr and exit status). Enum payloads are
@@ -2290,338 +1802,6 @@ fn main() {
 EOF
 enum_probe enumflip
 echo "PASS native enum/match probes against stage0 reference"
-# Unsupported or invalid enum/match shapes must reject at compile
-# time: rc 1, no output file, and the seed checker's
-# diagnostic byte for byte. These are checker rejections.
-# Non-exhaustive match is a
-# checker rejection, not a subset limit.
-enum_reject() {
-    seed_reject "$1.ache"
-}
-# Checker rejections: struct/enum payload, unknown variant in a
-# constructor and in a pattern, a pattern from a different enum,
-# wrong payload kind, wrong payload arity in constructors and
-# patterns, print(enum), enum arithmetic and ordering, comparing
-# or assigning different enum types, non-exhaustive match on
-# enum/int/bool/string, a wildcard arm that is not last, a
-# duplicate arm, arms of different types, and assigning to a
-# match binder.
-cat >rej-enum-struct-payload.ache <<'EOF'
-struct Point {
-    x: int,
-    y: int
-}
-enum E {
-    P(Point),
-    Empty
-}
-fn main() {
-    print(1)
-}
-EOF
-cat >rej-enum-enum-payload.ache <<'EOF'
-enum Inner {
-    A(int),
-    B
-}
-enum Outer {
-    Wrap(Inner),
-    Empty
-}
-fn main() {
-    print(1)
-}
-EOF
-cat >rej-enum-unknown-variant.ache <<'EOF'
-enum E {
-    Num(int),
-    Empty
-}
-fn main() {
-    let e = E.Nope(1)
-    print(1)
-}
-EOF
-cat >rej-match-unknown-variant.ache <<'EOF'
-enum E {
-    Num(int),
-    Empty
-}
-fn main() {
-    print(match E.Num(1) {
-        E.Nope(n) => n,
-        _ => 0
-    })
-}
-EOF
-cat >rej-match-wrong-enum.ache <<'EOF'
-enum E {
-    Num(int),
-    Empty
-}
-enum F {
-    Num(int),
-    Empty
-}
-fn main() {
-    print(match E.Num(1) {
-        F.Num(n) => n,
-        _ => 0
-    })
-}
-EOF
-cat >rej-enum-payload-string-for-int.ache <<'EOF'
-enum E {
-    Num(int),
-    Name(string),
-    Empty
-}
-fn main() {
-    let e = E.Num("hi")
-    print(1)
-}
-EOF
-cat >rej-enum-payload-int-for-string.ache <<'EOF'
-enum E {
-    Num(int),
-    Name(string),
-    Empty
-}
-fn main() {
-    let e = E.Name(3)
-    print(1)
-}
-EOF
-cat >rej-enum-arity-missing.ache <<'EOF'
-enum E {
-    Num(int),
-    Empty
-}
-fn main() {
-    let e = E.Num()
-    print(1)
-}
-EOF
-cat >rej-enum-arity-extra.ache <<'EOF'
-enum E {
-    Num(int),
-    Empty
-}
-fn main() {
-    let e = E.Num(1, 2)
-    print(1)
-}
-EOF
-cat >rej-enum-arity-nopayload.ache <<'EOF'
-enum E {
-    Num(int),
-    Empty
-}
-fn main() {
-    let e = E.Empty(1)
-    print(1)
-}
-EOF
-cat >rej-enum-bare-payload.ache <<'EOF'
-enum E {
-    Num(int),
-    Empty
-}
-fn main() {
-    let e = E.Num
-    print(1)
-}
-EOF
-cat >rej-match-pattern-bare.ache <<'EOF'
-enum E {
-    Num(int),
-    Empty
-}
-fn main() {
-    print(match E.Num(1) {
-        E.Num => 1,
-        E.Empty => 0
-    })
-}
-EOF
-cat >rej-match-pattern-binder.ache <<'EOF'
-enum E {
-    Num(int),
-    Empty
-}
-fn main() {
-    print(match E.Empty {
-        E.Num(n) => n,
-        E.Empty(x) => x
-    })
-}
-EOF
-cat >rej-match-pattern-two-binders.ache <<'EOF'
-enum E {
-    Num(int),
-    Empty
-}
-fn main() {
-    print(match E.Num(1) {
-        E.Num(a, b) => a + b,
-        E.Empty => 0
-    })
-}
-EOF
-cat >rej-enum-print.ache <<'EOF'
-enum E {
-    Num(int),
-    Empty
-}
-fn main() {
-    let e = E.Num(1)
-    print(e)
-}
-EOF
-cat >rej-enum-arith.ache <<'EOF'
-enum E {
-    Num(int),
-    Empty
-}
-fn main() {
-    let e = E.Num(1)
-    print(e + 1)
-}
-EOF
-cat >rej-enum-order.ache <<'EOF'
-enum E {
-    Num(int),
-    Empty
-}
-fn main() {
-    print(E.Num(1) < E.Num(2))
-}
-EOF
-cat >rej-enum-eq-different.ache <<'EOF'
-enum E {
-    Num(int),
-    Empty
-}
-enum F {
-    Num(int),
-    Empty
-}
-fn main() {
-    print(E.Num(1) == F.Num(1))
-}
-EOF
-cat >rej-enum-assign-different.ache <<'EOF'
-enum E {
-    Num(int),
-    Empty
-}
-enum F {
-    Num(int),
-    Empty
-}
-fn main() {
-    let mut e = E.Num(1)
-    e = F.Num(2)
-    print(1)
-}
-EOF
-cat >rej-match-nonexhaustive-enum.ache <<'EOF'
-enum E {
-    Num(int),
-    Name(string),
-    Empty
-}
-fn main() {
-    print(match E.Num(1) {
-        E.Num(n) => n,
-        E.Empty => 0
-    })
-}
-EOF
-cat >rej-match-nonexhaustive-int.ache <<'EOF'
-fn main() {
-    print(match 1 {
-        1 => 10,
-        2 => 20
-    })
-}
-EOF
-cat >rej-match-nonexhaustive-bool.ache <<'EOF'
-fn main() {
-    print(match true {
-        true => 10
-    })
-}
-EOF
-cat >rej-match-nonexhaustive-string.ache <<'EOF'
-fn main() {
-    print(match "a" {
-        "a" => 10,
-        "b" => 20
-    })
-}
-EOF
-cat >rej-match-wildcard-not-last.ache <<'EOF'
-enum E {
-    Num(int),
-    Empty
-}
-fn main() {
-    print(match E.Num(1) {
-        _ => 0,
-        E.Num(n) => n
-    })
-}
-EOF
-cat >rej-match-duplicate-arm.ache <<'EOF'
-enum E {
-    Num(int),
-    Empty
-}
-fn main() {
-    print(match E.Num(1) {
-        E.Num(n) => n,
-        E.Num(m) => m,
-        E.Empty => 0
-    })
-}
-EOF
-cat >rej-match-arm-types.ache <<'EOF'
-enum E {
-    Num(int),
-    Empty
-}
-fn main() {
-    print(match E.Num(1) {
-        E.Num(n) => n,
-        E.Empty => "none"
-    })
-}
-EOF
-cat >rej-match-binder-assign.ache <<'EOF'
-enum E {
-    Num(int),
-    Empty
-}
-fn main() {
-    print(match E.Num(1) {
-        E.Num(n) => n = 2,
-        E.Empty => 0
-    })
-}
-EOF
-for name in rej-enum-struct-payload rej-enum-enum-payload rej-enum-unknown-variant \
-            rej-match-unknown-variant rej-match-wrong-enum rej-enum-payload-string-for-int \
-            rej-enum-payload-int-for-string rej-enum-arity-missing rej-enum-arity-extra \
-            rej-enum-arity-nopayload rej-enum-bare-payload rej-match-pattern-bare \
-            rej-match-pattern-binder rej-match-pattern-two-binders rej-enum-print \
-            rej-enum-arith rej-enum-order rej-enum-eq-different \
-            rej-enum-assign-different rej-match-nonexhaustive-enum rej-match-nonexhaustive-int \
-            rej-match-nonexhaustive-bool rej-match-nonexhaustive-string rej-match-wildcard-not-last \
-            rej-match-duplicate-arm rej-match-arm-types rej-match-binder-assign; do
-    enum_reject "$name"
-done
-echo "PASS native enum/match rejections"
 
 # Float fields and payloads, float match patterns, and the
 # bool/int distinction the merged kinds keep: a bool pattern,
@@ -2681,84 +1861,6 @@ fn main() {
 EOF
 enum_probe enumreserved
 echo "PASS native float and reserved-name enum probes"
-# Checker rejections the merged kinds must keep: bool/int
-# pattern, payload, field and arm mismatches, a wildcard match
-# on a struct, map, array or void scrutinee (the lone _ does
-# not bypass the scrutinee kind guard), reserved struct and
-# binder names, and an out-of-range int match pattern.
-# copy() of a struct or enum value is accepted; see the
-# copy aggregate probe after the copy section below.
-cat >rej-match-bool-int-pattern.ache <<'EOF'
-fn main() { print(match true { 1 => 1, _ => 2 }) }
-EOF
-cat >rej-match-int-bool-pattern.ache <<'EOF'
-fn main() { print(match 1 { true => 1, _ => 2 }) }
-EOF
-cat >rej-enum-bool-for-int.ache <<'EOF'
-enum E { A(int) }
-fn main() { let e = E.A(true); print(1) }
-EOF
-cat >rej-struct-bool-for-int.ache <<'EOF'
-struct P { x: int }
-fn main() { let p = P(true); print(p.x) }
-EOF
-cat >rej-match-arm-bool-int.ache <<'EOF'
-fn main() { print(match 1 { 1 => true, _ => 2 }) }
-EOF
-cat >rej-match-arm-int-bool.ache <<'EOF'
-fn main() { print(match 1 { 1 => 1, _ => true }) }
-EOF
-cat >rej-match-wild-struct.ache <<'EOF'
-struct P { x: int }
-fn main() { print(match P(1) { _ => 1 }) }
-EOF
-cat >rej-match-wild-map.ache <<'EOF'
-fn main() { let m = map_new(); print(match m { _ => 1 }) }
-EOF
-cat >rej-match-wild-array.ache <<'EOF'
-fn main() { print(match [1, 2] { _ => 1 }) }
-EOF
-cat >rej-match-wild-void.ache <<'EOF'
-fn f() { print(1) }
-fn main() { print(match f() { _ => 1 }) }
-EOF
-cat >rej-struct-reserved-sort.ache <<'EOF'
-struct sort { x: int }
-fn main() { print(1) }
-EOF
-cat >rej-struct-reserved-copy.ache <<'EOF'
-struct copy { x: int }
-fn main() { print(1) }
-EOF
-cat >rej-binder-reserved-sort.ache <<'EOF'
-enum E { A(int), B }
-fn main() { print(match E.A(1) { E.A(sort) => sort, E.B => 0 }) }
-EOF
-cat >rej-binder-reserved-copy.ache <<'EOF'
-enum E { A(int), B }
-fn main() { print(match E.A(1) { E.A(copy) => copy, E.B => 0 }) }
-EOF
-cat >rej-match-int-oob.ache <<'EOF'
-fn main() { print(match 1 { 9223372036854775808 => 1, _ => 2 }) }
-EOF
-cat >rej-match-int-neg-oob.ache <<'EOF'
-fn main() { print(match 1 { -9223372036854775809 => 1, _ => 2 }) }
-EOF
-for name in rej-match-bool-int-pattern rej-match-int-bool-pattern \
-            rej-enum-bool-for-int rej-struct-bool-for-int \
-            rej-match-arm-bool-int rej-match-arm-int-bool \
-            rej-match-wild-struct rej-match-wild-map \
-            rej-match-wild-array rej-match-wild-void \
-            rej-struct-reserved-sort rej-struct-reserved-copy \
-            rej-binder-reserved-sort rej-binder-reserved-copy \
-            rej-match-int-oob rej-match-int-neg-oob; do
-    enum_reject "$name"
-    if "$tmp/seed" check "$name.ache" >/dev/null 2>&1; then
-        echo "seed checker accepted merged-kind shape: $name"
-        exit 1
-    fi
-done
-echo "PASS native merged-kind rejections"
 # String builtins parse_int, starts_with, ends_with, is_alpha,
 # is_space, upper and lower: each probe must match the seed C
 # backend byte for byte (stdout, stderr and exit status). The
@@ -3102,53 +2204,6 @@ nb_str2_probe nb2-repeat-huge
 printf 'before\n' | cmp - "$tmp/actual.out"
 printf 'repeat: result too large\n' | cmp - "$tmp/actual.err"
 echo "PASS native repeat too large trap"
-# Wrong kinds and arities reject at compile time: rc 1, no
-# output file, empty stdout, the checker's diagnostic.
-nb2_reject() {
-    seed_reject "$1.ache"
-}
-cat >nb2-rej-index-of-type.ache <<'EOF'
-fn main() {
-    print(index_of(1, "a"))
-}
-EOF
-cat >nb2-rej-last-index-of-type.ache <<'EOF'
-fn main() {
-    print(last_index_of("a", 2))
-}
-EOF
-cat >nb2-rej-index-of-from-type.ache <<'EOF'
-fn main() {
-    print(index_of_from("a", "b", "c"))
-}
-EOF
-cat >nb2-rej-count-arity.ache <<'EOF'
-fn main() {
-    print(count("a"))
-}
-EOF
-cat >nb2-rej-repeat-type.ache <<'EOF'
-fn main() {
-    print(repeat("a", "b"))
-}
-EOF
-cat >nb2-rej-trim-type.ache <<'EOF'
-fn main() {
-    print(trim(1))
-}
-EOF
-cat >nb2-rej-trim-chars-type.ache <<'EOF'
-fn main() {
-    print(trim_chars("a", 1))
-}
-EOF
-for name in nb2-rej-index-of-type nb2-rej-last-index-of-type \
-            nb2-rej-index-of-from-type nb2-rej-count-arity \
-            nb2-rej-repeat-type nb2-rej-trim-type \
-            nb2-rej-trim-chars-type; do
-    nb2_reject "$name"
-done
-echo "PASS native string builtin rejections"
 # pad_left, pad_right, replace and fields: each probe must match
 # the seed C backend byte for byte (stdout, stderr, exit status).
 nb_str3_probe() {
@@ -3337,61 +2392,6 @@ nb_str3_probe nb3-pad-right-large
 printf 'before\n' | cmp - "$tmp/actual.out"
 printf 'pad_right: result too large\n' | cmp - "$tmp/actual.err"
 echo "PASS native pad traps"
-# Wrong arity or argument kinds must reject at compile time.
-nb3_reject() {
-    seed_reject "$1.ache"
-}
-cat >nb3-rej-pad-arity.ache <<'EOF'
-fn main() {
-    print(pad_left("a", 2))
-}
-EOF
-cat >nb3-rej-pad-string.ache <<'EOF'
-fn main() {
-    print(pad_left(1, 2, "x"))
-}
-EOF
-cat >nb3-rej-pad-width.ache <<'EOF'
-fn main() {
-    print(pad_right("a", "b", "x"))
-}
-EOF
-cat >nb3-rej-pad-pad.ache <<'EOF'
-fn main() {
-    print(pad_right("a", 2, 3))
-}
-EOF
-cat >nb3-rej-replace-arity.ache <<'EOF'
-fn main() {
-    print(replace("a", "b"))
-}
-EOF
-cat >nb3-rej-replace-from.ache <<'EOF'
-fn main() {
-    print(replace("a", 1, "b"))
-}
-EOF
-cat >nb3-rej-fields-arity.ache <<'EOF'
-fn main() {
-    print(len(fields("a", "b")))
-}
-EOF
-cat >nb3-rej-fields-type.ache <<'EOF'
-fn main() {
-    print(len(fields(1)))
-}
-EOF
-cat >nb3-rej-fields-print.ache <<'EOF'
-fn main() {
-    print(fields("a b"))
-}
-EOF
-for name in nb3-rej-pad-arity nb3-rej-pad-string nb3-rej-pad-width \
-            nb3-rej-pad-pad nb3-rej-replace-arity nb3-rej-replace-from \
-            nb3-rej-fields-arity nb3-rej-fields-type nb3-rej-fields-print; do
-    nb3_reject "$name"
-done
-echo "PASS native pad/replace/fields rejections"
 # Path helpers: pure string operations on '/' only, matching the
 # seed C backend byte for byte (stdout, stderr and exit status).
 # Results print bracketed so empty strings stay visible, with
@@ -3629,90 +2629,6 @@ fn main() {
 EOF
 nb_path_probe nb4-compose
 echo "PASS native path builtins"
-# Wrong arity, wrong kinds and reserved names must reject at
-# compile time: rc 1, no output file, empty stdout, the exact
-# checker diagnostic.
-nb_path_reject() {
-    seed_reject "$1.ache"
-}
-cat >nb4-rej-join-arity1.ache <<'EOF'
-fn main() {
-    print(path_join("a"))
-}
-EOF
-cat >nb4-rej-join-arity3.ache <<'EOF'
-fn main() {
-    print(path_join("a", "b", "c"))
-}
-EOF
-cat >nb4-rej-dir-arity0.ache <<'EOF'
-fn main() {
-    print(path_dir())
-}
-EOF
-cat >nb4-rej-ext-arity2.ache <<'EOF'
-fn main() {
-    print(path_ext("a.txt", "b"))
-}
-EOF
-cat >nb4-rej-join-type1.ache <<'EOF'
-fn main() {
-    print(path_join(3, "b"))
-}
-EOF
-cat >nb4-rej-join-type2.ache <<'EOF'
-fn main() {
-    print(path_join("a", 3))
-}
-EOF
-cat >nb4-rej-dir-type.ache <<'EOF'
-fn main() {
-    print(path_dir(3))
-}
-EOF
-cat >nb4-rej-base-type.ache <<'EOF'
-fn main() {
-    print(path_base(["a"]))
-}
-EOF
-cat >nb4-rej-ext-type.ache <<'EOF'
-fn main() {
-    let mut m = map_new()
-    print(path_ext(m))
-}
-EOF
-cat >nb4-rej-stem-type.ache <<'EOF'
-fn main() {
-    print(path_stem(true))
-}
-EOF
-cat >nb4-rej-decl-fn.ache <<'EOF'
-fn path_base(p: string) -> string {
-    return p
-}
-fn main() {
-    print(path_base("a/b"))
-}
-EOF
-cat >nb4-rej-decl-let.ache <<'EOF'
-fn main() {
-    let path_join = "x"
-    print(path_join)
-}
-EOF
-nb_path_reject nb4-rej-join-arity1 "arity path_join"
-nb_path_reject nb4-rej-join-arity3 "arity path_join"
-nb_path_reject nb4-rej-dir-arity0 "arity path_dir"
-nb_path_reject nb4-rej-ext-arity2 "arity path_ext"
-nb_path_reject nb4-rej-join-type1 "path_join type"
-nb_path_reject nb4-rej-join-type2 "path_join type"
-nb_path_reject nb4-rej-dir-type "path_dir type"
-nb_path_reject nb4-rej-base-type "path_base type"
-nb_path_reject nb4-rej-ext-type "path_ext type"
-nb_path_reject nb4-rej-stem-type "path_stem type"
-nb_path_reject nb4-rej-decl-fn "reserved name path_base"
-nb_path_reject nb4-rej-decl-let "reserved name path_join"
-echo "PASS native path rejections"
 # Time and int abs/min/max, differentially against the seed C
 # backend (stdout, stderr and exit status byte for byte). Raw
 # clock readings differ between the two runs, so the clock
@@ -3801,24 +2717,6 @@ fn main() {
 }
 EOF
 nb5_probe nb5-clock
-# Arity, kind and void-position misuse reject at compile time:
-# rc 1, no output file, the checker's diagnostic.
-cat >nb5-rej-now-arity.ache <<'EOF'
-fn main() { print(now_ms(1)) }
-EOF
-cat >nb5-rej-sleep-value.ache <<'EOF'
-fn main() { let x = sleep_ms(1); print(x) }
-EOF
-cat >nb5-rej-abs-type.ache <<'EOF'
-fn main() { print(abs("x")) }
-EOF
-cat >nb5-rej-min-arity.ache <<'EOF'
-fn main() { print(min(1)) }
-EOF
-for name in nb5-rej-now-arity nb5-rej-sleep-value \
-            nb5-rej-abs-type nb5-rej-min-arity; do
-    seed_reject "$name.ache"
-done
 echo "PASS native time and abs/min/max probes against stage0 reference"
 # Array mutators: pop, remove_at, insert, clear, truncate and
 # swap on int and string arrays, differentially against the seed
@@ -3848,9 +2746,6 @@ nb_arr_trap() {
     [[ $probe_status == 1 ]]
     printf '%s\n' "$expected" | cmp - "$tmp/actual.err"
     printf 'before\n' | cmp - "$tmp/actual.out"
-}
-nb_arr_reject() {
-    seed_reject "$1.ache"
 }
 # Insert at the front, middle and end (index == length appends),
 # pop, remove_at at both ends and the middle, swap including
@@ -4108,82 +3003,6 @@ fn main() {
 }
 EOF
 nb_arr_trap nb6-trap-swap-negative 'index out of bounds: -2 (len 2)'
-# Mutating an immutable binding, a non-identifier target, a void
-# mutator used as a value, and a wrong element type all reject
-# cleanly: rc 1, no output file.
-cat >nb6-rej-immutable-pop.ache <<'EOF'
-fn main() {
-    let a = [1, 2]
-    print(pop(a))
-}
-EOF
-cat >nb6-rej-immutable-remove-at.ache <<'EOF'
-fn main() {
-    let a = [1, 2]
-    print(remove_at(a, 0))
-}
-EOF
-cat >nb6-rej-immutable-insert.ache <<'EOF'
-fn main() {
-    let a = [1, 2]
-    insert(a, 0, 9)
-}
-EOF
-cat >nb6-rej-immutable-clear.ache <<'EOF'
-fn main() {
-    let a = [1, 2]
-    clear(a)
-}
-EOF
-cat >nb6-rej-immutable-truncate.ache <<'EOF'
-fn main() {
-    let a = [1, 2]
-    truncate(a, 1)
-}
-EOF
-cat >nb6-rej-immutable-swap.ache <<'EOF'
-fn main() {
-    let a = [1, 2]
-    swap(a, 0, 1)
-}
-EOF
-cat >nb6-rej-target-literal.ache <<'EOF'
-fn main() {
-    insert([1, 2], 0, 9)
-}
-EOF
-cat >nb6-rej-void-insert.ache <<'EOF'
-fn main() {
-    let mut a = [1, 2]
-    print(insert(a, 0, 9))
-}
-EOF
-cat >nb6-rej-void-clear.ache <<'EOF'
-fn main() {
-    let mut a = [1, 2]
-    print(clear(a))
-}
-EOF
-cat >nb6-rej-insert-type.ache <<'EOF'
-fn main() {
-    let mut a = [1, 2]
-    insert(a, 0, "x")
-}
-EOF
-cat >nb6-rej-pop-type.ache <<'EOF'
-fn main() {
-    let mut n = 3
-    print(pop(n))
-}
-EOF
-for name in nb6-rej-immutable-pop nb6-rej-immutable-remove-at \
-            nb6-rej-immutable-insert nb6-rej-immutable-clear \
-            nb6-rej-immutable-truncate nb6-rej-immutable-swap \
-            nb6-rej-target-literal nb6-rej-void-insert \
-            nb6-rej-void-clear nb6-rej-insert-type \
-            nb6-rej-pop-type; do
-    nb_arr_reject "$name"
-done
 echo "PASS native array mutators"
 # Shrinking the array inside for-in still visits the snapshot
 # taken at entry, like the C backend: pop, clear and remove_at
@@ -4462,127 +3281,6 @@ fn main() {
 EOF
 nb_sort_probe nb7-large
 echo "PASS native sort/sort_strings/reverse probes against stage0 reference"
-# Wrong kinds, immutable or temporary targets, wrong arity and
-# void use must reject at compile time: rc 1, no output file,
-# empty stdout, the checker's diagnostic.
-nb_sort_reject() {
-    seed_reject "$1.ache"
-}
-cat >nb7-rej-sort-strings.ache <<'EOF'
-fn main() {
-    let mut xs = ["b", "a"]
-    sort(xs)
-}
-EOF
-cat >nb7-rej-sortstrings-ints.ache <<'EOF'
-fn main() {
-    let mut xs = [2, 1]
-    sort_strings(xs)
-}
-EOF
-cat >nb7-rej-reverse-string.ache <<'EOF'
-fn main() {
-    let mut s = "ab"
-    reverse(s)
-}
-EOF
-cat >nb7-rej-reverse-int.ache <<'EOF'
-fn main() {
-    let mut x = 1
-    reverse(x)
-}
-EOF
-cat >nb7-rej-sort-map.ache <<'EOF'
-fn main() {
-    let mut m = map_new()
-    sort(m)
-}
-EOF
-cat >nb7-rej-reverse-map.ache <<'EOF'
-fn main() {
-    let mut m = map_new()
-    reverse(m)
-}
-EOF
-cat >nb7-rej-sort-immutable.ache <<'EOF'
-fn main() {
-    let xs = [2, 1]
-    sort(xs)
-}
-EOF
-cat >nb7-rej-sortstrings-immutable.ache <<'EOF'
-fn main() {
-    let ws = ["b", "a"]
-    sort_strings(ws)
-}
-EOF
-cat >nb7-rej-reverse-immutable.ache <<'EOF'
-fn main() {
-    let xs = [1, 2]
-    reverse(xs)
-}
-EOF
-cat >nb7-rej-sort-temporary.ache <<'EOF'
-fn main() {
-    sort([2, 1])
-}
-EOF
-cat >nb7-rej-reverse-temporary.ache <<'EOF'
-fn main() {
-    reverse([1, 2])
-}
-EOF
-cat >nb7-rej-sort-arity0.ache <<'EOF'
-fn main() {
-    sort()
-}
-EOF
-cat >nb7-rej-sort-arity2.ache <<'EOF'
-fn main() {
-    let mut xs = [2, 1]
-    sort(xs, xs)
-}
-EOF
-cat >nb7-rej-reverse-arity2.ache <<'EOF'
-fn main() {
-    let mut xs = [1, 2]
-    reverse(xs, xs)
-}
-EOF
-cat >nb7-rej-sort-void.ache <<'EOF'
-fn main() {
-    let mut xs = [2, 1]
-    print(sort(xs))
-}
-EOF
-cat >nb7-rej-sortstrings-void.ache <<'EOF'
-fn main() {
-    let mut ws = ["b", "a"]
-    print(sort_strings(ws))
-}
-EOF
-cat >nb7-rej-reverse-void.ache <<'EOF'
-fn main() {
-    let mut xs = [1, 2]
-    print(reverse(xs))
-}
-EOF
-cat >nb7-rej-sort-redefine.ache <<'EOF'
-fn sort(xs: int) { }
-fn main() { }
-EOF
-for name in nb7-rej-sort-strings nb7-rej-sortstrings-ints \
-            nb7-rej-reverse-string nb7-rej-reverse-int \
-            nb7-rej-sort-map nb7-rej-reverse-map \
-            nb7-rej-sort-immutable nb7-rej-sortstrings-immutable \
-            nb7-rej-reverse-immutable nb7-rej-sort-temporary \
-            nb7-rej-reverse-temporary nb7-rej-sort-arity0 \
-            nb7-rej-sort-arity2 nb7-rej-reverse-arity2 \
-            nb7-rej-sort-void nb7-rej-sortstrings-void \
-            nb7-rej-reverse-void nb7-rej-sort-redefine; do
-    nb_sort_reject "$name"
-done
-echo "PASS native sort/sort_strings/reverse rejections"
 # env_get/env_has and write_file/append_file, differentially
 # against the stage0 compiler. The environment is controlled exactly
 # (env -i plus named variables) for both binaries: a set value,
@@ -4691,30 +3389,6 @@ diff -r nb8ref nb8native -x 'nb8-file.*'
 [[ $(stat -c %a nb8native/nb8-new.txt) == \
    $(stat -c %a nb8ref/nb8-new.txt) ]]
 echo "PASS native write_file/append_file against stage0 reference"
-# Wrong arity or argument kinds reject at compile time: rc 1,
-# no output file, empty stdout, the checker's diagnostic.
-nb8_reject() {
-    seed_reject "$1.ache"
-}
-printf 'fn main() { print(env_get(1)) }\n' >nb8-rej-env-get-int.ache
-printf 'fn main() { print(env_has()) }\n' >nb8-rej-env-has-arity.ache
-printf 'fn main() { print(env_get("A", "B")) }\n' \
-    >nb8-rej-env-get-arity.ache
-printf 'fn main() { print(write_file("x", 1)) }\n' \
-    >nb8-rej-write-int.ache
-printf 'fn main() { print(append_file(1, "x")) }\n' \
-    >nb8-rej-append-int.ache
-printf 'fn main() { print(write_file("x")) }\n' \
-    >nb8-rej-write-arity.ache
-printf 'fn main() { print(append_file("x", "y", "z")) }\n' \
-    >nb8-rej-append-arity.ache
-for name in nb8-rej-env-get-int nb8-rej-env-has-arity \
-            nb8-rej-env-get-arity nb8-rej-write-int \
-            nb8-rej-append-int nb8-rej-write-arity \
-            nb8-rej-append-arity; do
-    nb8_reject "$name"
-done
-echo "PASS native env/write rejections"
 # Directory and byte-array builtins against the stage0 compiler.
 # list_dir runs in twin directories (the fsprobe shape):
 # dotfiles, a subdirectory, symlinks to a directory, a file
@@ -4903,67 +3577,6 @@ EOF
     printf 'before\n' | cmp - "$tmp/actual.out"
 done
 echo "PASS native from_bytes range trap against stage0 reference"
-# Wrong kinds and arities reject at compile time: rc 1, no
-# output file, as do declarations taking a builtin's name.
-nb9_reject() {
-    seed_reject "$1.ache"
-}
-cat >nb9-rej-list-int.ache <<'EOF'
-fn main() {
-    print(len(list_dir(1)))
-}
-EOF
-cat >nb9-rej-list-arity.ache <<'EOF'
-fn main() {
-    print(len(list_dir()))
-}
-EOF
-cat >nb9-rej-list-arity2.ache <<'EOF'
-fn main() {
-    print(len(list_dir("d", "d")))
-}
-EOF
-cat >nb9-rej-isdir-int.ache <<'EOF'
-fn main() {
-    print(is_dir(1))
-}
-EOF
-cat >nb9-rej-mkdir-arity.ache <<'EOF'
-fn main() {
-    print(mkdir())
-}
-EOF
-cat >nb9-rej-tobytes-array.ache <<'EOF'
-fn main() {
-    print(len(to_bytes([1])))
-}
-EOF
-cat >nb9-rej-frombytes-string.ache <<'EOF'
-fn main() {
-    print(from_bytes("hi"))
-}
-EOF
-cat >nb9-rej-frombytes-strings.ache <<'EOF'
-fn main() {
-    print(from_bytes(["a"]))
-}
-EOF
-cat >nb9-rej-reserved.ache <<'EOF'
-fn mkdir(p: string) -> bool {
-    return true
-}
-fn main() {
-    print(mkdir("d"))
-}
-EOF
-for name in nb9-rej-list-int nb9-rej-list-arity \
-            nb9-rej-list-arity2 nb9-rej-isdir-int \
-            nb9-rej-mkdir-arity nb9-rej-tobytes-array \
-            nb9-rej-frombytes-string nb9-rej-frombytes-strings \
-            nb9-rej-reserved; do
-    nb9_reject "$name"
-done
-echo "PASS native directory/byte rejections"
 # Stdin builtins: read_line and read_stdin share one buffered
 # reader, so identical stdin bytes fed to the native binary and
 # the seed stage0 reference must produce identical stdout, stderr and
@@ -5107,18 +3720,6 @@ nb10_closed() {
 nb10_closed nb10-line 'read_line: cannot read stdin'
 nb10_closed nb10-all 'read_stdin: cannot read stdin'
 echo "PASS native stdin probes against stage0 reference"
-# read_line/read_stdin arity rejects before lowering, with no
-# output file, like every other builtin.
-nb_stdin_reject() {
-    printf '%s
-' "$1" >nb-stdin-reject.ache
-    seed_reject nb-stdin-reject.ache
-}
-nb_stdin_reject 'fn main() { print(read_line(1)) }' \
-    'arity read_line'
-nb_stdin_reject 'fn main() { print(read_stdin("x")) }' \
-    'arity read_stdin'
-echo "PASS native stdin arity rejections"
 # Bool-returning builtins are kind bool, not int: usable as an
 # if condition and a bool return value, and the void builtins
 # reject in value position. Differential against the stage0 compiler
@@ -5155,16 +3756,8 @@ fn main() {
 }
 EOF
 nb_str1_probe nb-boolvoid
-for src in 'fn main() { let mut a = [1]; print(sort(a)) }' \
-           'fn main() { let mut a = [1]; print(reverse(a)) }' \
-           'fn main() { let mut a = [1]; print(truncate(a, 0)) }' \
-           'fn main() { let mut a = [1]; print(swap(a, 0, 0)) }' \
-           'fn main() { let mut a = ["x"]; print(sort_strings(a)) }' \
-           'fn main() { print(starts_with("a", "a") + 1) }' \
-           'fn main() { if env_has("PATH") + 1 { print(1) } }'; do
-    printf '%s\n' "$src" >nb-boolvoid-reject.ache
-    seed_reject nb-boolvoid-reject.ache
-done
+# The bool/void rejection cases live in
+# tests/native.ache (seed_reject batch).
 echo "PASS native bool/void builtin positions"
 # The last eleven reserved builtins: gcd/lcm, is_lower/is_upper,
 # to_int/to_float, parse_int_or/parse_float_or and map_get_or
@@ -8673,4 +7266,6 @@ for frag in lower.ache cli.ache module.ache driver.ache; do
     [[ $status == 1 && ! -s "$tmp/actual.out" && ! -e "$frag.bin" ]]
 done
 echo "PASS native compiler sources match seed"
+pass_manifest_runtime "$root" tests/native.sh \
+    "$PASS_MANIFEST_LOG" || exit 1
 echo "ALL NATIVE TESTS PASS"

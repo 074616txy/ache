@@ -296,6 +296,121 @@ fn sorted_join(names: [string]) -> string {
     return join(sorted, ", ")
 }
 
+
+// Member names declared inside a struct/enum/trait/impl
+// body: indented method declarations, struct fields
+// (name:) and enum variants (Name, Name(...) or Name,).
+// The renamer prefixes top-level names but never a member
+// after '.', so a member spelled like a top-level name in
+// the same chunk would be prefixed at its declaration and
+// left alone at call sites. Refuse that collision, like
+// the local/parameter shadow refusal below.
+fn member_names(text: string) -> map[string, int] {
+    let n = len(text)
+    let mut set = map_new()
+    let mut depth = 0
+    let mut in_member = false
+    let mut i = 0
+    while i < n {
+        let e = line_end(text, i)
+        let mut j = i
+        while j < e && (byte_at(text, j) == 32 ||
+            byte_at(text, j) == 9) {
+            j += 1
+        }
+        if j == i && (starts_at(text, i, "struct ") ||
+            starts_at(text, i, "enum ") ||
+            starts_at(text, i, "trait ") ||
+            starts_at(text, i, "impl ")) {
+            in_member = true
+        }
+        if in_member && depth >= 1 && j > i && j < e &&
+            is_ident_start(byte_at(text, j)) {
+            let mut k = j
+            if starts_at(text, j, "async fn ") {
+                k = j + 9
+            } else if starts_at(text, j, "fn ") {
+                k = j + 3
+            }
+            if k < e && is_ident_start(byte_at(text, k)) {
+                let mut m = k
+                while m < e && is_ident_char(byte_at(text, m)) {
+                    m += 1
+                }
+                let name = slice(text, k, m)
+                if k != j {
+                    map_set(set, name, 1)
+                } else if m < e && (byte_at(text, m) == 58 ||
+                    byte_at(text, m) == 40 ||
+                    byte_at(text, m) == 44) {
+                    map_set(set, name, 1)
+                }
+            }
+        }
+        let mut b = i
+        while b < e {
+            if byte_at(text, b) == 123 {
+                depth += 1
+            } else if byte_at(text, b) == 125 {
+                depth -= 1
+                if depth <= 0 {
+                    depth = 0
+                    in_member = false
+                }
+            }
+            b += 1
+        }
+        i = e + 1
+    }
+    return set
+}
+
+
+// A chunk may not import a module or impl a trait for a
+// type it does not declare: module aliases live in one
+// flat namespace the prefix renamer cannot namespace, and
+// the method registry is keyed by target type plus method,
+// so two chunks impl-ing the same parser type collide
+// even though their trait names are prefixed apart.
+fn check_imports_impls(text: string, target: string,
+    names: map[string, int]) {
+    let n = len(text)
+    let mut i = 0
+    while i < n {
+        let e = line_end(text, i)
+        if starts_at(text, i, "use ") ||
+           starts_at(text, i, "pub use ") {
+            die(target + ": use in driver chunk")
+        }
+        if starts_at(text, i, "impl ") {
+            // impl Trait for Target {  (Target may be
+            // generic: Target[T])
+            let line = slice(text, i, e)
+            let at = index_of(line, " for ")
+            if at >= 0 {
+                let mut j = at + 5
+                while j < len(line) &&
+                    (byte_at(line, j) == 32 ||
+                     byte_at(line, j) == 9) {
+                    j += 1
+                }
+                let mut k = j
+                while k < len(line) &&
+                    is_ident_char(byte_at(line, k)) {
+                    k += 1
+                }
+                let owner = slice(line, j, k)
+                if owner != "" && !map_has(names, owner) {
+                    die(target +
+                        ": impl for type not declared in chunk: " +
+                        owner)
+                }
+            }
+        }
+        i = e + 1
+    }
+}
+
 // Validate one target chunk and return its top-level
 // names as a set. The refusal order matches the Python
 // assembler: duplicate, parser clash, missing entry,
@@ -325,6 +440,18 @@ fn check_chunk(text: string, target: string,
     }
     if!map_has(seen, "compile_to") {
         die(target + ": driver has no compile_to entry")
+    }
+    check_imports_impls(text, target, seen)
+    let members = member_names(text)
+    let mut member_clash: [string] = []
+    for name in names {
+        if map_has(members, name) {
+            push(member_clash, name)
+        }
+    }
+    if len(member_clash) > 0 {
+        die(target + ": member name collides with top-level: " +
+            sorted_join(member_clash))
     }
     let locals = local_names(text)
     let params = param_names(text)

@@ -1104,6 +1104,7 @@ fn mod_subpattern_full(bind: int) -> int {
 }
 
 let mut mod_seen_pairs = map_new()
+let mut mod_arm_keys = [""]
 let mut mod_sub_keys = [""]
 
 fn mod_collect_sub_keys(bind: int) {
@@ -1129,7 +1130,20 @@ fn mod_cover_ctor(ctor: string, bind: int, guarded: int) {
     if map_has(mod_seen_pairs, ctor) {
         mod_ctx("duplicate match arm")
     }
+    // Alternatives of one arm duplicate each other even when
+    // the arm is guarded and registers no cover for later arms.
     if full == 1 {
+        let mut ai = 1
+        while ai < len(mod_arm_keys) {
+            if mod_arm_keys[ai] == ctor ||
+               starts_with(mod_arm_keys[ai], ctor + "#") {
+                mod_ctx("duplicate match arm")
+            }
+            ai += 1
+        }
+    }
+    if full == 1 {
+        push(mod_arm_keys, ctor)
         if guarded == 0 {
             map_set(mod_seen_pairs, ctor, 1)
         }
@@ -1150,6 +1164,15 @@ fn mod_cover_ctor(ctor: string, bind: int, guarded: int) {
         if map_has(mod_seen_pairs, key) {
             mod_ctx("duplicate match arm")
         }
+        let mut aj = 1
+        while aj < len(mod_arm_keys) {
+            if mod_arm_keys[aj] == key ||
+               mod_arm_keys[aj] == ctor {
+                mod_ctx("duplicate match arm")
+            }
+            aj += 1
+        }
+        push(mod_arm_keys, key)
         if guarded == 0 {
             map_set(mod_seen_pairs, key, 1)
         }
@@ -1195,6 +1218,7 @@ fn mod_validate_match(idx: int) {
         let mut alt = pat
         if nkind[pat] == "orpat" { alt = nchild[pat] }
         let mut arm_binder = ""
+        truncate(mod_arm_keys, 1)
         let mut first_alt = 1
         while alt >= 0 {
             if nkind[pat] == "orpat" {

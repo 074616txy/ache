@@ -34,6 +34,14 @@ trap 'rc=$?; kill $(jobs -p) 2>/dev/null || true; rm -rf -- "$T" || true; exit "
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# PASS manifest guard: a deleted PASS group or corpus
+# entry fails here instead of silently shrinking the
+# suite; the runtime half at the end requires every
+# required PASS line to have actually been printed.
+. tests/pass-manifest.sh
+PASS_MANIFEST_LOG="$T/pass-manifest.log"
+: > "$PASS_MANIFEST_LOG"
+pass_manifest_static . || exit 1
 # A hang is a failure, not a slow pass. timeout is GNU coreutils;
 # where it is absent (stock macOS) the checks simply run unwrapped.
 TO=""
@@ -53,6 +61,14 @@ expect_fail() {
 SEED="$T/seed"
 # stage0 is the checked-in bootstrap compiler. Tests pin its
 # hash and never compile C to obtain a compiler.
+# Exactly one pin per key, in any spelling: sed below would
+# otherwise print both duplicates and fail only by accident
+# (a multiline hash), while the Ache readers took the first.
+for key in stage0_file stage0_sha256; do
+    [ "$(grep -Ec "^[[:space:]]*\"?$key\"?[[:space:]]*=" \
+        bootstrap/manifest.toml || true)" = 1 ] \
+        || { echo "FAIL manifest duplicate or missing $key"; exit 1; }
+done
 stage0_file=$(sed -n 's/^stage0_file = "\([^"]*\)"$/\1/p' bootstrap/manifest.toml)
 stage0_hash=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' bootstrap/manifest.toml)
 [ "$(sha256sum "$stage0_file" | awk '{print $1}')" = "$stage0_hash" ] \
@@ -85,6 +101,8 @@ $TO "$T/ache-test-runner" . "$SEED" "$T/run-proc" \
 cat "$T/ache-test-runner.out"
 grep -Fxq 'PASS tests/run.ache shadow checks' "$T/ache-test-runner.out" \
     || { echo "FAIL tests/run.ache (no PASS line)"; exit 1; }
+pass_manifest_runtime . tests/run.ache "$T/ache-test-runner.out" \
+    || exit 1
 # Shadow platform-real suite: tests/platform-real.ache
 # reimplements host detection, target selection, probe
 # cross-builds and, on a matching host, probe execution
@@ -1537,37 +1555,6 @@ elif [ -n "$ACHE_REQUIRE_PYTHON3" ]; then
 else
     echo "SKIP differential fuzz: python3 not found"
 fi
-# Golden diagnostics: one bad program, four front ends (stage0 check,
-# stage0 build, self-hosted check, self-hosted emit), one position.
-# Every diagnostic anchors at the token it is about: a name, an
-# operator, a keyword, the callee, the declaration. Registration
-# errors (duplicates, unknown types, reserved names) carry the
-# declaration's position too; nothing prints a bare "error:" for a
-# source mistake, and no position is the following token.
-diag_golden() {
-    label=$1; pos=$2; file=$3
-    rc=0; $TO "$SEED" check "$file" > "$T/ache-diag-seed-check.out" 2> "$T/ache-diag-seed-check.err" || rc=$?
-    [ $rc -eq 1 ] || { echo "FAIL diag $label seed check rc=$rc"; exit 1; }
-    rc=0; $TO "$SEED" build "$file" -o "$T/ache-diag-seed.bin" > "$T/ache-diag-seed-emit.out" 2> "$T/ache-diag-seed-emit.err" || rc=$?
-    [ $rc -eq 1 ] || { echo "FAIL diag $label seed build rc=$rc"; exit 1; }
-    [ ! -e "$T/ache-diag-seed.bin" ] || { echo "FAIL diag $label seed build left output"; exit 1; }
-    rc=0; $TO "$T/ache-check" "$file" > "$T/ache-diag-self-check.out" 2> "$T/ache-diag-self-check.err" || rc=$?
-    [ $rc -eq 1 ] || { echo "FAIL diag $label self check rc=$rc"; exit 1; }
-    rc=0; $TO "$T/ache-emit" "$file" > "$T/ache-diag-self-emit.out" 2> "$T/ache-diag-self-emit.err" || rc=$?
-    [ $rc -eq 1 ] || { echo "FAIL diag $label self emit rc=$rc"; exit 1; }
-    for out in "$T/ache-diag-seed-check.out" "$T/ache-diag-seed-emit.out" \
-               "$T/ache-diag-self-check.out" "$T/ache-diag-self-emit.out"; do
-        [ ! -s "$out" ] || { echo "FAIL diag $label stdout not empty: $out"; exit 1; }
-    done
-    case "$(cat "$T/ache-diag-seed-check.err")" in
-        "error $pos: "*) ;;
-        *) echo "FAIL diag $label position, want error $pos:"; cat "$T/ache-diag-seed-check.err"; exit 1 ;;
-    esac
-    [ "$(wc -l < "$T/ache-diag-seed-check.err")" -eq 1 ] || { echo "FAIL diag $label stderr not one line"; cat "$T/ache-diag-seed-check.err"; exit 1; }
-    diff "$T/ache-diag-seed-check.err" "$T/ache-diag-seed-emit.err" || { echo "FAIL diag $label seed check vs seed build stderr"; exit 1; }
-    diff "$T/ache-diag-seed-check.err" "$T/ache-diag-self-check.err" || { echo "FAIL diag $label seed vs self check stderr"; exit 1; }
-    diff "$T/ache-diag-seed-check.err" "$T/ache-diag-self-emit.err" || { echo "FAIL diag $label seed vs self emit stderr"; exit 1; }
-}
 printf 'struct A { b: B }\nstruct B { a: A }\nfn main() {}\n' > "$T/ache-diag-cyclic.ache"
 rc=0; "$SEED" check "$T/ache-diag-cyclic.ache" 2> "$T/ache-diag-cyclic.err" || rc=$?
 [ $rc -eq 1 ] && grep -qF "error: cyclic type definition" "$T/ache-diag-cyclic.err" || { echo "FAIL diag cyclic"; exit 1; }
@@ -1615,8 +1602,6 @@ printf 'fn names(n: int) -> [string] {\n    return match n { _ => [] }\n}\nfn ma
 "$SEED" build "$T/ache-annot-match-empty.ache" -o "$T/ache-annot-match-empty"
 [ "$("$T/ache-annot-match-empty")" = "a
 0" ] || { echo "FAIL match empty annotation output"; exit 1; }
-printf 'fn main() {\n    let x: int = match 0 { _ => [] }\n    print(x)\n}\n' > "$T/ache-diag-annotmatchempty.ache"
-diag_golden annotmatchempty 2:12 "$T/ache-diag-annotmatchempty.ache"
 # Annotations survive pack: info and dump read them back, and a
 # crafted module whose annotation names no type is corrupt,
 # however good its checksums are.
@@ -1680,30 +1665,6 @@ grep -q '(array' "$T/ache-arrayflow.dump" || { echo "FAIL array type lost in pac
 printf '\211\101\103\110\105\015\012\032\005\000\003\002\036\214\143\130\216\001\176\344\233\163\271\003\011\065\266\034\147\010\001\146\002\170\163\003\172\172\172\002\055\076\003\154\145\156\004\155\141\151\156\005\160\162\151\156\164\001\061\000\000\001\001\000\002\002\000\001\004\001\003\003\000\001\006\002\001\030\000\001\012\000\001\022\000\001\013\003\000\003\000\001\021\004\001\022\000\001\024\003\000\004\000\001\030\000\001\012\000\001\022\000\001\011\003\000\003\000\001\041\000\002\022\000\001\041\005\000\022\000\001\045\002\000\002\000\002\004\006\001\004\000\002\013\000\001\012\000\002\015\000\001\013\000\002\015\000\002\022\000\002\015\007\000\013\000\002\023\000\002\022\000\002\023\001\000\030\000\002\025\000\001\023\000\002\026\010\000\233\030\020\040\352\357\153\046\025' > "$T/ache-badparam.acheb"
 expect_fail 1 "crafted bad parameter type accepted" "$SEED" info "$T/ache-badparam.acheb" 2>/dev/null
 expect_fail 1 "crafted bad parameter type dumped" "$SEED" dump "$T/ache-badparam.acheb" 2>/dev/null
-# Unknown array element types anchor at the bracket in every
-# position; mismatches anchor at the boundary they cross. A
-# struct/enum payload is still not a payload, and main still
-# returns int or nothing.
-printf 'fn f(xs: [Nope]) -> int { return 0 }\nfn main() { print(0) }\n' > "$T/ache-diag-arrparam.ache"
-diag_golden arrparam 1:10 "$T/ache-diag-arrparam.ache"
-printf 'fn f() -> [Nope] { return [] }\nfn main() { print(0) }\n' > "$T/ache-diag-arrreturn.ache"
-diag_golden arrreturn 1:11 "$T/ache-diag-arrreturn.ache"
-printf 'struct Bag { xs: [Nope] }\nfn main() { print(0) }\n' > "$T/ache-diag-arrfield.ache"
-diag_golden arrfield 1:18 "$T/ache-diag-arrfield.ache"
-printf 'enum E { V([Nope]), N }\nfn main() { print(0) }\n' > "$T/ache-diag-arrpayload.ache"
-diag_golden arrpayload 1:12 "$T/ache-diag-arrpayload.ache"
-printf 'struct P { x: int }\nenum E { V(P), N }\nfn main() { print(0) }\n' > "$T/ache-diag-payloadstruct.ache"
-diag_golden payloadstruct 2:12 "$T/ache-diag-payloadstruct.ache"
-printf 'fn f(xs: [string]) -> int { return len(xs) }\nfn main() { print(f([1])) }\n' > "$T/ache-diag-arrarg.ache"
-diag_golden arrarg 2:19 "$T/ache-diag-arrarg.ache"
-printf 'fn f() -> [string] { return [1] }\nfn main() { print(len(f())) }\n' > "$T/ache-diag-arrret.ache"
-diag_golden arrret 1:22 "$T/ache-diag-arrret.ache"
-printf 'struct Bag { xs: [string] }\nfn main() { let b = Bag([1]); print(len(b.xs)) }\n' > "$T/ache-diag-arrctor.ache"
-diag_golden arrctor 2:21 "$T/ache-diag-arrctor.ache"
-printf 'enum E { V([string]), N }\nfn main() { let e = E.V([1]); print(0) }\n' > "$T/ache-diag-arrvariant.ache"
-diag_golden arrvariant 2:23 "$T/ache-diag-arrvariant.ache"
-printf 'fn main() -> [int] { return [1] }\n' > "$T/ache-diag-arrmain.ache"
-diag_golden arrmain 1:4 "$T/ache-diag-arrmain.ache"
 # Nested array types are not a type yet: the inner bracket is a
 # parse error, identically in every front end.
 printf 'fn f(xs: [[int]]) -> int { return 0 }\nfn main() { print(0) }\n' > "$T/ache-arrnested.ache"
@@ -2012,7 +1973,6 @@ for src in \
     printf '%s\n' "$src" > "$T/ache-lambda-bad.ache"
     expect_fail 1 "bad lambda program accepted: $src" "$SEED" check "$T/ache-lambda-bad.ache" 2>/dev/null
     check_diff "$T/ache-lambda-bad.ache"
-    emit_diff "$T/ache-lambda-bad.ache"
 done
 for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
          "$T/ache-diag-wordenum.ache" "$T/ache-diag-wordfield.ache" \
@@ -2051,7 +2011,6 @@ printf '%s\n' 'fn id[T](x: T) -> T { return x }' \
   '    let int = 1' \
   '    print(Box[int])' \
   '}' > "$T/ache-generics-ok.ache"
-emit_diff "$T/ache-generics-ok.ache"
 "$SEED" parse "$T/ache-generics-ok.ache" > "$T/ache-seed.ast"
 "$T/ache-parse" "$T/ache-generics-ok.ache" > "$T/ache-self.ast"
 diff "$T/ache-seed.ast" "$T/ache-self.ast"
@@ -2078,7 +2037,6 @@ grep -qF '(typeapp' "$T/ache-generics-ok.dump" || { echo "FAIL typeapp node lost
 # a map annotation packs and reads back (the loader once omitted
 # the map type shape and called its own module corrupt)
 printf 'fn main() { let m: map[string,int] = map_new(); print(map_len(m)) }\n' > "$T/ache-mapann.ache"
-emit_diff "$T/ache-mapann.ache"
 "$SEED" pack "$T/ache-mapann.ache" "$T/ache-mapann.acheb" > /dev/null
 "$SEED" info "$T/ache-mapann.acheb" > /dev/null
 for src in \
@@ -2107,7 +2065,6 @@ for src in \
   'fn get[T](x: T) -> T { return later } let a = get(1) let later = 2 fn main() { print(a) }'; do
     printf '%s\n' "$src" > "$T/ache-generics-bad.ache"
     expect_fail 1 "bad generics program accepted: $src" "$SEED" check "$T/ache-generics-bad.ache" 2>/dev/null
-    emit_diff "$T/ache-generics-bad.ache"
 done
 # Inference that fails only because the argument's type is a
 # known non-scalar names the scalar-only rule, like the
@@ -2122,7 +2079,6 @@ for spec in \
     printf '%s\n' "$src" > "$T/ache-gennonscalar-bad.ache"
     rc=0; "$SEED" check "$T/ache-gennonscalar-bad.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
     [ $rc -eq 1 ] && [ "$(cat "$T/ache-seed.err")" = "$want" ] || { echo "FAIL generic nonscalar diagnostic: $src"; cat "$T/ache-seed.err"; exit 1; }
-    emit_diff "$T/ache-gennonscalar-bad.ache"
 done
 for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
          "$T/ache-diag-wordenum.ache" "$T/ache-diag-wordfield.ache" \
@@ -2136,7 +2092,6 @@ done
 # Declaration order does not matter; Self may stand alone in a
 # parameter or return type; trait and impl stay ordinary names
 # outside top-level declaration position.
-emit_diff examples/traits.ache
 "$SEED" parse examples/traits.ache > "$T/ache-seed.ast"
 "$T/ache-parse" examples/traits.ache > "$T/ache-self.ast"
 diff "$T/ache-seed.ast" "$T/ache-self.ast"
@@ -2176,7 +2131,6 @@ printf '%s\n' 'fn show[T: Area](v: T) -> int { return v.area() }' \
   '    let impl = 4' \
   '    print(trait + impl)' \
   '}' > "$T/ache-traits-ok.ache"
-emit_diff "$T/ache-traits-ok.ache"
 "$SEED" parse "$T/ache-traits-ok.ache" > "$T/ache-seed.ast"
 "$T/ache-parse" "$T/ache-traits-ok.ache" > "$T/ache-self.ast"
 diff "$T/ache-seed.ast" "$T/ache-self.ast"
@@ -2192,22 +2146,6 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-traits-ok" "$T/ache-traits-ok.c"
 2
 60
 7" ] || { echo "FAIL traits output"; $TO "$T/ache-traits-ok"; exit 1; }
-# traits are single-file in this cut: an imported trait or impl,
-# and a trait or impl beside a string use, reject in every front end
-rm -rf "$T/ache-traittest"
-mkdir -p "$T/ache-traittest"
-printf '%s\n' 'trait Area { fn area(self: Self) -> int }' \
-  'pub struct Point { x: int }' > "$T/ache-traittest"/lib.ache
-printf '%s\n' 'use "lib.ache" as lib' \
-  'fn main() { print(lib.Point(1).x) }' > "$T/ache-traittest"/main.ache
-printf '%s\n' 'pub struct Point { x: int }' > "$T/ache-traittest"/plain.ache
-printf '%s\n' 'use "plain.ache" as plain' \
-  'trait Area { fn area(self: Self) -> int }' \
-  'fn main() { print(plain.Point(1).x) }' > "$T/ache-traittest"/entry.ache
-for f in main entry; do
-    expect_fail 1 "traits in modules accepted: $f" "$SEED" check "$T/ache-traittest"/$f.ache 2>/dev/null
-    emit_diff "$T/ache-traittest"/$f.ache
-done
 for src in \
   'trait A { fn m(self: Self) -> int } trait A { fn m(self: Self) -> int } fn main() { print(1) }' \
   'trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } impl A for P { fn m(self: P) -> int { return 2 } } fn main() { print(1) }' \
@@ -2251,7 +2189,6 @@ for src in \
   'trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn get[T: A](v: T) -> int { return later } let a = get(P(1)) let later = 2 fn main() { print(a) }'; do
     printf '%s\n' "$src" > "$T/ache-traits-bad.ache"
     expect_fail 1 "bad traits program accepted: $src" "$SEED" check "$T/ache-traits-bad.ache" 2>/dev/null
-    emit_diff "$T/ache-traits-bad.ache"
 done
 
 # match guards, or-patterns, nested patterns: a guarded arm
@@ -2929,90 +2866,6 @@ lam defer
 fn defer
 42" ] || { echo "FAIL defer exit order"; exit 1; }
 
-# source modules: use "path.ache" as alias, pub visibility,
-# alias.member access, transitive and diamond imports flattened
-# once in dependency order, cycles rejected. Fixtures live in a
-# scratch tree so relative resolution is exercised for real.
-rm -rf "$T/ache-modtest"
-mkdir -p "$T/ache-modtest/sub"
-printf '%s\n' 'pub let base = 40' 'let secret = 2' \
-  'pub let mut counter = 0' \
-  'pub fn add_secret(x: int) -> int { return x + secret }' \
-  'pub fn id[T](x: T) -> T { return x }' \
-  'pub struct Point { x: int, y: int }' \
-  'pub enum Shape { Dot, Box(int) }' \
-  'fn hidden() -> int { return 9 }' > "$T/ache-modtest/math.ache"
-printf '%s\n' 'use "../math.ache" as math' \
-  'pub fn area(p: math.Point) -> int { return p.x * p.y }' \
-  > "$T/ache-modtest/sub/geom.ache"
-printf '%s\n' 'use "math.ache" as math' \
-  'use "sub/geom.ache" as geom' \
-  'use "sub/../math.ache" as again' \
-  'fn main() -> int {' \
-  '    let p = math.Point(3, 4)' \
-  '    let s = math.Shape.Box(5)' \
-  '    math.counter = math.counter + 1' \
-  '    print(math.base + math.add_secret(p.x))' \
-  '    print(geom.area(p))' \
-  '    print(again.id[int](7))' \
-  '    print(math.id("hi"))' \
-  '    print(match s { math.Shape.Box(v) => v, _ => 0 })' \
-  '    print(math.Shape.Dot == math.Shape.Dot)' \
-  '    print(math.counter)' \
-  '    return 0' '}' > "$T/ache-modtest/main.ache"
-check_diff "$T/ache-modtest/main.ache"
-emit_diff "$T/ache-modtest/main.ache"
-"$T/ache-emit" "$T/ache-modtest/main.ache" > "$T/ache-modtest/main.c"
-"$T/ache-emit" "$T/ache-modtest/main.ache" > "$T/ache-modtest/main2.c"
-cmp "$T/ache-modtest/main.c" "$T/ache-modtest/main2.c"
-cc -O2 -Wall -Wextra -Werror -o "$T/ache-modtest/main" "$T/ache-modtest/main.c"
-printf '45\n12\n7\nhi\n5\n1\n1\n' > "$T/ache-modtest/expected.txt"
-"$T/ache-modtest/main" | diff - "$T/ache-modtest/expected.txt"
-# resolution is relative to the importing file, not the cwd
-(cd / && "$SEED" check "$T/ache-modtest/main.ache" > /dev/null) || { echo "FAIL module resolution from foreign cwd"; exit 1; }
-# default alias is the file stem
-printf 'use "math.ache"\nfn main() { print(math.base) }\n' > "$T/ache-modtest/default.ache"
-check_diff "$T/ache-modtest/default.ache"
-emit_diff "$T/ache-modtest/default.ache"
-# pack stores the flattened program; dump shows qualified names
-"$SEED" pack "$T/ache-modtest/main.ache" "$T/ache-modtest/main.acheb" > /dev/null
-"$SEED" dump "$T/ache-modtest/main.acheb" > "$T/ache-modtest/main.ast"
-grep -q 'math\.add_secret' "$T/ache-modtest/main.ast" || { echo "FAIL pack did not flatten modules"; exit 1; }
-# the shipped example stays runnable
-check_diff examples/modules/main.ache
-emit_diff examples/modules/main.ache
-# module negatives: private and unknown members, cycles,
-# duplicate/colliding aliases, imported main, pub use
-printf 'use "math.ache" as math\nfn main() { print(math.secret) }\n' > "$T/ache-modtest/bad-private.ache"
-printf 'use "math.ache" as math\nfn main() { print(math.nope) }\n' > "$T/ache-modtest/bad-unknown.ache"
-printf 'use "math.ache" as math\nfn main() { print(math.hidden()) }\n' > "$T/ache-modtest/bad-hidden.ache"
-printf 'use "b.ache" as b\npub fn fa() -> int { return 1 }\nfn main() { print(b.fb()) }\n' > "$T/ache-modtest/a.ache"
-printf 'use "a.ache" as a\npub fn fb() -> int { return a.fa() }\n' > "$T/ache-modtest/b.ache"
-printf 'use "self.ache" as me\nfn main() { print(1) }\n' > "$T/ache-modtest/self.ache"
-printf 'use "math.ache" as math\nuse "sub/geom.ache" as math\nfn main() { print(1) }\n' > "$T/ache-modtest/bad-dupalias.ache"
-printf 'use "math.ache" as math\nfn math() -> int { return 1 }\nfn main() { print(1) }\n' > "$T/ache-modtest/bad-collide.ache"
-printf 'pub fn main() { print(1) }\n' > "$T/ache-modtest/withmain.ache"
-printf 'use "withmain.ache" as w\nfn main() { print(1) }\n' > "$T/ache-modtest/bad-main.ache"
-printf 'pub use "math.ache" as math\nfn main() { print(math.base) }\n' > "$T/ache-modtest/bad-pubuse.ache"
-printf 'use "math.ache" as Option\nfn main() { print(1) }\n' > "$T/ache-modtest/bad-alias.ache"
-printf 'use "math.ache" as math\nfn main() { let math = 3; print(math) }\n' > "$T/ache-modtest/shadow.ache"
-for f in bad-private bad-unknown bad-hidden a self bad-dupalias \
-         bad-collide bad-main bad-pubuse bad-alias shadow; do
-    check_diff "$T/ache-modtest/$f.ache"
-    emit_diff "$T/ache-modtest/$f.ache"
-done
-expect_fail 1 "private member accepted" "$SEED" check "$T/ache-modtest/bad-private.ache" 2>/dev/null
-expect_fail 1 "import cycle accepted" "$SEED" check "$T/ache-modtest/a.ache" 2>/dev/null
-"$SEED" check "$T/ache-modtest/shadow.ache" > /dev/null || { echo "FAIL local shadowing module alias"; exit 1; }
-# a missing module file is an IO error (exit 2) in every front end
-printf 'use "nope.ache" as nope\nfn main() { print(1) }\n' > "$T/ache-modtest/missing.ache"
-expect_fail 2 "missing module not IO error" "$SEED" check "$T/ache-modtest/missing.ache" 2>/dev/null
-expect_fail 2 "missing module not IO error (self check)" "$T/ache-check" "$T/ache-modtest/missing.ache" 2>/dev/null
-expect_fail 2 "missing module not IO error (self emit)" "$T/ache-emit" "$T/ache-modtest/missing.ache" 2>/dev/null
-"$SEED" check "$T/ache-modtest/missing.ache" 2> "$T/ache-modtest/miss-seed.txt" || true
-"$T/ache-check" "$T/ache-modtest/missing.ache" 2> "$T/ache-modtest/miss-self.txt" || true
-diff "$T/ache-modtest/miss-seed.txt" "$T/ache-modtest/miss-self.txt"
-echo "PASS source modules"
 for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
          "$T/ache-diag-wordenum.ache" "$T/ache-diag-wordfield.ache" \
          "$T/ache-diag-wordvariant.ache" "$T/ache-diag-wordbind.ache"; do
@@ -3256,71 +3109,6 @@ check_diff "$T/ache-trimty.ache"
 printf 'fn main() { print(trim("a", "b")) }\n' > "$T/ache-trimarity.ache"
 expect_fail 1 "trim arity accepted" "$SEED" check "$T/ache-trimarity.ache" 2>/dev/null
 check_diff "$T/ache-trimarity.ache"
-# deep nesting is a clean error in every recursive construct, never a
-# crash: call arguments, array literals, index, match, lambda,
-# assignment chains, else-if chains and blocks all count against the
-# same budget, in the seed and the Ache-written front ends alike
-deep_reject() {
-    rc=0; "$SEED" parse "$1" > "$T/ache-deep.out" 2> "$T/ache-deep.err" || rc=$?
-    [ $rc -eq 1 ] || { echo "FAIL deep parse rc=$rc: $1"; exit 1; }
-    [ ! -s "$T/ache-deep.out" ] || { echo "FAIL deep parse wrote output: $1"; exit 1; }
-    grep -q "nesting too deep" "$T/ache-deep.err" || { echo "FAIL deep parse message: $1"; exit 1; }
-    rc=0; "$T/ache-parse" "$1" > "$T/ache-deep.out" 2> "$T/ache-deep.err" || rc=$?
-    [ $rc -eq 1 ] || { echo "FAIL deep ache-parse rc=$rc: $1"; exit 1; }
-    [ ! -s "$T/ache-deep.out" ] || { echo "FAIL deep ache-parse wrote output: $1"; exit 1; }
-    check_diff "$1"
-    emit_diff "$1"
-}
-{ printf 'fn f(x: int) -> int { return x }\nfn main() { print('
-  i=0; while [ $i -lt 300 ]; do printf 'f('; i=$((i+1)); done; printf '1'
-  i=0; while [ $i -lt 300 ]; do printf ')'; i=$((i+1)); done; printf ') }\n'; } > "$T/ache-deepcall.ache"
-{ printf 'fn main() { let x = '
-  i=0; while [ $i -lt 300 ]; do printf '['; i=$((i+1)); done; printf '1'
-  i=0; while [ $i -lt 300 ]; do printf ']'; i=$((i+1)); done; printf '; print(1) }\n'; } > "$T/ache-deeparray.ache"
-{ printf 'fn main() { let mut xs = [1]; print('
-  i=0; while [ $i -lt 300 ]; do printf 'xs['; i=$((i+1)); done; printf '0'
-  i=0; while [ $i -lt 300 ]; do printf ']'; i=$((i+1)); done; printf ') }\n'; } > "$T/ache-deepindex.ache"
-{ printf 'fn main() { print('
-  i=0; while [ $i -lt 300 ]; do printf 'match 1 { _ => '; i=$((i+1)); done; printf '1'
-  i=0; while [ $i -lt 300 ]; do printf ' }'; i=$((i+1)); done; printf ') }\n'; } > "$T/ache-deepmatch.ache"
-{ printf 'fn main() { let f = '
-  i=0; while [ $i -lt 300 ]; do printf '|x| '; i=$((i+1)); done; printf 'x; print(1) }\n'; } > "$T/ache-deeplambda.ache"
-{ printf 'fn main() { let mut a = 0; '
-  i=0; while [ $i -lt 300 ]; do printf 'a = '; i=$((i+1)); done; printf '1; print(a) }\n'; } > "$T/ache-deepassign.ache"
-{ printf 'fn main() { '
-  i=0; while [ $i -lt 300 ]; do printf 'if false { print(0) } else '; i=$((i+1)); done
-  printf '{ print(1) } }\n'; } > "$T/ache-deepelseif.ache"
-{ printf 'fn main() { '
-  i=0; while [ $i -lt 300 ]; do printf 'if true { '; i=$((i+1)); done; printf 'print(1)'
-  i=0; while [ $i -lt 300 ]; do printf ' }'; i=$((i+1)); done; printf ' }\n'; } > "$T/ache-deepblock.ache"
-{ printf 'struct P { x: int }\nfn main() { let p = P(1); print(p'
-  i=0; while [ $i -lt 600 ]; do printf '.x'; i=$((i+1)); done; printf ') }\n'; } > "$T/ache-deepfield.ache"
-{ printf 'fn main() { print(1'
-  i=0; while [ $i -lt 600 ]; do printf '+1'; i=$((i+1)); done; printf ') }\n'; } > "$T/ache-deepbin.ache"
-{ printf 'fn main() { print(1'
-  i=0; while [ $i -lt 600 ]; do printf '?'; i=$((i+1)); done; printf ') }\n'; } > "$T/ache-deeptry.ache"
-for f in "$T/ache-deepcall.ache" "$T/ache-deeparray.ache" \
-         "$T/ache-deepfield.ache" "$T/ache-deepbin.ache" "$T/ache-deeptry.ache" \
-         "$T/ache-deepindex.ache" "$T/ache-deepmatch.ache" \
-         "$T/ache-deeplambda.ache" "$T/ache-deepassign.ache" \
-         "$T/ache-deepelseif.ache" "$T/ache-deepblock.ache"; do
-    deep_reject "$f"
-done
-# a left-deep chain in a global initializer is parsed iteratively,
-# so it reaches check with a very deep tree: registration must not
-# infer() it before check_expr's depth guard runs (that overflowed
-# the C stack at ~150k terms). Clean rejection, seed and self alike.
-{ printf 'let g = 1'; awk 'BEGIN { for (i = 0; i < 200000; i++) printf "+1" }'
-  printf '\nfn main() { print(g) }\n'; } > "$T/ache-deepglobal.ache"
-check_diff "$T/ache-deepglobal.ache"
-emit_diff "$T/ache-deepglobal.ache"
-rc=0; "$SEED" check "$T/ache-deepglobal.ache" > /dev/null 2> "$T/ache-deepglobal.err" || rc=$?
-[ $rc -eq 1 ] && grep -q "nesting" "$T/ache-deepglobal.err" || { echo "FAIL deepglobal rc=$rc"; exit 1; }
-# many shallow calls in sequence do not accumulate nesting
-{ echo 'fn f(x: int) -> int { return x }'; echo 'fn main() {'
-  i=0; while [ $i -lt 300 ]; do echo '    print(f(1))'; i=$((i+1)); done; echo '}'; } > "$T/ache-shallowcalls.ache"
-"$SEED" check "$T/ache-shallowcalls.ache" > /dev/null
-check_diff "$T/ache-shallowcalls.ache"
 # CLI validation comes before any file access: an unknown command is
 # reported as such even when the named file would not lex, a known
 # command with the wrong arity is a usage error, and IO failures are
@@ -6410,6 +6198,27 @@ reject "arena env via helper" 'fn stash(s: string) { print(env_set("K", s)) } fn
 check_diff "$T/ache-reject.ache"
 reject "arena float print via helper" 'fn show(x: float) { print(x) } fn main() { let m = arena_mark(); show(1.5); arena_reset(m) }'
 check_diff "$T/ache-reject.ache"
+reject "arena env via late generic instance" 'fn safe(s: string) { print(len(s)) } fn evil[T](x: T) { print(env_set("K", "v")) } fn warm() { let m = arena_mark(); safe(repeat("x", 2)); arena_reset(m) } fn main() { warm(); let m = arena_mark(); evil(repeat("A", 8)); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena env via generic forwarding" 'fn inner[T](x: T) { print(env_set("K", "v")) } fn outer[T](x: T) { inner(x) } fn main() { let m = arena_mark(); outer(repeat("A", 8)); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena env via wrapper to generic" 'fn evil[T](x: T) { print(env_set("K", "v")) } fn wrapper(s: string) { evil(s) } fn main() { let m = arena_mark(); wrapper(repeat("A", 8)); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena env via later wrapper to generic" 'fn main() { let m = arena_mark(); wrapper(); arena_reset(m) } fn wrapper() { evil("x") } fn evil[T](x: T) { print(env_set("K", "v")) }'
+check_diff "$T/ache-reject.ache"
+reject "arena float print via generic container" 'struct Box[T] { v: T } fn show[T](b: Box[T]) { print(b.v) } fn main() { let m = arena_mark(); let b = Box(1.5); show(b); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena float print via generic array" 'fn show[T](xs: [T]) { print(xs[0]) } fn main() { let m = arena_mark(); let xs = [1.5]; show(xs); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena float print via generic local" 'fn show[T](x: T) { let y = x; print(y) } fn main() { let m = arena_mark(); show(1.5); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena float interp via generic container" 'struct Box[T] { v: T } fn show[T](b: Box[T]) -> string { return f"{b.v}" } fn main() { let m = arena_mark(); let b = Box(1.5); print(show(b)); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+# The same generic shapes at a safe instantiation stay accepted:
+# unsafety is per instance, not per template.
+printf '%s\n' 'struct Box[T] { v: T } fn show[T](b: Box[T]) { print(b.v) } fn main() { let m = arena_mark(); let b = Box(repeat("A", 3)); show(b); arena_reset(m); print("done") }' > "$T/ache-arena-generic-ok.ache"
+check_diff "$T/ache-arena-generic-ok.ache"
+emit_diff "$T/ache-arena-generic-ok.ache"
 reject "arena shadowed mark reset" 'fn main() { let m = arena_mark(); let s = repeat("A", 3); let n = arena_mark(); let n = 0; arena_reset(n); arena_reset(m); print(s) }'
 check_diff "$T/ache-reject.ache"
 reject "arena forged mark reset" 'fn main() { let m = arena_mark(); let s = repeat("A", 3); let m2 = arena_mark(); let m3 = 0; arena_reset(m3); arena_reset(m); print(s) }'
@@ -12939,11 +12748,9 @@ echo "PASS http differential"
 "$SEED" build examples/wc.ache -o "$T/ache-ex-wc"
 cat std/json.ache examples/json-pretty.ache > "$T/ache-ex-json-pretty.ache"
 check_diff "$T/ache-ex-json-pretty.ache"
-emit_diff "$T/ache-ex-json-pretty.ache"
 "$SEED" build "$T/ache-ex-json-pretty.ache" -o "$T/ache-ex-json-pretty"
 cat std/csv.ache examples/csv-sum.ache > "$T/ache-ex-csv-sum.ache"
 check_diff "$T/ache-ex-csv-sum.ache"
-emit_diff "$T/ache-ex-csv-sum.ache"
 "$SEED" build "$T/ache-ex-csv-sum.ache" -o "$T/ache-ex-csv-sum"
 command -v python3 > /dev/null 2>&1 || { echo "FAIL examples differential needs python3"; exit 1; }
 command -v wc > /dev/null 2>&1 || { echo "FAIL examples differential needs wc"; exit 1; }
@@ -16982,6 +16789,47 @@ for t in windows-x86_64 macos-arm64 linux-x86_64 linux-arm64 \
     [ $rc -ne 0 ] || {
         echo "FAIL unified $t accepted reserved let"; exit 1; }
 done
+# join of an empty array literal fits [string] on every
+# target, as it does in the checker, the C emitter, and
+# the linux-x86_64 lowerer; an int array still rejects
+# everywhere. A match whose arms are all empty fits too
+# on the targets with expression match.
+printf '%s\n' 'fn main() { print(join([], ",")); print("done") }' \
+    > "$T/ache-uni-joinempty.ache"
+for t in windows-x86_64 macos-arm64 linux-x86_64 linux-arm64 \
+         wasm32-wasi linux-riscv64 freebsd-x86_64 \
+         android-arm64; do
+    $TO "$T/ache" build --target "$t" \
+        "$T/ache-uni-joinempty.ache" \
+        -o "$T/ache-uni-joinempty.out" --force || {
+        echo "FAIL unified $t join empty literal"; exit 1; }
+done
+"$T/ache" build --target linux-x86_64 \
+    "$T/ache-uni-joinempty.ache" \
+    -o "$T/ache-uni-joinempty-x64" --force
+[ "$("$T/ache-uni-joinempty-x64")" = "$(printf '\ndone')" ] || {
+    echo "FAIL unified join empty output"; exit 1; }
+printf '%s\n' \
+    'fn main() { print(join(match 1 { 1 => [], _ => [] }, ",")) }' \
+    > "$T/ache-uni-joinmatch.ache"
+for t in windows-x86_64 macos-arm64 linux-x86_64; do
+    $TO "$T/ache" build --target "$t" \
+        "$T/ache-uni-joinmatch.ache" \
+        -o "$T/ache-uni-joinmatch.out" --force || {
+        echo "FAIL unified $t join empty match"; exit 1; }
+done
+printf '%s\n' 'fn main() { print(join([1], ",")) }' \
+    > "$T/ache-uni-joinint.ache"
+for t in windows-x86_64 macos-arm64 linux-x86_64 linux-arm64 \
+         wasm32-wasi linux-riscv64 freebsd-x86_64 \
+         android-arm64; do
+    rc=0; $TO "$T/ache" build --target "$t" \
+        "$T/ache-uni-joinint.ache" \
+        -o "$T/ache-uni-joinint.out" --force \
+        > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 1 ] || {
+        echo "FAIL unified $t join int array rc=$rc"; exit 1; }
+done
 # Float compound assignment promotes an int right side
 # on windows/macOS too, locals and struct fields alike.
 cat > "$T/ache-uni-fcompound.ache" <<'EOF'
@@ -17235,7 +17083,6 @@ out=$("$T/ache-arrsearch") || { echo "FAIL array search (rc=$?)"; exit 1; }
 1
 2" ] || { echo "FAIL array search"; "$T/ache-arrsearch"; exit 1; }
 check_diff "$T/ache-arrsearch.ache"
-emit_diff "$T/ache-arrsearch.ache"
 reject "contains int array string value" 'fn main() { let xs = [1, 2]; print(contains(xs, "a")) }'
 check_diff "$T/ache-reject.ache"
 reject "index_of string array int value" 'fn main() { let ws = ["a"]; print(index_of(ws, 1)) }'
@@ -17330,7 +17177,6 @@ Hello
 0
 0" ] || { echo "FAIL clamp/signum/pow_int/capitalize/is_alnum"; "$T/ache-clampsign"; exit 1; }
 check_diff "$T/ache-clampsign.ache"
-emit_diff "$T/ache-clampsign.ache"
 for trap in 'print(clamp(1, 3, 2))' 'print(clamp(1.0, 3.0, 2.0))' 'print(signum(0.0 / 0.0))' 'print(pow_int(2, -1))' 'print(pow_int(2, 63))' 'print(pow_int(10, 19))' 'print(pow_int(-9223372036854775807 - 1, 2))'; do
     printf 'fn main() { %s }\n' "$trap" > "$T/ache-clampsign-trap.ache"
     "$SEED" build "$T/ache-clampsign-trap.ache" -o "$T/ache-clampsign-trap"
@@ -17382,7 +17228,6 @@ printf 'fn main() { print("[" + trim_start("  hi  ") + "]"); print("[" + trim_en
 [x]
 hi" ] || { echo "FAIL trim_start/trim_end"; "$T/ache-trimsides"; exit 1; }
 check_diff "$T/ache-trimsides.ache"
-emit_diff "$T/ache-trimsides.ache"
 reject "trim_start int arg" 'fn main() { print(trim_start(1)) }'
 check_diff "$T/ache-reject.ache"
 reject "trim_end arity" 'fn main() { print(trim_end("a", "b")) }'
@@ -17405,10 +17250,8 @@ printf 'struct G { f: float }\nlet mut g = G(1.5)\nlet mut gf = 0.5\nfn bump() -
 2.5
 3.5" ] || { echo "FAIL compound int-to-float promotion"; exit 1; }
 check_diff $T/ache-cmppromo.ache
-emit_diff $T/ache-cmppromo.ache
 printf 'fn main() { let mut x = 1; x += 1.5; print(x) }\n' > $T/ache-cmppromoneg.ache
 check_diff $T/ache-cmppromoneg.ache
-emit_diff $T/ache-cmppromoneg.ache
 # --- round-trunc regression block (rebased onto 1bd0201) ---
 # round/trunc complete the floor/ceil family without libm: round
 # is half away from zero, trunc drops the fraction toward zero,
@@ -17438,7 +17281,6 @@ printf 'fn main() { print(round(2.5)); print(round(-2.5)); print(round(2.4)); pr
 0.0
 -0.0" ] || { echo "FAIL round/trunc"; "$T/ache-roundtrunc"; exit 1; }
 check_diff "$T/ache-roundtrunc.ache"
-emit_diff "$T/ache-roundtrunc.ache"
 reject "round int arg" 'fn main() { print(round(1)) }'
 check_diff "$T/ache-reject.ache"
 reject "trunc arity" 'fn main() { print(trunc(1.0, 2.0)) }'
@@ -17462,7 +17304,6 @@ solo
 1
 y" ] || { echo "FAIL lines"; "$T/ache-lines"; exit 1; }
 check_diff "$T/ache-lines.ache"
-emit_diff "$T/ache-lines.ache"
 reject "lines int arg" 'fn main() { print(len(lines(1))) }'
 check_diff "$T/ache-reject.ache"
 reject "lines arity" 'fn main() { print(len(lines("a", "b"))) }'
@@ -17498,7 +17339,6 @@ printf 'struct G { s: int }\nlet mut g = G(29)\nlet mut n = 0\nfn idx() -> int {
 12
 3" ] || { echo "FAIL compound bitwise assignment"; exit 1; }
 check_diff "$T/ache-cmpbit.ache"
-emit_diff "$T/ache-cmpbit.ache"
 # the new operator spellings are pack output too: a packed module
 # using them must pass info/dump validation and dump back identically
 "$SEED" pack "$T/ache-cmpbit.ache" "$T/ache-cmpbit.acheb" > /dev/null
@@ -17517,15 +17357,12 @@ printf 'fn main() { let mut x = 1; x <<= 64; print(x) }\n' > $T/ache-cmpshl64.ac
 rc=0; $T/ache-cmpshl64 > $T/ache-cmpshl64.out 2> $T/ache-cmpshl64.err || rc=$?
 [ $rc -eq 1 ] && [ ! -s $T/ache-cmpshl64.out ] && grep -q "shift count out of range" $T/ache-cmpshl64.err || { echo "FAIL compound shl trap rc=$rc"; exit 1; }
 check_diff $T/ache-cmpshl64.ache
-emit_diff $T/ache-cmpshl64.ache
 printf 'fn main() { let mut f = 5.5; f &= 2.5; print(f) }\n' > $T/ache-cmpbitfloat.ache
 rc=0; "$SEED" check $T/ache-cmpbitfloat.ache 2> $T/ache-cmpbitfloat.err || rc=$?
 [ $rc -eq 1 ] && grep -qF "operator needs int operands: '&='" $T/ache-cmpbitfloat.err || { echo "FAIL float compound bitand rc=$rc"; exit 1; }
 check_diff $T/ache-cmpbitfloat.ache
-emit_diff $T/ache-cmpbitfloat.ache
 printf 'fn main() { let mut s = "a"; s <<= "b" }\n' > $T/ache-cmpbitstr.ache
 check_diff $T/ache-cmpbitstr.ache
-emit_diff $T/ache-cmpbitstr.ache
 # Input budgets: endless or oversized input is rejected with a
 # diagnostic (exit 2), never drained or grown until OOM. Source
 # cap 4 MiB (ACHE_MAX_SOURCE_BYTES overrides, 1024..16 MiB),
@@ -17975,4 +17812,5 @@ case "$start" in
 esac
 cmp "$T/ache-self" "$T/ache-self2" || { echo "FAIL self-compile not a fixed point"; exit 1; }
 
+pass_manifest_runtime . tests/run.sh "$PASS_MANIFEST_LOG" || exit 1
 echo "ALL TESTS PASS"

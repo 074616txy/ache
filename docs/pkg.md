@@ -59,6 +59,9 @@ libh = { git = "git@github.com:x/libh.git", branch = "main" }
 libi = { git = "file:///srv/libi", rev = "9f2c1ab..." }
 ```
 
+- Duplicate keys anywhere are errors, never first- or
+  last-wins: in `ache.toml` (including inline tables), in
+  `ache.lock`, and in the `.ache-vendor.json` marker.
 - Unknown keys anywhere are errors. A bare-string dependency
   (`liba = "1.0"`) is an error; there is no registry yet.
 - Each dependency has exactly one source: `path` XOR `git`.

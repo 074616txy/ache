@@ -2,16 +2,21 @@
 // tests/native.sh, reimplemented so the shell blocks can
 // be deleted once fully shadowed. This suite is
 // authoritative for the groups whose shell originals
-// were deleted (seed native backend, size and cold
-// self-compile, CLI contract, check, plain builds,
-// default naming, selective sizes, search/string,
-// string/path/env and arity/string-kind/sleep-void
-// rejection groups); the fixed-point and
-// seed-output groups also remain in shell as
-// scaffolding, and the umask and cc-shim/strace groups
-// stay shell-only. Building this file needs a current
-// compiler (proc_run postdates the stage0 seed):
-// native.sh builds it with the just-proven N3 binary.
+// were deleted (seed native backend, seed output
+// tmp-symlink contract, size and cold self-compile, CLI
+// contract, check, plain builds, default naming, CLI
+// output contract, output path guard, selective sizes
+// and closure, search/string, string/path/env, arity/
+// string-kind/sleep-void, map, struct, enum/match,
+// merged-kind, string, pad/replace/fields, path,
+// time/abs/min/max, array mutator, sort, env/write,
+// directory/byte, stdin-arity and bool/void rejection
+// groups); the fixed-point group also remains in shell
+// as scaffolding, and the umask, cc-shim/strace and
+// trap-only groups stay shell-only. Building this file
+// needs a current compiler (proc_run postdates the
+// stage0 seed): native.sh builds it with the
+// just-proven N3 binary.
 //
 // Usage: native [repo-root] [seed] [scratch-dir]
 //   repo-root defaults to "."; seed defaults to the
@@ -41,6 +46,31 @@ let mut cli_dir = ""
 fn fail(msg: string) {
     print(msg)
     exit(1)
+}
+
+// PASS accounting: every group reports through pass(),
+// and main pins the exact count, so a group dropped
+// from the call list (or a PASS line dropped from a
+// group) fails instead of shrinking the suite quietly.
+// Bump the pinned count in main when adding a group.
+let mut pass_count = 0
+
+fn pass(msg: string) {
+    pass_count += 1
+    print(msg)
+}
+
+// A fixture write that fails (full disk, quota, a
+// squatting symlink) must fail the suite: unchecked,
+// it truncates the fixture to empty or leaves the
+// previous case in place, and an empty source rejects
+// cleanly, so rejection cases pass on input that was
+// never written, and a missing cc shim lets a build
+// that leaked to a toolchain stay green.
+fn write_or_fail(path: string, content: string) {
+    if!write_file(path, content) {
+        fail("FAIL cannot write fixture " + path)
+    }
 }
 
 fn join_path(rel: string) -> string {
@@ -178,7 +208,10 @@ fn before_marker(text: string, marker: string) -> string {
 fn manifest_value(manifest: string, key: string) -> string {
     // Anchored like the shell sed: a whole line of the
     // form key = "value", not a mention in a comment or
-    // a value with trailing junk after the quote.
+    // a value with trailing junk after the quote. A
+    // duplicate key is malformed, not first-wins (the
+    // bootstrap reader already rejected it; this one
+    // silently took the first).
     let needle = key + " = \""
     let mut at = -1
     if starts_with(manifest, needle) {
@@ -191,6 +224,10 @@ fn manifest_value(manifest: string, key: string) -> string {
     }
     if at < 0 {
         fail("FAIL native manifest missing " + key)
+    }
+    if index_of_from(manifest, "\n" + needle,
+                     at + len(needle)) >= 0 {
+        fail("FAIL native manifest duplicate " + key)
     }
     let start = at + len(needle)
     let end = index_of_from(manifest, "\"", start)
@@ -213,6 +250,88 @@ fn is_hex(s: string, n: int) -> bool {
         i += 1
     }
     return true
+}
+
+// The manifest is a fixed schema, not general TOML: every
+// non-comment line must be exactly one known key in its
+// canonical spelling, each key exactly once. Without this,
+// a duplicate in a variant spelling (no spaces, single
+// quotes, leading space, a second bridges block, an unknown
+// key) is silently ignored by the line-anchored readers
+// here while a real TOML parser rejects the file -- and an
+// exact duplicate was first-wins in one reader and an error
+// in another. One spelling, one value, every reader.
+fn check_manifest_lines(manifest: string) {
+    let keys = ["frozen_seed_rev", "frozen_seed_file",
+        "minimum_direct_rev", "stage0_file", "stage0_sha256",
+        "stage0_source_rev"]
+    let mut counts = [0, 0, 0, 0, 0, 0]
+    let mut version_count = 0
+    let mut bridges_count = 0
+    let mut in_bridges = false
+    for line in lines(manifest) {
+        if in_bridges {
+            if line == "]" {
+                in_bridges = false
+            } else {
+                let mut entry = trim(line)
+                if ends_with(entry, ",") {
+                    entry = slice(entry, 0, len(entry) - 1)
+                }
+                if len(entry) != 42
+                || !starts_with(entry, "\"")
+                || !ends_with(entry, "\"")
+                || !is_hex(slice(entry, 1, 41), 40) {
+                    fail("FAIL native manifest malformed "
+                        + "bridges entry")
+                }
+            }
+        } else if line == "" || starts_with(line, "#") {
+            // Blank line or comment.
+        } else if line == "manifest_version = 1" {
+            version_count = version_count + 1
+        } else if line == "bridges = [" {
+            bridges_count = bridges_count + 1
+            in_bridges = true
+        } else {
+            let mut matched = -1
+            let mut i = 0
+            while i < len(keys) {
+                let needle = keys[i] + " = \""
+                if starts_with(line, needle)
+                && ends_with(line, "\"")
+                && index_of_from(line, "\"",
+                       len(needle)) == len(line) - 1 {
+                    matched = i
+                }
+                i = i + 1
+            }
+            if matched < 0 {
+                fail("FAIL native manifest unknown or malformed line: "
+                    + line)
+            }
+            counts[matched] = counts[matched] + 1
+        }
+    }
+    if in_bridges {
+        fail("FAIL native manifest unterminated bridges")
+    }
+    if version_count != 1 {
+        fail("FAIL native manifest manifest_version "
+            + "must appear once")
+    }
+    if bridges_count != 1 {
+        fail("FAIL native manifest bridges must "
+            + "appear once")
+    }
+    let mut i = 0
+    while i < len(keys) {
+        if counts[i] != 1 {
+            fail("FAIL native manifest duplicate or "
+                + "missing " + keys[i])
+        }
+        i = i + 1
+    }
 }
 
 fn bytes_equal(a: string, b: string) -> bool {
@@ -338,6 +457,7 @@ fn check_fixed_point() {
     // that binary or a byte-identical copy of it.
     let manifest = read_file(
         join_path("bootstrap/manifest.toml"))
+    check_manifest_lines(manifest)
     let stage0_file = manifest_value(manifest, "stage0_file")
     let stage0_hash = manifest_value(manifest,
         "stage0_sha256")
@@ -363,7 +483,7 @@ fn check_fixed_point() {
         fail("FAIL native fixed point N2 != N3")
     }
     under_test = fp + "/N3"
-    print("PASS native fixed point: three identical generations (proc_run)")
+    pass("PASS native fixed point: three identical generations (proc_run)")
 }
 
 fn check_seed_native_backend() {
@@ -378,12 +498,19 @@ fn check_seed_native_backend() {
     if!mkdir_all(shim) {
         fail("FAIL cannot create scratch " + shim)
     }
-    for tool in ["cc", "gcc", "clang", "tcc", "as", "ld"] {
-        write_file(shim + "/" + tool,
-            "#!/bin/sh\necho \"cc shim invoked\" >&2\nexit 99\n")
-        make_executable(shim + "/" + tool)
+    let shim_tools = ["cc", "gcc", "clang", "tcc",
+        "as", "ld"]
+    if len(shim_tools) != 6 {
+        fail("FAIL cc shim tool list truncated")
     }
-    write_file(fp + "/hello.ache",
+    for tool in shim_tools {
+        write_or_fail(shim + "/" + tool,
+            "#!/bin/sh\necho \"cc shim invoked\" >&2\nexit 99\n")
+        if!make_executable(shim + "/" + tool) {
+            fail("FAIL cannot chmod cc shim " + tool)
+        }
+    }
+    write_or_fail(fp + "/hello.ache",
         read_file(join_path("examples/hello.ache")))
     let rc = run_child([seed, "build", "hello.ache", "-o",
         "seed-hello.bin"], fp + "/seed-hello.log",
@@ -417,7 +544,7 @@ fn check_seed_native_backend() {
         fp + "/seed-missing.bin")
     expect_absent("native seed missing build tmp",
         fp + "/seed-missing.bin.ache-tmp")
-    print("PASS seed build uses native backend with no C toolchain (proc_run)")
+    pass("PASS seed build uses native backend with no C toolchain (proc_run)")
 }
 
 fn check_seed_output_contract() {
@@ -450,7 +577,7 @@ fn check_seed_output_contract() {
     || is_symlink(fp + "/seed-squat.bin.ache-tmp1") {
         fail("FAIL native seed squat tmp symlink harmed")
     }
-    print("PASS seed build output mode and tmp symlink contract (proc_run)")
+    pass("PASS seed build output mode and tmp symlink contract (proc_run)")
 }
 
 fn check_size_and_cold() {
@@ -486,7 +613,7 @@ fn check_size_and_cold() {
     if!bytes_equal(fp + "/cold-N.bin", fp + "/N1") {
         fail("FAIL native cold self-compile differs from N1")
     }
-    print("PASS native compiler size and cold self-compile under 10s ("
+    pass("PASS native compiler size and cold self-compile under 10s ("
         + str(elapsed) + "ms) (proc_run)")
 }
 
@@ -523,7 +650,7 @@ fn check_cli_contract() {
     expect_cli("native cli check extra positional",
         ["check", "hello.ache", "recur.ache"], 2, "",
         usage)
-    print("PASS native cli contract (proc_run)")
+    pass("PASS native cli contract (proc_run)")
 }
 
 // Differential: N3 and the stage0 seed must agree
@@ -547,7 +674,7 @@ fn diff_check(label: string, file: string,
 }
 
 fn check_against_seed() {
-    write_file(scratch + "/hello.ache",
+    write_or_fail(scratch + "/hello.ache",
         "fn main() {\n    print(\"hello\")\n}\n")
     diff_check("native check hello", "hello.ache", 0)
     if read_file(scratch + "/diff.log") != "ok\n" {
@@ -555,7 +682,7 @@ fn check_against_seed() {
     }
     expect_empty("native check hello stderr",
         scratch + "/diff.log.err")
-    write_file(scratch + "/typeerr.ache",
+    write_or_fail(scratch + "/typeerr.ache",
         "fn main() {\n    let x: int = \"s\"\n"
         + "    print(x)\n}\n")
     diff_check("native check typeerr", "typeerr.ache", 1)
@@ -567,7 +694,7 @@ fn check_against_seed() {
     expect_cli("native check missing",
         ["check", "nope.ache"], 2, "",
         "nope.ache: No such file or directory\n")
-    print("PASS native check against seed (proc_run)")
+    pass("PASS native check against seed (proc_run)")
 }
 
 fn run_built(label: string, path: string,
@@ -600,21 +727,21 @@ fn build_and_run(label: string, src: string,
 
 fn check_builds() {
     build_and_run("hello", "hello.ache", "hello\n")
-    write_file(scratch + "/recur.ache",
+    write_or_fail(scratch + "/recur.ache",
         "fn fib(n: int) -> int {\n"
         + "    if n < 2 { return n }\n"
         + "    return fib(n - 1) + fib(n - 2)\n}\n"
         + "fn main() {\n    print(fib(20))\n}\n")
     build_and_run("recur", "recur.ache", "6765\n")
     let arrays = read_file(join_path("examples/arrays.ache"))
-    write_file(scratch + "/arrays.ache", arrays)
+    write_or_fail(scratch + "/arrays.ache", arrays)
     let want = read_file(join_path("tests/arrays.expected"))
     build_and_run("arrays", "arrays.ache", want)
-    print("PASS native builds hello, recursion and arrays (proc_run)")
+    pass("PASS native builds hello, recursion and arrays (proc_run)")
 }
 
 fn check_default_naming() {
-    write_file(scratch + "/foo.ache",
+    write_or_fail(scratch + "/foo.ache",
         "fn main() {\n    print(1)\n}\n")
     let rc = bin_run(["build", "foo.ache"], "foo.log")
     expect_rc("native default name", 0, rc)
@@ -633,7 +760,7 @@ fn check_default_naming() {
     if!mkdir_all(scratch + "/sub") {
         fail("FAIL cannot create scratch subdir")
     }
-    write_file(scratch + "/sub/bar.ache",
+    write_or_fail(scratch + "/sub/bar.ache",
         "fn main() {\n    print(2)\n}\n")
     let rc2 = bin_run(["build", "sub/bar.ache"],
         "bar.log")
@@ -651,7 +778,7 @@ fn check_default_naming() {
         scratch + "/bar.ache-tmp")
     run_built("bar", scratch + "/bar", "2\n")
     // An input without the .ache suffix gets .out.
-    write_file(scratch + "/prog",
+    write_or_fail(scratch + "/prog",
         "fn main() {\n    print(3)\n}\n")
     let rc3 = bin_run(["build", "prog"], "prog.log")
     expect_rc("native default name no suffix", 0, rc3)
@@ -665,7 +792,7 @@ fn check_default_naming() {
     expect_absent("native default name no suffix tmp",
         scratch + "/prog.out.ache-tmp")
     run_built("progname", scratch + "/prog.out", "3\n")
-    print("PASS native default output naming (proc_run)")
+    pass("PASS native default output naming (proc_run)")
 }
 
 // ---- CLI output contract ----
@@ -721,7 +848,7 @@ fn setup_cli_output() {
     if!mkdir_all(cli_dir) {
         fail("FAIL cannot create scratch " + cli_dir)
     }
-    write_file(cli_dir + "/hello.ache",
+    write_or_fail(cli_dir + "/hello.ache",
         "fn main() {\n    print(\"hello\")\n}\n")
 }
 
@@ -753,7 +880,7 @@ fn check_cli_unreadable_input() {
         cli_dir + "/indir.bin")
     expect_absent("native cli directory input tmp",
         cli_dir + "/indir.bin.ache-tmp")
-    print("PASS native CLI unreadable input (proc_run)")
+    pass("PASS native CLI unreadable input (proc_run)")
 }
 
 fn check_cli_bad_source() {
@@ -761,10 +888,10 @@ fn check_cli_bad_source() {
     // (exact bytes, as the seed reports it), empty
     // stdout, a pre-existing output left byte for byte
     // untouched, and no temp file left behind.
-    write_file(cli_dir + "/bad.ache",
+    write_or_fail(cli_dir + "/bad.ache",
         "fn main() {\n"
         + "    print(sort_strings([\"b\", \"a\"]))\n}\n")
-    write_file(cli_dir + "/bad.bin", "sentinel\n")
+    write_or_fail(cli_dir + "/bad.bin", "sentinel\n")
     let rc = out_run(["build", "bad.ache", "-o",
         "bad.bin"], "cli.log")
     expect_rc("native cli build bad source", 1, rc)
@@ -790,7 +917,7 @@ fn check_cli_bad_source() {
         cli_dir + "/bad2.bin")
     expect_absent("native cli bad source fresh tmp",
         cli_dir + "/bad2.bin.ache-tmp")
-    print("PASS native CLI bad source keeps existing output (proc_run)")
+    pass("PASS native CLI bad source keeps existing output (proc_run)")
 }
 
 fn expect_self_refused(label: string, input: string,
@@ -806,7 +933,7 @@ fn check_cli_output_onto_input() {
     // spelled or reached: rc 2, exact stderr, input byte
     // for byte unchanged.
     let hello = read_file(cli_dir + "/hello.ache")
-    write_file(cli_dir + "/self.ache", hello)
+    write_or_fail(cli_dir + "/self.ache", hello)
     expect_self_refused("native cli output onto input",
         "self.ache", "self.ache", hello)
     expect_absent("native cli output onto input tmp",
@@ -838,7 +965,7 @@ fn check_cli_output_onto_input() {
     // The temp name must not be the input either:
     // building prog.ache-tmp to prog would otherwise
     // delete the source.
-    write_file(cli_dir + "/prog.ache-tmp", hello)
+    write_or_fail(cli_dir + "/prog.ache-tmp", hello)
     expect_out_cli("native cli temp name is input",
         ["build", "prog.ache-tmp", "-o", "prog"], 0, "",
         "")
@@ -850,7 +977,7 @@ fn check_cli_output_onto_input() {
     // A pre-existing file at the temp name is left
     // alone; the build takes the next suffix and cleans
     // it up by renaming.
-    write_file(cli_dir + "/keep.bin.ache-tmp", "keep\n")
+    write_or_fail(cli_dir + "/keep.bin.ache-tmp", "keep\n")
     expect_out_cli("native cli temp name occupied",
         ["build", "hello.ache", "-o", "keep.bin"], 0, "",
         "")
@@ -875,7 +1002,7 @@ fn check_cli_output_onto_input() {
         "ache: cannot read miss\\x1b[31m.ache\n")
     expect_absent("native cli escaped path output",
         cli_dir + "/evil.bin")
-    print("PASS native CLI refuses output onto input (proc_run)")
+    pass("PASS native CLI refuses output onto input (proc_run)")
 }
 
 fn check_cli_temp_and_mode() {
@@ -907,7 +1034,7 @@ fn check_cli_temp_and_mode() {
         cli_dir, [], 0)
     expect_rc("native cli id", 0, uid_rc)
     if read_file(scratch + "/uid.log") != "0\n" {
-        write_file(cli_dir + "/noperm.ache",
+        write_or_fail(cli_dir + "/noperm.ache",
             read_file(cli_dir + "/hello.ache"))
         if!set_file_mode(cli_dir + "/noperm.ache", 0) {
             fail("FAIL native cli noperm chmod")
@@ -947,13 +1074,13 @@ fn check_cli_temp_and_mode() {
     if file_mode(cli_dir + "/mode.bin") != 457 {
         fail("FAIL native cli output mode")
     }
-    print("PASS native CLI broken-symlink temp, unreadable input, long name, mode (proc_run)")
+    pass("PASS native CLI broken-symlink temp, unreadable input, long name, mode (proc_run)")
 }
 
 fn check_cli_rebuild_unwritable() {
     // A successful rebuild replaces an existing output
     // (and makes it executable), leaving no temp file.
-    write_file(cli_dir + "/rebuild.bin", "sentinel\n")
+    write_or_fail(cli_dir + "/rebuild.bin", "sentinel\n")
     expect_out_cli("native cli rebuild",
         ["build", "hello.ache", "-o", "rebuild.bin"], 0,
         "", "")
@@ -974,7 +1101,7 @@ fn check_cli_rebuild_unwritable() {
     if!mkdir_all(cli_dir + "/outdir") {
         fail("FAIL cannot create scratch outdir")
     }
-    write_file(cli_dir + "/outdir/keep", "keep\n")
+    write_or_fail(cli_dir + "/outdir/keep", "keep\n")
     expect_out_cli("native cli output is directory",
         ["build", "hello.ache", "-o", "outdir"], 2, "",
         "ache: cannot write outdir\n")
@@ -985,7 +1112,7 @@ fn check_cli_rebuild_unwritable() {
         cli_dir + "/outdir.ache-tmp")
     expect_content("native cli output directory keep",
         cli_dir + "/outdir/keep", "keep\n")
-    print("PASS native CLI rebuild and unwritable output (proc_run)")
+    pass("PASS native CLI rebuild and unwritable output (proc_run)")
 }
 
 fn check_no_toolchain() {
@@ -1034,7 +1161,7 @@ fn check_no_toolchain() {
         scratch + "/bad.bin")
     expect_absent("native rejected build tmp",
         scratch + "/bad.bin.ache-tmp")
-    print("PASS native build with no C toolchain (proc_run)")
+    pass("PASS native build with no C toolchain (proc_run)")
 }
 
 fn check_output_path_guard() {
@@ -1050,7 +1177,7 @@ fn check_output_path_guard() {
     // atomically (the rebuild rule), and a new output
     // compiles and runs.
     let src = "fn main() -> int {\n    print(\"guard\")\n    return 0\n}\n"
-    write_file(scratch + "/outguard.ache", src)
+    write_or_fail(scratch + "/outguard.ache", src)
     let frc = run_child(["mkfifo",
         scratch + "/outguard.fifo"], scratch + "/mkfifo.log",
         scratch + "/mkfifo.log.err", scratch, [], 0)
@@ -1058,9 +1185,13 @@ fn check_output_path_guard() {
     if!mkdir_all(scratch + "/outguard.dir") {
         fail("FAIL cannot create scratch outguard.dir")
     }
-    write_file(scratch + "/outguard.old", "old\n")
-    for out in ["outguard.fifo", "/dev/null",
-        "/dev/stdout", "/dev/stderr", "outguard.dir"] {
+    write_or_fail(scratch + "/outguard.old", "old\n")
+    let guarded = ["outguard.fifo", "/dev/null",
+        "/dev/stdout", "/dev/stderr", "outguard.dir"]
+    if len(guarded) != 5 {
+        fail("FAIL output guard list truncated")
+    }
+    for out in guarded {
         let rc = bin_run(["build", "outguard.ache", "-o",
             out], "outguard.log")
         expect_rc("native output guard " + out, 2, rc)
@@ -1137,7 +1268,7 @@ fn check_output_path_guard() {
         scratch + "/" + esc_dir + ".ache-tmp")
     // A new output compiles and runs.
     build_and_run("outguard", "outguard.ache", "guard\n")
-    print("PASS native output path guard (proc_run)")
+    pass("PASS native output path guard (proc_run)")
 }
 
 fn elf_u64(bytes: [int], off: int) -> int {
@@ -1181,7 +1312,7 @@ fn check_selective_runtime_sizes() {
     // segment was about 21.5 KB and hello's about
     // 21.2 KB (the full runtime); the bounds sit far
     // under those and above the selective sizes.
-    write_file(scratch + "/sel-recur.ache",
+    write_or_fail(scratch + "/sel-recur.ache",
         "fn fib(n: int) -> int {\n"
         + "    if n < 2 { return n }\n"
         + "    return fib(n - 1) + fib(n - 2)\n}\n"
@@ -1192,7 +1323,7 @@ fn check_selective_runtime_sizes() {
         >= 4500 {
         fail("FAIL native selective runtime recur size")
     }
-    write_file(scratch + "/hello-small.ache",
+    write_or_fail(scratch + "/hello-small.ache",
         "fn main() -> int { print(\"hi\"); return 0 }\n")
     build_and_run("hellosmall", "hello-small.ache",
         "hi\n")
@@ -1203,7 +1334,7 @@ fn check_selective_runtime_sizes() {
     // File size only moves at page crossings: a 350-byte
     // literal plus the full runtime spills past one
     // page; with only print retained it fits one page.
-    write_file(scratch + "/biglit.ache",
+    write_or_fail(scratch + "/biglit.ache",
         "fn main() -> int { print(\""
         + repeat("a", 350) + "\"); return 0 }\n")
     build_and_run("biglit", "biglit.ache",
@@ -1211,7 +1342,7 @@ fn check_selective_runtime_sizes() {
     if file_size(scratch + "/biglit.bin") != 4104 {
         fail("FAIL native selective runtime biglit size")
     }
-    print("PASS native selective runtime sizes (proc_run)")
+    pass("PASS native selective runtime sizes (proc_run)")
 }
 
 fn run_with_stdin(label: string, bin: string,
@@ -1235,7 +1366,7 @@ fn check_closure_probes() {
     // alloc and memcpy, sort_strings compares through
     // strcmp, and the float print path runs through the
     // registered float runtime into the string helpers.
-    write_file(scratch + "/closure.ache",
+    write_or_fail(scratch + "/closure.ache",
         "fn main() -> int {\n"
         + "    if contains(\"hello\", \"ell\")"
         + " { print(\"contains\") }\n"
@@ -1258,34 +1389,34 @@ fn check_closure_probes() {
         "contains\nab\n1\n2\napplefigpear\n3.75\n0.1\n")
     // read_line alone must still pull the shared stdin
     // body in; read_stdin alone stands on its own.
-    write_file(scratch + "/stdin-line.ache",
+    write_or_fail(scratch + "/stdin-line.ache",
         "fn main() -> int { print(read_line());"
         + " return 0 }\n")
     let rc = bin_run(["build", "stdin-line.ache", "-o",
         scratch + "/stdin-line.bin"], "stdin-line.log")
     expect_rc("native build stdin-line", 0, rc)
-    write_file(scratch + "/stdin-line.txt", "only line\n")
+    write_or_fail(scratch + "/stdin-line.txt", "only line\n")
     run_with_stdin("stdinline",
         scratch + "/stdin-line.bin", "stdin-line.txt",
         "only line\n\n")
-    write_file(scratch + "/stdin-all.ache",
+    write_or_fail(scratch + "/stdin-all.ache",
         "fn main() -> int { print(read_stdin());"
         + " return 0 }\n")
     let rc2 = bin_run(["build", "stdin-all.ache", "-o",
         scratch + "/stdin-all.bin"], "stdin-all.log")
     expect_rc("native build stdin-all", 0, rc2)
-    write_file(scratch + "/stdin-all.txt", "only stdin\n")
+    write_or_fail(scratch + "/stdin-all.txt", "only stdin\n")
     run_with_stdin("stdinall",
         scratch + "/stdin-all.bin", "stdin-all.txt",
         "only stdin\n\n")
-    print("PASS native selective runtime closure (proc_run)")
+    pass("PASS native selective runtime closure (proc_run)")
 }
 
 fn check_search_and_string_groups() {
     // Array/string search, for-in snapshot, split
     // and string builtins, ported from native.sh;
     // exact stdout pins the differential answers.
-    write_file(scratch + "/arr-search.ache",
+    write_or_fail(scratch + "/arr-search.ache",
         "fn main() -> int {\n" +
         "    let a = [5, 6, 5]\n" +
         "    print(contains(a, 6))\n" +
@@ -1316,7 +1447,7 @@ fn check_search_and_string_groups() {
         "0\n" +
         "0\n" +
         "-1\n")
-    write_file(scratch + "/forsnap.ache",
+    write_or_fail(scratch + "/forsnap.ache",
         "fn main() -> int {\n" +
         "    let mut a = [10, 20, 30, 40, 50]\n" +
         "    let mut i = 0\n" +
@@ -1343,7 +1474,7 @@ fn check_search_and_string_groups() {
         "b\n" +
         "c\n" +
         "6\n")
-    write_file(scratch + "/split.ache",
+    write_or_fail(scratch + "/split.ache",
         "fn main() -> int {\n" +
         "    let mut parts = split(\"\", \",\")\n" +
         "    print(len(parts))\n" +
@@ -1361,7 +1492,7 @@ fn check_search_and_string_groups() {
         "x\n" +
         "1\n" +
         "a\n")
-    write_file(scratch + "/strbuiltins.ache",
+    write_or_fail(scratch + "/strbuiltins.ache",
         "fn main() -> int {\n" +
         "    print(index_of(\"hello\", \"ll\"))\n" +
         "    print(index_of(\"hello\", \"z\"))\n" +
@@ -1403,7 +1534,7 @@ fn check_search_and_string_groups() {
         "abc\n" +
         "miSSiSSippi\n" +
         "heLLo!\n")
-    write_file(scratch + "/search.ache",
+    write_or_fail(scratch + "/search.ache",
         "fn main() -> int {\n" +
         "    print(last_index_of(\"abca\", \"a\"))\n" +
         "    print(last_index_of(\"abca\", \"z\"))\n" +
@@ -1479,7 +1610,7 @@ fn check_search_and_string_groups() {
         "0\n" +
         "1429\n" +
         "9996\n")
-    write_file(scratch + "/grow.ache",
+    write_or_fail(scratch + "/grow.ache",
         "let mut a = [1]\n" +
         "fn grow() -> int {\n" +
         "    let mut i = 0\n" +
@@ -1501,7 +1632,7 @@ fn check_search_and_string_groups() {
     if read_file(gout) != "99\n" {
         fail("FAIL native grow output")
     }
-    write_file(scratch + "/everything.ache",
+    write_or_fail(scratch + "/everything.ache",
         "fn main() -> int {\n" +
         "    let mut a = [10, 20, 30]\n" +
         "    push(a, 40)\n" +
@@ -1534,7 +1665,7 @@ fn check_search_and_string_groups() {
         "    eprint(\"to stderr\")\n" +
         "    return 0\n" +
         "}\n")
-    write_file(scratch + "/everything-input.txt",
+    write_or_fail(scratch + "/everything-input.txt",
         "file-content")
     let erc = bin_run(["build", "everything.ache", "-o",
         scratch + "/everything.bin"], "everything.log")
@@ -1557,7 +1688,7 @@ fn check_search_and_string_groups() {
     if read_file(eout + ".err") != "to stderr\n" {
         fail("FAIL native everything stderr")
     }
-    print("PASS native search and string groups (proc_run)")
+    pass("PASS native search and string groups (proc_run)")
 }
 
 
@@ -1569,7 +1700,7 @@ fn check_search_and_string_groups() {
 // through probe_out/probe_err below.
 fn diff_probe(label: string, source: string,
     want_rc: int, env: [string]) {
-    write_file(scratch + "/" + label + ".ache", source)
+    write_or_fail(scratch + "/" + label + ".ache", source)
     let brc = bin_run(["build", label + ".ache", "-o",
         scratch + "/" + label + ".bin"], label + ".log")
     expect_rc("native build " + label, 0, brc)
@@ -1912,7 +2043,7 @@ fn check_string_path_env_groups() {
         "}\n", 1, ["PATH=/none"])
     probe_out("sleepneg", "")
     probe_err("sleepneg", "sleep_ms: negative duration\n")
-    print("PASS native string path env groups (proc_run)")
+    pass("PASS native string path env groups (proc_run)")
 }
 
 // seed_reject mirrors the shell helper of the same
@@ -1920,12 +2051,14 @@ fn check_string_path_env_groups() {
 // back from the native compiler build with the same
 // stdout, stderr and exit status (both rc 1), and
 // leave no output file or temp file behind. The
-// source keeps its shell file name (statbad.ache,
-// arity.ache, kind.ache, voidsleep.ache) and both
+// source keeps its shell file name and both
 // invocations run in the scratch directory, so the
 // file name in diagnostics matches the shell form.
+let mut seed_reject_count = 0
+
 fn seed_reject(label: string, file: string,
     source: string) {
+    seed_reject_count += 1
     if!write_file(scratch + "/" + file, source) {
         fail("FAIL native rejection write " + label)
     }
@@ -1958,15 +2091,20 @@ fn seed_reject(label: string, file: string,
 }
 
 fn check_seed_reject_groups() {
-    // First seed_reject batch moved from native.sh:
-    // the stat probe arity/kind cases, the wrong-arity
-    // group, the wrong-kind string argument group and
-    // the sleep_ms void case. The shell seed_reject
-    // helper stays for the groups not yet moved.
+    // seed_reject batches moved from native.sh: the
+    // stat probe arity/kind cases, the wrong-arity
+    // group, the wrong-kind string argument group,
+    // the sleep_ms void case, then the map, struct,
+    // enum/match, merged-kind, string, pad/replace/
+    // fields, path, time/abs/min/max, array mutator,
+    // sort, env/write, directory/byte, stdin-arity
+    // and bool/void rejection groups in shell order.
+    // The shell seed_reject helper stays for the
+    // groups not yet moved.
     seed_reject("statbad-1", "statbad.ache", "fn main() -> int { print(file_exists()); return 0 }\n")
     seed_reject("statbad-2", "statbad.ache", "fn main() -> int { print(is_file(\"a\", \"b\")); return 0 }\n")
     seed_reject("statbad-3", "statbad.ache", "fn main() -> int { print(file_size(3)); return 0 }\n")
-    print("PASS native stat probe rejections (proc_run)")
+    pass("PASS native stat probe rejections (proc_run)")
     // Wrong-arity calls reject cleanly (rc 1, no
     // output), as the checker rejects them, instead
     // of reading unset registers.
@@ -2033,7 +2171,7 @@ fn check_seed_reject_groups() {
     seed_reject("arity-61-str_float", "arity.ache", "fn main() -> int { print(str_float(1.0, 2.0)); return 0 }\n")
     seed_reject("arity-62-eprint", "arity.ache", "fn main() -> int { eprint(); return 0 }\n")
     seed_reject("arity-63-f", "arity.ache", "fn f(x: int) -> int { return x } fn main() -> int { print(f()); return 0 }\n")
-    print("PASS native arity rejections (proc_run)")
+    pass("PASS native arity rejections (proc_run)")
     // Wrong-kind string arguments reject cleanly
     // too, in every position, instead of reaching
     // the runtime as raw pointers.
@@ -2079,12 +2217,912 @@ fn check_seed_reject_groups() {
     seed_reject("kind-40-env_has", "kind.ache", "fn main() -> int { print(env_has(65)); return 0 }\n")
     seed_reject("kind-41-sleep_ms", "kind.ache", "fn main() -> int { sleep_ms(\"x\"); return 0 }\n")
     seed_reject("kind-42-sleep_ms", "kind.ache", "fn main() -> int { sleep_ms(1.5); return 0 }\n")
-    print("PASS native string kind rejections (proc_run)")
+    pass("PASS native string kind rejections (proc_run)")
     // sleep_ms returns void, so using its value
     // rejects cleanly instead of reading whatever
     // the runtime left in rax.
     seed_reject("voidsleep", "voidsleep.ache", "fn main() -> int { print(sleep_ms(0)); return 0 }\n")
-    print("PASS native sleep_ms void rejection (proc_run)")
+    pass("PASS native sleep_ms void rejection (proc_run)")
+    // Unsupported map shapes reject at compile
+    // time, len(map) and map_set as a value
+    // included: map_set is void, statement
+    // position only.
+    seed_reject("rej-arity", "rej-arity.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    map_set(m, \"a\")\n" +
+        "}\n")
+    seed_reject("rej-get-int", "rej-get-int.ache", "fn main() {\n" +
+        "    print(map_get(3, \"a\"))\n" +
+        "}\n")
+    seed_reject("rej-set-string", "rej-set-string.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    map_set(m, \"a\", \"hi\")\n" +
+        "}\n")
+    seed_reject("rej-set-key-int", "rej-set-key-int.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    map_set(m, 1, 2)\n" +
+        "}\n")
+    seed_reject("rej-len-map", "rej-len-map.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    map_set(m, \"a\", 1)\n" +
+        "    print(len(m))\n" +
+        "}\n")
+    seed_reject("rej-set-print", "rej-set-print.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    print(map_set(m, \"a\", 1))\n" +
+        "}\n")
+    seed_reject("rej-set-let", "rej-set-let.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    let x = map_set(m, \"a\", 1)\n" +
+        "    print(x)\n" +
+        "}\n")
+    seed_reject("rej-print", "rej-print.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    print(m)\n" +
+        "}\n")
+    seed_reject("rej-arith", "rej-arith.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    print(m + 1)\n" +
+        "}\n")
+    seed_reject("rej-compare", "rej-compare.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    let mut n = map_new()\n" +
+        "    print(m == n)\n" +
+        "}\n")
+    seed_reject("rej-index", "rej-index.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    print(m[0])\n" +
+        "}\n")
+    seed_reject("rej-for", "rej-for.ache", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    for x in m {\n" +
+        "        print(x)\n" +
+        "    }\n" +
+        "}\n")
+    seed_reject("rej-array", "rej-array.ache", "fn main() {\n" +
+        "    let a = [map_new()]\n" +
+        "    print(len(a))\n" +
+        "}\n")
+    seed_reject("rej-pass", "rej-pass.ache", "fn add(m: map) {\n" +
+        "    map_set(m, \"x\", 9)\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    add(m)\n" +
+        "    print(map_get(m, \"x\"))\n" +
+        "}\n")
+    seed_reject("rej-return", "rej-return.ache", "fn mk() {\n" +
+        "    let mut m = map_new()\n" +
+        "    map_set(m, \"x\", 7)\n" +
+        "    return m\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let m = mk()\n" +
+        "    print(map_len(m))\n" +
+        "}\n")
+    seed_reject("rej-reserved", "rej-reserved.ache",
+        "fn map_new() -> int {\n" +
+        "    return 7\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(map_new())\n" +
+        "}\n")
+    seed_reject("rej-immutable", "rej-immutable.ache", "fn main() {\n" +
+        "    let m = map_new()\n" +
+        "    map_set(m, \"a\", 1)\n" +
+        "    print(map_len(m))\n" +
+        "}\n")
+    seed_reject("rej-temp", "rej-temp.ache", "fn main() {\n" +
+        "    map_set(map_new(), \"a\", 1)\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-duplicate", "rej-duplicate.ache",
+        "let mut m = map_new()\n" +
+        "let mut m = map_new()\n" +
+        "fn main() {\n" +
+        "    print(map_len(m))\n" +
+        "}\n")
+    pass("PASS native map rejections (proc_run)")
+    // Unsupported struct shapes reject at
+    // compile time: unknown field, wrong
+    // construction arity or field kind,
+    // print(struct), struct == struct,
+    // writing through an immutable binding,
+    // and an array of structs.
+    seed_reject("srej-unknown-field", "srej-unknown-field.ache",
+        "struct Point {\n" +
+        "    x: int,\n" +
+        "    y: int\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let p = Point(1, 2)\n" +
+        "    print(p.zzz)\n" +
+        "}\n")
+    seed_reject("srej-arity-few", "srej-arity-few.ache",
+        "struct Point {\n" +
+        "    x: int,\n" +
+        "    y: int\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let p = Point(1)\n" +
+        "    print(p.x)\n" +
+        "}\n")
+    seed_reject("srej-arity-many", "srej-arity-many.ache",
+        "struct Point {\n" +
+        "    x: int,\n" +
+        "    y: int\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let p = Point(1, 2, 3)\n" +
+        "    print(p.x)\n" +
+        "}\n")
+    seed_reject("srej-kind", "srej-kind.ache", "struct Point {\n" +
+        "    x: int,\n" +
+        "    y: int\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let p = Point(\"s\", 2)\n" +
+        "    print(p.x)\n" +
+        "}\n")
+    seed_reject("srej-kind-nested", "srej-kind-nested.ache",
+        "struct Inner {\n" +
+        "    x: int\n" +
+        "}\n" +
+        "struct Outer {\n" +
+        "    inner: Inner\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let o = Outer(1)\n" +
+        "    print(o.inner.x)\n" +
+        "}\n")
+    seed_reject("srej-print", "srej-print.ache", "struct Point {\n" +
+        "    x: int,\n" +
+        "    y: int\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let p = Point(1, 2)\n" +
+        "    print(p)\n" +
+        "}\n")
+    seed_reject("srej-compare", "srej-compare.ache", "struct Point {\n" +
+        "    x: int,\n" +
+        "    y: int\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let p = Point(1, 2)\n" +
+        "    let q = Point(1, 2)\n" +
+        "    print(p == q)\n" +
+        "}\n")
+    seed_reject("srej-immutable", "srej-immutable.ache",
+        "struct Point {\n" +
+        "    x: int,\n" +
+        "    y: int\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let p = Point(1, 2)\n" +
+        "    p.x = 3\n" +
+        "    print(p.x)\n" +
+        "}\n")
+    seed_reject("srej-immutable-nested", "srej-immutable-nested.ache",
+        "struct Inner {\n" +
+        "    x: int\n" +
+        "}\n" +
+        "struct Outer {\n" +
+        "    inner: Inner\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let o = Outer(Inner(1))\n" +
+        "    o.inner.x = 2\n" +
+        "    print(o.inner.x)\n" +
+        "}\n")
+    seed_reject("srej-array", "srej-array.ache", "struct Point {\n" +
+        "    x: int,\n" +
+        "    y: int\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let a = [Point(1, 2), Point(3, 4)]\n" +
+        "    print(a[0].x)\n" +
+        "    print(a[1].y)\n" +
+        "}\n")
+    pass("PASS native struct rejections (proc_run)")
+    // Unsupported or invalid enum/match
+    // shapes reject at compile time.
+    // Non-exhaustive match is a checker
+    // rejection, not a subset limit.
+    seed_reject("rej-enum-struct-payload", "rej-enum-struct-payload.ache",
+        "struct Point {\n" +
+        "    x: int,\n" +
+        "    y: int\n" +
+        "}\n" +
+        "enum E {\n" +
+        "    P(Point),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-enum-enum-payload", "rej-enum-enum-payload.ache",
+        "enum Inner {\n" +
+        "    A(int),\n" +
+        "    B\n" +
+        "}\n" +
+        "enum Outer {\n" +
+        "    Wrap(Inner),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-enum-unknown-variant", "rej-enum-unknown-variant.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let e = E.Nope(1)\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-match-unknown-variant", "rej-match-unknown-variant.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(match E.Num(1) {\n" +
+        "        E.Nope(n) => n,\n" +
+        "        _ => 0\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-match-wrong-enum", "rej-match-wrong-enum.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "enum F {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(match E.Num(1) {\n" +
+        "        F.Num(n) => n,\n" +
+        "        _ => 0\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-enum-payload-string-for-int", "rej-enum-payload-string-for-int.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Name(string),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let e = E.Num(\"hi\")\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-enum-payload-int-for-string", "rej-enum-payload-int-for-string.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Name(string),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let e = E.Name(3)\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-enum-arity-missing", "rej-enum-arity-missing.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let e = E.Num()\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-enum-arity-extra", "rej-enum-arity-extra.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let e = E.Num(1, 2)\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-enum-arity-nopayload", "rej-enum-arity-nopayload.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let e = E.Empty(1)\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-enum-bare-payload", "rej-enum-bare-payload.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let e = E.Num\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-match-pattern-bare", "rej-match-pattern-bare.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(match E.Num(1) {\n" +
+        "        E.Num => 1,\n" +
+        "        E.Empty => 0\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-match-pattern-binder", "rej-match-pattern-binder.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(match E.Empty {\n" +
+        "        E.Num(n) => n,\n" +
+        "        E.Empty(x) => x\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-match-pattern-two-binders", "rej-match-pattern-two-binders.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(match E.Num(1) {\n" +
+        "        E.Num(a, b) => a + b,\n" +
+        "        E.Empty => 0\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-enum-print", "rej-enum-print.ache", "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let e = E.Num(1)\n" +
+        "    print(e)\n" +
+        "}\n")
+    seed_reject("rej-enum-arith", "rej-enum-arith.ache", "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let e = E.Num(1)\n" +
+        "    print(e + 1)\n" +
+        "}\n")
+    seed_reject("rej-enum-order", "rej-enum-order.ache", "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(E.Num(1) < E.Num(2))\n" +
+        "}\n")
+    seed_reject("rej-enum-eq-different", "rej-enum-eq-different.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "enum F {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(E.Num(1) == F.Num(1))\n" +
+        "}\n")
+    seed_reject("rej-enum-assign-different", "rej-enum-assign-different.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "enum F {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let mut e = E.Num(1)\n" +
+        "    e = F.Num(2)\n" +
+        "    print(1)\n" +
+        "}\n")
+    seed_reject("rej-match-nonexhaustive-enum", "rej-match-nonexhaustive-enum.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Name(string),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(match E.Num(1) {\n" +
+        "        E.Num(n) => n,\n" +
+        "        E.Empty => 0\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-match-nonexhaustive-int", "rej-match-nonexhaustive-int.ache",
+        "fn main() {\n" +
+        "    print(match 1 {\n" +
+        "        1 => 10,\n" +
+        "        2 => 20\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-match-nonexhaustive-bool", "rej-match-nonexhaustive-bool.ache",
+        "fn main() {\n" +
+        "    print(match true {\n" +
+        "        true => 10\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-match-nonexhaustive-string", "rej-match-nonexhaustive-string.ache",
+        "fn main() {\n" +
+        "    print(match \"a\" {\n" +
+        "        \"a\" => 10,\n" +
+        "        \"b\" => 20\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-match-wildcard-not-last", "rej-match-wildcard-not-last.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(match E.Num(1) {\n" +
+        "        _ => 0,\n" +
+        "        E.Num(n) => n\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-match-duplicate-arm", "rej-match-duplicate-arm.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(match E.Num(1) {\n" +
+        "        E.Num(n) => n,\n" +
+        "        E.Num(m) => m,\n" +
+        "        E.Empty => 0\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-match-arm-types", "rej-match-arm-types.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(match E.Num(1) {\n" +
+        "        E.Num(n) => n,\n" +
+        "        E.Empty => \"none\"\n" +
+        "    })\n" +
+        "}\n")
+    seed_reject("rej-match-binder-assign", "rej-match-binder-assign.ache",
+        "enum E {\n" +
+        "    Num(int),\n" +
+        "    Empty\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(match E.Num(1) {\n" +
+        "        E.Num(n) => n = 2,\n" +
+        "        E.Empty => 0\n" +
+        "    })\n" +
+        "}\n")
+    pass("PASS native enum/match rejections (proc_run)")
+    // Checker rejections the merged kinds
+    // must keep: bool/int pattern, payload,
+    // field and arm mismatches, a wildcard
+    // match on a struct, map, array or void
+    // scrutinee, reserved struct and binder
+    // names, and an out-of-range int match
+    // pattern. The shell loop also re-ran
+    // the seed check on its own; seed_reject
+    // already asserts the seed rejects.
+    seed_reject("rej-match-bool-int-pattern", "rej-match-bool-int-pattern.ache",
+        "fn main() { print(match true { 1 => 1, _ => 2 }) }\n")
+    seed_reject("rej-match-int-bool-pattern", "rej-match-int-bool-pattern.ache",
+        "fn main() { print(match 1 { true => 1, _ => 2 }) }\n")
+    seed_reject("rej-enum-bool-for-int", "rej-enum-bool-for-int.ache",
+        "enum E { A(int) }\n" +
+        "fn main() { let e = E.A(true); print(1) }\n")
+    seed_reject("rej-struct-bool-for-int", "rej-struct-bool-for-int.ache",
+        "struct P { x: int }\n" +
+        "fn main() { let p = P(true); print(p.x) }\n")
+    seed_reject("rej-match-arm-bool-int", "rej-match-arm-bool-int.ache",
+        "fn main() { print(match 1 { 1 => true, _ => 2 }) }\n")
+    seed_reject("rej-match-arm-int-bool", "rej-match-arm-int-bool.ache",
+        "fn main() { print(match 1 { 1 => 1, _ => true }) }\n")
+    seed_reject("rej-match-wild-struct", "rej-match-wild-struct.ache",
+        "struct P { x: int }\n" +
+        "fn main() { print(match P(1) { _ => 1 }) }\n")
+    seed_reject("rej-match-wild-map", "rej-match-wild-map.ache",
+        "fn main() { let m = map_new(); print(match m { _ => 1 }) }\n")
+    seed_reject("rej-match-wild-array", "rej-match-wild-array.ache",
+        "fn main() { print(match [1, 2] { _ => 1 }) }\n")
+    seed_reject("rej-match-wild-void", "rej-match-wild-void.ache",
+        "fn f() { print(1) }\n" +
+        "fn main() { print(match f() { _ => 1 }) }\n")
+    seed_reject("rej-struct-reserved-sort", "rej-struct-reserved-sort.ache",
+        "struct sort { x: int }\n" +
+        "fn main() { print(1) }\n")
+    seed_reject("rej-struct-reserved-copy", "rej-struct-reserved-copy.ache",
+        "struct copy { x: int }\n" +
+        "fn main() { print(1) }\n")
+    seed_reject("rej-binder-reserved-sort", "rej-binder-reserved-sort.ache",
+        "enum E { A(int), B }\n" +
+        "fn main() { print(match E.A(1) { E.A(sort) => sort, E.B => 0 }) }\n")
+    seed_reject("rej-binder-reserved-copy", "rej-binder-reserved-copy.ache",
+        "enum E { A(int), B }\n" +
+        "fn main() { print(match E.A(1) { E.A(copy) => copy, E.B => 0 }) }\n")
+    seed_reject("rej-match-int-oob", "rej-match-int-oob.ache",
+        "fn main() { print(match 1 { 9223372036854775808 => 1, _ => 2 }) }\n")
+    seed_reject("rej-match-int-neg-oob", "rej-match-int-neg-oob.ache",
+        "fn main() { print(match 1 { -9223372036854775809 => 1, _ => 2 }) }\n")
+    pass("PASS native merged-kind rejections (proc_run)")
+    // Wrong kinds and arities in the string
+    // search/shaping builtins reject at
+    // compile time.
+    seed_reject("nb2-rej-index-of-type", "nb2-rej-index-of-type.ache",
+        "fn main() {\n" +
+        "    print(index_of(1, \"a\"))\n" +
+        "}\n")
+    seed_reject("nb2-rej-last-index-of-type", "nb2-rej-last-index-of-type.ache",
+        "fn main() {\n" +
+        "    print(last_index_of(\"a\", 2))\n" +
+        "}\n")
+    seed_reject("nb2-rej-index-of-from-type", "nb2-rej-index-of-from-type.ache",
+        "fn main() {\n" +
+        "    print(index_of_from(\"a\", \"b\", \"c\"))\n" +
+        "}\n")
+    seed_reject("nb2-rej-count-arity", "nb2-rej-count-arity.ache",
+        "fn main() {\n" +
+        "    print(count(\"a\"))\n" +
+        "}\n")
+    seed_reject("nb2-rej-repeat-type", "nb2-rej-repeat-type.ache",
+        "fn main() {\n" +
+        "    print(repeat(\"a\", \"b\"))\n" +
+        "}\n")
+    seed_reject("nb2-rej-trim-type", "nb2-rej-trim-type.ache",
+        "fn main() {\n" +
+        "    print(trim(1))\n" +
+        "}\n")
+    seed_reject("nb2-rej-trim-chars-type", "nb2-rej-trim-chars-type.ache",
+        "fn main() {\n" +
+        "    print(trim_chars(\"a\", 1))\n" +
+        "}\n")
+    pass("PASS native string builtin rejections (proc_run)")
+    // Wrong arity or argument kinds in pad,
+    // replace and fields reject at compile
+    // time.
+    seed_reject("nb3-rej-pad-arity", "nb3-rej-pad-arity.ache",
+        "fn main() {\n" +
+        "    print(pad_left(\"a\", 2))\n" +
+        "}\n")
+    seed_reject("nb3-rej-pad-string", "nb3-rej-pad-string.ache",
+        "fn main() {\n" +
+        "    print(pad_left(1, 2, \"x\"))\n" +
+        "}\n")
+    seed_reject("nb3-rej-pad-width", "nb3-rej-pad-width.ache",
+        "fn main() {\n" +
+        "    print(pad_right(\"a\", \"b\", \"x\"))\n" +
+        "}\n")
+    seed_reject("nb3-rej-pad-pad", "nb3-rej-pad-pad.ache", "fn main() {\n" +
+        "    print(pad_right(\"a\", 2, 3))\n" +
+        "}\n")
+    seed_reject("nb3-rej-replace-arity", "nb3-rej-replace-arity.ache",
+        "fn main() {\n" +
+        "    print(replace(\"a\", \"b\"))\n" +
+        "}\n")
+    seed_reject("nb3-rej-replace-from", "nb3-rej-replace-from.ache",
+        "fn main() {\n" +
+        "    print(replace(\"a\", 1, \"b\"))\n" +
+        "}\n")
+    seed_reject("nb3-rej-fields-arity", "nb3-rej-fields-arity.ache",
+        "fn main() {\n" +
+        "    print(len(fields(\"a\", \"b\")))\n" +
+        "}\n")
+    seed_reject("nb3-rej-fields-type", "nb3-rej-fields-type.ache",
+        "fn main() {\n" +
+        "    print(len(fields(1)))\n" +
+        "}\n")
+    seed_reject("nb3-rej-fields-print", "nb3-rej-fields-print.ache",
+        "fn main() {\n" +
+        "    print(fields(\"a b\"))\n" +
+        "}\n")
+    pass("PASS native pad/replace/fields rejections (proc_run)")
+    // Wrong arity, wrong kinds and reserved
+    // names in the path builtins reject at
+    // compile time.
+    seed_reject("nb4-rej-join-arity1", "nb4-rej-join-arity1.ache",
+        "fn main() {\n" +
+        "    print(path_join(\"a\"))\n" +
+        "}\n")
+    seed_reject("nb4-rej-join-arity3", "nb4-rej-join-arity3.ache",
+        "fn main() {\n" +
+        "    print(path_join(\"a\", \"b\", \"c\"))\n" +
+        "}\n")
+    seed_reject("nb4-rej-dir-arity0", "nb4-rej-dir-arity0.ache",
+        "fn main() {\n" +
+        "    print(path_dir())\n" +
+        "}\n")
+    seed_reject("nb4-rej-ext-arity2", "nb4-rej-ext-arity2.ache",
+        "fn main() {\n" +
+        "    print(path_ext(\"a.txt\", \"b\"))\n" +
+        "}\n")
+    seed_reject("nb4-rej-join-type1", "nb4-rej-join-type1.ache",
+        "fn main() {\n" +
+        "    print(path_join(3, \"b\"))\n" +
+        "}\n")
+    seed_reject("nb4-rej-join-type2", "nb4-rej-join-type2.ache",
+        "fn main() {\n" +
+        "    print(path_join(\"a\", 3))\n" +
+        "}\n")
+    seed_reject("nb4-rej-dir-type", "nb4-rej-dir-type.ache",
+        "fn main() {\n" +
+        "    print(path_dir(3))\n" +
+        "}\n")
+    seed_reject("nb4-rej-base-type", "nb4-rej-base-type.ache",
+        "fn main() {\n" +
+        "    print(path_base([\"a\"]))\n" +
+        "}\n")
+    seed_reject("nb4-rej-ext-type", "nb4-rej-ext-type.ache",
+        "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    print(path_ext(m))\n" +
+        "}\n")
+    seed_reject("nb4-rej-stem-type", "nb4-rej-stem-type.ache",
+        "fn main() {\n" +
+        "    print(path_stem(true))\n" +
+        "}\n")
+    seed_reject("nb4-rej-decl-fn", "nb4-rej-decl-fn.ache",
+        "fn path_base(p: string) -> string {\n" +
+        "    return p\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(path_base(\"a/b\"))\n" +
+        "}\n")
+    seed_reject("nb4-rej-decl-let", "nb4-rej-decl-let.ache",
+        "fn main() {\n" +
+        "    let path_join = \"x\"\n" +
+        "    print(path_join)\n" +
+        "}\n")
+    pass("PASS native path rejections (proc_run)")
+    // Arity, kind and void-position misuse of
+    // the time and abs/min/max builtins
+    // reject at compile time.
+    seed_reject("nb5-rej-now-arity", "nb5-rej-now-arity.ache",
+        "fn main() { print(now_ms(1)) }\n")
+    seed_reject("nb5-rej-sleep-value", "nb5-rej-sleep-value.ache",
+        "fn main() { let x = sleep_ms(1); print(x) }\n")
+    seed_reject("nb5-rej-abs-type", "nb5-rej-abs-type.ache",
+        "fn main() { print(abs(\"x\")) }\n")
+    seed_reject("nb5-rej-min-arity", "nb5-rej-min-arity.ache",
+        "fn main() { print(min(1)) }\n")
+    pass("PASS native time/abs/min/max rejections (proc_run)")
+    // Mutating an immutable binding, a
+    // non-identifier target, a void mutator
+    // used as a value, and a wrong element
+    // type all reject cleanly.
+    seed_reject("nb6-rej-immutable-pop", "nb6-rej-immutable-pop.ache",
+        "fn main() {\n" +
+        "    let a = [1, 2]\n" +
+        "    print(pop(a))\n" +
+        "}\n")
+    seed_reject("nb6-rej-immutable-remove-at", "nb6-rej-immutable-remove-at.ache",
+        "fn main() {\n" +
+        "    let a = [1, 2]\n" +
+        "    print(remove_at(a, 0))\n" +
+        "}\n")
+    seed_reject("nb6-rej-immutable-insert", "nb6-rej-immutable-insert.ache",
+        "fn main() {\n" +
+        "    let a = [1, 2]\n" +
+        "    insert(a, 0, 9)\n" +
+        "}\n")
+    seed_reject("nb6-rej-immutable-clear", "nb6-rej-immutable-clear.ache",
+        "fn main() {\n" +
+        "    let a = [1, 2]\n" +
+        "    clear(a)\n" +
+        "}\n")
+    seed_reject("nb6-rej-immutable-truncate", "nb6-rej-immutable-truncate.ache",
+        "fn main() {\n" +
+        "    let a = [1, 2]\n" +
+        "    truncate(a, 1)\n" +
+        "}\n")
+    seed_reject("nb6-rej-immutable-swap", "nb6-rej-immutable-swap.ache",
+        "fn main() {\n" +
+        "    let a = [1, 2]\n" +
+        "    swap(a, 0, 1)\n" +
+        "}\n")
+    seed_reject("nb6-rej-target-literal", "nb6-rej-target-literal.ache",
+        "fn main() {\n" +
+        "    insert([1, 2], 0, 9)\n" +
+        "}\n")
+    seed_reject("nb6-rej-void-insert", "nb6-rej-void-insert.ache",
+        "fn main() {\n" +
+        "    let mut a = [1, 2]\n" +
+        "    print(insert(a, 0, 9))\n" +
+        "}\n")
+    seed_reject("nb6-rej-void-clear", "nb6-rej-void-clear.ache",
+        "fn main() {\n" +
+        "    let mut a = [1, 2]\n" +
+        "    print(clear(a))\n" +
+        "}\n")
+    seed_reject("nb6-rej-insert-type", "nb6-rej-insert-type.ache",
+        "fn main() {\n" +
+        "    let mut a = [1, 2]\n" +
+        "    insert(a, 0, \"x\")\n" +
+        "}\n")
+    seed_reject("nb6-rej-pop-type", "nb6-rej-pop-type.ache",
+        "fn main() {\n" +
+        "    let mut n = 3\n" +
+        "    print(pop(n))\n" +
+        "}\n")
+    pass("PASS native array mutator rejections (proc_run)")
+    // Wrong kinds, immutable or temporary
+    // targets, wrong arity and void use of
+    // sort/sort_strings/reverse reject at
+    // compile time.
+    seed_reject("nb7-rej-sort-strings", "nb7-rej-sort-strings.ache",
+        "fn main() {\n" +
+        "    let mut xs = [\"b\", \"a\"]\n" +
+        "    sort(xs)\n" +
+        "}\n")
+    seed_reject("nb7-rej-sortstrings-ints", "nb7-rej-sortstrings-ints.ache",
+        "fn main() {\n" +
+        "    let mut xs = [2, 1]\n" +
+        "    sort_strings(xs)\n" +
+        "}\n")
+    seed_reject("nb7-rej-reverse-string", "nb7-rej-reverse-string.ache",
+        "fn main() {\n" +
+        "    let mut s = \"ab\"\n" +
+        "    reverse(s)\n" +
+        "}\n")
+    seed_reject("nb7-rej-reverse-int", "nb7-rej-reverse-int.ache",
+        "fn main() {\n" +
+        "    let mut x = 1\n" +
+        "    reverse(x)\n" +
+        "}\n")
+    seed_reject("nb7-rej-sort-map", "nb7-rej-sort-map.ache",
+        "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    sort(m)\n" +
+        "}\n")
+    seed_reject("nb7-rej-reverse-map", "nb7-rej-reverse-map.ache",
+        "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    reverse(m)\n" +
+        "}\n")
+    seed_reject("nb7-rej-sort-immutable", "nb7-rej-sort-immutable.ache",
+        "fn main() {\n" +
+        "    let xs = [2, 1]\n" +
+        "    sort(xs)\n" +
+        "}\n")
+    seed_reject("nb7-rej-sortstrings-immutable", "nb7-rej-sortstrings-immutable.ache",
+        "fn main() {\n" +
+        "    let ws = [\"b\", \"a\"]\n" +
+        "    sort_strings(ws)\n" +
+        "}\n")
+    seed_reject("nb7-rej-reverse-immutable", "nb7-rej-reverse-immutable.ache",
+        "fn main() {\n" +
+        "    let xs = [1, 2]\n" +
+        "    reverse(xs)\n" +
+        "}\n")
+    seed_reject("nb7-rej-sort-temporary", "nb7-rej-sort-temporary.ache",
+        "fn main() {\n" +
+        "    sort([2, 1])\n" +
+        "}\n")
+    seed_reject("nb7-rej-reverse-temporary", "nb7-rej-reverse-temporary.ache",
+        "fn main() {\n" +
+        "    reverse([1, 2])\n" +
+        "}\n")
+    seed_reject("nb7-rej-sort-arity0", "nb7-rej-sort-arity0.ache",
+        "fn main() {\n" +
+        "    sort()\n" +
+        "}\n")
+    seed_reject("nb7-rej-sort-arity2", "nb7-rej-sort-arity2.ache",
+        "fn main() {\n" +
+        "    let mut xs = [2, 1]\n" +
+        "    sort(xs, xs)\n" +
+        "}\n")
+    seed_reject("nb7-rej-reverse-arity2", "nb7-rej-reverse-arity2.ache",
+        "fn main() {\n" +
+        "    let mut xs = [1, 2]\n" +
+        "    reverse(xs, xs)\n" +
+        "}\n")
+    seed_reject("nb7-rej-sort-void", "nb7-rej-sort-void.ache",
+        "fn main() {\n" +
+        "    let mut xs = [2, 1]\n" +
+        "    print(sort(xs))\n" +
+        "}\n")
+    seed_reject("nb7-rej-sortstrings-void", "nb7-rej-sortstrings-void.ache",
+        "fn main() {\n" +
+        "    let mut ws = [\"b\", \"a\"]\n" +
+        "    print(sort_strings(ws))\n" +
+        "}\n")
+    seed_reject("nb7-rej-reverse-void", "nb7-rej-reverse-void.ache",
+        "fn main() {\n" +
+        "    let mut xs = [1, 2]\n" +
+        "    print(reverse(xs))\n" +
+        "}\n")
+    seed_reject("nb7-rej-sort-redefine", "nb7-rej-sort-redefine.ache",
+        "fn sort(xs: int) { }\n" +
+        "fn main() { }\n")
+    pass("PASS native sort/sort_strings/reverse rejections (proc_run)")
+    // Wrong arity or argument kinds in the
+    // env and file-write builtins reject at
+    // compile time.
+    seed_reject("nb8-rej-env-get-int", "nb8-rej-env-get-int.ache",
+        "fn main() { print(env_get(1)) }\n")
+    seed_reject("nb8-rej-env-has-arity", "nb8-rej-env-has-arity.ache",
+        "fn main() { print(env_has()) }\n")
+    seed_reject("nb8-rej-env-get-arity", "nb8-rej-env-get-arity.ache",
+        "fn main() { print(env_get(\"A\", \"B\")) }\n")
+    seed_reject("nb8-rej-write-int", "nb8-rej-write-int.ache",
+        "fn main() { print(write_file(\"x\", 1)) }\n")
+    seed_reject("nb8-rej-append-int", "nb8-rej-append-int.ache",
+        "fn main() { print(append_file(1, \"x\")) }\n")
+    seed_reject("nb8-rej-write-arity", "nb8-rej-write-arity.ache",
+        "fn main() { print(write_file(\"x\")) }\n")
+    seed_reject("nb8-rej-append-arity", "nb8-rej-append-arity.ache",
+        "fn main() { print(append_file(\"x\", \"y\", \"z\")) }\n")
+    pass("PASS native env/write rejections (proc_run)")
+    // Wrong kinds and arities in the
+    // directory and byte builtins reject at
+    // compile time, as do declarations
+    // taking a builtin's name.
+    seed_reject("nb9-rej-list-int", "nb9-rej-list-int.ache",
+        "fn main() {\n" +
+        "    print(len(list_dir(1)))\n" +
+        "}\n")
+    seed_reject("nb9-rej-list-arity", "nb9-rej-list-arity.ache",
+        "fn main() {\n" +
+        "    print(len(list_dir()))\n" +
+        "}\n")
+    seed_reject("nb9-rej-list-arity2", "nb9-rej-list-arity2.ache",
+        "fn main() {\n" +
+        "    print(len(list_dir(\"d\", \"d\")))\n" +
+        "}\n")
+    seed_reject("nb9-rej-isdir-int", "nb9-rej-isdir-int.ache",
+        "fn main() {\n" +
+        "    print(is_dir(1))\n" +
+        "}\n")
+    seed_reject("nb9-rej-mkdir-arity", "nb9-rej-mkdir-arity.ache",
+        "fn main() {\n" +
+        "    print(mkdir())\n" +
+        "}\n")
+    seed_reject("nb9-rej-tobytes-array", "nb9-rej-tobytes-array.ache",
+        "fn main() {\n" +
+        "    print(len(to_bytes([1])))\n" +
+        "}\n")
+    seed_reject("nb9-rej-frombytes-string", "nb9-rej-frombytes-string.ache",
+        "fn main() {\n" +
+        "    print(from_bytes(\"hi\"))\n" +
+        "}\n")
+    seed_reject("nb9-rej-frombytes-strings", "nb9-rej-frombytes-strings.ache",
+        "fn main() {\n" +
+        "    print(from_bytes([\"a\"]))\n" +
+        "}\n")
+    seed_reject("nb9-rej-reserved", "nb9-rej-reserved.ache",
+        "fn mkdir(p: string) -> bool {\n" +
+        "    return true\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(mkdir(\"d\"))\n" +
+        "}\n")
+    pass("PASS native directory/byte rejections (proc_run)")
+    seed_reject("stdin-read_stdin", "nb-stdin-reject.ache", "fn main() { print(read_stdin(\"x\")) }\n")
+    pass("PASS native stdin arity rejections (proc_run)")
+    // Void builtins reject in value position and
+    // bool builtins are not ints.
+    seed_reject("boolvoid-01", "nb-boolvoid-reject.ache", "fn main() { let mut a = [1]; print(sort(a)) }\n")
+    seed_reject("boolvoid-02", "nb-boolvoid-reject.ache", "fn main() { let mut a = [1]; print(reverse(a)) }\n")
+    seed_reject("boolvoid-03", "nb-boolvoid-reject.ache", "fn main() { let mut a = [1]; print(truncate(a, 0)) }\n")
+    seed_reject("boolvoid-04", "nb-boolvoid-reject.ache", "fn main() { let mut a = [1]; print(swap(a, 0, 0)) }\n")
+    seed_reject("boolvoid-05", "nb-boolvoid-reject.ache", "fn main() { let mut a = [\"x\"]; print(sort_strings(a)) }\n")
+    seed_reject("boolvoid-06", "nb-boolvoid-reject.ache", "fn main() { print(starts_with(\"a\", \"a\") + 1) }\n")
+    seed_reject("boolvoid-07", "nb-boolvoid-reject.ache", "fn main() { if env_has(\"PATH\") + 1 { print(1) } }\n")
+    pass("PASS native bool/void builtin rejections (proc_run)")
+    // Exact size, so a dropped case or group fails
+    // here instead of shrinking the corpus. Bump when
+    // adding cases.
+    if seed_reject_count != 266 {
+        fail("FAIL seed_reject corpus size "
+            + str(seed_reject_count) + " want 266")
+    }
 }
 
 fn main() {
@@ -2101,12 +3139,19 @@ fn main() {
     if arg_count() == 4 {
         scratch = arg(3)
     }
+    if root == "" {
+        eprint("usage: native [repo-root] [seed] [scratch]")
+        exit(2)
+    }
     if seed == "" {
         seed = join_path("bootstrap/ache-linux-x86_64")
     }
     // Child processes run in the scratch directory, so
     // a relative seed or scratch would resolve there
-    // instead of here. Pin both absolute up front.
+    // instead of here. Pin both absolute up front. The
+    // empty-root check above must come first: pinning
+    // "" would turn it into cwd + "/" and the usage
+    // error would never fire.
     if!starts_with(root, "/") {
         root = cwd() + "/" + root
     }
@@ -2115,10 +3160,6 @@ fn main() {
     }
     if scratch != "" && !starts_with(scratch, "/") {
         scratch = cwd() + "/" + scratch
-    }
-    if root == "" {
-        eprint("usage: native [repo-root] [seed] [scratch]")
-        exit(2)
     }
     if scratch == "" {
         scratch = "/tmp/ache-native-proc-" + str(pid())
@@ -2150,5 +3191,9 @@ fn main() {
     check_search_and_string_groups()
     check_string_path_env_groups()
     check_seed_reject_groups()
+    if pass_count != 37 {
+        fail("FAIL PASS count " + str(pass_count)
+            + " want 37")
+    }
     print("PASS tests/native.ache shadow checks")
 }

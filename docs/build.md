@@ -185,25 +185,25 @@ See the bootstrap contract below.)
   bulk of `run.sh` is still shell only,
   including the per-target driver checks and
   structural validation described above.
-- `tests/native.ache` shadows `tests/native.sh`:
-  assembly markers, the stage0 manifest hash, the
-  three-generation fixed point, seed output
-  mode/symlink contract, size and cold self-compile,
+- `tests/native.ache` is authoritative for the
+  `tests/native.sh` groups whose shell originals were
+  deleted: seed native backend, seed output
+  tmp-symlink contract, size and cold self-compile,
   the CLI contract, `check` against the seed, plain
   builds, default output naming, the CLI output
   contract (unreadable input, bad source keeping an
   existing output, refusing output onto the input,
-  broken-symlink temp with long-name and mode, rebuild
-  and unwritable output), building with no C
-  toolchain on `PATH`, and the selective-runtime ELF
-  format and runtime closure probes. The
+  broken-symlink temp with unreadable input and long
+  name, rebuild and unwritable output), the output
+  path guard, and the selective-runtime ELF format
+  and runtime closure probes. It also re-proves the
+  assembly markers, stage0 manifest hash and
+  three-generation fixed point, whose shell forms
+  stay as scaffolding; the umask variants, the
+  no-toolchain cc-shim/strace group and the trap-only
+  runtime paths stay shell-only. The
   builtin-by-builtin native corpus is still shell
   only.
-  builds, default output naming, building with no C
-  toolchain on `PATH`, the output path guard, and the
-  selective-runtime ELF format and runtime closure
-  probes. The builtin-by-builtin native corpus is
-  still shell only.
 - `tests/platform-real.ache` shadows
   `tests/platform-real.sh`'s host detection, target
   selection, probe generation, and probe execution:

@@ -67,6 +67,25 @@ def err(msg, code=1):
     raise PkgError(msg, code)
 
 
+def load_json_strict(f):
+    """json.load that rejects duplicate object keys at any
+    depth. Plain json.load is last-wins, so a lockfile or
+    vendor marker carrying two values for one key (a bogus
+    checksum first, the real one last, or the reverse for a
+    first-wins reader) would verify here while meaning
+    something else to another parser. Integrity files get
+    exactly one value per key, like tomllib gives ache.toml
+    and check_grammar.py gives the VS Code manifests."""
+    def no_dupes(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError("duplicate key %r" % key)
+            obj[key] = value
+        return obj
+    return json.load(f, object_pairs_hook=no_dupes)
+
+
 # ---------- manifest ----------
 
 def load_manifest(root):
@@ -443,8 +462,10 @@ def read_lock(root):
         return None
     try:
         with open(path) as f:
-            data = json.load(f)
-    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+            data = load_json_strict(f)
+    except ValueError as e:
+        # JSONDecodeError, UnicodeDecodeError, and the
+        # duplicate-key ValueError are all ValueErrors.
         err("error: ache.lock: corrupt: %s" % e)
     if not isinstance(data, dict) or data.get("lock_version") != 1 \
             or not isinstance(data.get("packages"), list):
@@ -643,9 +664,8 @@ def locked_state(root="."):
             continue
         try:
             with open(marker_path) as f:
-                marker = json.load(f)
-        except (json.JSONDecodeError, UnicodeDecodeError,
-                OSError):
+                marker = load_json_strict(f)
+        except (ValueError, OSError):
             problems.append("%s: corrupt vendor marker" % name)
             continue
         for field in ("name", "source", "commit", "checksum"):

@@ -63,7 +63,11 @@
 //     in run.sh, the CR fixtures, the separator/greediness
 //     corpora, the map_get_or/readbig fixtures, and the
 //     annotation/array/Option/match/map/try/lambda type
-//     fixtures (the last three groups share their source
+//     fixtures, the lambda-bad list, the generics
+//     and traits fixtures, and the tail sites: the
+//     json-pretty/csv-sum example concatenations and
+//     the array-search through compound-bitwise
+//     regression fixtures (most share their source
 //     with the check_diff corpus below). Exit code and
 //     stderr must match exactly, output non-empty exactly
 //     on accept, verdicts pinned. The examples/compiler
@@ -88,6 +92,30 @@ let mut reject_diffs = [true]
 fn fail(msg: string) {
     print(msg)
     exit(1)
+}
+
+// PASS accounting: every group reports through pass(),
+// and main pins the exact count, so a group dropped
+// from the call list (or a PASS line dropped from a
+// group) fails instead of shrinking the suite quietly.
+// Bump the pinned count in main when adding a group.
+let mut pass_count = 0
+
+fn pass(msg: string) {
+    pass_count += 1
+    print(msg)
+}
+
+// A fixture write that fails (full disk, quota, a
+// squatting symlink) must fail the suite: unchecked,
+// it truncates the fixture to empty or leaves the
+// previous case in place, and an empty source rejects
+// cleanly, so reject and parity cases pass on input
+// that was never written.
+fn write_or_fail(path: string, content: string) {
+    if!write_file(path, content) {
+        fail("FAIL cannot write fixture " + path)
+    }
 }
 
 fn join_path(rel: string) -> string {
@@ -302,6 +330,9 @@ fn check_builtin_names() -> [string] {
     check_no_duplicates(check)
     let drivers = ["win", "mac", "linux", "wasi", "riscv",
         "freebsd", "android"]
+    if len(drivers) != 7 {
+        fail("FAIL builtin driver list truncated")
+    }
     for d in drivers {
         let rel = "compiler/native/" + d + ".ache"
         let names = without_type_words(dedupe(
@@ -309,7 +340,7 @@ fn check_builtin_names() -> [string] {
         check_same("builtin names drift", "check", check,
             d + ".ache", names)
     }
-    print("PASS builtin names sync")
+    pass("PASS builtin names sync")
     return check
 }
 
@@ -324,7 +355,7 @@ fn check_reserved_words() {
         "emit", emit)
     check_same("reserved words drift", "check", check,
         "lower", lower_names)
-    print("PASS reserved words sync")
+    pass("PASS reserved words sync")
 }
 
 fn check_reserved_type_names() {
@@ -334,7 +365,7 @@ fn check_reserved_type_names() {
         "fn is_reserved_type_name", false)
     check_same("reserved type names drift", "check", check,
         "emit", emit)
-    print("PASS reserved type names sync")
+    pass("PASS reserved type names sync")
 }
 
 fn check_init_depth() {
@@ -356,7 +387,7 @@ fn check_init_depth() {
         }
         exit(1)
     }
-    print("PASS init_depth limit sync")
+    pass("PASS init_depth limit sync")
 }
 
 fn check_documented(builtins: [string]) {
@@ -367,7 +398,7 @@ fn check_documented(builtins: [string]) {
                 + " not documented in docs/language.md")
         }
     }
-    print("PASS builtins documented")
+    pass("PASS builtins documented")
 }
 
 fn check_vscode() {
@@ -376,6 +407,9 @@ fn check_vscode() {
         "editors/vscode/language-configuration.json",
         "editors/vscode/syntaxes/ache.tmLanguage.json",
         "editors/vscode/snippets/ache.json"]
+    if len(files) != 5 {
+        fail("FAIL vscode file list truncated")
+    }
     for f in files {
         if!is_file(join_path(f)) {
             fail("FAIL vscode extension missing " + f)
@@ -389,7 +423,7 @@ fn check_vscode() {
         "\"path\": \"./syntaxes/ache.tmLanguage.json\"") {
         fail("FAIL vscode extension grammar path")
     }
-    print("PASS vscode extension files")
+    pass("PASS vscode extension files")
 }
 
 // rel is "" at the repo root, else the slash-joined path of
@@ -439,7 +473,7 @@ fn check_no_c_sources() {
     || file_exists(join_path("seed/native_build.c")) {
         fail("FAIL seed C remains")
     }
-    print("PASS no C sources")
+    pass("PASS no C sources")
 }
 
 // ---- shared runtime helpers ----
@@ -455,7 +489,7 @@ fn scratch_path(name: string) -> string {
 
 fn write_scratch(name: string, content: string) -> string {
     let path = scratch_path(name)
-    write_file(path, content)
+    write_or_fail(path, content)
     return path
 }
 
@@ -630,6 +664,9 @@ fn check_examples() {
     let names = ["hello", "fib", "arrays", "structs",
         "maps", "globals", "strings", "enums", "match",
         "types"]
+    if len(names) != 10 {
+        fail("FAIL examples list truncated")
+    }
     for name in names {
         check_example(name, root)
     }
@@ -639,7 +676,7 @@ fn check_examples() {
         != "ache io works" {
         fail("FAIL io example scratch file")
     }
-    print("PASS examples build and run (proc_run)")
+    pass("PASS examples build and run (proc_run)")
 }
 
 fn check_fixtures() {
@@ -648,6 +685,9 @@ fn check_fixtures() {
         "parse|examples/vision/hello.ache|tests/vision-hello.ast",
         "parse|examples/types.ache|tests/types.ast",
         "parse|examples/match.ache|tests/match.ast"]
+    if len(cases) != 4 {
+        fail("FAIL fixture list truncated")
+    }
     let mut i = 0
     for row in cases {
         let parts = split(row, "|")
@@ -678,7 +718,7 @@ fn check_fixtures() {
     }
     expect_seed("lex NUL",
         ["lex", scratch_path("badnul.ache")], "neg5.out", 1)
-    print("PASS lex/parse fixtures (proc_run)")
+    pass("PASS lex/parse fixtures (proc_run)")
 }
 
 fn check_pack_roundtrip() {
@@ -705,7 +745,7 @@ fn check_pack_roundtrip() {
         read_rel("examples/fib.ache"))
     expect_seed("text accepted as module",
         ["info", fake], "fake.log", 1)
-    print("PASS pack/dump round trip (proc_run)")
+    pass("PASS pack/dump round trip (proc_run)")
 }
 
 // Reject corpus: every reject() case in run.sh, in shell
@@ -725,13 +765,20 @@ fn check_reject_corpus() {
     || len(reject_labels) != len(reject_diffs) {
         fail("FAIL reject corpus length drift")
     }
+    // Exact size, so a dropped reject_cases group or
+    // case fails here instead of shrinking the corpus.
+    // Bump when adding cases.
+    if len(reject_labels) != 394 {
+        fail("FAIL reject corpus size "
+            + str(len(reject_labels)) + " want 394")
+    }
     let mut i = 0
     while i < len(reject_labels) {
         reject_one(reject_labels[i], reject_sources[i],
             reject_diffs[i])
         i += 1
     }
-    print("PASS reject corpus (" + str(len(reject_labels))
+    pass("PASS reject corpus (" + str(len(reject_labels))
         + " cases, proc_run)")
 }
 
@@ -1283,6 +1330,22 @@ fn reject_cases_4() {
         "fn main() { let m = arena_mark(); print(env_set(\"A\", \"b\")); arena_reset(m) }", true)
     add_reject("arena eprint float",
         "fn main() { let m = arena_mark(); eprint(1.5); arena_reset(m) }", true)
+    add_reject("arena env via late generic instance",
+        "fn safe(s: string) { print(len(s)) } fn evil[T](x: T) { print(env_set(\"K\", \"v\")) } fn warm() { let m = arena_mark(); safe(repeat(\"x\", 2)); arena_reset(m) } fn main() { warm(); let m = arena_mark(); evil(repeat(\"A\", 8)); arena_reset(m) }", true)
+    add_reject("arena env via generic forwarding",
+        "fn inner[T](x: T) { print(env_set(\"K\", \"v\")) } fn outer[T](x: T) { inner(x) } fn main() { let m = arena_mark(); outer(repeat(\"A\", 8)); arena_reset(m) }", true)
+    add_reject("arena env via wrapper to generic",
+        "fn evil[T](x: T) { print(env_set(\"K\", \"v\")) } fn wrapper(s: string) { evil(s) } fn main() { let m = arena_mark(); wrapper(repeat(\"A\", 8)); arena_reset(m) }", true)
+    add_reject("arena env via later wrapper to generic",
+        "fn main() { let m = arena_mark(); wrapper(); arena_reset(m) } fn wrapper() { evil(\"x\") } fn evil[T](x: T) { print(env_set(\"K\", \"v\")) }", true)
+    add_reject("arena float print via generic container",
+        "struct Box[T] { v: T } fn show[T](b: Box[T]) { print(b.v) } fn main() { let m = arena_mark(); let b = Box(1.5); show(b); arena_reset(m) }", true)
+    add_reject("arena float print via generic array",
+        "fn show[T](xs: [T]) { print(xs[0]) } fn main() { let m = arena_mark(); let xs = [1.5]; show(xs); arena_reset(m) }", true)
+    add_reject("arena float print via generic local",
+        "fn show[T](x: T) { let y = x; print(y) } fn main() { let m = arena_mark(); show(1.5); arena_reset(m) }", true)
+    add_reject("arena float interp via generic container",
+        "struct Box[T] { v: T } fn show[T](b: Box[T]) -> string { return f\"{b.v}\" } fn main() { let m = arena_mark(); let b = Box(1.5); print(show(b)); arena_reset(m) }", true)
     add_reject("arena assign to live mark",
         "fn main() { let mut m = arena_mark(); m = 3; arena_reset(m) }", true)
     add_reject("arena_promote type",
@@ -1293,6 +1356,28 @@ fn reject_cases_4() {
         "fn arena_mark() -> int { return 0 } fn main() { }", true)
     add_reject("let shadows arena_reset",
         "fn main() { let arena_reset = 1; print(arena_reset) }", true)
+    add_reject("arena alias push into older array",
+        "fn main() { let mut xs = [\"a\"]; let m = arena_mark(); let mut ys = xs; push(ys, repeat(\"x\", 2)); arena_reset(m); print(xs[1]) }", true)
+    add_reject("arena alias index store",
+        "fn main() { let mut xs = [\"a\"]; let m = arena_mark(); let mut ys = xs; ys[0] = repeat(\"x\", 2); arena_reset(m); print(xs[0]) }", true)
+    add_reject("arena alias of global container",
+        "let mut g = [\"a\"]\nfn main() { let m = arena_mark(); let mut ys = g; push(ys, repeat(\"x\", 2)); arena_reset(m); print(g[1]) }", true)
+    add_reject("arena alias assigned after mark",
+        "fn main() { let mut xs = [\"a\"]; let m = arena_mark(); let mut ys = [\"b\"]; ys = xs; push(ys, repeat(\"x\", 2)); arena_reset(m); print(xs[1]) }", true)
+    add_reject("arena map alias escape",
+        "fn main() { let mut mp = map_new(); let m = arena_mark(); let mut mq = mp; map_set(mq, repeat(\"k\", 2), 1); arena_reset(m); print(map_len(mp)) }", true)
+    add_reject("arena sleep while live",
+        "fn main() { let m = arena_mark(); sleep_ms(1); arena_reset(m) }", true)
+    add_reject("arena sleep through helper",
+        "fn helper() { sleep_ms(1) } fn main() { let m = arena_mark(); helper(); arena_reset(m) }", true)
+    add_reject("arena indirect call while live",
+        "fn main() { let f = |x: int| env_set(\"A\", \"b\"); let m = arena_mark(); print(f(1)); arena_reset(m) }", true)
+    add_reject("arena copy of self mutates older storage",
+        "trait T { fn go(self: Self) -> int } struct H { xs: [string] } impl T for H { fn go(self: H) -> int { let mut c = copy(self); push(c.xs, repeat(\"A\", 8)); return 1 } } fn main() { let mut h = H([\"a\"]); let m = arena_mark(); print(h.go()); arena_reset(m); print(h.xs[1]) }", true)
+    add_reject("arena wrapped older container argument",
+        "struct H { xs: [string] } struct O { inner: H } fn stash(o: O) { let mut c = copy(o.inner); push(c.xs, repeat(\"A\", 8)) } fn main() { let mut h = H([\"a\"]); let m = arena_mark(); stash(O(h)); arena_reset(m); print(h.xs[1]) }", true)
+    add_reject("arena field assigned older array",
+        "struct H { xs: [string] } fn main() { let mut xs = [\"a\"]; let m = arena_mark(); let mut h = H([\"x\"]); h.xs = xs; push(h.xs, repeat(\"A\", 8)); arena_reset(m); print(xs[1]) }", true)
     add_reject("arena_mark in global initializer",
         "let g = arena_mark()\nfn main() { print(g) }", true)
     add_reject("trim_chars arity",
@@ -1525,12 +1610,15 @@ fn check_accept_corpus() {
     || len(labels) != len(wants) {
         fail("FAIL accept corpus length drift")
     }
+    if len(labels) != 8 {
+        fail("FAIL accept corpus size " + str(len(labels)))
+    }
     let mut i = 0
     while i < len(labels) {
         accept_one(labels[i], sources[i], wants[i])
         i += 1
     }
-    print("PASS accept corpus (proc_run)")
+    pass("PASS accept corpus (proc_run)")
 }
 
 // CLI contract of the seed binary: exact stdout, stderr
@@ -1580,7 +1668,7 @@ fn check_cli_contract() {
     expect_seed_cli("cli check missing file",
         ["check", "nope-no-such.ache"], 2, "",
         "nope-no-such.ache: No such file or directory\n")
-    print("PASS cli contract (proc_run)")
+    pass("PASS cli contract (proc_run)")
 }
 
 // check_diff differential, first portion of run.sh: the
@@ -1591,6 +1679,15 @@ fn check_cli_contract() {
 // crashing, hanging or missing identically must not pass,
 // so only 0 (accept) and 1 (reject) are clean exits.
 let mut ache_check = ""
+
+// Corpus accounting for the differential corpora:
+// every check_diff / emit_diff call counts, and
+// check_proc_corpus pins the totals, so deleting a
+// case inside a group fails instead of shrinking the
+// corpus under an unchanged PASS line. Bump the
+// pinned totals when adding cases.
+let mut check_diff_count = 0
+let mut emit_diff_count = 0
 
 fn build_ache_check() {
     ache_check = scratch + "/ache-check"
@@ -1603,6 +1700,7 @@ fn build_ache_check() {
 // Returns the shared exit code so callers can also pin the
 // expected accept/reject verdict where run.sh does.
 fn check_diff(label: string, path: string) -> int {
+    check_diff_count += 1
     let se = seed_run("check " + label, ["check", path],
         "check-seed.log")
     let ee = run_child([ache_check, path],
@@ -1639,7 +1737,7 @@ fn check_diff(label: string, path: string) -> int {
 
 fn check_diff_source(label: string, source: string) -> int {
     let path = scratch + "/checkdiff.ache"
-    write_file(path, source)
+    write_or_fail(path, source)
     return check_diff(label, path)
 }
 
@@ -1681,15 +1779,43 @@ fn ache_files_in(dir_rel: string) -> [string] {
 }
 
 fn check_diff_tree_files() {
+    // Parity alone would stay green if both checkers
+    // flipped a verdict together (a regenerated seed
+    // built from these sources); pin the accept/reject
+    // split. Rejects today: examples/csv-sum,
+    // examples/json-pretty, examples/testing,
+    // examples/vision/hello, compiler/driver and
+    // compiler/module. Bump when adding a tree file.
+    let mut accepts = 0
+    let mut rejects = 0
     for name in ache_files_in("examples") {
-        check_diff("examples/" + name, "examples/" + name)
+        if check_diff("examples/" + name,
+            "examples/" + name) == 0 {
+            accepts += 1
+        } else {
+            rejects += 1
+        }
     }
-    check_diff("examples/vision/hello.ache",
-        "examples/vision/hello.ache")
+    if check_diff("examples/vision/hello.ache",
+        "examples/vision/hello.ache") == 0 {
+        accepts += 1
+    } else {
+        rejects += 1
+    }
     for name in ache_files_in("compiler") {
-        check_diff("compiler/" + name, "compiler/" + name)
+        if check_diff("compiler/" + name,
+            "compiler/" + name) == 0 {
+            accepts += 1
+        } else {
+            rejects += 1
+        }
     }
-    print("PASS check_diff examples/compiler (proc_run)")
+    if accepts != 25 || rejects != 6 {
+        fail("FAIL check_diff tree verdicts accepts="
+            + str(accepts) + " rejects=" + str(rejects)
+            + " want 25/6")
+    }
+    pass("PASS check_diff examples/compiler (proc_run)")
 }
 
 // A struct/enum type-name mismatch quotes the context, like
@@ -1720,13 +1846,16 @@ fn check_diff_type_names() {
         "error 8:7: assignment type mismatch with '='",
         "error 7:28: comparing different enum types with '=='",
         "error 7:21: match arms have different types in 'B'"]
+    if len(tails) != len(wants) {
+        fail("FAIL type-name corpus length drift")
+    }
     let mut i = 0
     while i < len(tails) {
         expect_check_diag("type-name diagnostic "
             + str(i + 1), pre + tails[i], wants[i])
         i += 1
     }
-    print("PASS check_diff type-name corpus (proc_run)")
+    pass("PASS check_diff type-name corpus (proc_run)")
 }
 
 // A defined name used as a value is named for what it is,
@@ -1853,13 +1982,16 @@ fn check_diff_positions() {
         "error 1:4: function may finish without returning a value: 'f'",
         "error 2:3: duplicate field 'x' in 'S'",
         "error 3:3: cannot print this type with 'print'"]
+    if len(sources) != len(wants) {
+        fail("FAIL position corpus length drift")
+    }
     let mut i = 0
     while i < len(sources) {
         expect_check_diag("diagnostic position "
             + str(i + 1), sources[i], wants[i])
         i += 1
     }
-    print("PASS check_diff position corpus (proc_run)")
+    pass("PASS check_diff position corpus (proc_run)")
 }
 
 // Diverging bodies satisfy definite return: while-true
@@ -1885,6 +2017,9 @@ fn check_diff_diverging() {
         "fn f(x: bool) -> int { while true { if x { break } } } fn main() { print(f(true)) }\n",
         "fn f(x: bool) -> int { while true { if x { break } else { return 1 } } } fn main() { print(f(true)) }\n"]
     let wants = [0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 1]
+    if len(sources) != len(wants) {
+        fail("FAIL diverging corpus length drift")
+    }
     let mut i = 0
     while i < len(sources) {
         let rc = check_diff_source("diverging body "
@@ -1893,7 +2028,7 @@ fn check_diff_diverging() {
             wants[i], rc)
         i += 1
     }
-    print("PASS check_diff diverging corpus (proc_run)")
+    pass("PASS check_diff diverging corpus (proc_run)")
 }
 
 // The smallest int is spellable only directly under a
@@ -2023,6 +2158,10 @@ fn check_diff_minint_neg() {
         1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
         0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
         1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+    if len(labels) != len(sources)
+    || len(labels) != len(wants) {
+        fail("FAIL minint/neg corpus length drift")
+    }
     let mut i = 0
     while i < len(labels) {
         let rc = check_diff_source(labels[i],
@@ -2030,7 +2169,7 @@ fn check_diff_minint_neg() {
         expect_rc(labels[i], wants[i], rc)
         i += 1
     }
-    print("PASS check_diff minint/neg corpus (proc_run)")
+    pass("PASS check_diff minint/neg corpus (proc_run)")
 }
 // Middle check_diff slice (run.sh lines 3524-3766):
 // the map_keys / map_values / map_remove fixtures,
@@ -2217,7 +2356,7 @@ fn check_diff_map_eval() {
             wants[i], rc)
         i += 1
     }
-    print("PASS check_diff map/eval corpus (proc_run)")
+    pass("PASS check_diff map/eval corpus (proc_run)")
 }
 
 fn check_check_diff_corpus() {
@@ -2231,6 +2370,7 @@ fn check_check_diff_corpus() {
     check_diff_map_eval()
     check_diff_named_early()
     check_diff_named_types()
+    check_emit_lambda_bad()
     check_diff_generics()
     check_diff_named_traits()
     check_diff_patterns()
@@ -2238,35 +2378,322 @@ fn check_check_diff_corpus() {
     check_diff_named_async()
     check_diag_golden()
     check_diff_interp()
+    check_modules()
+    check_deep_reject()
 }
+// Source modules: use "path.ache" as alias, pub
+// visibility, alias.member access, transitive and
+// diamond imports flattened once in dependency order,
+// cycles rejected. Fixtures live in a scratch tree so
+// relative resolution is exercised for real. Ported
+// from the run.sh modtest block whole: check/emit
+// differentials, emit determinism, the emitted C
+// compiled with cc -O2 -Wall -Wextra -Werror and run
+// against its golden, resolution from a foreign cwd,
+// the default alias, pack flattening, the shipped
+// example, the negative entries, and the missing
+// module IO error (exit 2 in every front end, seed
+// and self-hosted stderr identical).
+fn check_modules() {
+    build_ache_emit()
+    let dir = scratch + "/modtest"
+    if!mkdir_all(dir + "/sub") {
+        fail("FAIL cannot create " + dir)
+    }
+    write_file(dir + "/math.ache",
+        "pub let base = 40\nlet secret = 2\n"
+        + "pub let mut counter = 0\n"
+        + "pub fn add_secret(x: int) -> int { return x + secret }\n"
+        + "pub fn id[T](x: T) -> T { return x }\n"
+        + "pub struct Point { x: int, y: int }\n"
+        + "pub enum Shape { Dot, Box(int) }\n"
+        + "fn hidden() -> int { return 9 }\n")
+    write_file(dir + "/sub/geom.ache",
+        "use \"../math.ache\" as math\n"
+        + "pub fn area(p: math.Point) -> int { return p.x * p.y }\n")
+    write_file(dir + "/main.ache",
+        "use \"math.ache\" as math\n"
+        + "use \"sub/geom.ache\" as geom\n"
+        + "use \"sub/../math.ache\" as again\n"
+        + "fn main() -> int {\n"
+        + "    let p = math.Point(3, 4)\n"
+        + "    let s = math.Shape.Box(5)\n"
+        + "    math.counter = math.counter + 1\n"
+        + "    print(math.base + math.add_secret(p.x))\n"
+        + "    print(geom.area(p))\n"
+        + "    print(again.id[int](7))\n"
+        + "    print(math.id(\"hi\"))\n"
+        + "    print(match s { math.Shape.Box(v) => v, _ => 0 })\n"
+        + "    print(math.Shape.Dot == math.Shape.Dot)\n"
+        + "    print(math.counter)\n"
+        + "    return 0\n}\n")
+    expect_rc("modtest main check", 0,
+        check_diff("modtest-main", dir + "/main.ache"))
+    expect_rc("modtest main emit", 0,
+        emit_diff("modtest-main", dir + "/main.ache"))
+    // Emit is deterministic, and the emitted C compiles
+    // clean and runs to the golden.
+    let c1 = dir + "/main.c"
+    expect_child("modtest emit c1",
+        [ache_emit, dir + "/main.ache"], c1, root, 0)
+    let c2 = dir + "/main2.c"
+    expect_child("modtest emit c2",
+        [ache_emit, dir + "/main.ache"], c2, root, 0)
+    expect_text_eq("modtest emit determinism",
+        read_file(c2), read_file(c1))
+    let bin = dir + "/main"
+    expect_child("modtest cc",
+        ["cc", "-O2", "-Wall", "-Wextra", "-Werror",
+         "-o", bin, c1], dir + "/cc.log", root, 0)
+    expect_child("modtest run", [bin], dir + "/run.out",
+        root, 0)
+    expect_text_eq("modtest output",
+        read_file(dir + "/run.out"),
+        "45\n12\n7\nhi\n5\n1\n1\n")
+    // Resolution is relative to the importing file,
+    // not the cwd.
+    let foreign = run_child(
+        [seed, "check", dir + "/main.ache"],
+        dir + "/foreign.out", dir + "/foreign.out.err",
+        "/")
+    expect_rc("module resolution from foreign cwd", 0,
+        foreign)
+    // Default alias is the file stem.
+    write_file(dir + "/default.ache",
+        "use \"math.ache\"\nfn main() { print(math.base) }\n")
+    expect_rc("modtest default check", 0,
+        check_diff("modtest-default", dir + "/default.ache"))
+    expect_rc("modtest default emit", 0,
+        emit_diff("modtest-default", dir + "/default.ache"))
+    // Pack stores the flattened program; dump shows
+    // qualified names.
+    expect_seed("modtest pack",
+        ["pack", dir + "/main.ache", dir + "/main.acheb"],
+        "modtest-pack.log", 0)
+    expect_seed("modtest dump",
+        ["dump", dir + "/main.acheb"], "modtest-dump.log", 0)
+    if!contains(read_file(scratch + "/modtest-dump.log"),
+        "math.add_secret") {
+        fail("FAIL pack did not flatten modules")
+    }
+    // The shipped example stays runnable.
+    expect_rc("examples/modules check", 0,
+        check_diff("examples/modules/main.ache",
+            "examples/modules/main.ache"))
+    expect_rc("examples/modules emit", 0,
+        emit_diff("examples/modules/main.ache",
+            "examples/modules/main.ache"))
+    // Module negatives: private and unknown members,
+    // cycles, duplicate/colliding aliases, imported
+    // main, pub use; a local may shadow the alias.
+    write_file(dir + "/bad-private.ache",
+        "use \"math.ache\" as math\nfn main() { print(math.secret) }\n")
+    write_file(dir + "/bad-unknown.ache",
+        "use \"math.ache\" as math\nfn main() { print(math.nope) }\n")
+    write_file(dir + "/bad-hidden.ache",
+        "use \"math.ache\" as math\nfn main() { print(math.hidden()) }\n")
+    write_file(dir + "/a.ache",
+        "use \"b.ache\" as b\npub fn fa() -> int { return 1 }\nfn main() { print(b.fb()) }\n")
+    write_file(dir + "/b.ache",
+        "use \"a.ache\" as a\npub fn fb() -> int { return a.fa() }\n")
+    write_file(dir + "/self.ache",
+        "use \"self.ache\" as me\nfn main() { print(1) }\n")
+    write_file(dir + "/bad-dupalias.ache",
+        "use \"math.ache\" as math\nuse \"sub/geom.ache\" as math\nfn main() { print(1) }\n")
+    write_file(dir + "/bad-collide.ache",
+        "use \"math.ache\" as math\nfn math() -> int { return 1 }\nfn main() { print(1) }\n")
+    write_file(dir + "/withmain.ache",
+        "pub fn main() { print(1) }\n")
+    write_file(dir + "/bad-main.ache",
+        "use \"withmain.ache\" as w\nfn main() { print(1) }\n")
+    write_file(dir + "/bad-pubuse.ache",
+        "pub use \"math.ache\" as math\nfn main() { print(math.base) }\n")
+    write_file(dir + "/bad-alias.ache",
+        "use \"math.ache\" as Option\nfn main() { print(1) }\n")
+    write_file(dir + "/shadow.ache",
+        "use \"math.ache\" as math\nfn main() { let math = 3; print(math) }\n")
+    for name in ["bad-private", "bad-unknown",
+        "bad-hidden", "a", "self", "bad-dupalias",
+        "bad-collide", "bad-main", "bad-pubuse",
+        "bad-alias"] {
+        expect_rc("modtest " + name + " check", 1,
+            check_diff("modtest-" + name,
+                dir + "/" + name + ".ache"))
+        expect_rc("modtest " + name + " emit", 1,
+            emit_diff("modtest-" + name,
+                dir + "/" + name + ".ache"))
+    }
+    expect_rc("modtest shadow check", 0,
+        check_diff("modtest-shadow", dir + "/shadow.ache"))
+    expect_rc("modtest shadow emit", 0,
+        emit_diff("modtest-shadow", dir + "/shadow.ache"))
+    // A missing module file is an IO error (exit 2) in
+    // every front end; seed and self-hosted check
+    // stderr match byte for byte. check_diff/emit_diff
+    // cannot carry rc 2, so these run directly.
+    write_file(dir + "/missing.ache",
+        "use \"nope.ache\" as nope\nfn main() { print(1) }\n")
+    expect_seed("missing module seed check",
+        ["check", dir + "/missing.ache"],
+        "modtest-miss-seed.log", 2)
+    let miss_self = run_child([ache_check,
+        dir + "/missing.ache"],
+        dir + "/miss-self.out", dir + "/miss-self.out.err",
+        root)
+    expect_rc("missing module self check", 2, miss_self)
+    let miss_emit = run_child([ache_emit,
+        dir + "/missing.ache"],
+        dir + "/miss-emit.out", dir + "/miss-emit.out.err",
+        root)
+    expect_rc("missing module self emit", 2, miss_emit)
+    expect_text_eq("missing module stderr",
+        read_file(dir + "/miss-self.out.err"),
+        read_file(scratch + "/modtest-miss-seed.log.err"))
+    pass("PASS source modules (proc_run)")
+}
+
+let mut ache_parse = ""
+
+fn build_ache_parse() {
+    if ache_parse != "" && is_file(ache_parse) {
+        return
+    }
+    ache_parse = scratch + "/ache-parse"
+    let rc = seed_run("build ache-parse",
+        ["build", "compiler/parse.ache", "-o", ache_parse],
+        "build-ache-parse.log")
+    expect_rc("build compiler/parse.ache", 0, rc)
+}
+
+// Deep nesting is a clean error in every recursive
+// construct, never a crash: seed parse and the
+// Ache-written parser both exit exactly 1 with empty
+// stdout (the seed message names the nesting budget),
+// and check/emit differentials agree on rejection.
+fn deep_reject(label: string, source: string) {
+    let path = scratch + "/deep.ache"
+    write_file(path, source)
+    let rc1 = seed_run("deep parse " + label,
+        ["parse", path], "deep-seed.log")
+    expect_rc("deep parse " + label, 1, rc1)
+    expect_empty("deep parse " + label + " stdout",
+        scratch + "/deep-seed.log")
+    if!contains(read_file(scratch + "/deep-seed.log.err"),
+        "nesting too deep") {
+        fail("FAIL deep parse message: " + label)
+    }
+    let rc2 = run_child([ache_parse, path],
+        scratch + "/deep-self.log",
+        scratch + "/deep-self.log.err", root)
+    expect_rc("deep ache-parse " + label, 1, rc2)
+    expect_empty("deep ache-parse " + label + " stdout",
+        scratch + "/deep-self.log")
+    expect_rc("deep check " + label, 1,
+        check_diff("deep-" + label, path))
+    expect_rc("deep emit " + label, 1,
+        emit_diff("deep-" + label, path))
+}
+
+fn check_deep_reject() {
+    build_ache_parse()
+    build_ache_emit()
+    deep_reject("call",
+        "fn f(x: int) -> int { return x }\nfn main() { print("
+        + repeat("f(", 300) + "1" + repeat(")", 300)
+        + ") }\n")
+    deep_reject("array",
+        "fn main() { let x = " + repeat("[", 300) + "1"
+        + repeat("]", 300) + "; print(1) }\n")
+    deep_reject("field",
+        "struct P { x: int }\nfn main() { let p = P(1); print(p"
+        + repeat(".x", 600) + ") }\n")
+    deep_reject("bin",
+        "fn main() { print(1" + repeat("+1", 600) + ") }\n")
+    deep_reject("try",
+        "fn main() { print(1" + repeat("?", 600) + ") }\n")
+    deep_reject("index",
+        "fn main() { let mut xs = [1]; print("
+        + repeat("xs[", 300) + "0" + repeat("]", 300)
+        + ") }\n")
+    deep_reject("match",
+        "fn main() { print("
+        + repeat("match 1 { _ => ", 300) + "1"
+        + repeat(" }", 300) + ") }\n")
+    deep_reject("lambda",
+        "fn main() { let f = " + repeat("|x| ", 300)
+        + "x; print(1) }\n")
+    deep_reject("assign",
+        "fn main() { let mut a = 0; "
+        + repeat("a = ", 300) + "1; print(a) }\n")
+    deep_reject("elseif",
+        "fn main() { "
+        + repeat("if false { print(0) } else ", 300)
+        + "{ print(1) } }\n")
+    deep_reject("block",
+        "fn main() { " + repeat("if true { ", 300)
+        + "print(1)" + repeat(" }", 300) + " }\n")
+    // A left-deep chain in a global initializer is
+    // parsed iteratively, so it reaches check with a
+    // very deep tree: clean rejection, seed and self
+    // alike, never a stack overflow.
+    let global_path = scratch + "/deepglobal.ache"
+    write_file(global_path,
+        "let g = 1" + repeat("+1", 200000)
+        + "\nfn main() { print(g) }\n")
+    expect_rc("deepglobal check", 1,
+        check_diff("deepglobal", global_path))
+    expect_rc("deepglobal emit", 1,
+        emit_diff("deepglobal", global_path))
+    let grc = seed_run("deepglobal seed check",
+        ["check", global_path], "deepglobal.log")
+    expect_rc("deepglobal seed check", 1, grc)
+    if!contains(read_file(scratch + "/deepglobal.log.err"),
+        "nesting") {
+        fail("FAIL deepglobal message")
+    }
+    // Many shallow calls in sequence do not accumulate
+    // nesting.
+    let shallow_path = scratch + "/shallowcalls.ache"
+    write_file(shallow_path,
+        "fn f(x: int) -> int { return x }\nfn main() {\n"
+        + repeat("    print(f(1))\n", 300) + "}\n")
+    expect_seed("shallowcalls seed check",
+        ["check", shallow_path], "shallowcalls.log", 0)
+    expect_rc("shallowcalls check", 0,
+        check_diff("shallowcalls", shallow_path))
+    pass("PASS deep nesting rejection (proc_run)")
+}
+
 fn check_diff_named_early() {
     // Named fixtures from the first check_diff stretch
     // of run.sh, in shell order; their build/run
     // assertions stay in the shell, the check_diff lines
     // move here, and mapgetor/readbig also carry their
     // emit_diff assertion (the rest are emit-covered by
-    // the fixture corpus below).
-    check_diff_source("lambda", "fn main() { let f = |x| x + 1; print(f(1)) }\n")
-    check_diff_source("badcallee", "fn main() { print((1)(nope)) }\n")
-    check_diff_source("barepat", "enum E { A(int), B } fn main() { let e = E.A(7); print(match e { E.A => 1, E.B => 2 }) }\n")
-    check_diff_source("barepat2", "enum E { A(int), B }\nfn main() {\n    let e = E.A(7)\n    print(match e {\n        E.A => 1,\n        E.B => 2\n    })\n}\n")
-    check_diff_source("wildpat", "enum E { A(int), B } fn main() { let e = E.A(7); print(match e { E.A(_) => 1, E.B => 2 }) }\n")
-    check_diff_source("boolmatch", "fn main() { print(match true { true => \"yes\", false => \"no\" }); print(match false { false => \"no\", true => \"yes\" }) }\n")
-    check_diff_source("exprstmt", "struct P { x: int }\nfn main() { [1, 2]; let mut x = 1; 1; x; P(1); \"s\"; 1.5; true; match 1 { 1 => 10, _ => 20 } x = 2; print(x) }\n")
-    check_emit_diff_source("mapgetor", "fn main() { let mut counts = map_new(); print(map_get_or(counts, \"ache\", 7)); map_set(counts, \"ache\", 0); print(map_get_or(counts, \"ache\", 7)); print(map_get_or(counts, \"blood\", -1)); let words = [\"ache\", \"blood\", \"ache\", \"ache\", \"blood\"]; for w in words { map_set(counts, w, map_get_or(counts, w, 0) + 1) } print(map_get(counts, \"ache\")); print(map_get(counts, \"blood\")); print(map_len(counts)); let frozen = counts; print(map_get_or(frozen, \"ache\", 9)); print(map_get_or(frozen, \"nope\", 9)) }\n")
-    check_emit_diff_source("readbig", "fn main() { print(len(read_file(arg(1)))); print(len(read_stdin())) }\n")
-    check_diff_source("fieldowner-neg", "struct Q { x: int } struct P { x: string } fn f() -> P { return P(\"s\") } fn g(v: int) -> int { return v } fn main() { print(g(f().x)) }\n")
-    check_diff_source("shadowctor", "enum E { A(int), B } fn main() { let E = 100; print(E); print(match E.A(7) { E.A(x) => x, E.B => 0 }) }\n")
-    check_diff_source("shadowbare", "enum E { A(int), B } fn main() { let E = 5; let v = E.B; print(E) }\n")
-    check_diff_source("shadow", "fn main() { let x = 10; if true { let x = x + 1; print(x) } }\n")
-    check_diff_source("fieldowner", "struct Other { v: int } struct Inner { v: string } struct Outer { inner: Inner } fn f() -> Inner { return Inner(\"s\") } fn main() { let o = Outer(Inner(\"t\")); print(o.inner.v); print(f().v) }\n")
-    check_diff_source("enumshadow", "struct P { x: int } enum E { A, B } fn main() { let E = P(7); print(E.x) }\n")
-    check_diff_source("typename", "enum E { A, B } fn f(E: E) -> int { return match E { E.A => 1, E.B => 2 } } fn main() { let E = E.B; print(f(E)); print(match E { E.A => 10, E.B => 20 }) }\n")
-    check_diff_source("forshadow", "enum E { A, B } fn main() { for E in 0..match E.B { E.A => 1, E.B => 2 } { print(E) } }\n")
-    check_diff_source("shadowty", "let x = 1\nfn main() { if true { let x = \"s\"; print(x + \"!\") } print(x + 1); for x in [\"a\"] { print(x + \"b\") } print(x + 2) }\n")
-    check_diff_source("voidarm", "fn main() { let mut xs = [1]; match 1 { 1 => push(xs, 42), _ => push(xs, 0) } print(xs[0]) }\n")
-    check_diff_source("badesc", "fn main() { print(\"a\\qb\") }\n")
-    print("PASS check_diff named early corpus (proc_run)")
+    // the fixture corpus below). Verdicts are pinned,
+    // not parity-only: both checkers flipping together
+    // (a regenerated seed) must fail here.
+    expect_rc("lambda", 1, check_diff_source("lambda", "fn main() { let f = |x| x + 1; print(f(1)) }\n"))
+    expect_rc("badcallee", 1, check_diff_source("badcallee", "fn main() { print((1)(nope)) }\n"))
+    expect_rc("barepat", 1, check_diff_source("barepat", "enum E { A(int), B } fn main() { let e = E.A(7); print(match e { E.A => 1, E.B => 2 }) }\n"))
+    expect_rc("barepat2", 1, check_diff_source("barepat2", "enum E { A(int), B }\nfn main() {\n    let e = E.A(7)\n    print(match e {\n        E.A => 1,\n        E.B => 2\n    })\n}\n"))
+    expect_rc("wildpat", 0, check_diff_source("wildpat", "enum E { A(int), B } fn main() { let e = E.A(7); print(match e { E.A(_) => 1, E.B => 2 }) }\n"))
+    expect_rc("boolmatch", 0, check_diff_source("boolmatch", "fn main() { print(match true { true => \"yes\", false => \"no\" }); print(match false { false => \"no\", true => \"yes\" }) }\n"))
+    expect_rc("exprstmt", 0, check_diff_source("exprstmt", "struct P { x: int }\nfn main() { [1, 2]; let mut x = 1; 1; x; P(1); \"s\"; 1.5; true; match 1 { 1 => 10, _ => 20 } x = 2; print(x) }\n"))
+    expect_rc("mapgetor", 0, check_emit_diff_source("mapgetor", "fn main() { let mut counts = map_new(); print(map_get_or(counts, \"ache\", 7)); map_set(counts, \"ache\", 0); print(map_get_or(counts, \"ache\", 7)); print(map_get_or(counts, \"blood\", -1)); let words = [\"ache\", \"blood\", \"ache\", \"ache\", \"blood\"]; for w in words { map_set(counts, w, map_get_or(counts, w, 0) + 1) } print(map_get(counts, \"ache\")); print(map_get(counts, \"blood\")); print(map_len(counts)); let frozen = counts; print(map_get_or(frozen, \"ache\", 9)); print(map_get_or(frozen, \"nope\", 9)) }\n"))
+    expect_rc("readbig", 0, check_emit_diff_source("readbig", "fn main() { print(len(read_file(arg(1)))); print(len(read_stdin())) }\n"))
+    expect_rc("fieldowner-neg", 1, check_diff_source("fieldowner-neg", "struct Q { x: int } struct P { x: string } fn f() -> P { return P(\"s\") } fn g(v: int) -> int { return v } fn main() { print(g(f().x)) }\n"))
+    expect_rc("shadowctor", 0, check_diff_source("shadowctor", "enum E { A(int), B } fn main() { let E = 100; print(E); print(match E.A(7) { E.A(x) => x, E.B => 0 }) }\n"))
+    expect_rc("shadowbare", 1, check_diff_source("shadowbare", "enum E { A(int), B } fn main() { let E = 5; let v = E.B; print(E) }\n"))
+    expect_rc("shadow", 0, check_diff_source("shadow", "fn main() { let x = 10; if true { let x = x + 1; print(x) } }\n"))
+    expect_rc("fieldowner", 0, check_diff_source("fieldowner", "struct Other { v: int } struct Inner { v: string } struct Outer { inner: Inner } fn f() -> Inner { return Inner(\"s\") } fn main() { let o = Outer(Inner(\"t\")); print(o.inner.v); print(f().v) }\n"))
+    expect_rc("enumshadow", 0, check_diff_source("enumshadow", "struct P { x: int } enum E { A, B } fn main() { let E = P(7); print(E.x) }\n"))
+    expect_rc("typename", 0, check_diff_source("typename", "enum E { A, B } fn f(E: E) -> int { return match E { E.A => 1, E.B => 2 } } fn main() { let E = E.B; print(f(E)); print(match E { E.A => 10, E.B => 20 }) }\n"))
+    expect_rc("forshadow", 0, check_diff_source("forshadow", "enum E { A, B } fn main() { for E in 0..match E.B { E.A => 1, E.B => 2 } { print(E) } }\n"))
+    expect_rc("shadowty", 0, check_diff_source("shadowty", "let x = 1\nfn main() { if true { let x = \"s\"; print(x + \"!\") } print(x + 1); for x in [\"a\"] { print(x + \"b\") } print(x + 2) }\n"))
+    expect_rc("voidarm", 1, check_diff_source("voidarm", "fn main() { let mut xs = [1]; match 1 { 1 => push(xs, 42), _ => push(xs, 0) } print(xs[0]) }\n"))
+    expect_rc("badesc", 1, check_diff_source("badesc", "fn main() { print(\"a\\qb\") }\n"))
+    pass("PASS check_diff named early corpus (proc_run)")
 }
 
 fn check_diff_named_types() {
@@ -2442,19 +2869,61 @@ fn check_diff_named_types() {
         check_diff_source("diag-cyclic", "struct A { b: B }\nstruct B { a: A }\nfn main() {}\n"))
     expect_rc("diag-nomain", 1,
         check_diff_source("diag-nomain", ""))
-    print("PASS check_diff/emit_diff named types corpus (proc_run)")
+    pass("PASS check_diff/emit_diff named types corpus (proc_run)")
+}
+
+fn check_emit_lambda_bad() {
+    // The lambda-bad reject list from run.sh, in shell
+    // order. Only its emit_diff line moves here; the
+    // expect_fail and check_diff lines stay in the
+    // shell, and the reject verdict is pinned.
+    let bad = [
+        "fn main() { let f = |x| x + 1 print(f(1)) }\n",
+        "fn main() { let f = |x: int, x: int| -> int { return x } print(f(1, 2)) }\n",
+        "fn main() { let f = |x: int| -> int { return x } print(f(1, 2)) }\n",
+        "fn main() { let f = |x: int| -> int { return x } print(f(\"s\")) }\n",
+        "fn main() { let f: fn(string) -> int = |x: int| -> int { return x } print(f(\"s\")) }\n",
+        "fn main() { let xs = [1] let f = |x: int| -> int { return x + xs[0] } print(f(1)) }\n",
+        "fn main() { let mut n = 1 let f = |x: int| -> int { n = 2 return x } print(f(1)) }\n",
+        "fn main() { let f = |x: int| -> string { return x } print(f(1)) }\n",
+        "fn main() { let f = |x: [int]| -> int { return x[0] } print(f([1])) }\n",
+        "fn apply(f: fn(int) -> int) -> int { return f(\"s\") } fn main() { print(apply(|x: int| -> int { return x })) }\n",
+        "fn main() { let f = |x: int| -> int { return nope } print(f(1)) }\n",
+        "fn main() { let f = |print: int| -> int { return print } print(f(1)) }\n",
+        "fn main() { print(|x: int| -> int { return x }) }\n",
+        "fn main() { let mut f = |x: int| -> int { return x } f = |s: string| -> int { return len(s) } print(f(1)) }\n",
+        "fn main() { let f = |x: int| -> int { return x } print(f == f) }\n",
+        "fn main() { let f = |x: int| -> int { return x } print(f != f) }\n",
+        "struct S { f: fn(int) -> int } fn main() { let s = S(|s: string| -> int { return len(s) }) print(1) }\n",
+        "enum E { F(fn(int) -> int), N } fn main() { let e = E.F(|x: int| -> int { return x }) print(1) }\n",
+        "fn main() { let f = match 1 { 1 => |x: int| -> int { return x }, _ => |s: string| -> int { return len(s) } } print(f(1)) }\n",
+        "struct S { x: int } fn main() { let f = |x: int| -> S { return S(x) } print(f(1).x) }\n"
+    ]
+    let mut i = 0
+    while i < len(bad) {
+        let label = "lambda-bad " + str(i + 1)
+        expect_rc(label, 1,
+            emit_diff_source(label, bad[i]))
+        i += 1
+    }
+    pass("PASS emit_diff lambda-bad corpus (proc_run)")
 }
 
 fn check_diff_generics() {
     // Generics fixtures from run.sh, in shell order:
-    // the accepted foundation program, the rejected
-    // list, the diag_golden row, and the nonscalar
-    // inference list. Their emit_diff, parse, build/run,
-    // pack and exact-diagnostic assertions stay in the
-    // shell; the check_diff lines and the diag row move
-    // here and the verdict is pinned as the shell pins it.
+    // the accepted foundation program, the map
+    // annotation pack fixture, the rejected list, the
+    // diag_golden row, and the nonscalar inference
+    // list. Their parse, build/run, pack and
+    // exact-diagnostic assertions stay in the shell;
+    // the check_diff and emit_diff lines and the diag
+    // row move here and the verdict is pinned as the
+    // shell pins it. The map fixture had no check_diff
+    // line, so it is emit-only.
     expect_rc("generics-ok", 0,
-        check_diff_source("generics-ok", "fn id[T](x: T) -> T { return x }\nstruct Box[T] { v: T }\nstruct Pair[T, U] { a: T, b: U }\nstruct Wrap { b: Box[int] }\nfn unbox[T](b: Box[T]) -> T { return b.v }\nfn flip[T, U](p: Pair[T, U]) -> Pair[U, T] { return Pair(p.b, p.a) }\nfn twice[T](x: T) -> T { return id(id(x)) }\nlet g = id(5)\nfn main() {\n    print(id(1))\n    print(id(\"hi\"))\n    print(id[int](2))\n    print(twice(3))\n    print(g)\n    let b = Box(3)\n    print(unbox(b))\n    let c: Box[string] = Box(\"x\")\n    print(c.v)\n    let q = flip(Pair(1, \"y\"))\n    print(q.a)\n    print(q.b)\n    print(Wrap(Box(4)).b.v)\n    print(Box[int](6).v)\n    let Box = [10, 20]\n    let int = 1\n    print(Box[int])\n}\n"))
+        check_emit_diff_source("generics-ok", "fn id[T](x: T) -> T { return x }\nstruct Box[T] { v: T }\nstruct Pair[T, U] { a: T, b: U }\nstruct Wrap { b: Box[int] }\nfn unbox[T](b: Box[T]) -> T { return b.v }\nfn flip[T, U](p: Pair[T, U]) -> Pair[U, T] { return Pair(p.b, p.a) }\nfn twice[T](x: T) -> T { return id(id(x)) }\nlet g = id(5)\nfn main() {\n    print(id(1))\n    print(id(\"hi\"))\n    print(id[int](2))\n    print(twice(3))\n    print(g)\n    let b = Box(3)\n    print(unbox(b))\n    let c: Box[string] = Box(\"x\")\n    print(c.v)\n    let q = flip(Pair(1, \"y\"))\n    print(q.a)\n    print(q.b)\n    print(Wrap(Box(4)).b.v)\n    print(Box[int](6).v)\n    let Box = [10, 20]\n    let int = 1\n    print(Box[int])\n}\n"))
+    expect_rc("mapann-pack", 0,
+        emit_diff_source("mapann-pack", "fn main() { let m: map[string,int] = map_new(); print(map_len(m)) }\n"))
     let bad = [
         "fn same[T](x: T, y: T) -> T { return x } fn main() { print(same(1, \"s\")) }\n",
         "fn get[T](o: Option[T]) -> int { return 0 } fn main() { print(get(None)) }\n",
@@ -2484,7 +2953,7 @@ fn check_diff_generics() {
     while i < len(bad) {
         let label = "generics-bad " + str(i + 1)
         expect_rc(label, 1,
-            check_diff_source(label, bad[i]))
+            check_emit_diff_source(label, bad[i]))
         i += 1
     }
     diag_golden("generics", "5:15",
@@ -2499,125 +2968,137 @@ fn check_diff_generics() {
     while i < len(nonscalar) {
         let label = "gennonscalar-bad " + str(i + 1)
         expect_rc(label, 1,
-            check_diff_source(label, nonscalar[i]))
+            check_emit_diff_source(label, nonscalar[i]))
         i += 1
     }
-    print("PASS check_diff generics corpus (proc_run)")
+    pass("PASS check_diff/emit_diff generics corpus (proc_run)")
 }
 
 fn check_diff_named_traits() {
     // Traits fixtures from run.sh, in shell order:
-    // the accepting traits-ok program, the two
+    // the examples/traits.ache emit row, the
+    // accepting traits-ok program, the two
     // single-file module entries (sibling files
     // written beside the entry, as the shell
     // writes them), and the traits-bad reject
-    // list. Their emit_diff, parse, build/run
-    // and pack assertions stay in the shell; the
-    // check_diff lines move here and the verdict
+    // list. Their parse, build/run and pack
+    // assertions stay in the shell; the check_diff
+    // and emit_diff lines move here and the verdict
     // is pinned as the shell pins it.
-    // examples/traits.ache needs no row: the
-    // examples glob above already check_diffs
-    // it, so its shell line is deleted as
-    // shadowed. The lambda-field row shares the
-    // traits-bad shell loop, so it moves with
-    // the loop.
+    // examples/traits.ache is emit-only here: the
+    // examples glob above already check_diffs it.
+    // The lambda-field row shares the traits-bad
+    // shell loop, so it moves with the loop.
+    build_ache_emit()
+    expect_rc("traits-example", 0,
+        emit_diff("traits-example",
+            "examples/traits.ache"))
     expect_rc("traits-ok", 0,
-        check_diff_source("traits-ok", "fn show[T: Area](v: T) -> int { return v.area() }\nimpl Area for Point { fn area(self: Point) -> int { return self.x * self.y } fn scaled(self: Point, k: int) -> int { return self.area() * k } }\nstruct Point { x: int, y: int }\ntrait Area { fn area(self: Self) -> int fn scaled(self: Self, k: int) -> int }\ntrait Shape { fn bigger(self: Self, other: Self) -> bool fn clone(self: Self) -> Self fn tag(self: Self) }\nimpl Shape for Point { fn bigger(self: Point, other: Point) -> bool { return self.x > other.x } fn clone(self: Point) -> Point { return Point(self.x + 1, self.y) } fn tag(self: Point) { print(self.x) } }\ntrait Marker { }\nstruct Square { s: int }\nimpl Marker for Square { }\nfn mark[T: Marker](v: T) -> int { return 9 }\nenum Kind { Box(int), Dot }\nfn get_point() -> Point { print(1); return Point(2, 3) }\nfn next_k() -> int { print(2); return 10 }\nfn main() {\n    print(show(Point(3, 4)))\n    print(Point(3, 4).bigger(Point(2, 9)))\n    print(Point(3, 4).clone().x)\n    Point(5, 6).tag()\n    print(mark(Square(1)))\n    let kind = Kind.Box(7)\n    print(match kind { Kind.Box(v) => v, _ => 0 })\n    print(get_point().scaled(next_k()))\n    let trait = 3\n    let impl = 4\n    print(trait + impl)\n}\n"))
+        check_emit_diff_source("traits-ok", "fn show[T: Area](v: T) -> int { return v.area() }\nimpl Area for Point { fn area(self: Point) -> int { return self.x * self.y } fn scaled(self: Point, k: int) -> int { return self.area() * k } }\nstruct Point { x: int, y: int }\ntrait Area { fn area(self: Self) -> int fn scaled(self: Self, k: int) -> int }\ntrait Shape { fn bigger(self: Self, other: Self) -> bool fn clone(self: Self) -> Self fn tag(self: Self) }\nimpl Shape for Point { fn bigger(self: Point, other: Point) -> bool { return self.x > other.x } fn clone(self: Point) -> Point { return Point(self.x + 1, self.y) } fn tag(self: Point) { print(self.x) } }\ntrait Marker { }\nstruct Square { s: int }\nimpl Marker for Square { }\nfn mark[T: Marker](v: T) -> int { return 9 }\nenum Kind { Box(int), Dot }\nfn get_point() -> Point { print(1); return Point(2, 3) }\nfn next_k() -> int { print(2); return 10 }\nfn main() {\n    print(show(Point(3, 4)))\n    print(Point(3, 4).bigger(Point(2, 9)))\n    print(Point(3, 4).clone().x)\n    Point(5, 6).tag()\n    print(mark(Square(1)))\n    let kind = Kind.Box(7)\n    print(match kind { Kind.Box(v) => v, _ => 0 })\n    print(get_point().scaled(next_k()))\n    let trait = 3\n    let impl = 4\n    print(trait + impl)\n}\n"))
     let dir = scratch + "/traittest"
     if!mkdir_all(dir) {
         fail("FAIL cannot create " + dir)
     }
-    write_file(dir + "/lib.ache", "trait Area { fn area(self: Self) -> int }\npub struct Point { x: int }\n")
-    write_file(dir + "/main.ache", "use \"lib.ache\" as lib\nfn main() { print(lib.Point(1).x) }\n")
-    write_file(dir + "/plain.ache", "pub struct Point { x: int }\n")
-    write_file(dir + "/entry.ache", "use \"plain.ache\" as plain\ntrait Area { fn area(self: Self) -> int }\nfn main() { print(plain.Point(1).x) }\n")
+    write_or_fail(dir + "/lib.ache", "trait Area { fn area(self: Self) -> int }\npub struct Point { x: int }\n")
+    write_or_fail(dir + "/main.ache", "use \"lib.ache\" as lib\nfn main() { print(lib.Point(1).x) }\n")
+    write_or_fail(dir + "/plain.ache", "pub struct Point { x: int }\n")
+    write_or_fail(dir + "/entry.ache", "use \"plain.ache\" as plain\ntrait Area { fn area(self: Self) -> int }\nfn main() { print(plain.Point(1).x) }\n")
     expect_rc("traits-module-main", 1,
-        check_diff("traits-module-main",
+        check_emit_diff("traits-module-main",
             dir + "/main.ache"))
     expect_rc("traits-module-entry", 1,
-        check_diff("traits-module-entry",
+        check_emit_diff("traits-module-entry",
+            dir + "/entry.ache"))
+    // The shell expect_fail + emit_diff lines for the
+    // same two entries: seed check already pinned rc 1
+    // by check_diff above; emit parity pinned here.
+    build_ache_emit()
+    expect_rc("traits-module-main emit", 1,
+        emit_diff("traits-module-main", dir + "/main.ache"))
+    expect_rc("traits-module-entry emit", 1,
+        emit_diff("traits-module-entry",
             dir + "/entry.ache"))
     expect_rc("traits-bad 1", 1,
-        check_diff_source("traits-bad 1", "trait A { fn m(self: Self) -> int } trait A { fn m(self: Self) -> int } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 1", "trait A { fn m(self: Self) -> int } trait A { fn m(self: Self) -> int } fn main() { print(1) }\n"))
     expect_rc("traits-bad 2", 1,
-        check_diff_source("traits-bad 2", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } impl A for P { fn m(self: P) -> int { return 2 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 2", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } impl A for P { fn m(self: P) -> int { return 2 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 3", 1,
-        check_diff_source("traits-bad 3", "trait A { fn m(self: Self) -> int fn m(self: Self) -> int } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 3", "trait A { fn m(self: Self) -> int fn m(self: Self) -> int } fn main() { print(1) }\n"))
     expect_rc("traits-bad 4", 1,
-        check_diff_source("traits-bad 4", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } fn m(self: P) -> int { return 2 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 4", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } fn m(self: P) -> int { return 2 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 5", 1,
-        check_diff_source("traits-bad 5", "trait A { fn m(self: Self) -> int fn n(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 5", "trait A { fn m(self: Self) -> int fn n(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 6", 1,
-        check_diff_source("traits-bad 6", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } fn n(self: P) -> int { return 2 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 6", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } fn n(self: P) -> int { return 2 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 7", 1,
-        check_diff_source("traits-bad 7", "trait A { fn m(self: Self, k: int) -> int } struct P { x: int } impl A for P { fn m(self: P, k: string) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 7", "trait A { fn m(self: Self, k: int) -> int } struct P { x: int } impl A for P { fn m(self: P, k: string) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 8", 1,
-        check_diff_source("traits-bad 8", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> string { return \"x\" } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 8", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> string { return \"x\" } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 9", 1,
-        check_diff_source("traits-bad 9", "trait A { fn m(self: Self, k: int) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 9", "trait A { fn m(self: Self, k: int) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 10", 1,
-        check_diff_source("traits-bad 10", "trait A { fn m(self: Self) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 10", "trait A { fn m(self: Self) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 11", 1,
-        check_diff_source("traits-bad 11", "trait A { fn m[T](self: Self, x: T) -> int } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 11", "trait A { fn m[T](self: Self, x: T) -> int } fn main() { print(1) }\n"))
     expect_rc("traits-bad 12", 1,
-        check_diff_source("traits-bad 12", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m[T](self: P) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 12", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m[T](self: P) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 13", 1,
-        check_diff_source("traits-bad 13", "trait A { fn m(x: int) -> int } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 13", "trait A { fn m(x: int) -> int } fn main() { print(1) }\n"))
     expect_rc("traits-bad 14", 1,
-        check_diff_source("traits-bad 14", "trait A { fn m(self: int) -> int } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 14", "trait A { fn m(self: int) -> int } fn main() { print(1) }\n"))
     expect_rc("traits-bad 15", 1,
-        check_diff_source("traits-bad 15", "trait A { fn m(self: Self) -> int } struct P { x: int } struct Q { x: int } impl A for P { fn m(self: Q) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 15", "trait A { fn m(self: Self) -> int } struct P { x: int } struct Q { x: int } impl A for P { fn m(self: Q) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 16", 1,
-        check_diff_source("traits-bad 16", "trait A { fn m(self: Self, xs: [Self]) -> int } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 16", "trait A { fn m(self: Self, xs: [Self]) -> int } fn main() { print(1) }\n"))
     expect_rc("traits-bad 17", 1,
-        check_diff_source("traits-bad 17", "trait A { fn m(self: Self) -> int } enum E { X } impl A for E { fn m(self: E) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 17", "trait A { fn m(self: Self) -> int } enum E { X } impl A for E { fn m(self: E) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 18", 1,
-        check_diff_source("traits-bad 18", "trait A { fn m(self: Self) -> int } impl A for int { fn m(self: int) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 18", "trait A { fn m(self: Self) -> int } impl A for int { fn m(self: int) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 19", 1,
-        check_diff_source("traits-bad 19", "trait A { fn m(self: Self) -> int } struct Box[T] { v: T } impl A for Box { fn m(self: Box) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 19", "trait A { fn m(self: Self) -> int } struct Box[T] { v: T } impl A for Box { fn m(self: Box) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 20", 1,
-        check_diff_source("traits-bad 20", "trait A { fn m(self: Self) -> int } impl A for Nope { fn m(self: Nope) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 20", "trait A { fn m(self: Self) -> int } impl A for Nope { fn m(self: Nope) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 21", 1,
-        check_diff_source("traits-bad 21", "struct P { x: int } fn f[T: Nope](v: T) -> int { return 1 } fn main() { print(f(P(1))) }\n"))
+        check_emit_diff_source("traits-bad 21", "struct P { x: int } fn f[T: Nope](v: T) -> int { return 1 } fn main() { print(f(P(1))) }\n"))
     expect_rc("traits-bad 22", 1,
-        check_diff_source("traits-bad 22", "trait A { fn m(self: Self) -> int } struct Box[T: A] { v: T } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 22", "trait A { fn m(self: Self) -> int } struct Box[T: A] { v: T } fn main() { print(1) }\n"))
     expect_rc("traits-bad 23", 1,
-        check_diff_source("traits-bad 23", "trait A { fn m(self: Self) -> int } fn f[T: A, U](v: T, u: U) -> int { return 1 } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 23", "trait A { fn m(self: Self) -> int } fn f[T: A, U](v: T, u: U) -> int { return 1 } fn main() { print(1) }\n"))
     expect_rc("traits-bad 24", 1,
-        check_diff_source("traits-bad 24", "trait A { fn m(self: Self) -> int } trait B { fn n(self: Self) -> int } struct P { x: int } fn f[T: A + B](v: T) -> int { return 1 } fn main() { print(f(P(1))) }\n"))
+        check_emit_diff_source("traits-bad 24", "trait A { fn m(self: Self) -> int } trait B { fn n(self: Self) -> int } struct P { x: int } fn f[T: A + B](v: T) -> int { return 1 } fn main() { print(f(P(1))) }\n"))
     expect_rc("traits-bad 25", 1,
-        check_diff_source("traits-bad 25", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } struct Box[T] { v: T } fn f[T: A](b: Box[T]) -> int { return 1 } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 25", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } struct Box[T] { v: T } fn f[T: A](b: Box[T]) -> int { return 1 } fn main() { print(1) }\n"))
     expect_rc("traits-bad 26", 1,
-        check_diff_source("traits-bad 26", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn show[T: A](v: T) -> int { return v.m() } fn main() { print(show(1)) }\n"))
+        check_emit_diff_source("traits-bad 26", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn show[T: A](v: T) -> int { return v.m() } fn main() { print(show(1)) }\n"))
     expect_rc("traits-bad 27", 1,
-        check_diff_source("traits-bad 27", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn show[T: A](v: T) -> int { return v.m() } fn main() { print(show([1])) }\n"))
+        check_emit_diff_source("traits-bad 27", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn show[T: A](v: T) -> int { return v.m() } fn main() { print(show([1])) }\n"))
     expect_rc("traits-bad 28", 1,
-        check_diff_source("traits-bad 28", "trait A { fn m(self: Self) -> int } struct P { x: int } struct Q { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn show[T: A](v: T) -> int { return v.m() } fn main() { print(show(Q(1))) }\n"))
+        check_emit_diff_source("traits-bad 28", "trait A { fn m(self: Self) -> int } struct P { x: int } struct Q { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn show[T: A](v: T) -> int { return v.m() } fn main() { print(show(Q(1))) }\n"))
     expect_rc("traits-bad 29", 1,
-        check_diff_source("traits-bad 29", "trait A { fn m(self: Self) -> int } struct P { x: int } struct Q { x: int } impl A for P { fn m(self: P) -> int { return 1 } } impl A for Q { fn m(self: Q) -> int { return 2 } } fn same[T: A](a: T, b: T) -> int { return a.m() } fn main() { print(same(P(1), Q(2))) }\n"))
+        check_emit_diff_source("traits-bad 29", "trait A { fn m(self: Self) -> int } struct P { x: int } struct Q { x: int } impl A for P { fn m(self: P) -> int { return 1 } } impl A for Q { fn m(self: Q) -> int { return 2 } } fn same[T: A](a: T, b: T) -> int { return a.m() } fn main() { print(same(P(1), Q(2))) }\n"))
     expect_rc("traits-bad 30", 1,
-        check_diff_source("traits-bad 30", "trait A { fn m(self: Self) -> int } fn f(v: A) -> int { return 1 } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 30", "trait A { fn m(self: Self) -> int } fn f(v: A) -> int { return 1 } fn main() { print(1) }\n"))
     expect_rc("traits-bad 31", 1,
-        check_diff_source("traits-bad 31", "trait A { fn x(self: Self) -> int } struct P { x: int } impl A for P { fn x(self: P) -> int { return self.x } } fn main() { print(P(1).x()) }\n"))
+        check_emit_diff_source("traits-bad 31", "trait A { fn x(self: Self) -> int } struct P { x: int } impl A for P { fn x(self: P) -> int { return self.x } } fn main() { print(P(1).x()) }\n"))
     expect_rc("traits-bad 32", 1,
-        check_diff_source("traits-bad 32", "trait A { fn m(self: Self) -> int } trait B { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } impl B for P { fn m(self: P) -> int { return 2 } } fn main() { print(P(1).m()) }\n"))
+        check_emit_diff_source("traits-bad 32", "trait A { fn m(self: Self) -> int } trait B { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } impl B for P { fn m(self: P) -> int { return 2 } } fn main() { print(P(1).m()) }\n"))
     expect_rc("traits-bad 33", 1,
-        check_diff_source("traits-bad 33", "pub trait A { fn m(self: Self) -> int } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 33", "pub trait A { fn m(self: Self) -> int } fn main() { print(1) }\n"))
     expect_rc("traits-bad 34", 1,
-        check_diff_source("traits-bad 34", "trait A { fn m(self: Self) -> int } struct P { x: int } pub impl A for P { fn m(self: P) -> int { return 1 } } fn main() { print(1) }\n"))
+        check_emit_diff_source("traits-bad 34", "trait A { fn m(self: Self) -> int } struct P { x: int } pub impl A for P { fn m(self: P) -> int { return 1 } } fn main() { print(1) }\n"))
     expect_rc("traits-bad 35", 1,
-        check_diff_source("traits-bad 35", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn main() { let p = P(1) print(p.m) }\n"))
+        check_emit_diff_source("traits-bad 35", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn main() { let p = P(1) print(p.m) }\n"))
     expect_rc("traits-bad 36", 1,
-        check_diff_source("traits-bad 36", "struct S { f: fn(int) -> int } fn main() { let s = S(|x: int| -> int { return x + 1 }) print(s.f(1)) }\n"))
+        check_emit_diff_source("traits-bad 36", "struct S { f: fn(int) -> int } fn main() { let s = S(|x: int| -> int { return x + 1 }) print(s.f(1)) }\n"))
     expect_rc("traits-bad 37", 1,
-        check_diff_source("traits-bad 37", "trait A { fn set(self: Self, v: int) } struct P { x: int } impl A for P { fn set(self: P, v: int) { self.x = v } } fn main() { let p = P(1) p.set(2) print(p.x) }\n"))
+        check_emit_diff_source("traits-bad 37", "trait A { fn set(self: Self, v: int) } struct P { x: int } impl A for P { fn set(self: P, v: int) { self.x = v } } fn main() { let p = P(1) p.set(2) print(p.x) }\n"))
     expect_rc("traits-bad 38", 1,
-        check_diff_source("traits-bad 38", "trait A { fn get(self: Self) -> [int] } struct Bag { xs: [int] } impl A for Bag { fn get(self: Bag) -> [int] { return self.xs } } fn main() { let bag = Bag([1]) let mut ys = bag.get() push(ys, 2) print(len(bag.xs)) }\n"))
+        check_emit_diff_source("traits-bad 38", "trait A { fn get(self: Self) -> [int] } struct Bag { xs: [int] } impl A for Bag { fn get(self: Bag) -> [int] { return self.xs } } fn main() { let bag = Bag([1]) let mut ys = bag.get() push(ys, 2) print(len(bag.xs)) }\n"))
     expect_rc("traits-bad 39", 1,
-        check_diff_source("traits-bad 39", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return later } } let a = P(1).m() let later = 2 fn main() { print(a) }\n"))
+        check_emit_diff_source("traits-bad 39", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return later } } let a = P(1).m() let later = 2 fn main() { print(a) }\n"))
     expect_rc("traits-bad 40", 1,
-        check_diff_source("traits-bad 40", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn get[T: A](v: T) -> int { return later } let a = get(P(1)) let later = 2 fn main() { print(a) }\n"))
-    print("PASS check_diff named traits corpus (proc_run)")
+        check_emit_diff_source("traits-bad 40", "trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn get[T: A](v: T) -> int { return later } let a = get(P(1)) let later = 2 fn main() { print(a) }\n"))
+    pass("PASS check_diff/emit_diff named traits corpus (proc_run)")
 }
 
 
@@ -2659,7 +3140,7 @@ fn check_diff_patterns() {
         check_diff_source("patterns-bad 13", "fn main() { print(match Some(1) { Some(Some(v)) => v, Some(_) => 1, None => 2 }) }\n"))
     expect_rc("patterns-bad 14", 1,
         check_diff_source("patterns-bad 14", "fn main() { print(match Some(1) { Some(1 | 1) => 0, Some(_) => 1, None => 2 }) }\n"))
-    print("PASS check_diff patterns corpus (proc_run)")
+    pass("PASS check_diff patterns corpus (proc_run)")
 }
 fn check_diff_named_defer() {
     // Defer fixtures from run.sh, in shell order:
@@ -2692,7 +3173,7 @@ fn check_diff_named_defer() {
         check_diff_source("defer-bad 10", "fn main() { print(match 1 { _ => defer print(1) }) }\n"))
     expect_rc("defer-order", 0,
         check_diff_source("defer-order", "fn fail() -> Option[int] {\n    defer print(\"fail defer\")\n    let none: Option[int] = None\n    let v = none?\n    return Some(v)\n}\nfn snap() -> int {\n    let mut x = 10\n    defer { x = 99; print(x) }\n    return x\n}\nfn nested() {\n    defer {\n        print(\"outer body\")\n        defer print(\"inner defer\")\n        print(\"outer end\")\n    }\n    print(\"nested main\")\n}\nfn lam() -> int {\n    let f = |y: int| -> int {\n        defer print(\"lam defer\")\n        return y + 1\n    }\n    defer print(\"fn defer\")\n    return f(41)\n}\nfn main() {\n    print(match fail() { Some(v) => v, None => -1 })\n    print(snap())\n    nested()\n    print(lam())\n}\n"))
-    print("PASS check_diff named defer corpus (proc_run)")
+    pass("PASS check_diff named defer corpus (proc_run)")
 }
 fn check_diff_named_async() {
     // Async, Future, channel and timer fixtures from
@@ -2894,7 +3375,7 @@ fn check_diff_named_async() {
         check_diff_source("timers-trap 1", "async fn f() { sleep_ms(-1) } fn main() { spawn f() }\n"))
     expect_rc("timers-trap 2", 0,
         check_diff_source("timers-trap 2", "fn main() { let c = chan[int](0); select { recv(c) => { print(1) } timeout(-1) => { print(2) } } }\n"))
-    print("PASS check_diff named async corpus (proc_run)")
+    pass("PASS check_diff named async corpus (proc_run)")
 }
 
 fn diag_golden(label: string, pos: string,
@@ -2905,7 +3386,7 @@ fn diag_golden(label: string, pos: string,
     // stdout and byte-identical one-line stderr anchored
     // at error <pos>:; the seed build leaves no output.
     let path = scratch + "/diag.ache"
-    write_file(path, source)
+    write_or_fail(path, source)
     let bin = scratch + "/diag-seed.bin"
     if file_exists(bin) {
         remove_file(bin)
@@ -3079,7 +3560,36 @@ fn check_diag_golden() {
         "trait Area { fn area(self: Self) -> int }\nstruct Other { x: int }\nfn show[T: Area](v: T) -> int { return v.area() }\nfn main() {\n    print(show(Other(1)))\n}\n")
     diag_golden("defer", "1:21",
         "fn main() { defer { return } }\n")
-    print("PASS diag golden corpus (proc_run)")
+    // A match whose every arm is [] binds under an
+    // array annotation; a scalar annotation rejects it.
+    diag_golden("annotmatchempty", "2:12",
+        "fn main() {\n    let x: int = match 0 { _ => [] }\n    print(x)\n}\n")
+    // Unknown array element types anchor at the bracket
+    // in every position; mismatches anchor at the
+    // boundary they cross. A struct payload is still
+    // not a payload, and main still returns int or
+    // nothing.
+    diag_golden("arrparam", "1:10",
+        "fn f(xs: [Nope]) -> int { return 0 }\nfn main() { print(0) }\n")
+    diag_golden("arrreturn", "1:11",
+        "fn f() -> [Nope] { return [] }\nfn main() { print(0) }\n")
+    diag_golden("arrfield", "1:18",
+        "struct Bag { xs: [Nope] }\nfn main() { print(0) }\n")
+    diag_golden("arrpayload", "1:12",
+        "enum E { V([Nope]), N }\nfn main() { print(0) }\n")
+    diag_golden("payloadstruct", "2:12",
+        "struct P { x: int }\nenum E { V(P), N }\nfn main() { print(0) }\n")
+    diag_golden("arrarg", "2:19",
+        "fn f(xs: [string]) -> int { return len(xs) }\nfn main() { print(f([1])) }\n")
+    diag_golden("arrret", "1:22",
+        "fn f() -> [string] { return [1] }\nfn main() { print(len(f())) }\n")
+    diag_golden("arrctor", "2:21",
+        "struct Bag { xs: [string] }\nfn main() { let b = Bag([1]); print(len(b.xs)) }\n")
+    diag_golden("arrvariant", "2:23",
+        "enum E { V([string]), N }\nfn main() { let e = E.V([1]); print(0) }\n")
+    diag_golden("arrmain", "1:4",
+        "fn main() -> [int] { return [1] }\n")
+    pass("PASS diag golden corpus (proc_run)")
 }
 
 
@@ -3124,7 +3634,7 @@ fn check_diff_interp() {
         check_diff_source("interp-bad-map", "fn main() { let m = map_new(); print(f\"{m}\") }\n"))
     expect_rc("interp-f", 0,
         check_diff_source("interp-f", "fn apply(f: fn(int) -> int, x: int) -> int { return f(x) }\nfn main() { let f = 3; print(f); print(apply(|y: int| -> int { return y + f }, 4)) }\n"))
-    print("PASS check_diff interp corpus (proc_run)")
+    pass("PASS check_diff interp corpus (proc_run)")
 }
 
 // check_diff audit (run.sh at 998600b): 620 call sites.
@@ -3330,14 +3840,18 @@ fn check_check_diff_tail() {
     // 0 where it was a named fixture + check_diff.
     let rejects = [0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0]
     let path = scratch + "/checkdiff-tail.ache"
+    if len(labels) != len(sources)
+    || len(labels) != len(rejects) {
+        fail("FAIL tail corpus length drift")
+    }
     let mut i = 0
     while i < len(labels) {
-        write_file(path, sources[i])
+        write_or_fail(path, sources[i])
         check_checker_agrees(labels[i], path, self_bin,
             rejects[i] == 1)
         i += 1
     }
-    print("PASS check_diff tail corpus (proc_run)")
+    pass("PASS check_diff tail corpus (proc_run)")
 }
 
 // emit_diff differential, first portion of run.sh: the
@@ -3362,7 +3876,10 @@ fn check_check_diff_tail() {
 // several seconds to a runner that already runs under
 // the suite timeout. The named-fixture, CR, separator
 // and greediness emit_diff shell lines are deleted;
-// this corpus is authoritative for them.
+// this corpus is authoritative for them. The tail
+// corpus below likewise owns the last emit_diff lines
+// of run.sh (the example concatenations and the
+// regression fixtures after the native-suite block).
 let mut ache_emit = ""
 
 fn build_ache_emit() {
@@ -3379,6 +3896,7 @@ fn build_ache_emit() {
 // Mirror of run.sh emit_diff. Returns the shared exit
 // code so callers can pin the expected verdict.
 fn emit_diff(label: string, path: string) -> int {
+    emit_diff_count += 1
     let se = seed_run("emit check " + label,
         ["check", path], "emit-seed.log")
     let ee = run_child([ache_emit, path],
@@ -3417,7 +3935,7 @@ fn emit_diff(label: string, path: string) -> int {
 fn emit_diff_source(label: string, source: string) -> int {
     build_ache_emit()
     let path = scratch + "/emitdiff-src.ache"
-    write_file(path, source)
+    write_or_fail(path, source)
     return emit_diff(label, path)
 }
 
@@ -3438,12 +3956,27 @@ fn check_emit_diff_source(label: string,
     return crc
 }
 
+// check_diff and emit_diff over one shared file, for
+// fixtures whose sibling files matter. Same verdict
+// contract as check_emit_diff_source.
+fn check_emit_diff(label: string, path: string) -> int {
+    let crc = check_diff(label, path)
+    build_ache_emit()
+    let erc = emit_diff(label, path)
+    if crc != erc {
+        fail("FAIL check/emit verdict differs: " + label
+            + " check=" + str(crc)
+            + " emit=" + str(erc))
+    }
+    return crc
+}
+
 // One fixture through check_diff (when run.sh does) and
 // emit_diff, verdict pinned.
 fn check_emit_one(label: string, source: string,
     want: int, with_check: bool) {
     let path = scratch + "/emitdiff.ache"
-    write_file(path, source)
+    write_or_fail(path, source)
     if with_check {
         let crc = check_diff(label, path)
         expect_rc("check " + label, want, crc)
@@ -3509,13 +4042,18 @@ fn check_emit_fixtures() {
     ]
     let wants = [0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 1]
     let checks = [0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 1, 1]
+    if len(labels) != len(sources)
+    || len(labels) != len(wants)
+    || len(labels) != len(checks) {
+        fail("FAIL emit fixture corpus length drift")
+    }
     let mut i = 0
     while i < len(labels) {
         check_emit_one(labels[i], sources[i], wants[i],
             checks[i] == 1)
         i += 1
     }
-    print("PASS emit_diff fixture corpus (proc_run)")
+    pass("PASS emit_diff fixture corpus (proc_run)")
 }
 
 // The checker and emitter mirrors scan CR line
@@ -3536,13 +4074,17 @@ fn check_emit_cr() {
         "fn main() { print(\"a\rb\") }\r"
     ]
     let wants = [0, 0, 0, 1, 0]
+    if len(labels) != len(sources)
+    || len(labels) != len(wants) {
+        fail("FAIL emit CR corpus length drift")
+    }
     let mut i = 0
     while i < len(labels) {
         check_emit_one(labels[i], sources[i], wants[i],
             true)
         i += 1
     }
-    print("PASS emit_diff CR corpus (proc_run)")
+    pass("PASS emit_diff CR corpus (proc_run)")
 }
 
 // Separator discipline: check_diff and emit_diff
@@ -3573,13 +4115,16 @@ fn check_emit_sep() {
         "fn main() { return"
     ]
     let wants = [1, 0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 0, 1]
+    if len(sources) != len(wants) {
+        fail("FAIL emit sep corpus length drift")
+    }
     let mut i = 0
     while i < len(sources) {
         check_emit_one("sep" + str(i + 1),
             sources[i], wants[i], true)
         i += 1
     }
-    print("PASS emit_diff sep corpus (proc_run)")
+    pass("PASS emit_diff sep corpus (proc_run)")
 }
 
 // Greediness guards: check_diff and emit_diff
@@ -3615,13 +4160,71 @@ fn check_emit_greedy() {
         "fn main() {\n let mut i = 0\n while i < 1\n  && true {\n  i += 1\n }\n print(i)\n}\n"
     ]
     let wants = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0]
+    if len(sources) != len(wants) {
+        fail("FAIL emit greedy corpus length drift")
+    }
     let mut i = 0
     while i < len(sources) {
         check_emit_one("greedy" + str(i + 1),
             sources[i], wants[i], true)
         i += 1
     }
-    print("PASS emit_diff greedy corpus (proc_run)")
+    pass("PASS emit_diff greedy corpus (proc_run)")
+}
+
+// The tail emit_diff sites of run.sh, in shell order: the
+// json-pretty/csv-sum example concatenations and the
+// array-search, clamp/signum, trim-sides, compound
+// promotion, round/trunc, lines and compound-bitwise
+// regression fixtures. Their check_diff, build/run and
+// reject assertions stay in the shell; only the emit_diff
+// lines move here, verdicts pinned as the shell pins them
+// by building or rejecting each fixture.
+fn check_emit_tail() {
+    let pretty = scratch + "/ex-json-pretty.ache"
+    write_file(pretty, read_rel("std/json.ache")
+        + read_rel("examples/json-pretty.ache"))
+    expect_rc("emit ex-json-pretty", 0,
+        emit_diff("ex-json-pretty", pretty))
+    let csvsum = scratch + "/ex-csv-sum.ache"
+    write_file(csvsum, read_rel("std/csv.ache")
+        + read_rel("examples/csv-sum.ache"))
+    expect_rc("emit ex-csv-sum", 0,
+        emit_diff("ex-csv-sum", csvsum))
+    let labels = [
+        "arrsearch",
+        "clampsign",
+        "trimsides",
+        "cmppromo",
+        "cmppromoneg",
+        "roundtrunc",
+        "lines",
+        "cmpbit",
+        "cmpshl64",
+        "cmpbitfloat",
+        "cmpbitstr"
+    ]
+    let sources = [
+        "fn main() { let xs = [10, 20, 30, 20]; print(contains(xs, 20)); print(contains(xs, 99)); print(index_of(xs, 20)); print(last_index_of(xs, 20)); print(index_of(xs, 99)); print(last_index_of(xs, 99)); print(count(xs, 20)); print(count(xs, 99)); let ws = [\"ab\", \"cd\", \"ab\"]; print(contains(ws, \"a\" + \"b\")); print(index_of(ws, \"cd\")); print(last_index_of(ws, \"ab\")); print(count(ws, \"ab\")); print(contains(ws, \"zz\")); let mut empty = split(\"\", \",\"); print(contains(empty, \"x\")); print(index_of(empty, \"x\")); print(count(empty, \"x\")); print(contains(\"hello\", \"ell\")); print(index_of(\"hello\", \"l\")) }\n",
+        "fn main() { print(clamp(5, 1, 3)); print(clamp(-5, 1, 3)); print(clamp(2, 1, 3)); print(clamp(2.5, 0.0, 2.0)); print(clamp(-1.5, 0.0, 2.0)); print(clamp(1.5, 0.0, 2.0)); let nan = 0.0 / 0.0; print(clamp(nan, 0.0, 1.0) != clamp(nan, 0.0, 1.0)); print(clamp(0.5, nan, 1.0) != clamp(0.5, nan, 1.0)); print(clamp(0.5, 0.0, nan) != clamp(0.5, 0.0, nan)); print(str_float(clamp(-0.0, 0.0, 1.0))); print(str_float(clamp(0.0, -1.0, -0.0))); print(signum(-7)); print(signum(0)); print(signum(7)); print(signum(-2.5)); print(signum(0.0)); print(signum(-0.0)); print(signum(2.5)); print(pow_int(2, 10)); print(pow_int(2, 0)); print(pow_int(0, 0)); print(pow_int(0, 5)); print(pow_int(-2, 3)); print(pow_int(-2, 62)); print(pow_int(-2, 63)); print(pow_int(10, 18)); print(pow_int(1, 9223372036854775807)); print(pow_int(-1, 9223372036854775807)); print(capitalize(\"hello\")); print(capitalize(\"hELLO\")); print(capitalize(\"Hello\")); print(len(capitalize(\"\"))); print(capitalize(\"9lives\")); print(capitalize(\" hello\")); print(is_alnum(48)); print(is_alnum(57)); print(is_alnum(65)); print(is_alnum(122)); print(is_alnum(95)); print(is_alnum(32)); print(is_alnum(-1)); print(is_alnum(200)) }\n",
+        "fn main() { print(\"[\" + trim_start(\"  hi  \") + \"]\"); print(\"[\" + trim_end(\"  hi  \") + \"]\"); print(\"[\" + trim_start(\"\\t\\n hi x\") + \"]\"); print(\"[\" + trim_end(\"\\t hi \\n\\r\") + \"]\"); print(len(trim_start(\"   \"))); print(len(trim_end(\"   \"))); print(\"[\" + trim_start(\"\") + \"]\"); print(\"[\" + trim_end(\"x\") + \"]\"); print(trim_start(trim_end(\"  hi  \"))) }\n",
+        "struct G { f: float }\nlet mut g = G(1.5)\nlet mut gf = 0.5\nfn bump() -> int { g.f = 99.5; return 2 }\nfn main() { let mut f = 1.5; f += 1; print(f); print(f -= 1); f *= 3; print(f); f /= 3; print(f); gf += 2; print(gf); g.f += bump(); print(g.f) }\n",
+        "fn main() { let mut x = 1; x += 1.5; print(x) }\n",
+        "fn main() { print(round(2.5)); print(round(-2.5)); print(round(2.4)); print(round(-2.6)); print(round(0.5)); print(round(-0.5)); print(round(-0.4)); print(round(0.49999999999999994)); print(round(-0.49999999999999994)); print(trunc(1.9)); print(trunc(-1.9)); print(trunc(-0.5)); print(trunc(0.5)); print(trunc(-0.0)); print(round(4503599627370495.5) == 4503599627370496.0); print(round(-4503599627370495.5) == -4503599627370496.0); print(trunc(parse_float(\"1e308\"))); print(is_nan(round(0.0 / 0.0))); print(is_inf(trunc(parse_float(\"inf\")))); print(round(parse_float(\"5e-324\"))); print(round(parse_float(\"-5e-324\"))) }\n",
+        "fn main() { print(join(lines(\"a\\nb\\nc\"), \"|\")); print(join(lines(\"a\\nb\\n\"), \"|\")); print(len(lines(\"\"))); print(len(lines(\"\\n\"))); print(join(lines(\"a\\n\\n\"), \"|\")); print(join(lines(\"a\\r\\nb\\r\\n\"), \"|\")); print(len(lines(\"a\\rb\"))); print(byte_at(lines(\"a\\rb\")[0], 1)); print(join(lines(\"solo\"), \"|\")); print(len(lines(\"a\\r\"))); print(lines(\"x\\ny\")[1]) }\n",
+        "struct G { s: int }\nlet mut g = G(29)\nlet mut n = 0\nfn idx() -> int { n = n + 1; return n }\nfn bump() -> int { g.s = 99; return 1 }\nfn main() { let mut x = 12; x &= 10; print(x); x |= 3; print(x); x ^= 5; print(x); print(x <<= 2); x >>= 3; print(x); let mut y = 0 - 8; y >>= 2; print(y); let mut z = 1; z <<= 63; print(z); g.s &= 12; print(g.s); g.s <<= bump(); print(g.s); let mut xs = [10, 23, 30]; xs[idx()] &= 12; print(xs[0]); print(xs[1]); print(xs[2]); print(n); xs[0] <<= 2; print(xs[0]); xs[2] >>= 2; print(xs[2]); xs[1] |= 8; print(xs[1]); xs[1] ^= 15; print(xs[1]) }\n",
+        "fn main() { let mut x = 1; x <<= 64; print(x) }\n",
+        "fn main() { let mut f = 5.5; f &= 2.5; print(f) }\n",
+        "fn main() { let mut s = \"a\"; s <<= \"b\" }\n"
+    ]
+    let wants = [0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1]
+    let mut i = 0
+    while i < len(labels) {
+        expect_rc("emit " + labels[i], wants[i],
+            emit_diff_source(labels[i], sources[i]))
+        i += 1
+    }
+    pass("PASS emit_diff tail corpus (proc_run)")
 }
 
 fn check_emit_corpus() {
@@ -3633,6 +4236,7 @@ fn check_emit_corpus() {
     check_emit_cr()
     check_emit_sep()
     check_emit_greedy()
+    check_emit_tail()
 }
 
 fn check_proc_corpus() {
@@ -3663,6 +4267,12 @@ fn check_proc_corpus() {
     check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
+    if check_diff_count != 564
+    || emit_diff_count != 293 {
+        fail("FAIL differential corpus sizes check="
+            + str(check_diff_count) + " emit="
+            + str(emit_diff_count) + " want 564/293")
+    }
 }
 
 
@@ -3705,5 +4315,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
+    if pass_count != 37 {
+        fail("FAIL PASS count " + str(pass_count)
+            + " want 37")
+    }
     print("PASS tests/run.ache shadow checks")
 }
