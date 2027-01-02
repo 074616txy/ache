@@ -22,6 +22,10 @@ let mut mod_text_ok = [0]
 // long string arm repeated across matches is decoded once.
 let mut mod_pat_idx = map_new()
 let mut mod_pat_canon = [""]
+// Short ids for match-arm base names, so duplicate-arm keys
+// never copy a long base name once per arm.
+let mut mod_base_idx = map_new()
+let mut mod_base_canon = [""]
 
 fn mod_clear() {
     mod_buf = []
@@ -1182,14 +1186,23 @@ fn mod_validate_match(idx: int) {
                     if full == 1 {
                         let base = ntext[nchild[pf]]
                         let variant = ntext[pf]
+                        let mut base_id = ""
+                        if map_has(mod_base_idx, base) {
+                            base_id = mod_base_canon[map_get(mod_base_idx, base)]
+                        } else {
+                            base_id = str(len(mod_base_canon))
+                            map_set(mod_base_idx, base, len(mod_base_canon))
+                            push(mod_base_canon, base_id)
+                        }
+                        let pair_key = base_id + "#" + variant
                         if guarded == 1 {
-                            if map_has(seen_pairs, base + "#" + variant) {
+                            if map_has(seen_pairs, pair_key) {
                                 mod_ctx("duplicate match arm")
                             }
-                        } else if map_has(seen_pairs, base + "#" + variant) {
+                        } else if map_has(seen_pairs, pair_key) {
                             mod_ctx("duplicate match arm")
                         } else {
-                            map_set(seen_pairs, base + "#" + variant, 1)
+                            map_set(seen_pairs, pair_key, 1)
                         }
                     }
                 }
@@ -1255,6 +1268,8 @@ fn mod_validate_context(idx: int, loop_depth: int) {
 fn mod_validate_module(prog: int) {
     mod_pat_idx = map_new()
     mod_pat_canon = [""]
+    mod_base_idx = map_new()
+    mod_base_canon = [""]
     let mut types = map_new()
     let mut fns = map_new()
     let mut globals = map_new()
