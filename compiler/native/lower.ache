@@ -3058,7 +3058,7 @@ fn native_arity(name: string) -> int {
     if name == "arg_count" || name == "map_new" ||
        name == "now_ms" || name == "monotonic_ms" ||
        name == "read_line" || name == "read_stdin" ||
-       name == "cwd" || name == "pid" {
+       name == "cwd" || name == "pid" || name == "arena_mark" {
         return 0 }
     if name == "len" || name == "str" || name == "chr" ||
        name == "is_digit" || name == "is_hex_digit" || name == "arg" || name == "read_file" ||
@@ -3088,7 +3088,8 @@ fn native_arity(name: string) -> int {
        name == "to_float" || name == "trim_start" ||
        name == "trim_end" || name == "lines" ||
        name == "map_values" || name == "read_bytes" ||
-       name == "random_bytes" ||
+       name == "random_bytes" || name == "arena_reset" ||
+       name == "arena_promote" ||
        name == "remove_dir" || name == "round" ||
        name == "trunc" || name == "capitalize" ||
        name == "is_alnum" || name == "signum" {
@@ -3436,6 +3437,20 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         check_arity(name, nargs, 0)
         call_rt(28)
         return 5
+    } else if name == "arena_mark" {
+        check_arity(name, nargs, 0)
+        call_rt(14)
+    } else if name == "arena_reset" {
+        check_arity(name, nargs, 1)
+        check_stmt_call(name, stmt_pos)
+        if k != 1 { fail_native("arena_reset type") }
+        call_rt(15)
+        return 7
+    } else if name == "arena_promote" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("arena_promote type") }
+        call_rt(77)
+        return 2
     } else if name == "map_set" {
         check_arity(name, nargs, 3)
         check_stmt_call(name, stmt_pos)
