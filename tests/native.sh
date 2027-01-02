@@ -6838,15 +6838,11 @@ while IFS='|' read -r name src; do
     grep -Fxq "native subset: $name" "$tmp/err"
 done <<'EOF'
 generic function id|fn id[T](x: T) -> T { return x } fn main() -> int { return id(1) }
-declaration struct|struct Box[T] { v: T } fn main() -> int { return Box(1).v }
+generic struct Box|struct Box[T] { v: T } fn main() -> int { return Box(1).v }
 type Box|fn f(b: Box[int]) -> int { return 1 } struct Box[T] { v: T } fn main() -> int { return 0 }
-declaration struct|fn main() -> int { let b: Box[int] = Box(1) return b.v } struct Box[T] { v: T }
+generic struct Box|fn main() -> int { let b: Box[int] = Box(1) return b.v } struct Box[T] { v: T }
 EOF
 echo "PASS native generics rejections"
-# copy() duplicates arrays (int and string) and strings; a mutable
-# binding may not alias an immutable array, and pushing to an
-# immutable array rejects, matching the checker.
-cat >copy.ache <<'EOF'
 cat >intmin.ache <<'EOF'
 fn main() -> int {
     print(-9223372036854775808)

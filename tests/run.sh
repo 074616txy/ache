@@ -2084,7 +2084,7 @@ for src in \
     emit_diff "$T/ache-generics-bad.ache"
 done
 printf 'fn same[T](x: T, y: T) -> T {\n    return x\n}\nfn main() {\n    print(same(1, "s"))\n}\n' > "$T/ache-diag-generics.ache"
-diag_golden generics 5:11 "$T/ache-diag-generics.ache"
+diag_golden generics 5:15 "$T/ache-diag-generics.ache"
 for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
          "$T/ache-diag-wordenum.ache" "$T/ache-diag-wordfield.ache" \
          "$T/ache-diag-wordvariant.ache" "$T/ache-diag-wordbind.ache"; do

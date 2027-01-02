@@ -9363,6 +9363,9 @@ fn collect_native(prog: int) {
     i = nchild[prog]
     while i >= 0 {
         if nkind[i] == "struct" {
+            if nchild[i] >= 0 && nkind[nchild[i]] == "tparam" {
+                fail_native("generic struct " + ntext[i])
+            }
             let sid = find_struct(ntext[i])
             struct_field_at[sid] = len(field_names)
             let mut p = nchild[i]

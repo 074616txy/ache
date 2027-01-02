@@ -19668,6 +19668,9 @@ else {
 (void)((ache_v_i = ache_arr_get(ache_v_nchild, ache_v_prog)));
 while ((ache_v_i >= 0LL)) {
 if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_i)), "struct") == 0)) {
+if (((ache_arr_get(ache_v_nchild, ache_v_i) >= 0LL) && (strcmp(((const char*)(uintptr_t)({ AcheArray* _a0 = ache_v_nkind; int64_t _a1 = ache_arr_get(ache_v_nchild, ache_v_i); ache_arr_get(_a0, _a1); })), "tparam") == 0))) {
+(void)(ache_u_fail_native(ache_strcat("generic struct ", ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_i)))));
+}
 int64_t ache_v_sid = ache_u_find_struct(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_i))); (void)ache_v_sid;
 (void)(({ AcheArray* _a = ache_v_struct_field_at; int64_t _i = ache_v_sid; int64_t _v = (int64_t)(uintptr_t)((ache_v_field_names)->len); ache_arr_set(_a, _i, _v); _v; }));
 int64_t ache_v_p = ache_arr_get(ache_v_nchild, ache_v_i); (void)ache_v_p;
