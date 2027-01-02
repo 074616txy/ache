@@ -518,7 +518,25 @@ Files, paths, environment, time:
   inherited environment (including `env_set`/`env_unset`
   changes) unless flag bit 0 makes the base empty; flag
   bit 1 appends stdout and bit 2 appends stderr instead of
-  truncating. `timeout_ms` 0 waits forever; otherwise the
+  truncating. Flag bit 3 (stdout) and bit 4 (stderr) put
+  that stream on the write end of a pipe whose read end
+  the parent closes before the child starts, so the
+  child's first write to it meets SIGPIPE or a broken-pipe
+  error with no reader to deadlock against; the stream's
+  path must be `""` and its append bit clear. On the
+  POSIX targets the child starts with SIGPIPE and SIGXFSZ
+  reset to their defaults
+  (the parent's own ignore does not leak across `proc_run`),
+  so a child that does not ignore SIGPIPE itself dies by
+  it and `proc_run` returns 141, while an Ache child, which
+  ignores SIGPIPE at startup, reports the failed write as
+  usual; the parent is never killed by the child's pipe.
+  Combining a closed-pipe bit with a path or append bit
+  for the same stream, or setting any flag bit past 4,
+  returns -1 with no child started and nothing opened.
+  Bits 3 and 4 are Linux x86-64 native and the C backend
+  only: the other `proc_run` targets return -1 for any
+  flag bit past 2. `timeout_ms` 0 waits forever; otherwise the
   child runs in its own session and on expiry its process
   group gets SIGTERM, about a second of grace, then SIGKILL.
   Redirect paths are opened in the parent before the fork,

@@ -2763,6 +2763,13 @@ fn emit_rt_proc() {
         z += 8
     }
     pr_set(160, -1)
+    // Flag bits past 2 (the closed-pipe bits 3/4 are
+    // linux-x86_64 and C backend only) fail clean: -1,
+    // no child started, nothing opened.
+    pr_ld(rax, 152)
+    emit_alu_imm(4, rax, -8)
+    emit_alu_rr(0x85, rax, rax)
+    emit_jcc(5, fail)
     pr_ld(rax, 96)
     emit_mov_load_mem(rax, rax, 0)
     pr_st(168, rax)
