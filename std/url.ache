@@ -310,6 +310,10 @@ fn url_ipv6_valid(s: string) -> bool {
     if addr == "" || contains(addr, ":::") {
         return false
     }
+    if (starts_with(addr, ":") && !starts_with(addr, "::"))
+            || (ends_with(addr, ":") && !ends_with(addr, "::")) {
+        return false
+    }
     let dc = index_of(addr, "::")
     if dc >= 0 && index_of_from(addr, "::", dc + 2) >= 0 {
         return false
@@ -889,10 +893,16 @@ fn url_query_value_at(q: string, i: int) -> string {
 }
 
 fn url_query_get(q: string, key: string) -> UrlQueryValue {
+    // One split, one pass: re-counting and re-splitting per
+    // field made lookup quadratic in the field count.
+    let items = split(q, "&")
     let mut i = 0
-    while i < url_query_count(q) {
-        if url_query_key_at(q, i) == key {
-            return UrlQueryValue(true, url_query_value_at(q, i))
+    while i < len(items) {
+        let field = items[i]
+        if field != "" && url_form_decode_lenient(
+                url_query_raw_key(field)) == key {
+            return UrlQueryValue(true, url_form_decode_lenient(
+                url_query_raw_value(field)))
         }
         i += 1
     }
