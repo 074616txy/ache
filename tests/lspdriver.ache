@@ -1,0 +1,293 @@
+// Drive tools/ache-lsp over real LSP framing and pin its
+// behavior, written in Ache. This replaces the python3
+// driver that asserted the same fields: every request is
+// framed with Content-Length exactly as an editor sends
+// it, the whole conversation is fed to the server through
+// proc_run, and each reply frame is parsed back by its
+// Content-Length header and checked field by field. The
+// server itself is still the Python program in
+// tools/ache-lsp; only the test driver moved.
+//
+// Usage: lspdriver SEED FMT ROOT SCRATCH
+// Exits nonzero with a FAIL line on the first mismatch.
+// proc_run postdates the stage0 seed, so run.sh builds
+// this with the unified compiler, like tests/run.ache.
+
+let mut frames = [""]
+let mut scratch = ""
+
+fn fail(what: string, got: string) {
+    print("FAIL lsp: " + what + " got: " + got)
+    exit(1)
+}
+
+fn check(cond: bool, what: string, got: string) {
+    if !cond {
+        fail(what, got)
+    }
+}
+
+fn abs_path(p: string) -> string {
+    if starts_with(p, "/") {
+        return p
+    }
+    if p == "." {
+        return cwd()
+    }
+    if starts_with(p, "./") {
+        return cwd() + "/" + slice(p, 2, len(p))
+    }
+    return cwd() + "/" + p
+}
+
+// One framed message: header, blank line, exact body.
+fn frame(body: string) -> string {
+    return "Content-Length: " + str(len(body)) +
+        "\r\n\r\n" + body
+}
+
+fn has(body: string, needle: string, what: string) {
+    check(contains(body, needle), what, body)
+}
+
+fn main() {
+    if arg_count() != 5 {
+        eprint("usage: lspdriver SEED FMT ROOT SCRATCH")
+        exit(2)
+    }
+    let seed = abs_path(arg(1))
+    let fmt = abs_path(arg(2))
+    let root = abs_path(arg(3))
+    scratch = abs_path(arg(4))
+    if !mkdir_all(scratch) {
+        fail("scratch dir", scratch)
+    }
+    let uri = "file:///tmp/lsp-test.ache"
+    // Buffer texts, JSON-escaped exactly as they go on
+    // the wire (the Python driver sent the same buffers
+    // through json.dumps).
+    let bad = "fn main() -> int {\\n    return y\\n}\\n"
+    let good = "struct Point { x: int, y: int }\\n" +
+        "enum Shape { Dot, Box(int) }\\n" +
+        "fn area(p: Point) -> int " +
+        "{ return p.x * p.y }\\n" +
+        "fn main() -> int {\\n" +
+        "    print(len(\\\"hi\\\"))\\n" +
+        "    return 0\\n}\\n"
+    let mut input = ""
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 1, " +
+        "\"method\": \"initialize\", \"params\": " +
+        "{\"capabilities\": {\"textDocument\": " +
+        "{\"documentSymbol\": " +
+        "{\"hierarchicalDocumentSymbolSupport\": " +
+        "true}}}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", " +
+        "\"method\": \"initialized\", \"params\": {}}")
+    input += frame("{\"jsonrpc\": \"2.0\", " +
+        "\"method\": \"textDocument/didOpen\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        uri + "\", \"languageId\": \"ache\", " +
+        "\"version\": 1, \"text\": \"" + bad + "\"}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", " +
+        "\"method\": \"textDocument/didChange\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        uri + "\", \"version\": 2}, " +
+        "\"contentChanges\": [{\"text\": \"" + good +
+        "\"}]}}")
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 2, " +
+        "\"method\": \"textDocument/hover\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        uri + "\"}, \"position\": {\"line\": 4, " +
+        "\"character\": 11}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 3, " +
+        "\"method\": \"textDocument/hover\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        uri + "\"}, \"position\": {\"line\": 2, " +
+        "\"character\": 4}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 4, " +
+        "\"method\": \"textDocument/hover\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        uri + "\"}, \"position\": {\"line\": 5, " +
+        "\"character\": 0}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 5, " +
+        "\"method\": \"textDocument/documentSymbol\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        uri + "\"}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", " +
+        "\"method\": \"textDocument/didChange\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        uri + "\", \"version\": 3}, " +
+        "\"contentChanges\": [{\"text\": " +
+        "\"fn   main( ) {\\nlet x=1+2\\n}\\n\"}]}}")
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 6, " +
+        "\"method\": \"textDocument/formatting\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        uri + "\"}, \"options\": {\"tabSize\": 4, " +
+        "\"insertSpaces\": true}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 7, " +
+        "\"method\": \"textDocument/rename\", " +
+        "\"params\": {}}")
+    input += frame("{\"jsonrpc\": \"2.0\", " +
+        "\"method\": \"textDocument/didClose\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        uri + "\"}}}")
+    // Malformed JSON body, then a non-object body: the
+    // server must answer both and keep serving.
+    input += frame("{not json")
+    input += frame("[1, 2]")
+    // Wrong-typed params still get a reply for the id.
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 9, " +
+        "\"method\": \"textDocument/hover\", " +
+        "\"params\": \"x\"}")
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 8, " +
+        "\"method\": \"shutdown\", \"params\": null}")
+    input += frame("{\"jsonrpc\": \"2.0\", " +
+        "\"method\": \"exit\"}")
+    let in_path = scratch + "/lspdriver.in"
+    let out_path = scratch + "/lspdriver.out"
+    let err_path = scratch + "/lspdriver.err"
+    if !write_file(in_path, input) {
+        fail("write input", in_path)
+    }
+    let rc = proc_run(["python3", root + "/tools/ache-lsp"],
+        in_path, out_path, err_path, root,
+        ["ACHE_BIN=" + seed, "ACHE_FMT=" + fmt], 30000, 0)
+    check(rc == 0, "exit code 0 after shutdown", str(rc) +
+        " stderr: " + read_file(err_path))
+    // Parse the reply stream frame by frame: a header
+    // block, a blank line, then exactly Content-Length
+    // bytes of body, with nothing left over.
+    let out = read_file(out_path)
+    clear(frames)
+    let mut pos = 0
+    while pos < len(out) {
+        let hdr_end = index_of_from(out, "\r\n\r\n", pos)
+        check(hdr_end >= 0, "frame header", slice(out, pos,
+            min(len(out), pos + 80)))
+        let header = slice(out, pos, hdr_end)
+        check(starts_with(header, "Content-Length: "),
+            "content-length header", header)
+        let n = parse_int_or(
+            slice(header, 16, len(header)), -1)
+        check(n >= 0, "content-length value", header)
+        let body_start = hdr_end + 4
+        check(body_start + n <= len(out), "frame body",
+            header)
+        push(frames, slice(out, body_start,
+            body_start + n))
+        pos = body_start + n
+    }
+    check(len(frames) == 15, "reply frame count",
+        str(len(frames)))
+
+    // initialize: capabilities pinned field by field.
+    let mut r = frames[0]
+    has(r, "\"id\": 1", "initialize id")
+    has(r, "\"hoverProvider\": true", "hover capability")
+    has(r, "\"documentSymbolProvider\": true",
+        "symbol capability")
+    has(r, "\"documentFormattingProvider\": true",
+        "fmt capability")
+    has(r, "\"textDocumentSync\": {\"openClose\": true, " +
+        "\"change\": 1", "full sync")
+
+    // Diagnostics on open: exactly one, undefined name,
+    // severity 1, source ache, version echoed.
+    r = frames[1]
+    has(r, "\"method\": " +
+        "\"textDocument/publishDiagnostics\"",
+        "diag method")
+    check(count(r, "\"severity\"") == 1,
+        "one diagnostic", r)
+    has(r, "undefined name 'y'", "diag message")
+    has(r, "\"severity\": 1, \"source\": \"ache\"",
+        "diag severity/source")
+    has(r, "\"version\": 1", "diag version echo")
+
+    // Fixing the buffer clears diagnostics.
+    r = frames[2]
+    has(r, "\"diagnostics\": []", "diagnostics cleared")
+    has(r, "\"version\": 2", "diag version 2")
+
+    // Hover on builtin len, on the area declaration, and
+    // on nothing (null).
+    r = frames[3]
+    has(r, "\"id\": 2", "hover id")
+    has(r, "len(x) -> int", "builtin hover")
+    r = frames[4]
+    has(r, "\"id\": 3", "decl hover id")
+    has(r, "fn area", "decl hover")
+    r = frames[5]
+    check(r == "{\"jsonrpc\": \"2.0\", \"id\": 4, " +
+        "\"result\": null}", "empty hover null", r)
+
+    // Document symbols: struct, enum, fn, fn in order
+    // with kinds, each carrying a selectionRange.
+    r = frames[6]
+    has(r, "\"id\": 5", "symbols id")
+    let p_point = index_of(r,
+        "\"name\": \"Point\", \"kind\": 23")
+    let p_shape = index_of(r,
+        "\"name\": \"Shape\", \"kind\": 10")
+    let p_area = index_of(r,
+        "\"name\": \"area\", \"kind\": 12")
+    let p_main = index_of(r,
+        "\"name\": \"main\", \"kind\": 12")
+    check(p_point >= 0 && p_point < p_shape &&
+        p_shape < p_area && p_area < p_main,
+        "symbols in order with kinds", r)
+    check(count(r, "\"name\":") == 4, "four symbols", r)
+    check(count(r, "\"selectionRange\"") == 4,
+        "hierarchical symbols", r)
+
+    // The messy buffer is valid: diagnostics stay clear,
+    // then formatting returns one whole-document edit
+    // with the exact formatted text.
+    r = frames[7]
+    has(r, "\"diagnostics\": []", "messy buffer clean")
+    has(r, "\"version\": 3", "diag version 3")
+    r = frames[8]
+    has(r, "\"id\": 6", "formatting id")
+    check(count(r, "\"newText\"") == 1,
+        "one formatting edit", r)
+    has(r, "\"newText\": \"fn main() {\\n    " +
+        "let x = 1 + 2\\n}\\n\"", "formatted text")
+
+    // Unknown request: method-not-found error.
+    r = frames[9]
+    has(r, "\"id\": 7", "rename id")
+    has(r, "\"error\": {\"code\": -32601",
+        "unknown method error")
+
+    // didClose clears diagnostics (no version echo).
+    r = frames[10]
+    has(r, "\"method\": " +
+        "\"textDocument/publishDiagnostics\"",
+        "close method")
+    has(r, "\"diagnostics\": []", "close clears")
+
+    // Malformed and non-object bodies get parse/invalid
+    // replies with a null id, and serving continues.
+    r = frames[11]
+    has(r, "\"id\": null", "parse error id")
+    has(r, "\"error\": {\"code\": -32700",
+        "parse error reply")
+    r = frames[12]
+    has(r, "\"id\": null", "invalid request id")
+    has(r, "\"error\": {\"code\": -32600",
+        "invalid request reply")
+
+    // Wrong-typed params: answered for the request id
+    // with a result or an error.
+    r = frames[13]
+    check(contains(r, "\"id\": 9") &&
+        (contains(r, "\"result\"") ||
+        contains(r, "\"error\"")),
+        "bad params answered", r)
+
+    // Shutdown replies null; exit already proved rc 0.
+    r = frames[14]
+    check(r == "{\"jsonrpc\": \"2.0\", \"id\": 8, " +
+        "\"result\": null}", "shutdown null", r)
+    print("PASS lsp framing, diagnostics, hover, symbols, formatting")
+}

@@ -13051,8 +13051,16 @@ printf '\n' > "$T/ache-fmt-newline.ache"
 echo "PASS fmt fixtures"
 # LSP server: real Content-Length framing against tools/ache-lsp,
 # diagnostics from the seed checker, hover, symbols, formatting
-# through the fmt binary built above.
-$TO python3 tests/lsp_driver.py "$SEED" "$T/ache-fmt" \
+# through the fmt binary built above. The driver is Ache
+# (tests/lspdriver.ache, built with the unified compiler
+# because proc_run postdates the seed); the server it drives
+# is still tools/ache-lsp.
+"$T/ache-unified" build --target linux-x86_64 \
+    tests/lspdriver.ache -o "$T/ache-lspdriver" \
+    || { echo "FAIL tests/lspdriver.ache build"; exit 1; }
+mkdir -p "$T/lsp-driver"
+$TO "$T/ache-lspdriver" "$SEED" "$T/ache-fmt" . \
+    "$T/lsp-driver" \
     || { echo "FAIL lsp driver"; exit 1; }
 echo "PASS lsp driver"
 # Package manager: tools/ache-pkg against path and file:// git

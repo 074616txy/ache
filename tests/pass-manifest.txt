@@ -27,6 +27,7 @@ pass	tests/run.sh	PASS differential fuzz
 pass	tests/run.sh	PASS read_line tty EOF cleared
 pass	tests/run.sh	PASS acheb fuzz
 pass	tests/run.sh	PASS lsp driver
+pass	tests/lspdriver.ache	PASS lsp framing, diagnostics, hover, symbols, formatting
 pass	tests/run.sh	PASS pkg driver
 conditional	tests/run.sh	PASS vscode grammar	SKIP vscode grammar
 conditional	tests/run.sh	PASS vscode extension.js syntax	SKIP vscode extension.js syntax
