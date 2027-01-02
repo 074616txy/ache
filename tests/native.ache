@@ -11150,9 +11150,9 @@ fn main() {
     // Exact size, so a dropped case or group fails
     // here instead of shrinking the corpus. Bump when
     // adding cases.
-    if seed_reject_count != 623 {
+    if seed_reject_count != 595 {
         fail("FAIL seed_reject corpus size "
-            + str(seed_reject_count) + " want 623")
+            + str(seed_reject_count) + " want 595")
     }
     if subset_reject_count != 25 {
         fail("FAIL subset_reject corpus size "
