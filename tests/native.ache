@@ -14,7 +14,8 @@
 // groups, plus fib, float rejection, defer, join
 // empty, int literal range, string match dedupe,
 // copy/alias, array slice and split/join groups, the
-// early file/try/kind/link/stat probe groups, the
+// early file/try/kind/link/stat/write/lex-parse/
+// bitwise/deferred/register probe groups, the
 // no-toolchain cc-shim/strace group and the
 // closed-pipe finish group); the
 // fixed-point group also remains in shell
@@ -3703,9 +3704,11 @@ fn check_closed_pipe() {
 }
 
 // Early native probe groups moved from native.sh: the
-// file builtins, the ? epilogue, struct-kind collision
-// and is_symlink/file_mode groups, plus the stat probes
-// with their seed differential kept through diff_probe.
+// file builtins, the ? epilogue, struct-kind collision,
+// is_symlink/file_mode, stat, write_bytes, lex/parse,
+// bitwise, deferred-load and register-compare groups,
+// with seed differentials kept through diff_probe or
+// paired directory runs.
 // Exact stdout, stderr and exit status are pinned for
 // every probe; paired native/seed runs in their own
 // directories must also match byte for byte, as the
@@ -3963,6 +3966,338 @@ fn check_early_probe_groups() {
         "1\n0\n0\n-1\n1\n1\n5\n0\n0\n-1\n0\n-1\n")
     probe_err("statprobe", "")
     pass("PASS native stat probes against stage0 reference (proc_run)")
+    // write_bytes and make_executable: an IO failure is
+    // false (never a trap), a byte outside 0..255 traps
+    // before the file is touched, and make_executable
+    // adds the execute bits to the current mode instead
+    // of forcing 0700. write_bytes creates a new file
+    // exclusively (mode 0600, the compiler output
+    // protection the CLI tmp file relies on) in both
+    // backends, so writing an existing path is false and
+    // leaves it untouched. Both outcomes are pinned
+    // below. Each binary runs in its own directory.
+    let wb_native = make_probe_dir("wb-native")
+    let wb_ref = make_probe_dir("wb-cref")
+    build_native_probe("writebytes", "fn main() -> int {\n" +
+        "    print(write_bytes(\"wb.bin\", [65, 66]))\n" +
+        "    print(write_bytes(\"wb.bin\", [67]))\n" +
+        "    print(write_bytes(\"no-dir/x.bin\", [65]))\n" +
+        "    print(write_bytes(\"empty.bin\", []))\n" +
+        "    print(make_executable(\"wb.bin\"))\n" +
+        "    print(make_executable(\"missing\"))\n" +
+        "    return 0\n" +
+        "}\n")
+    build_seed_probe("writebytes")
+    probe_run_dir("writebytes",
+        scratch + "/writebytes.bin", wb_native, 0)
+    probe_run_dir("writebytes-ref",
+        scratch + "/writebytes.ref", wb_ref, 0)
+    expect_probe_same("writebytes")
+    probe_out("writebytes", "1\n0\n0\n1\n1\n0\n")
+    probe_err("writebytes", "")
+    expect_content("native writebytes wb.bin",
+        wb_native + "/wb.bin", "AB")
+    expect_content("native writebytes ref wb.bin",
+        wb_ref + "/wb.bin", "AB")
+    if!is_file(wb_native + "/empty.bin") {
+        fail("FAIL native writebytes empty.bin missing")
+    }
+    if len(read_file(wb_native + "/empty.bin")) != 0 {
+        fail("FAIL native writebytes empty.bin not empty")
+    }
+    if!is_file(wb_ref + "/empty.bin") {
+        fail("FAIL native writebytes ref empty.bin missing")
+    }
+    if len(read_file(wb_ref + "/empty.bin")) != 0 {
+        fail("FAIL native writebytes ref empty.bin not empty")
+    }
+    if file_mode(wb_native + "/wb.bin") != 457 {
+        fail("FAIL native writebytes wb.bin mode")
+    }
+    build_native_probe("writebad", "fn main() -> int {\n" +
+        "    print(write_bytes(\"bad.bin\", [65, 256]))\n" +
+        "    return 0\n" +
+        "}\n")
+    build_seed_probe("writebad")
+    write_or_fail(wb_native + "/bad.bin", "keep")
+    write_or_fail(wb_ref + "/bad.bin", "keep")
+    probe_run_dir("writebad", scratch + "/writebad.bin",
+        wb_native, 1)
+    probe_run_dir("writebad-ref",
+        scratch + "/writebad.ref", wb_ref, 1)
+    expect_probe_same("writebad")
+    probe_out("writebad", "")
+    probe_err("writebad", "write_bytes: byte out of range\n")
+    expect_content("native writebad bad.bin",
+        wb_native + "/bad.bin", "keep")
+    expect_content("native writebad ref bad.bin",
+        wb_ref + "/bad.bin", "keep")
+    build_native_probe("makeexec", "fn main() -> int {\n" +
+        "    print(make_executable(\"f600\"))\n" +
+        "    print(make_executable(\"f644\"))\n" +
+        "    print(make_executable(\"f777\"))\n" +
+        "    print(make_executable(\"f444\"))\n" +
+        "    return 0\n" +
+        "}\n")
+    build_seed_probe("makeexec")
+    let mode_names = ["f600", "f644", "f777", "f444"]
+    let mode_before = [384, 420, 511, 292]
+    let mode_after = [457, 493, 511, 365]
+    let mut mode_i = 0
+    while mode_i < 4 {
+        write_or_fail(wb_native + "/" + mode_names[mode_i],
+            "x")
+        write_or_fail(wb_ref + "/" + mode_names[mode_i],
+            "x")
+        if!set_file_mode(wb_native + "/"
+            + mode_names[mode_i], mode_before[mode_i]) {
+            fail("FAIL native makeexec set mode "
+                + mode_names[mode_i])
+        }
+        if!set_file_mode(wb_ref + "/"
+            + mode_names[mode_i], mode_before[mode_i]) {
+            fail("FAIL native makeexec ref set mode "
+                + mode_names[mode_i])
+        }
+        mode_i += 1
+    }
+    probe_run_dir("makeexec", scratch + "/makeexec.bin",
+        wb_native, 0)
+    probe_run_dir("makeexec-ref",
+        scratch + "/makeexec.ref", wb_ref, 0)
+    expect_probe_same("makeexec")
+    probe_out("makeexec", "1\n1\n1\n1\n")
+    probe_err("makeexec", "")
+    mode_i = 0
+    while mode_i < 4 {
+        if file_mode(wb_native + "/" + mode_names[mode_i])
+            != mode_after[mode_i] {
+            fail("FAIL native makeexec mode "
+                + mode_names[mode_i])
+        }
+        if file_mode(wb_ref + "/" + mode_names[mode_i])
+            != mode_after[mode_i] {
+            fail("FAIL native makeexec ref mode "
+                + mode_names[mode_i])
+        }
+        mode_i += 1
+    }
+    // The standard-stream names are the streams
+    // themselves, as in the C backend: /dev/stdout and
+    // /dev/stderr write to fd 1 and 2 without reopening
+    // (a redirected file must not be truncated), and
+    // /dev/stdin is false with the input file untouched.
+    build_native_probe("writestd", "fn main() -> int {\n" +
+        "    print(\"before\")\n" +
+        "    print(write_bytes(\"/dev/stdout\", [88, 10]))\n" +
+        "    print(write_bytes(\"/dev/stderr\", [89, 10]))\n" +
+        "    print(write_bytes(\"/dev/stdin\", [90, 10]))\n" +
+        "    print(\"after\")\n" +
+        "    return 0\n" +
+        "}\n")
+    build_seed_probe("writestd")
+    write_or_fail(wb_native + "/stdin.txt", "stdin-data\n")
+    write_or_fail(wb_ref + "/stdin.txt", "stdin-data\n")
+    probe_run_stdin_dir("writestd",
+        scratch + "/writestd.bin", wb_native,
+        wb_native + "/stdin.txt", 0)
+    probe_run_stdin_dir("writestd-ref",
+        scratch + "/writestd.ref", wb_ref,
+        wb_ref + "/stdin.txt", 0)
+    expect_probe_same("writestd")
+    probe_out("writestd", "before\nX\n1\n1\n0\nafter\n")
+    probe_err("writestd", "Y\n")
+    expect_content("native writestd stdin",
+        wb_native + "/stdin.txt", "stdin-data\n")
+    expect_content("native writestd ref stdin",
+        wb_ref + "/stdin.txt", "stdin-data\n")
+    pass("PASS native write_bytes and make_executable against stage0 reference (proc_run)")
+    // Differential: native lex/parse against the seed,
+    // over the compiler sources, the assembled native
+    // compiler and the examples, staged under their
+    // shell names in their own directory so both sides
+    // see the same bare file names.
+    let lp_dir = make_probe_dir("lexparse")
+    let lp_src = ["compiler/lex.ache",
+        "compiler/parse.ache", "compiler/check.ache",
+        "compiler/emit.ache", "compiler/elf.ache",
+        "examples/arrays.ache", "examples/enums.ache",
+        "examples/fib.ache", "examples/globals.ache",
+        "examples/hello.ache", "examples/io.ache",
+        "examples/lambdas.ache", "examples/maps.ache",
+        "examples/match.ache", "examples/strings.ache",
+        "examples/structs.ache", "examples/types.ache",
+        "examples/generics.ache", "examples/traits.ache",
+        "examples/patterns.ache", "examples/interp.ache",
+        "examples/defer.ache", "examples/async.ache",
+        "examples/vision/hello.ache"]
+    let lp_names = ["lex.ache", "parse.ache",
+        "check.ache", "emit.ache", "elf.ache",
+        "arrays.ache", "enums.ache", "fib.ache",
+        "globals.ache", "hello.ache", "io.ache",
+        "lambdas.ache", "maps.ache", "match.ache",
+        "strings.ache", "structs.ache", "types.ache",
+        "generics.ache", "traits.ache", "patterns.ache",
+        "interp.ache", "defer.ache", "async.ache",
+        "vision-hello.ache"]
+    if len(lp_src) != 24 || len(lp_names) != 24 {
+        fail("FAIL native lex/parse fixture list truncated")
+    }
+    let mut lp_i = 0
+    while lp_i < 24 {
+        write_or_fail(lp_dir + "/" + lp_names[lp_i],
+            read_file(join_path(lp_src[lp_i])))
+        lp_i += 1
+    }
+    write_or_fail(lp_dir + "/native.ache",
+        read_file(fp + "/native.ache"))
+    let lp_files = ["lex.ache", "parse.ache",
+        "check.ache", "emit.ache", "elf.ache",
+        "native.ache", "arrays.ache", "enums.ache",
+        "fib.ache", "globals.ache", "hello.ache",
+        "io.ache", "lambdas.ache", "maps.ache",
+        "match.ache", "strings.ache", "structs.ache",
+        "types.ache", "generics.ache", "traits.ache",
+        "patterns.ache", "interp.ache", "defer.ache",
+        "async.ache", "vision-hello.ache"]
+    if len(lp_files) != 25 {
+        fail("FAIL native lex/parse file list truncated")
+    }
+    for op in ["lex", "parse"] {
+        let lp_brc = cli_run_dir(under_test,
+            ["build", op + ".ache", "-o", op + ".bin"],
+            "lexparse-build.log", lp_dir)
+        expect_rc("native build " + op, 0, lp_brc)
+        expect_empty("native build " + op + " stdout",
+            scratch + "/lexparse-build.log")
+        expect_empty("native build " + op + " stderr",
+            scratch + "/lexparse-build.log.err")
+        expect_absent("native build " + op + " tmp",
+            lp_dir + "/" + op + ".bin.ache-tmp")
+        for f in lp_files {
+            let lp_src_rc = run_child([seed, op, f],
+                scratch + "/lexparse-ref.out",
+                scratch + "/lexparse-ref.out.err",
+                lp_dir, ["PATH=/none"], 1)
+            expect_rc("native seed " + op + " " + f, 0,
+                lp_src_rc)
+            let lp_arc = run_child(
+                [lp_dir + "/" + op + ".bin", f],
+                scratch + "/lexparse.out",
+                scratch + "/lexparse.out.err",
+                lp_dir, ["PATH=/none"], 1)
+            expect_rc("native " + op + " " + f, 0, lp_arc)
+            if read_file(scratch + "/lexparse.out")
+                != read_file(scratch
+                    + "/lexparse-ref.out") {
+                fail("FAIL native " + op + " " + f
+                    + " stdout differs")
+            }
+            expect_empty("native " + op + " " + f
+                + " stderr",
+                scratch + "/lexparse.out.err")
+            expect_empty("native seed " + op + " " + f
+                + " stderr",
+                scratch + "/lexparse-ref.out.err")
+        }
+    }
+    pass("PASS native lex/parse differential against seed (proc_run)")
+    // Bitwise/shift compound assignment matches the C
+    // backend, including field and index targets and
+    // the shift trap.
+    diff_probe("cmpbit", "struct G { s: int }\n" +
+        "let mut g = G(29)\n" +
+        "fn main() {\n" +
+        "    let mut x = 12\n" +
+        "    x &= 10\n" +
+        "    print(x)\n" +
+        "    x |= 3\n" +
+        "    print(x)\n" +
+        "    x ^= 5\n" +
+        "    print(x)\n" +
+        "    print(x <<= 2)\n" +
+        "    x >>= 3\n" +
+        "    print(x)\n" +
+        "    let mut y = 0 - 8\n" +
+        "    y >>= 2\n" +
+        "    print(y)\n" +
+        "    g.s &= 12\n" +
+        "    print(g.s)\n" +
+        "    g.s <<= 1\n" +
+        "    print(g.s)\n" +
+        "    let mut xs = [10, 23, 30]\n" +
+        "    xs[1] &= 12\n" +
+        "    print(xs[1])\n" +
+        "    xs[0] <<= 2\n" +
+        "    print(xs[0])\n" +
+        "    xs[2] >>= 2\n" +
+        "    print(xs[2])\n" +
+        "    let mut n = 0\n" +
+        "    print(1 << n)\n" +
+        "    n = 63\n" +
+        "    print(1 << n)\n" +
+        "    print((0 - 9223372036854775807 - 1) >> n)\n" +
+        "    let mut z = 3\n" +
+        "    z <<= n\n" +
+        "    print(z)\n" +
+        "    z >>= n\n" +
+        "    print(z)\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("cmpbit", "8\n11\n14\n56\n7\n-2\n12\n24\n" +
+        "4\n40\n7\n1\n-9223372036854775808\n-1\n" +
+        "-9223372036854775808\n-1\n")
+    probe_err("cmpbit", "")
+    diff_probe("cmpbitshift", "fn main() {\n" +
+        "    let mut x = 1\n" +
+        "    x <<= 64\n" +
+        "    print(x)\n" +
+        "}\n", 1,
+        ["PATH=/none"])
+    probe_out("cmpbitshift", "")
+    probe_err("cmpbitshift", "shift count out of range\n")
+    pass("PASS native bitwise compound assignment differential (proc_run)")
+    // Deferred local loads, pinned exactly.
+    native_probe("deferload", "fn side() -> int { print(9); return 1 }\n" +
+        "fn main() {\n" +
+        "    let mut x = 10\n" +
+        "    print(x + side())\n" +
+        "    x += side()\n" +
+        "    print(x)\n" +
+        "    print(x + (x &= 3))\n" +
+        "    print(x)\n" +
+        "    let mut y = 5\n" +
+        "    print(y + (y <<= 1))\n" +
+        "    print(y)\n" +
+        "}\n", 0)
+    probe_out("deferload", "9\n11\n9\n11\n14\n3\n15\n10\n")
+    probe_err("deferload", "")
+    pass("PASS native deferred local loads (proc_run)")
+    // Register compare, pinned exactly.
+    native_probe("regcmp", "fn main() {\n" +
+        "    let mut i = 0\n" +
+        "    let mut n = 100000\n" +
+        "    let mut a = 0\n" +
+        "    while i < n {\n" +
+        "        a += i\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(a)\n" +
+        "    let mut x = -5\n" +
+        "    let mut y = 5\n" +
+        "    if x < y { print(1) }\n" +
+        "    if x <= y { print(2) }\n" +
+        "    if y > x { print(3) }\n" +
+        "    if y >= x { print(4) }\n" +
+        "    if x == y { print(5) } else { print(6) }\n" +
+        "    if x != y { print(7) }\n" +
+        "    while x < y {\n" +
+        "        x += 5\n" +
+        "    }\n" +
+        "    print(x)\n" +
+        "}\n", 0)
+    probe_out("regcmp", "4999950000\n1\n2\n3\n4\n6\n7\n5\n")
+    probe_err("regcmp", "")
+    pass("PASS native register compare (proc_run)")
 }
 
 fn main() {
@@ -4041,9 +4376,9 @@ fn main() {
         fail("FAIL seed_reject corpus size "
             + str(seed_reject_count) + " want 295")
     }
-    if pass_count != 52 {
+    if pass_count != 57 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 52")
+            + " want 57")
     }
     print("PASS tests/native.ache shadow checks")
 }

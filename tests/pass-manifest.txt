@@ -52,13 +52,8 @@ pass	tests/native.sh	PASS native fixed point: three identical generations
 pass	tests/native.sh	PASS seed build output mode under umask
 pass	tests/native.sh	PASS native CLI output mode under umask
 pass	tests/native.sh	PASS native rlimit_get/rlimit_set
-pass	tests/native.sh	PASS native write_bytes and make_executable against stage0 reference
-pass	tests/native.sh	PASS native lex/parse differential against seed
 pass	tests/native.sh	PASS native stack overflow guard against stage0 reference
 pass	tests/native.sh	PASS native trap-only runtime paths
-pass	tests/native.sh	PASS native bitwise compound assignment differential
-pass	tests/native.sh	PASS native deferred local loads
-pass	tests/native.sh	PASS native register compare
 pass	tests/native.sh	PASS native maps example
 pass	tests/native.sh	PASS native map probes against stage0 reference
 pass	tests/native.sh	PASS native map_get miss
@@ -265,6 +260,11 @@ pass	tests/native.ache	PASS native try epilogue restores callee-saved registers 
 pass	tests/native.ache	PASS native struct kinds do not collide with Option/Result (proc_run)
 pass	tests/native.ache	PASS native is_symlink/file_mode/set_file_mode (proc_run)
 pass	tests/native.ache	PASS native stat probes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native write_bytes and make_executable against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native lex/parse differential against seed (proc_run)
+pass	tests/native.ache	PASS native bitwise compound assignment differential (proc_run)
+pass	tests/native.ache	PASS native deferred local loads (proc_run)
+pass	tests/native.ache	PASS native register compare (proc_run)
 pass	tests/native.ache	PASS tests/native.ache shadow checks
 pass	tests/platform-real.ache	PASS platform-real probe builds
 conditional	tests/platform-real.ache	PASS platform-real execution (recursion, array, map, exit code)
@@ -285,8 +285,8 @@ count	tests/run.ache	21	expect_seed\(
 count	tests/run.ache	15	expect_seed_cli\(
 count	tests/run.ache	5	check_emit_one\(
 count	tests/native.ache	296	seed_reject\(
-count	tests/native.ache	40	probe_out\(
-count	tests/native.ache	40	probe_err\(
+count	tests/native.ache	48	probe_out\(
+count	tests/native.ache	48	probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	406	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	208	^[[:space:]]*emit_diff[[:space:]]
