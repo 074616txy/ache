@@ -2496,6 +2496,12 @@ fn int_tree_kind(i: int, depth: int) -> int {
     }
     if k != "bin" { return 0 }
     let op = ntext[i]
+    // Refuse a fallback operator before walking its operands,
+    // so a long division or shift chain costs one node here
+    // and the general path below it stays linear.
+    if op != "+" && op != "-" && op != "*" && op != "&" &&
+       op != "|" && op != "^" && is_compare_op(op) == 0 {
+        return 0 }
     let lk = int_tree_kind(a, depth + 1)
     if lk == 0 { return 0 }
     let rk = int_tree_kind(nnext[a], depth + 1)
