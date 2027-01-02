@@ -19,7 +19,7 @@ wrong machine.
 | Target | Output | Subset |
 | --- | --- | --- |
 | `linux-x86_64` | ELF64 executable | full native subset |
-| `windows-x86_64` | PE32+ executable | int/float/string/array/map/struct/enum/match/proc_run |
+| `windows-x86_64` | PE32+ executable | int/float/string/array/map/struct/enum/match/proc_run/arg/arg_count |
 | `macos-arm64` | Mach-O executable, ad-hoc signed | int/float/string/array/map/struct/enum/match/proc_run |
 | `linux-arm64` | ELF64 executable | int/string/array/map/proc_run |
 | `wasm32-wasi` | WebAssembly module (WASI preview1) | int/string/array/map |
@@ -104,7 +104,12 @@ six-argument call, a large stack frame, and `proc_run`
 timeout) -- passed on
 real Windows x86_64 hardware (Windows 11, build
 26100, MSYS2/Git Bash host, 2027-01-02), proving loader
-acceptance for those probe binaries. That run does not
+acceptance for those probe binaries. The
+`arg`/`arg_count` probes added later -- a `proc_run`
+round trip whose child reads back a spaced, empty,
+quoted, backslashed and tabbed argv byte-identically,
+plus the past-the-end trap -- were likewise executed
+on that machine (2027-01-02). That run does not
 prove distribution readiness: the PE is unsigned (no
 Authenticode signature or publisher identity), and
 SmartScreen behaviour for a downloaded copy, installer
@@ -213,12 +218,17 @@ The shadows drive child processes through the
 The remaining subset drivers keep `proc_run` in
 their reserved name list, so a program calling it
 is rejected cleanly with that driver's subset
-diagnostic rather than miscompiled. `env_get` and
-`arg_count`, which the shadows also use, are not
-yet dispatched on every `proc_run` target, so a
-shadow cannot yet be built for every Mac, Windows,
-or arm64 host `platform-real.sh` targets, and
-real-hardware probe execution stays in shell.
+diagnostic rather than miscompiled. `arg` and
+`arg_count`, which the shadows also use, are now
+dispatched on `windows-x86_64` (the command line
+parsed with the standard Windows quoting rules, so
+arguments quoted by `proc_run` round-trip into the
+child), but `env_get` is not dispatched on any
+subset target and `arg_count` is still missing on
+the Mac and arm64 drivers, so a shadow cannot yet
+be built for every Mac, Windows, or arm64 host
+`platform-real.sh` targets, and real-hardware probe
+execution stays in shell.
 `proc_run` also postdates the stage0 seed, so the
 shadows are built with a current compiler --
 `run.ache` and `platform-real.ache` with the unified

@@ -9,9 +9,12 @@
 // Honest limit: this shadow runs on Linux x86-64, where
 // proc_run exists. It cannot yet run on the Mac,
 // Windows or arm64 hosts platform-real.sh targets:
-// the macOS driver now dispatches proc_run, but no
-// subset driver dispatches env_get or arg_count, which
-// this file also needs. Until they do, this file
+// the macOS driver now dispatches proc_run and the
+// Windows driver proc_run plus arg/arg_count, but no
+// subset driver dispatches env_get, and the Windows
+// subset still lacks the file builtins (read_file,
+// write_file, mkdir_all, is_file, file_size, pid,
+// clear) this file also needs. Until they do, this file
 // proves the selection semantics (SKIP
 // never PASS, explicit mismatch fails) and that every
 // probe cross-builds for every target; executing the
