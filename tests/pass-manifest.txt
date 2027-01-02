@@ -24,7 +24,7 @@
 #                       pinned so deleting it fails too>
 conditional	tests/run.sh	PASS format constants	SKIP format constants
 conditional	tests/run.sh	PASS differential fuzz	SKIP differential fuzz
-conditional	tests/run.sh	PASS read_line tty EOF cleared	SKIP read_line tty
+pass	tests/run.sh	PASS read_line tty EOF cleared
 conditional	tests/run.sh	PASS acheb fuzz	SKIP acheb fuzz
 pass	tests/run.sh	PASS lsp driver
 pass	tests/run.sh	PASS pkg driver

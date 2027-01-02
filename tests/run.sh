@@ -4036,59 +4036,95 @@ out=$(cat "$T/ache-alias-keep.txt") || { echo "FAIL write /dev/stdin truncated i
 printf 'fn main() { print(read_file("/dev/stdout")) }\n' > "$T/ache-alias-rdout.ache"
 "$SEED" build "$T/ache-alias-rdout.ache" -o "$T/ache-alias-rdout"
 expect_fail 2 "read_file /dev/stdout" "$T/ache-alias-rdout" > "$T/ache-alias-rdout.txt" 2>/dev/null
-# On a terminal, Ctrl-D ends one read_line; it must not poison later
-# reads (EOF flag cleared). Needs a pty, so drive it with python3
-# when available: lengths must come out 4, 0, 4. This cannot move
-# to Ache yet: there is no pty builtin (openpty/ptsname), no way
-# to hold an fd open across calls (read_file/write_file are
-# whole-file), no termios to clear ECHO, and proc_run waits for
-# the child with stdin fixed to a path opened before the fork,
-# so nothing can write "one", then Ctrl-D, then "two" to a
-# master side while reading the replies. A pty/fd builtin pair
-# (open a pty, write/read the master incrementally) is the
-# missing piece; until then python3 drives it and absence is a
-# loud SKIP, fatal under ACHE_REQUIRE_PYTHON3 like the other
-# optional python3 groups.
-if command -v python3 > /dev/null 2>&1; then
+# On a terminal, Ctrl-D ends one read_line; it must not poison
+# later reads (EOF flag cleared). proc_run flag bit 5 runs the
+# child on a fresh pty with stdin_path as the input script and
+# stdout_path as the capture, so an Ache driver drives it now:
+# lengths must come out 4, 0, 4 for the seed-built and the
+# native-built child alike. The driver also pins echo (bit 6),
+# Ctrl-C as a real SIGINT, the timeout kill leaving no zombie,
+# invalid flag combinations, the 1 MiB script cap leaving the
+# capture untouched, and a grandchild holding the slave open
+# not delaying the return. The driver postdates the stage0
+# seed (pty bits), so it is built with the unified compiler.
 printf 'fn main() { print(len(read_line())); print(len(read_line())); print(len(read_line())) }\n' > "$T/ache-tty.ache"
 "$SEED" build "$T/ache-tty.ache" -o "$T/ache-tty"
-python3 - <<'PYEOF' || { echo "FAIL read_line tty EOF not cleared"; exit 1; }
-import os, pty, select, sys, termios, time
-m, s = pty.openpty()
-attrs = termios.tcgetattr(s)
-attrs[3] &= ~termios.ECHO
-termios.tcsetattr(s, termios.TCSANOW, attrs)
-pid = os.fork()
-if pid == 0:
-    os.setsid()
-    os.dup2(s, 0); os.dup2(s, 1); os.dup2(s, 2)
-    os.close(m); os.close(s)
-    os.execv(os.environ["T"] + "/ache-tty", [os.environ["T"] + "/ache-tty"])
-os.close(s)
-out = b""
-def drain():
-    global out
-    end = time.time() + 5
-    while time.time() < end:
-        r, _, _ = select.select([m], [], [], 0.1)
-        if r:
-            try: data = os.read(m, 4096)
-            except OSError: break
-            if not data: break
-            out += data
-            end = time.time() + 0.3
-os.write(m, b"one\n"); drain()
-os.write(m, b"\x04"); drain()
-os.write(m, b"two\n"); drain()
-_, status = os.waitpid(pid, 0)
-sys.exit(0 if out == b"4\r\n0\r\n4\r\n" and os.waitstatus_to_exitcode(status) == 0 else 1)
-PYEOF
+"$T/ache-unified" build --target linux-x86_64 "$T/ache-tty.ache" -o "$T/ache-tty-native"
+printf 'fn main() { print(pid()); sleep_ms(60000) }\n' > "$T/ache-tty-sleeper.ache"
+"$T/ache-unified" build --target linux-x86_64 "$T/ache-tty-sleeper.ache" -o "$T/ache-tty-sleeper"
+printf '%s\n' \
+    'let mut fails = 0' \
+    'fn check(name: string, ok: bool) {' \
+    '    if !ok { eprint("FAIL pty " + name); fails += 1 }' \
+    '}' \
+    'fn main() {' \
+    '    let d = arg(1)' \
+    '    if !write_file(d + "/ache-tty-script",' \
+    '            "one\n" + chr(4) + "two\n") { exit(2) }' \
+    '    let mut rc = proc_run([d + "/ache-tty"],' \
+    '        d + "/ache-tty-script", d + "/ache-tty-cap",' \
+    '        "", "", [], 10000, 32)' \
+    '    check("seed child eof cleared", rc == 0 &&' \
+    '        read_file(d + "/ache-tty-cap") ==' \
+    '        "4\r\n0\r\n4\r\n")' \
+    '    rc = proc_run([d + "/ache-tty-native"],' \
+    '        d + "/ache-tty-script", d + "/ache-tty-cap",' \
+    '        "", "", [], 10000, 32)' \
+    '    check("native child eof cleared", rc == 0 &&' \
+    '        read_file(d + "/ache-tty-cap") ==' \
+    '        "4\r\n0\r\n4\r\n")' \
+    '    if !write_file(d + "/ache-tty-script",' \
+    '            "one\n" + chr(4)) { exit(2) }' \
+    '    rc = proc_run(["/bin/cat"], d + "/ache-tty-script",' \
+    '        d + "/ache-tty-cap", "", "", [], 10000, 96)' \
+    '    check("echo on", rc == 0 &&' \
+    '        read_file(d + "/ache-tty-cap") ==' \
+    '        "one\r\none\r\n")' \
+    '    if !write_file(d + "/ache-tty-script", chr(3)) {' \
+    '        exit(2)' \
+    '    }' \
+    '    rc = proc_run([d + "/ache-tty"],' \
+    '        d + "/ache-tty-script", d + "/ache-tty-cap",' \
+    '        "", "", [], 10000, 32)' \
+    '    check("ctrl-c is sigint", rc == 130)' \
+    '    rc = proc_run([d + "/ache-tty-sleeper"], "",' \
+    '        d + "/ache-tty-cap", "", "", [], 300, 32)' \
+    '    let pidtext = trim(read_file(d + "/ache-tty-cap"))' \
+    '    check("timeout kills, no zombie", rc == 124 &&' \
+    '        len(pidtext) > 0 &&' \
+    '        !file_exists("/proc/" + pidtext))' \
+    '    check("echo without pty", proc_run(["/bin/true"],' \
+    '        "", "", "", "", [], 0, 64) == -1)' \
+    '    check("pty with closed pipe", proc_run(["/bin/true"],' \
+    '        "", "", "", "", [], 0, 40) == -1)' \
+    '    check("pty with stderr append",' \
+    '        proc_run(["/bin/true"], "", "", "", "", [],' \
+    '            0, 36) == -1)' \
+    '    check("pty with stderr path", proc_run(["/bin/true"],' \
+    '        "", "", d + "/ache-tty-cap", "", [], 0, 32) == -1)' \
+    '    check("flag bit past 6", proc_run(["/bin/true"],' \
+    '        "", "", "", "", [], 0, 128) == -1)' \
+    '    if !write_file(d + "/ache-tty-script",' \
+    '            repeat("x", 1048577)) { exit(2) }' \
+    '    if !write_file(d + "/ache-tty-cap", "keep") {' \
+    '        exit(2)' \
+    '    }' \
+    '    rc = proc_run(["/bin/cat"], d + "/ache-tty-script",' \
+    '        d + "/ache-tty-cap", "", "", [], 10000, 32)' \
+    '    check("script cap keeps capture", rc == -1 &&' \
+    '        read_file(d + "/ache-tty-cap") == "keep")' \
+    '    let t0 = monotonic_ms()' \
+    '    rc = proc_run(["/bin/sh", "-c",' \
+    '        "sleep 5 & echo done"], "", d + "/ache-tty-cap",' \
+    '        "", "", [], 0, 32)' \
+    '    check("grandchild holds slave", rc == 0 &&' \
+    '        read_file(d + "/ache-tty-cap") == "done\r\n" &&' \
+    '        monotonic_ms() - t0 < 3000)' \
+    '    if fails > 0 { exit(1) }' \
+    '}' > "$T/ache-tty-driver.ache"
+"$T/ache-unified" build --target linux-x86_64 "$T/ache-tty-driver.ache" -o "$T/ache-tty-driver"
+$TO "$T/ache-tty-driver" "$T" || { echo "FAIL read_line tty pty driver"; exit 1; }
 echo "PASS read_line tty EOF cleared"
-elif [ -n "${ACHE_REQUIRE_PYTHON3:-}" ]; then
-    echo "FAIL read_line tty: python3 required but not found"; exit 1
-else
-    echo "SKIP read_line tty (python3 not found)"
-fi
 reject "read_line arity" 'fn main() { print(read_line(1)) }'
 reject "read_stdin arity" 'fn main() { print(read_stdin("x")) }'
 reject "read_line redefinition" 'fn read_line() -> string { return "" } fn main() { print(read_line()) }'
