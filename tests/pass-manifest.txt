@@ -353,3 +353,5 @@ pass	tests/diff-fuzz.ache	PASS native differential fuzz (
 pass	tests/diff-fuzz.ache	PASS differential fuzz selftest (
 pass	tests/acheb-fuzz.ache	PASS acheb fuzz (
 pass	tests/acheb-fuzz.ache	PASS acheb fuzz selftest (
+pass	tests/pass-manifest.ache	PASS pass manifest static check
+pass	tests/pass-manifest.ache	PASS pass manifest runtime check for
