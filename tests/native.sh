@@ -84,8 +84,12 @@ echo "PASS native fixed point: three identical generations"
 # three identical generations, seed native backend behind
 # a cc shim, seed output mode and tmp-symlink contract,
 # compiler size and cold self-compile) and the CLI
-# contract, check, plain builds, default naming and
-# no-toolchain groups below, in Ache. It runs in addition
+# contract, check, plain builds, default naming, the
+# CLI output-contract groups (unreadable input, bad
+# source keeping an existing output, refusing output
+# onto the input, broken-symlink temp with long-name
+# and mode, rebuild and unwritable output) and the
+# no-toolchain group below, in Ache. It runs in addition
 # to the shell originals, which stay authoritative until
 # the shadow has proven itself; delete nothing yet.
 # proc_run postdates the stage0 seed, so the shadow is
