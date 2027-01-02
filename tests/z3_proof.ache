@@ -1,0 +1,827 @@
+// Optional translation validation for native integer code
+// generation, driven from Ache. This replaces the former
+// Python driver; tests/z3_oracle.py is only a thin libz3
+// oracle (SMT queries in, verdicts out) because there is no
+// z3 command-line solver to invoke and Ache cannot dlopen
+// libz3. Every fixture, decode, obligation, and verdict
+// check lives here.
+//
+// Usage: z3_proof <compiler> [oracle.py] [scratch-dir]
+// Needs a trusted native Ache CLI, python3, and libz3.
+// Without python3 or libz3 it prints a SKIP line and exits
+// 0; set ACHE_Z3=1 to make either a failure instead.
+// Fixtures are compiled in the scratch directory and the
+// generated files are never executed. Building this file
+// needs a current compiler (proc_run postdates the stage0
+// seed): tests/native.sh builds it with the just-proven N3.
+//
+// Scope, stated narrowly: each obligation covers one decoded
+// x86-64 instruction template in the generated ELF, assuming
+// the documented register inputs at that sequence. It does
+// not prove reachability, the ABI, the epilogue, or the rest
+// of the compiler. A changed byte pattern is unsupported and
+// fails the check rather than skipping it.
+//
+// Obligations: signed branch condition codes (with negated
+// guards), constant folding with 64-bit wrap, immediate and
+// variable shifts (arithmetic right shift, count guard), and
+// the checked division and modulo helpers (zero and
+// INT64_MIN / -1 guards). Every obligation is paired with a
+// negative control that must stay satisfiable, so a vacuous
+// model cannot pass.
+
+let mut compiler = ""
+let mut oracle = ""
+let mut scratch = ""
+let mut labels = [""]
+let mut queries = [""]
+
+fn fail(msg: string) {
+    eprint("FAIL z3 proof: " + msg)
+    exit(1)
+}
+
+fn skip_or_fail(what: string) {
+    if env_get("ACHE_Z3") == "1" {
+        fail(what + " (ACHE_Z3=1)")
+    }
+    print("SKIP z3 proof: " + what +
+        " (set ACHE_Z3=1 to require it)")
+    exit(0)
+}
+
+// ---- small formatting helpers ----
+
+fn hex_str(n: int) -> string {
+    if n == 0 {
+        return "0x0"
+    }
+    let digits = "0123456789abcdef"
+    let mut out = ""
+    let mut v = n
+    while v > 0 {
+        out = slice(digits, v & 15, (v & 15) + 1) + out
+        v = v >> 4
+    }
+    return "0x" + out
+}
+
+// Decimal subtraction for non-negative decimal strings,
+// big >= small. Used only to spell unsigned 64-bit values.
+fn sub_dec(big: string, small: string) -> string {
+    let mut out = ""
+    let mut borrow = 0
+    let mut i = len(big) - 1
+    let mut j = len(small) - 1
+    while i >= 0 {
+        let mut d = byte_at(big, i) - 48 - borrow
+        if j >= 0 {
+            d -= byte_at(small, j) - 48
+            j -= 1
+        }
+        if d < 0 {
+            d += 10
+            borrow = 1
+        } else {
+            borrow = 0
+        }
+        out = chr(48 + d) + out
+        i -= 1
+    }
+    let mut at = 0
+    while at + 1 < len(out) && byte_at(out, at) == 48 {
+        at += 1
+    }
+    return slice(out, at, len(out))
+}
+
+// Unsigned decimal spelling of a signed 64-bit value.
+fn u64_str(v: int) -> string {
+    if v >= 0 {
+        return str(v)
+    }
+    // 2^64 + v = 18446744073709551616 - (-(v + 1)) - 1,
+    // spelled without ever negating INT64_MIN.
+    let rest = sub_dec("18446744073709551616", str(0 - (v + 1)))
+    return sub_dec(rest, "1")
+}
+
+fn bv(v: int) -> string {
+    return "(_ bv" + u64_str(v) + " 64)"
+}
+
+fn header() -> string {
+    return "(set-option :timeout 10000)\n" +
+        "(set-logic QF_BV)\n" +
+        "(declare-const a (_ BitVec 64))\n" +
+        "(declare-const b (_ BitVec 64))\n"
+}
+
+fn add_obligation(label: string, smt: string, control: string) {
+    push(labels, label)
+    push(queries, smt)
+    push(queries, control)
+}
+
+// ---- byte template decoding ----
+
+fn match_at(blob: [int], pos: int, pat: [int]) -> bool {
+    if pos < 0 || pos + len(pat) > len(blob) {
+        return false
+    }
+    let mut i = 0
+    while i < len(pat) {
+        if blob[pos + i] != pat[i] {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn find_all(blob: [int], pat: [int]) -> [int] {
+    let mut hits = [0]
+    pop(hits)
+    let mut i = 0
+    while i + len(pat) <= len(blob) {
+        if match_at(blob, i, pat) {
+            push(hits, i)
+        }
+        i += 1
+    }
+    return hits
+}
+
+fn find_unique(blob: [int], pat: [int], label: string) -> int {
+    let hits = find_all(blob, pat)
+    if len(hits) != 1 {
+        fail("expected exactly one " + label +
+            " template, found " + str(len(hits)))
+    }
+    return hits[0]
+}
+
+fn u16le(blob: [int], pos: int) -> int {
+    return blob[pos] | (blob[pos + 1] << 8)
+}
+
+fn i32le(blob: [int], pos: int) -> int {
+    let v = blob[pos] | (blob[pos + 1] << 8) |
+        (blob[pos + 2] << 16) | (blob[pos + 3] << 24)
+    if v >= 2147483648 {
+        return v - 4294967296
+    }
+    return v
+}
+
+fn i64le(blob: [int], pos: int) -> int {
+    let mut v = 0
+    let mut i = 7
+    while i >= 0 {
+        v = (v << 8) | blob[pos + i]
+        i -= 1
+    }
+    return v
+}
+
+// Executable PT_LOAD spans as a flat [lo, hi, lo, hi, ...].
+fn exec_spans(blob: [int]) -> [int] {
+    let ph = i64le(blob, 32)
+    let step = u16le(blob, 54)
+    let ph_count = u16le(blob, 56)
+    if step < 56 || ph < 0 || ph + ph_count * step > len(blob) {
+        fail("program header table out of bounds")
+    }
+    let mut spans = [0]
+    pop(spans)
+    let mut i = 0
+    while i < ph_count {
+        let at = ph + i * step
+        let kind = i32le(blob, at)
+        let perms = i32le(blob, at + 4)
+        let off = i64le(blob, at + 8)
+        let size = i64le(blob, at + 40)
+        if kind == 1 && (perms & 1) != 0 {
+            if off < 0 || size < 0 || off + size > len(blob) {
+                fail("executable segment out of bounds")
+            }
+            push(spans, off)
+            push(spans, off + size)
+        }
+        i += 1
+    }
+    if len(spans) == 0 {
+        fail("no executable segment")
+    }
+    return spans
+}
+
+fn check_elf(blob: [int]) {
+    if len(blob) < 64 || blob[0] != 127 || blob[1] != 69 ||
+        blob[2] != 76 || blob[3] != 70 || blob[4] != 2 ||
+        blob[5] != 1 || blob[18] != 62 || blob[19] != 0 {
+        fail("expected x86-64 ELF")
+    }
+}
+
+// ---- fixture compilation ----
+
+fn compile_fixture(name: string, src: string) -> [int] {
+    if !write_file(scratch + "/" + name + ".ache", src) {
+        fail("cannot write fixture " + name)
+    }
+    let out_path = scratch + "/" + name + ".out"
+    let err_path = scratch + "/" + name + ".err"
+    let env = ["PATH=/none", "HOME=" + scratch,
+        "TMPDIR=" + scratch, "LC_ALL=C"]
+    let rc = proc_run([compiler, "build", name + ".ache",
+        "-o", name + ".bin"], "/dev/null", out_path, err_path,
+        scratch, env, 30000, 1)
+    if rc == 124 {
+        fail("compiler timed out on " + name)
+    }
+    if rc != 0 {
+        let err = read_file(err_path)
+        fail("compiler failed on " + name + ": " +
+            slice(err, 0, min(len(err), 500)))
+    }
+    if file_size(out_path) > 65536 ||
+        file_size(err_path) > 65536 {
+        fail("compiler output too large on " + name)
+    }
+    let dest = scratch + "/" + name + ".bin"
+    if !is_file(dest) || is_symlink(dest) {
+        fail("compiler output is not a regular file: " + name)
+    }
+    if file_size(dest) > 16777216 {
+        fail("compiler output too large: " + name)
+    }
+    let blob = read_bytes(dest)
+    if len(blob) > 16777216 {
+        fail("compiler output too large: " + name)
+    }
+    check_elf(blob)
+    return blob
+}
+
+// ---- branch condition codes ----
+
+fn jcc_expr(cc: int) -> string {
+    if cc == 4 { return "zf" }
+    if cc == 5 { return "(not zf)" }
+    if cc == 12 { return "lt" }
+    if cc == 13 { return "(not lt)" }
+    if cc == 14 { return "(or zf lt)" }
+    if cc == 15 { return "(not (or zf lt))" }
+    fail("unexpected condition code")
+    return ""
+}
+
+fn flags_header() -> string {
+    return header() +
+        "(define-fun d () (_ BitVec 64) (bvsub a b))\n" +
+        "(define-fun sign ((x (_ BitVec 64))) Bool" +
+        " (= ((_ extract 63 63) x) #b1))\n" +
+        "(define-fun zf () Bool (= d (_ bv0 64)))\n" +
+        "(define-fun oflag () Bool (and (xor (sign a)" +
+        " (sign b)) (xor (sign a) (sign d))))\n" +
+        "(define-fun lt () Bool (xor (sign d) oflag))\n"
+}
+
+fn branch_query(spec: string, negated: int, cc: int) -> string {
+    let mut cond = "(" + spec + " a b)"
+    if negated == 1 {
+        cond = "(not " + cond + ")"
+    }
+    // Fallthrough loads 3 for a true source guard; the
+    // taken branch loads 8.
+    return flags_header() +
+        "(assert (distinct (ite " + jcc_expr(cc) +
+        " #x08 #x03) (ite " + cond + " #x03 #x08)))\n" +
+        "(check-sat)\n"
+}
+
+fn decode_branch(blob: [int]) -> int {
+    // mov rbx,rdi / mov r12,rsi / cmp rbx,r12 / first byte
+    // of the near Jcc.
+    let prefix = [72, 137, 251, 73, 137, 244, 76, 57, 227, 15]
+    let pos = find_unique(blob, prefix, "comparison") +
+        len(prefix)
+    if pos + 5 > len(blob) {
+        fail("truncated branch")
+    }
+    let cc = blob[pos] - 128
+    let fall = pos + 5
+    let taken = fall + i32le(blob, pos + 1)
+    let spans = exec_spans(blob)
+    let mut inside = false
+    let mut i = 0
+    while i < len(spans) {
+        if spans[i] <= pos - len(prefix) && fall < taken &&
+            taken <= spans[i + 1] - 7 {
+            inside = true
+        }
+        i += 2
+    }
+    if !inside {
+        fail("branch exits the expected executable segment")
+    }
+    let wheres = [fall, taken]
+    let values = [3, 8]
+    let mut k = 0
+    while k < 2 {
+        let want = [72, 199, 192, values[k], 0, 0, 0]
+        if !match_at(blob, wheres[k], want) {
+            fail("changed immediate result or branch target")
+        }
+        k += 1
+    }
+    if cc != 4 && cc != 5 && cc != 12 && cc != 13 &&
+        cc != 14 && cc != 15 {
+        fail("unexpected condition code")
+    }
+    return cc
+}
+
+fn prove_branches() {
+    let ops = ["==", "!=", "<", ">=", "<=", ">"]
+    let specs = ["=", "distinct", "bvslt", "bvsge",
+        "bvsle", "bvsgt"]
+    // Redundant oracle: the plain guard condition code;
+    // a negated guard is its complement.
+    let expect = [5, 4, 13, 12, 15, 14]
+    let mut i = 0
+    while i < len(ops) {
+        let mut negated = 0
+        while negated < 2 {
+            let mut guard = "a " + ops[i] + " b"
+            if negated == 1 {
+                guard = "!(" + guard + ")"
+            }
+            let src = "fn cmp(a: int, b: int) -> int {\n" +
+                "    while " + guard + " { return 3 }\n" +
+                "    return 8\n}\n" +
+                "fn main() { print(cmp(4, 5)) }\n"
+            let blob = compile_fixture(
+                "branch" + str(i) + "_" + str(negated), src)
+            let cc = decode_branch(blob)
+            let mut want = expect[i]
+            if negated == 1 {
+                want = want ^ 1
+            }
+            if cc != want {
+                fail("branch " + guard + " cc=" + hex_str(cc) +
+                    ", expected " + hex_str(want))
+            }
+            add_obligation(
+                "branch " + guard + " cc=" + hex_str(cc),
+                branch_query(specs[i], negated, cc),
+                branch_query(specs[i], negated, cc ^ 1))
+            negated += 1
+        }
+        i += 1
+    }
+}
+
+// ---- constant folding ----
+
+fn decode_const(blob: [int]) -> int {
+    // Frameless folded constant: movabs rax,imm64 or
+    // mov rax,imm32 (sign-extended), then leave / ret.
+    let mut hits = [0]
+    pop(hits)
+    let mut k = 0
+    while k < 2 {
+        let mut prefix = [72, 184]
+        let mut width = 10
+        if k == 1 {
+            prefix = [72, 199, 192]
+            width = 7
+        }
+        let starts = find_all(blob, prefix)
+        for at in starts {
+            if match_at(blob, at + width, [93, 195]) {
+                if k == 0 {
+                    push(hits, i64le(blob, at + 2))
+                } else {
+                    push(hits, i32le(blob, at + 3))
+                }
+            }
+        }
+        k += 1
+    }
+    if len(hits) != 1 {
+        fail("expected one folded-constant template, found " +
+            str(len(hits)))
+    }
+    return hits[0]
+}
+
+fn prove_const_fold() {
+    let big = 9223372036854775807
+    let exprs = [
+        "9223372036854775807 + 1",
+        "0 - 9223372036854775807 - 2",
+        "4611686018427387904 * 4",
+        "(0 - 7) / 2",
+        "(0 - 7) % 2",
+        "1 << 63",
+        "(0 - 64) >> 3"
+    ]
+    let models = [
+        "(bvadd " + bv(big) + " " + bv(1) + ")",
+        "(bvsub (bvsub " + bv(0) + " " + bv(big) + ") " +
+            bv(2) + ")",
+        "(bvmul " + bv(4611686018427387904) + " " +
+            bv(4) + ")",
+        "(bvsdiv " + bv(0 - 7) + " " + bv(2) + ")",
+        "(bvsrem " + bv(0 - 7) + " " + bv(2) + ")",
+        "(bvshl " + bv(1) + " " + bv(63) + ")",
+        "(bvashr " + bv(0 - 64) + " " + bv(3) + ")"
+    ]
+    let mut i = 0
+    while i < len(exprs) {
+        let src = "fn f() -> int { return " + exprs[i] +
+            " }\nfn main() { print(f()) }\n"
+        let blob = compile_fixture("const" + str(i), src)
+        let value = decode_const(blob)
+        let smt = header() + "(assert (distinct " + models[i] +
+            " " + bv(value) + "))\n(check-sat)\n"
+        let control = header() + "(assert (distinct " +
+            models[i] + " " + bv(value + 1) +
+            "))\n(check-sat)\n"
+        add_obligation("const fold " + exprs[i] + " = " +
+            str(value), smt, control)
+        i += 1
+    }
+}
+
+// ---- shifts ----
+
+fn prove_shifts() {
+    let ops = ["<<", ">>"]
+    let opcodes = [224, 248]
+    let models = ["bvshl", "bvashr"]
+    // Immediate counts: mov rax,[rbp-8] / shl|sar rax,imm8
+    // / leave / ret. Count 0 folds to identity, no template.
+    let counts = [1, 3, 63]
+    let mut i = 0
+    while i < 2 {
+        for cnt in counts {
+            let src = "fn f(a: int) -> int { return a " +
+                ops[i] + " " + str(cnt) + " }\n" +
+                "fn main() { print(f(5)) }\n"
+            let blob = compile_fixture("shiftimm" + str(i) +
+                "_" + str(cnt), src)
+            let pattern = [72, 139, 69, 248, 72, 193,
+                opcodes[i]]
+            let starts = find_all(blob, pattern)
+            let mut hits = [0]
+            pop(hits)
+            for at in starts {
+                // The inlined copy in main has no
+                // leave/ret after it.
+                if match_at(blob, at + len(pattern) + 1,
+                    [201, 195]) {
+                    push(hits, at)
+                }
+            }
+            if len(hits) != 1 {
+                fail("expected one immediate shift template," +
+                    " found " + str(len(hits)))
+            }
+            let imm = blob[hits[0] + len(pattern)]
+            let smt = header() + "(assert (distinct (" +
+                models[i] + " a " + bv(cnt) + ") (" +
+                models[i] + " a " + bv(imm) +
+                ")))\n(check-sat)\n"
+            let mut wrong = models[i]
+            let mut wrong_count = imm + 1
+            if models[i] == "bvashr" {
+                wrong = "bvlshr"
+                wrong_count = imm
+            }
+            let control = header() + "(assert (distinct (" +
+                models[i] + " a " + bv(cnt) + ") (" +
+                wrong + " a " + bv(wrong_count) +
+                ")))\n(check-sat)\n"
+            add_obligation("shift a " + ops[i] + " " +
+                str(cnt) + " imm=" + str(imm),
+                smt, control)
+        }
+        i += 1
+    }
+    // Variable counts: cmp rsi,63 / ja trap / mov rcx,rsi /
+    // mov rax,rdi / shl|sar rax,cl. The unsigned guard
+    // rejects negative counts too, so the x86 count mask
+    // (count & 63) is the count itself.
+    i = 0
+    while i < 2 {
+        let src = "fn f(a: int, b: int) -> int { return a " +
+            ops[i] + " b }\n" +
+            "fn main() { print(f(100, 7)) }\n"
+        let blob = compile_fixture("shiftvar" + str(i), src)
+        // cmp rsi,63; ja rel32
+        let pattern = [72, 131, 254, 63, 15, 135]
+        let expect = [72, 137, 241, 72, 137, 248, 72, 211,
+            opcodes[i]]
+        let starts = find_all(blob, pattern)
+        let mut hits = [0]
+        pop(hits)
+        for at in starts {
+            let tail_at = at + len(pattern) + 4
+            if match_at(blob, tail_at, expect) &&
+                match_at(blob, tail_at + 9, [201, 195]) {
+                push(hits, at)
+            }
+        }
+        if len(hits) != 1 {
+            fail("expected one variable shift template," +
+                " found " + str(len(hits)))
+        }
+        let guard = "(bvule b " + bv(63) + ")"
+        let masked = "(bvand b " + bv(63) + ")"
+        let smt = header() + "(assert " + guard + ")\n" +
+            "(assert (distinct (" + models[i] + " a b) (" +
+            models[i] + " a " + masked + ")))\n" +
+            "(check-sat)\n"
+        let mut wrong = models[i]
+        let mut wrong_arg = "(bvadd " + masked + " " +
+            bv(1) + ")"
+        if models[i] == "bvashr" {
+            wrong = "bvlshr"
+            wrong_arg = masked
+        }
+        let control = header() + "(assert " + guard + ")\n" +
+            "(assert (distinct (" + models[i] + " a b) (" +
+            wrong + " a " + wrong_arg + ")))\n" +
+            "(check-sat)\n"
+        add_obligation("variable shift a " + ops[i] + " b",
+            smt, control)
+        i += 1
+    }
+}
+
+// ---- checked division and modulo ----
+
+fn decode_div_helper(blob: [int], modulo: int) {
+    // Call site loads both operands then calls the checked
+    // helper.
+    let site = [72, 139, 125, 248, 72, 139, 117, 240, 232]
+    let starts = find_all(blob, site)
+    let mut hits = [0]
+    pop(hits)
+    for at in starts {
+        // The inlined copy in main has no leave/ret after
+        // the call.
+        if match_at(blob, at + len(site) + 4, [201, 195]) {
+            push(hits, at)
+        }
+    }
+    if len(hits) != 1 {
+        fail("expected one division call site, found " +
+            str(len(hits)))
+    }
+    let pos = hits[0] + len(site)
+    let helper = pos + 4 + i32le(blob, pos)
+    let spans = exec_spans(blob)
+    let mut inside = false
+    let mut i = 0
+    while i < len(spans) {
+        if spans[i] <= helper && helper < spans[i + 1] {
+            inside = true
+        }
+        i += 2
+    }
+    if !inside {
+        fail("division helper outside executable segment")
+    }
+    // test rsi,rsi / je trap / cmp rsi,-1 / jne ok /
+    // movabs rcx,INT64_MIN / cmp rdi,rcx / je|jne ... ;
+    // trap targets are wildcards.
+    let mut at = helper
+    if !match_at(blob, at, [72, 133, 246, 15, 132]) {
+        fail("changed division zero guard")
+    }
+    at += 5 + 4
+    if !match_at(blob, at, [72, 131, 254, 255, 15, 133]) {
+        fail("changed division -1 guard")
+    }
+    at += 6 + 4
+    let movabs = [72, 185, 0, 0, 0, 0, 0, 0, 0, 128]
+    if !match_at(blob, at, movabs) {
+        fail("changed division INT64_MIN guard")
+    }
+    at += len(movabs)
+    if !match_at(blob, at, [72, 57, 207, 15]) {
+        fail("changed division INT64_MIN compare")
+    }
+    let cc = blob[at + 4]
+    at += 4 + 1 + 4
+    if modulo == 1 {
+        // INT64_MIN % -1 returns 0; otherwise idiv and
+        // take rdx.
+        if cc != 133 ||
+            !match_at(blob, at, [72, 49, 192, 195]) {
+            fail("changed modulo overflow case")
+        }
+        at += 4
+        if !match_at(blob, at,
+            [72, 137, 248, 72, 153, 72, 247, 254, 72,
+             137, 208, 195]) {
+            fail("changed idiv sequence")
+        }
+    } else {
+        if cc != 132 {
+            fail("changed division overflow guard")
+        }
+        if !match_at(blob, at,
+            [72, 137, 248, 72, 153, 72, 247, 254, 195]) {
+            fail("changed idiv sequence")
+        }
+    }
+}
+
+fn prove_div_mod() {
+    let int_min = bv(0 - 9223372036854775807 - 1)
+    let ops = ["/", "%"]
+    let models = ["bvsdiv", "bvsrem"]
+    let mut i = 0
+    while i < 2 {
+        let modulo = i
+        let src = "fn f(a: int, b: int) -> int { return a " +
+            ops[i] + " b }\n" +
+            "fn main() { print(f(100, 7)) }\n"
+        let blob = compile_fixture("divmod" + str(i), src)
+        decode_div_helper(blob, modulo)
+        // The decoded guards exclude exactly the cases
+        // where idiv traps: b == 0, and a == INT64_MIN
+        // with b == -1 (modulo returns 0 there instead).
+        // Under the guards the helper result is the signed
+        // BV operation; dropping the guards must stay
+        // satisfiable.
+        let mut result = "(" + models[i] + " a b)"
+        let mut guard = "(and (distinct b " + bv(0) +
+            ") (not (and (= a " + int_min + ") (= b " +
+            bv(0 - 1) + "))))"
+        if modulo == 1 {
+            result = "(ite (and (= a " + int_min + ") (= b " +
+                bv(0 - 1) + ")) " + bv(0) + " (" +
+                models[i] + " a b))"
+            guard = "(distinct b " + bv(0) + ")"
+        }
+        let smt = header() + "(assert " + guard + ")\n" +
+            "(assert (distinct " + result + " (" +
+            models[i] + " a b)))\n(check-sat)\n"
+        // Negative control: an off-by-one result must be
+        // refutable. (Unsigned division as control
+        // bit-blasts a second divider and times out on
+        // some libz3 versions.)
+        let control = header() + "(assert " + guard + ")\n" +
+            "(assert (distinct " + result + " (bvadd (" +
+            models[i] + " a b) " + bv(1) +
+            ")))\n(check-sat)\n"
+        add_obligation("checked a " + ops[i] + " b",
+            smt, control)
+        // Guard completeness: the excluded cases are
+        // exactly the idiv-undefined ones.
+        let undefined = "(or (= b " + bv(0) + ") (and (= a " +
+            int_min + ") (= b " + bv(0 - 1) + ")))"
+        let mut smt2 = ""
+        let mut control2 = ""
+        if modulo == 1 {
+            let excluded = "(= b " + bv(0) + ")"
+            let special = "(and (= a " + int_min + ") (= b " +
+                bv(0 - 1) + "))"
+            smt2 = header() + "(assert (distinct " + excluded +
+                " (and " + undefined + " (not " + special +
+                "))))\n(check-sat)\n"
+            // Control: claiming b == 0 alone is undefined
+            // is false.
+            control2 = header() + "(assert (distinct " +
+                excluded + " " + undefined +
+                "))\n(check-sat)\n"
+        } else {
+            smt2 = header() + "(assert (distinct (not " +
+                guard + ") " + undefined +
+                "))\n(check-sat)\n"
+            control2 = header() + "(assert (distinct (not " +
+                guard + ") (= b " + bv(0) +
+                ")))\n(check-sat)\n"
+        }
+        add_obligation("a " + ops[i] + " b guard completeness",
+            smt2, control2)
+        i += 1
+    }
+}
+
+// ---- oracle invocation and reporting ----
+
+fn run_oracle(queries_path: string,
+    verdicts_path: string) -> int {
+    return proc_run(["python3", "-I", oracle], queries_path,
+        verdicts_path, scratch + "/oracle.err", scratch,
+        [], 300000, 0)
+}
+
+fn probe_oracle() {
+    let probe = scratch + "/probe.smt"
+    if !write_file(probe, "") {
+        fail("cannot write oracle probe")
+    }
+    let rc = run_oracle(probe, scratch + "/probe.out")
+    if rc == 127 {
+        skip_or_fail("python3 not found")
+    }
+    if rc == 3 {
+        skip_or_fail("libz3 not found")
+    }
+    if rc != 0 {
+        fail("z3 oracle probe failed rc=" + str(rc))
+    }
+}
+
+fn check_verdicts() {
+    let mut text = ""
+    let mut i = 0
+    while i < len(queries) {
+        if i > 0 {
+            text += ";;ache-query;;\n"
+        }
+        text += queries[i]
+        i += 1
+    }
+    let queries_path = scratch + "/queries.smt"
+    let verdicts_path = scratch + "/verdicts.txt"
+    if !write_file(queries_path, text) {
+        fail("cannot write oracle queries")
+    }
+    let rc = run_oracle(queries_path, verdicts_path)
+    if rc != 0 {
+        let err = read_file(scratch + "/oracle.err")
+        fail("z3 oracle failed rc=" + str(rc) + ": " +
+            slice(err, 0, min(len(err), 500)))
+    }
+    let verdicts = lines(read_file(verdicts_path))
+    if len(verdicts) != len(queries) {
+        fail("z3 oracle returned " + str(len(verdicts)) +
+            " verdicts for " + str(len(queries)) +
+            " queries")
+    }
+    let mut proved = 0
+    i = 0
+    while i < len(labels) {
+        let verdict = verdicts[2 * i]
+        let control = verdicts[2 * i + 1]
+        print(labels[i] + " " + verdict +
+            " negative control " + control)
+        if verdict != "unsat" || control != "sat" {
+            fail("proof or negative control failed: " +
+                labels[i])
+        }
+        proved += 1
+        i += 1
+    }
+    print("PASS z3 proof: " + str(proved) +
+        " obligations, " + str(proved) +
+        " negative controls")
+}
+
+fn absolutize(path: string) -> string {
+    if starts_with(path, "/") {
+        return path
+    }
+    return cwd() + "/" + path
+}
+
+fn main() {
+    if arg_count() < 2 || arg_count() > 4 {
+        eprint("usage: z3_proof <compiler> [oracle.py]" +
+            " [scratch-dir]")
+        exit(2)
+    }
+    compiler = absolutize(arg(1))
+    oracle = absolutize("tests/z3_oracle.py")
+    if arg_count() >= 3 {
+        oracle = absolutize(arg(2))
+    }
+    if arg_count() == 4 {
+        scratch = absolutize(arg(3))
+    } else {
+        scratch = "/tmp/ache-z3-proof-" + str(pid())
+    }
+    if !is_file(compiler) || (file_mode(compiler) & 73) == 0 {
+        fail("compiler is not executable: " + compiler)
+    }
+    if !mkdir_all(scratch) {
+        fail("cannot create scratch " + scratch)
+    }
+    pop(labels)
+    pop(queries)
+    probe_oracle()
+    prove_branches()
+    prove_const_fold()
+    prove_shifts()
+    prove_div_mod()
+    check_verdicts()
+}
