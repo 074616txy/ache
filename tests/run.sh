@@ -86,11 +86,14 @@ cat "$T/ache-test-runner.out"
 grep -Fxq 'PASS tests/run.ache shadow checks' "$T/ache-test-runner.out" \
     || { echo "FAIL tests/run.ache (no PASS line)"; exit 1; }
 # Shadow platform-real suite: tests/platform-real.ache
-# reimplements host detection, target selection and
-# probe cross-builds from tests/platform-real.sh. Real
-# hardware execution stays with the shell script until
-# subset drivers dispatch everything the shadow uses;
-# delete nothing yet.
+# reimplements host detection, target selection, probe
+# cross-builds and, on a matching host, probe execution
+# from tests/platform-real.sh. On this Linux host no
+# target matches, so execution reports SKIP; on macOS
+# arm64 the shadow builds for the Mac and executes the
+# macos-arm64 probes there. The shell script remains
+# authoritative for the wider probe set; delete
+# nothing yet.
 "$T/ache-unified" build --target linux-x86_64 \
     tests/platform-real.ache -o "$T/platform-real-runner" \
     || { echo "FAIL tests/platform-real.ache build"; exit 1; }
@@ -14720,6 +14723,54 @@ $TO "$T/ache-mac" "$T/ache-mac-proc.ache" \
 cmp "$T/ache-mac-proc" "$T/ache-mac-proc2"
 grep -aq 'PATH' "$T/ache-mac-proc" || {
     echo "FAIL mac proc_run runtime not emitted"; exit 1; }
+# Host builtins lower on macos-arm64 too: arg/arg_count,
+# env_get, pid, clear, read_file/write_file,
+# is_file/file_size, mkdir_all and array parameters --
+# everything tests/platform-real.ache uses, so the
+# shadow builds for a real Mac and executes its probes
+# there. Here it only cross-builds (deterministically);
+# the trap and stream-name strings prove the runtime
+# was emitted. Real execution is platform-real's job.
+cat > "$T/ache-mac-host.ache" <<'EOF'
+fn shout(xs: [string]) -> int {
+    let mut n = 0
+    for x in xs {
+        print(x)
+        n += 1
+    }
+    return n
+}
+fn main() -> int {
+    print(arg_count())
+    print(arg(1))
+    print(env_get("ACHE_HOST_TEST"))
+    print(pid() > 0)
+    let mut xs = ["a", "b"]
+    print(shout(xs))
+    clear(xs)
+    print(len(xs))
+    print(mkdir_all("/tmp/ache-mac-host/a"))
+    print(write_file("/tmp/ache-mac-host/a/f.txt", "x"))
+    print(is_file("/tmp/ache-mac-host/a/f.txt"))
+    print(file_size("/tmp/ache-mac-host/a/f.txt"))
+    print(read_file("/tmp/ache-mac-host/a/f.txt"))
+    return 0
+}
+EOF
+$TO "$T/ache-mac" build --target macos-arm64 \
+    "$T/ache-mac-host.ache" -o "$T/ache-mac-host"
+$TO "$T/ache-mac" "$T/ache-mac-host.ache" \
+    "$T/ache-mac-host2"
+cmp "$T/ache-mac-host" "$T/ache-mac-host2"
+grep -aq 'arg index out of bounds' "$T/ache-mac-host" || {
+    echo "FAIL mac host runtime not emitted"; exit 1; }
+grep -aq '/dev/stdout' "$T/ache-mac-host" || {
+    echo "FAIL mac host std names not emitted"; exit 1; }
+# The platform-real shadow itself cross-builds for
+# macos-arm64 with the unified compiler.
+$TO "$T/ache-unified" build --target macos-arm64 \
+    tests/platform-real.ache -o "$T/platform-real-mac" \
+    || { echo "FAIL platform-real.ache macos build"; exit 1; }
 rc=0; "$T/ache-mac" "$T/ache-mac-fib.ache" \
     "$T/ache-mac-fib" > /dev/null 2> "$T/ache-cli.err" || rc=$?
 [ $rc -eq 2 ] || { echo "FAIL mac overwrite rc=$rc"; exit 1; }
@@ -14821,6 +14872,20 @@ for src in \
     'fn main() { print(len(1)) }' \
     'fn main() { for i in 0..3 { print(i) } }' \
     'fn main() { print(nope) }' \
+    'fn main() { print(arg("x")) }' \
+    'fn main() { print(arg_count(1)) }' \
+    'fn main() { print(env_get(1)) }' \
+    'fn main() { print(read_file(1)) }' \
+    'fn main() { print(write_file("a")) }' \
+    'fn main() { print(write_file("a", 1)) }' \
+    'fn main() { print(is_file(1)) }' \
+    'fn main() { print(file_size("a", "b")) }' \
+    'fn main() { print(mkdir_all(1)) }' \
+    'fn main() { print(pid(1)) }' \
+    'fn main() { let xs = [1]; clear(xs) }' \
+    'fn main() { let mut xs = [1]; print(clear(xs)) }' \
+    'fn f(xs: [float]) -> int { return len(xs) } fn main() { print(1) }' \
+    'fn f(xs: [string]) -> int { return len(xs) } fn main() { print(f([1])) }' \
     'fn main() { print(9223372036854775808) }' \
     'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
     'fn main(x: int) { print(x) }' \

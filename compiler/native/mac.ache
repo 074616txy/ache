@@ -11,7 +11,10 @@
 //
 // Subset: int, bool, string, int/string-array,
 // map[string]int, struct and enum values;
-// functions with up to six parameters (x0-x5); recursion;
+// functions with up to six parameters (x0-x5), array
+// parameters and returns included ([int]/[string]
+// headers pass by pointer, as in the native backend);
+// recursion;
 // let/let mut locals; constant-initialized globals in
 // __data; if/else, while, for-in over an array
 // (snapshot at entry), break, continue, return; integer
@@ -32,18 +35,27 @@
 // seeded hash; proc_run with the linux-x86_64
 // semantics (PATH search in the child environment,
 // parent-relative redirects, env overlay on the
-// inherited environment, timeout session kill); structs (int/string/bool/float/struct/enum
+// inherited environment, timeout session kill);
+// host builtins arg/arg_count (dyld argc/argv captured
+// at entry, out-of-range arg traps), env_get (inherited
+// envp, "" when unset), pid, clear, and the file probes
+// read_file/write_file/is_file/file_size/mkdir_all with
+// the native backend's contracts (standard-stream names
+// name the streams, read failures exit 2 naming the
+// path, write/mkdir failures return false) -- together
+// with proc_run these let tests/platform-real.ache
+// build and run on a real Mac and execute its probes
+// there; structs (int/string/bool/float/struct/enum
 // fields, nested, by-value copy on every store),
 // enums (int/string/bool/float payloads, tag+payload,
 // equality) and match over int/string/bool/float/enum with
 // literal, variant-binder and wildcard arms, checked
 // exhaustive here.
-// Arrays are locals only and maps locals or
-// map_new-initialized globals (the language has no
-// array or map type annotation, so neither can be a
-// parameter or return here); both live in a fixed
-// 16 MiB zero-fill
-// arena in __bss: bump allocation, never freed, and
+// Arrays are locals, parameters and returns (no array
+// globals) and maps locals or map_new-initialized
+// globals (no map parameter or return here); both live
+// in a fixed 16 MiB zero-fill arena in __bss: bump
+// allocation, never freed, and
 // exhaustion traps "out of memory" and exits 1, the
 // same ceiling as the Windows driver. String results
 // draw from the same arena, so a concatenation loop
@@ -169,6 +181,28 @@ let mut rt_map_copy_label = -1
 let mut rt_proc_label = -1
 let mut envp_label = -1
 let mut proc_needed = false
+let mut rt_env_get_label = -1
+let mut rt_read_file_label = -1
+let mut rt_write_file_label = -1
+let mut rt_is_file_label = -1
+let mut rt_file_size_label = -1
+let mut rt_mkdir_all_label = -1
+let mut rt_std_fd_label = -1
+let mut rt_exit_naming_label = -1
+let mut argc_label = -1
+let mut argv_label = -1
+let mut arg_needed = false
+let mut env_needed = false
+let mut read_needed = false
+let mut write_needed = false
+let mut isfile_needed = false
+let mut filesize_needed = false
+let mut mkdir_needed = false
+let mut trap_arg = -1
+let mut empty_str_label = -1
+let mut msg_cannot_open = -1
+let mut msg_cannot_read = -1
+let mut msg_nul_byte = -1
 let mut trap_key_pre = -1
 let mut arena_base_label = -1
 let mut arena_off_label = -1
@@ -249,6 +283,25 @@ fn type_kind(name: string) -> int {
     let eid = find_enum(name)
     if eid >= 0 { return 100000 + eid }
     fail_mac("type " + name)
+    return 0
+}
+
+// A parameter/return type node: an ident scalar, struct
+// or enum type, or [int]/[string] for an array header
+// passed by pointer. Other array element kinds and map
+// annotations stay outside this subset.
+fn type_node_kind_mac(tnode: int) -> int {
+    if nkind[tnode] == "ident" {
+        return type_kind(ntext[tnode])
+    }
+    if nkind[tnode] == "array" && nchild[tnode] >= 0 &&
+       nkind[nchild[tnode]] == "ident" {
+        let inner = ntext[nchild[tnode]]
+        if inner == "int" { return 3 }
+        if inner == "string" { return 4 }
+        fail_mac("type [" + inner + "]")
+    }
+    fail_mac("type " + ntext[tnode])
     return 0
 }
 
@@ -476,6 +529,44 @@ fn needs_proc_mac(prog: int) -> bool {
         i += 1
     }
     return false
+}
+
+// Which host builtins the program names, so the entry
+// stub captures argc/argv/envp and the runtime emits
+// each entry only when used; programs that name none
+// stay byte-identical to before. The names are
+// reserved, so an ident spelling one is a call (or a
+// rejected shadow), never a user variable.
+fn scan_host_mac(prog: int) {
+    arg_needed = false
+    env_needed = false
+    read_needed = false
+    write_needed = false
+    isfile_needed = false
+    filesize_needed = false
+    mkdir_needed = false
+    let mut i = 1
+    while i < len(nkind) {
+        if nkind[i] == "ident" {
+            let t = ntext[i]
+            if t == "arg" || t == "arg_count" {
+                arg_needed = true
+            } else if t == "env_get" {
+                env_needed = true
+            } else if t == "read_file" {
+                read_needed = true
+            } else if t == "write_file" {
+                write_needed = true
+            } else if t == "is_file" {
+                isfile_needed = true
+            } else if t == "file_size" {
+                filesize_needed = true
+            } else if t == "mkdir_all" {
+                mkdir_needed = true
+            }
+        }
+        i += 1
+    }
 }
 
 fn splice_float_runtime_mac(prog: int) {
@@ -2251,6 +2342,650 @@ fn emit_rt_map_copy() {
     emit_ret()
 }
 
+
+// ---- host runtime ----
+//
+// arg/arg_count, env_get, pid and clear lower inline in
+// call_mac; the entries here are env_get, read_file,
+// write_file, is_file, file_size and mkdir_all, plus
+// two helpers. Darwin raw syscalls report errors with
+// the carry flag set and a positive errno in x0.
+// stat64 is syscall 338 (fstat64 339): struct stat is
+// 144 bytes, st_mode the uint16 at +4 (bits 32..47 of
+// the first qword), st_ino at +8, st_size at +96.
+// mkdir is 136, getpid 20, open 5, read 3, write 4,
+// close 6. O_CLOEXEC is 16777216, O_CREAT 512,
+// O_TRUNC 1024, O_WRONLY 1. Frame slots are 8 bytes
+// below x29 like proc_run's; stat buffers sit at the
+// frame bottom (x29-512, second at x29-368).
+
+fn hs_ld(reg: int, slot: int) {
+    emit_load_frame(reg, -8 * slot)
+}
+fn hs_st(slot: int, reg: int) {
+    emit_store_frame(reg, -8 * slot)
+}
+fn hs_sys(n: int) {
+    emit_mov_imm(16, n)
+    emit_svc()
+}
+
+// One exact standard-stream name check for std_fd:
+// path in frame slot 1; on a match answer fd and jump
+// to done, otherwise fall through.
+fn emit_std_exact(name: string, fd: int, done: int) {
+    let skip = label_new()
+    hs_ld(0, 1)
+    emit_adrp_data(1, pool_string(name))
+    emit_bl(rt_strcmp_label)
+    emit_cbnz(0, skip)
+    emit_mov_imm(0, fd)
+    emit_b(done)
+    label_define(skip)
+}
+
+// in: x0 = path; out: x0 = 0, 1 or 2 when the path
+// names a standard stream -- the exact
+// /dev/stdin|stdout|stderr names, or any /dev/ path
+// whose st_dev/st_ino match that fd (so /dev/fd/1 and
+// /dev/./stdout are the stream itself) -- else -1.
+// Identity is the inode, not the spelling, matching
+// the native backend; there is no /proc on Darwin.
+fn emit_rt_std_fd() {
+    label_define(rt_std_fd_label)
+    let done = label_new()
+    let miss = label_new()
+    let fd_loop = label_new()
+    let fd_next = label_new()
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(512)
+    hs_st(1, 0)
+    emit_std_exact("/dev/stdin", 0, done)
+    emit_std_exact("/dev/stdout", 1, done)
+    emit_std_exact("/dev/stderr", 2, done)
+    // Only /dev/ paths can alias a stream here.
+    hs_ld(0, 1)
+    let prefix = "/dev/"
+    let mut pi = 0
+    while pi < 5 {
+        emit_mov_imm(1, pi)
+        emit_ldrb_reg(2, 0, 1)
+        emit_cmp_imm(2, byte_at(prefix, pi))
+        emit_bcond(1, miss)
+        pi += 1
+    }
+    hs_ld(0, 1)
+    emit_sub_imm(1, 29, 512)
+    hs_sys(338)
+    emit_bcond(2, miss)
+    hs_st(2, 31)
+    label_define(fd_loop)
+    hs_ld(0, 2)
+    emit_cmp_imm(0, 3)
+    emit_bcond(10, miss)
+    emit_sub_imm(1, 29, 368)
+    hs_sys(339)
+    emit_bcond(2, fd_next)
+    emit_sub_imm(0, 29, 512)
+    emit_ldr_imm(1, 0, 0)
+    emit_mov_imm64(3, 4294967295)
+    emit_and_rr(1, 1, 3)
+    emit_sub_imm(0, 29, 368)
+    emit_ldr_imm(2, 0, 0)
+    emit_and_rr(2, 2, 3)
+    emit_cmp_rr(1, 2)
+    emit_bcond(1, fd_next)
+    emit_sub_imm(0, 29, 512)
+    emit_ldr_imm(1, 0, 8)
+    emit_sub_imm(0, 29, 368)
+    emit_ldr_imm(2, 0, 8)
+    emit_cmp_rr(1, 2)
+    emit_bcond(1, fd_next)
+    hs_ld(0, 2)
+    emit_b(done)
+    label_define(fd_next)
+    hs_ld(0, 2)
+    emit_add_imm(0, 0, 1)
+    hs_st(2, 0)
+    emit_b(fd_loop)
+    label_define(miss)
+    emit_mov_imm64(0, -1)
+    label_define(done)
+    emit_add_sp(512)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+// in: x0 = message prefix, x1 = path, x2 = exit code.
+// Write "<prefix><path>\n" to stderr best effort (raw
+// writes, errors ignored) and exit with the code; the
+// read_file failure contract.
+fn emit_rt_exit_naming() {
+    label_define(rt_exit_naming_label)
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(32)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_mov_rr(19, 0)
+    emit_mov_rr(20, 1)
+    emit_mov_rr(21, 2)
+    emit_mov_rr(0, 19)
+    emit_bl(rt_strlen_label)
+    emit_mov_rr(2, 0)
+    emit_mov_imm(0, 2)
+    emit_mov_rr(1, 19)
+    hs_sys(4)
+    emit_mov_rr(0, 20)
+    emit_bl(rt_strlen_label)
+    emit_mov_rr(2, 0)
+    emit_mov_imm(0, 2)
+    emit_mov_rr(1, 20)
+    hs_sys(4)
+    emit_mov_imm(0, 2)
+    emit_adrp_data(1, nl_label)
+    emit_mov_imm(2, 1)
+    hs_sys(4)
+    emit_mov_rr(0, 21)
+    hs_sys(1)
+    emit_brk()
+}
+
+// in: x0 = name; out: x0 = value in the inherited
+// environment, or "" when absent. Matching is
+// getenv's: an empty name never matches, otherwise the
+// name must match an entry byte for byte and be
+// followed by '='. This subset has no env_set, so
+// there is no overlay to consult first.
+fn emit_rt_env_get() {
+    label_define(rt_env_get_label)
+    let empty = label_new()
+    let entry_loop = label_new()
+    let compare = label_new()
+    let matched = label_new()
+    let mismatch = label_new()
+    emit_mov_imm(1, 0)
+    emit_ldrb_reg(2, 0, 1)
+    emit_cbz(2, empty)
+    emit_load_data(1, envp_label)
+    emit_cbz(1, empty)
+    label_define(entry_loop)
+    emit_ldr_imm(2, 1, 0)
+    emit_cbz(2, empty)
+    emit_mov_imm(3, 0)
+    label_define(compare)
+    emit_ldrb_reg(4, 0, 3)
+    emit_cbz(4, matched)
+    emit_ldrb_reg(5, 2, 3)
+    emit_cmp_rr(4, 5)
+    emit_bcond(1, mismatch)
+    emit_add_imm(3, 3, 1)
+    emit_b(compare)
+    label_define(matched)
+    emit_ldrb_reg(4, 2, 3)
+    emit_cmp_imm(4, 61)
+    emit_bcond(1, mismatch)
+    emit_add_rr(0, 2, 3)
+    emit_add_imm(0, 0, 1)
+    emit_ret()
+    label_define(mismatch)
+    emit_add_imm(1, 1, 8)
+    emit_b(entry_loop)
+    label_define(empty)
+    emit_adrp_data(0, empty_str_label)
+    emit_ret()
+}
+
+// Compare the st_mode file type in the stat buffer at
+// x29-off against want (32768 regular, 16384
+// directory), leaving the flags for the caller. The
+// compare goes through a register: cmp's immediate is
+// 12 bits and would silently mask these values to 0.
+fn emit_cmp_mode_mac(off: int, want: int) {
+    emit_sub_imm(1, 29, off)
+    emit_ldr_imm(0, 1, 0)
+    emit_lsr_imm(0, 0, 32)
+    emit_mov_imm64(2, 61440)
+    emit_and_rr(0, 0, 2)
+    emit_mov_imm64(2, want)
+    emit_cmp_rr(0, 2)
+}
+
+// Shared stat64 prologue for is_file/file_size: path
+// in x0, stat buffer at x29-160, carry set on failure.
+fn emit_stat_probe_mac() {
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(160)
+    emit_sub_imm(1, 29, 160)
+    hs_sys(338)
+}
+
+// in: x0 = path; out: bool. stat follows symlinks, so
+// a broken symlink, fifo or device is not a file and a
+// missing path is false, never a trap.
+fn emit_rt_is_file() {
+    label_define(rt_is_file_label)
+    let fail = label_new()
+    let done = label_new()
+    emit_stat_probe_mac()
+    emit_bcond(2, fail)
+    emit_cmp_mode_mac(160, 32768)
+    emit_cset(0, 0)
+    emit_b(done)
+    label_define(fail)
+    emit_mov_imm(0, 0)
+    label_define(done)
+    emit_add_sp(160)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+// in: x0 = path; out: size of a regular file, -1 for
+// anything else (missing, directory, device).
+fn emit_rt_file_size() {
+    label_define(rt_file_size_label)
+    let fail = label_new()
+    let done = label_new()
+    emit_stat_probe_mac()
+    emit_bcond(2, fail)
+    emit_cmp_mode_mac(160, 32768)
+    emit_bcond(1, fail)
+    emit_sub_imm(1, 29, 160)
+    emit_ldr_imm(0, 1, 96)
+    emit_b(done)
+    label_define(fail)
+    emit_mov_imm64(0, -1)
+    label_define(done)
+    emit_add_sp(160)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+// in: x0 = path, x1 = data; out: bool. Truncates like
+// fopen "wb" (O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,
+// mode 0666). The stdout/stderr names write the
+// streams themselves, never closed; the stdin name is
+// refused. Any open, write or close failure is false,
+// never a trap; a failed write still closes an owned
+// fd.
+fn emit_rt_write_file() {
+    label_define(rt_write_file_label)
+    let fail = label_new()
+    let open_it = label_new()
+    let have_fd = label_new()
+    let write_loop = label_new()
+    let wrote = label_new()
+    let write_done = label_new()
+    let write_fail = label_new()
+    let close_check = label_new()
+    let finish = label_new()
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(64)
+    emit_store_sp(19, 0)
+    emit_store_sp(20, 8)
+    emit_store_sp(21, 16)
+    emit_store_sp(22, 24)
+    emit_store_sp(23, 32)
+    emit_store_sp(24, 40)
+    emit_store_sp(25, 48)
+    emit_mov_rr(19, 0)
+    emit_mov_rr(20, 1)
+    emit_mov_rr(0, 19)
+    emit_bl(rt_std_fd_label)
+    emit_cmp_imm(0, 1)
+    let not_stdout = label_new()
+    emit_bcond(1, not_stdout)
+    emit_mov_imm(21, 1)
+    emit_mov_imm(22, 0)
+    emit_b(have_fd)
+    label_define(not_stdout)
+    emit_cmp_imm(0, 2)
+    emit_bcond(1, open_it)
+    emit_mov_imm(21, 2)
+    emit_mov_imm(22, 0)
+    emit_b(have_fd)
+    label_define(open_it)
+    emit_cmp_imm(0, 0)
+    emit_bcond(0, fail)
+    emit_mov_rr(0, 19)
+    emit_mov_imm64(1, 16778753)
+    emit_mov_imm(2, 438)
+    hs_sys(5)
+    emit_bcond(2, fail)
+    emit_mov_rr(21, 0)
+    emit_mov_imm(22, 1)
+    label_define(have_fd)
+    emit_mov_rr(0, 20)
+    emit_bl(rt_strlen_label)
+    emit_mov_rr(24, 0)
+    emit_mov_rr(23, 20)
+    label_define(write_loop)
+    emit_cbz(24, write_done)
+    emit_mov_rr(0, 21)
+    emit_mov_rr(1, 23)
+    emit_mov_rr(2, 24)
+    hs_sys(4)
+    emit_bcond(3, wrote)
+    emit_cmp_imm(0, 4)
+    emit_bcond(0, write_loop)
+    emit_b(write_fail)
+    label_define(wrote)
+    emit_cbz(0, write_fail)
+    emit_add_rr(23, 23, 0)
+    emit_sub_rr(24, 24, 0)
+    emit_b(write_loop)
+    label_define(write_done)
+    emit_mov_imm(25, 1)
+    emit_b(close_check)
+    label_define(write_fail)
+    emit_mov_imm(25, 0)
+    label_define(close_check)
+    emit_cbz(22, finish)
+    emit_mov_rr(0, 21)
+    hs_sys(6)
+    emit_bcond(3, finish)
+    emit_mov_imm(25, 0)
+    label_define(finish)
+    emit_mov_rr(0, 25)
+    let wf_done = label_new()
+    emit_b(wf_done)
+    label_define(fail)
+    emit_mov_imm(0, 0)
+    label_define(wf_done)
+    emit_load_sp(19, 0)
+    emit_load_sp(20, 8)
+    emit_load_sp(21, 16)
+    emit_load_sp(22, 24)
+    emit_load_sp(23, 32)
+    emit_load_sp(24, 40)
+    emit_load_sp(25, 48)
+    emit_add_sp(64)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
+
+// in: x0 = path; out: x0 = contents as a fresh arena
+// string. The stdin name reads fd 0 (never closed);
+// stdout/stderr names cannot open. An open failure is
+// "cannot open <path>" and a read failure (a
+// directory, say) "cannot read <path>", both exit 2; a
+// NUL byte is "error: NUL byte in <path>", exit 1. A
+// regular file is read into one exact-size allocation;
+// anything else grows by doubling. The 16 MiB arena
+// is the ceiling, as for every string here: a larger
+// file traps out of memory instead of returning a
+// truncated string. Slots: 1 path, 2 fd, 3 buffer,
+// 4 length, 5 capacity, 6 owned, 7 new buffer.
+fn emit_rt_read_file() {
+    label_define(rt_read_file_label)
+    let cannot_open = label_new()
+    let cannot_read = label_new()
+    let nul_byte = label_new()
+    let open_it = label_new()
+    let have_fd = label_new()
+    let cap_default = label_new()
+    let have_cap = label_new()
+    let read_loop = label_new()
+    let room = label_new()
+    let read_done = label_new()
+    let scan = label_new()
+    let scanned = label_new()
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(512)
+    hs_st(1, 0)
+    emit_bl(rt_std_fd_label)
+    emit_cmp_imm(0, 1)
+    emit_bcond(0, cannot_open)
+    emit_cmp_imm(0, 2)
+    emit_bcond(0, cannot_open)
+    emit_cmp_imm(0, 0)
+    emit_bcond(1, open_it)
+    hs_st(2, 31)
+    hs_st(6, 31)
+    emit_b(have_fd)
+    label_define(open_it)
+    hs_ld(0, 1)
+    emit_mov_imm64(1, 16777216)
+    emit_mov_imm(2, 0)
+    hs_sys(5)
+    emit_bcond(2, cannot_open)
+    hs_st(2, 0)
+    emit_mov_imm(0, 1)
+    hs_st(6, 0)
+    label_define(have_fd)
+    hs_ld(0, 2)
+    emit_sub_imm(1, 29, 512)
+    hs_sys(339)
+    emit_bcond(2, cap_default)
+    emit_cmp_mode_mac(512, 32768)
+    emit_bcond(1, cap_default)
+    emit_sub_imm(1, 29, 512)
+    emit_ldr_imm(0, 1, 96)
+    emit_cmp_imm(0, 0)
+    emit_bcond(11, cap_default)
+    emit_add_imm(0, 0, 1)
+    hs_st(5, 0)
+    emit_b(have_cap)
+    label_define(cap_default)
+    emit_mov_imm64(0, 8192)
+    hs_st(5, 0)
+    label_define(have_cap)
+    hs_ld(0, 5)
+    emit_bl(rt_alloc_label)
+    hs_st(3, 0)
+    hs_st(4, 31)
+    label_define(read_loop)
+    // Read at most the room left before the final NUL
+    // (capped at 4096); grow by doubling only when the
+    // buffer is exactly full.
+    hs_ld(0, 5)
+    hs_ld(1, 4)
+    emit_sub_rr(0, 0, 1)
+    emit_sub_imm(0, 0, 1)
+    hs_st(7, 0)
+    emit_cbnz(0, room)
+    hs_ld(0, 5)
+    emit_add_rr(0, 0, 0)
+    hs_st(5, 0)
+    emit_bl(rt_alloc_label)
+    hs_st(7, 0)
+    hs_ld(1, 3)
+    hs_ld(2, 4)
+    emit_bl(rt_memcpy_label)
+    hs_ld(0, 7)
+    hs_st(3, 0)
+    emit_b(read_loop)
+    label_define(room)
+    hs_ld(2, 7)
+    emit_mov_imm64(0, 4096)
+    emit_cmp_rr(2, 0)
+    let size_ok = label_new()
+    emit_bcond(9, size_ok)
+    hs_st(7, 0)
+    label_define(size_ok)
+    hs_ld(0, 2)
+    hs_ld(1, 3)
+    hs_ld(2, 4)
+    emit_add_rr(1, 1, 2)
+    hs_ld(2, 7)
+    hs_sys(3)
+    let read_ok = label_new()
+    emit_bcond(3, read_ok)
+    emit_cmp_imm(0, 4)
+    emit_bcond(0, room)
+    emit_b(cannot_read)
+    label_define(read_ok)
+    emit_cbz(0, read_done)
+    hs_ld(1, 4)
+    emit_add_rr(1, 1, 0)
+    hs_st(4, 1)
+    emit_b(read_loop)
+    label_define(read_done)
+    hs_st(7, 31)
+    hs_ld(0, 6)
+    let scan_ready = label_new()
+    emit_cbz(0, scan_ready)
+    hs_ld(0, 2)
+    hs_sys(6)
+    label_define(scan_ready)
+    // Strings may not contain NUL: reject the file
+    // instead of silently truncating at the first NUL.
+    label_define(scan)
+    hs_ld(0, 7)
+    hs_ld(1, 4)
+    emit_cmp_rr(0, 1)
+    emit_bcond(10, scanned)
+    hs_ld(1, 3)
+    emit_ldrb_reg(2, 1, 0)
+    emit_cbz(2, nul_byte)
+    emit_add_imm(0, 0, 1)
+    hs_st(7, 0)
+    emit_b(scan)
+    label_define(scanned)
+    hs_ld(0, 3)
+    hs_ld(1, 4)
+    emit_mov_imm(2, 0)
+    emit_strb_reg(2, 0, 1)
+    emit_add_sp(512)
+    emit_ldp_fp_lr()
+    emit_ret()
+    label_define(cannot_open)
+    emit_adrp_data(0, msg_cannot_open)
+    hs_ld(1, 1)
+    emit_mov_imm(2, 2)
+    emit_bl(rt_exit_naming_label)
+    emit_brk()
+    label_define(cannot_read)
+    emit_adrp_data(0, msg_cannot_read)
+    hs_ld(1, 1)
+    emit_mov_imm(2, 2)
+    emit_bl(rt_exit_naming_label)
+    emit_brk()
+    label_define(nul_byte)
+    emit_adrp_data(0, msg_nul_byte)
+    hs_ld(1, 1)
+    emit_mov_imm(2, 1)
+    emit_bl(rt_exit_naming_label)
+    emit_brk()
+}
+
+// in: x0 = path; out: bool. mkdir -p: true when path
+// is a directory afterwards (existing directory,
+// symlink to one, "." and "/" included), false on an
+// empty path, a non-directory component, or a failed
+// creation, never a trap. The path is copied so
+// components can be cut at each slash in turn. Slots:
+// 1 path, 2 buffer, 3 length, 4 i, 5 saved byte.
+fn emit_rt_mkdir_all() {
+    label_define(rt_mkdir_all_label)
+    let ma_false = label_new()
+    let ma_true = label_new()
+    let ma_strip = label_new()
+    let ma_stripped = label_new()
+    let ma_loop = label_new()
+    let ma_next = label_new()
+    let ma_component = label_new()
+    let ma_mkdir = label_new()
+    let ma_restore = label_new()
+    let ma_done = label_new()
+    emit_stp_fp_lr()
+    emit_mov_fp_sp()
+    emit_sub_sp(512)
+    hs_st(1, 0)
+    emit_mov_imm(1, 0)
+    emit_ldrb_reg(2, 0, 1)
+    emit_cbz(2, ma_false)
+    hs_ld(0, 1)
+    emit_bl(rt_strlen_label)
+    hs_st(3, 0)
+    emit_add_imm(0, 0, 1)
+    emit_bl(rt_alloc_label)
+    hs_st(2, 0)
+    hs_ld(1, 1)
+    hs_ld(2, 3)
+    emit_add_imm(2, 2, 1)
+    emit_bl(rt_memcpy_label)
+    label_define(ma_strip)
+    hs_ld(0, 3)
+    emit_cmp_imm(0, 1)
+    emit_bcond(9, ma_stripped)
+    hs_ld(1, 2)
+    emit_sub_imm(2, 0, 1)
+    emit_ldrb_reg(3, 1, 2)
+    emit_cmp_imm(3, 47)
+    emit_bcond(1, ma_stripped)
+    hs_ld(0, 3)
+    emit_sub_imm(0, 0, 1)
+    hs_st(3, 0)
+    hs_ld(1, 2)
+    emit_mov_imm(2, 0)
+    emit_strb_reg(2, 1, 0)
+    emit_b(ma_strip)
+    label_define(ma_stripped)
+    emit_mov_imm(0, 1)
+    hs_st(4, 0)
+    label_define(ma_loop)
+    hs_ld(0, 4)
+    hs_ld(1, 3)
+    emit_cmp_rr(0, 1)
+    emit_bcond(12, ma_true)
+    hs_ld(1, 2)
+    emit_ldrb_reg(2, 1, 0)
+    emit_cmp_imm(2, 47)
+    emit_bcond(0, ma_component)
+    emit_cbz(2, ma_component)
+    emit_b(ma_next)
+    label_define(ma_component)
+    hs_st(5, 2)
+    hs_ld(1, 2)
+    hs_ld(0, 4)
+    emit_mov_imm(2, 0)
+    emit_strb_reg(2, 1, 0)
+    hs_ld(0, 2)
+    emit_sub_imm(1, 29, 512)
+    hs_sys(338)
+    emit_bcond(2, ma_mkdir)
+    emit_cmp_mode_mac(512, 16384)
+    emit_bcond(1, ma_false)
+    emit_b(ma_restore)
+    label_define(ma_mkdir)
+    hs_ld(0, 2)
+    emit_mov_imm64(1, 511)
+    hs_sys(136)
+    emit_bcond(3, ma_restore)
+    // Lost a race, or a symlink appeared: true only
+    // when it is a directory now.
+    hs_ld(0, 2)
+    emit_sub_imm(1, 29, 512)
+    hs_sys(338)
+    emit_bcond(2, ma_false)
+    emit_cmp_mode_mac(512, 16384)
+    emit_bcond(1, ma_false)
+    label_define(ma_restore)
+    hs_ld(1, 2)
+    hs_ld(0, 4)
+    hs_ld(2, 5)
+    emit_strb_reg(2, 1, 0)
+    label_define(ma_next)
+    hs_ld(0, 4)
+    emit_add_imm(0, 0, 1)
+    hs_st(4, 0)
+    emit_b(ma_loop)
+    label_define(ma_true)
+    emit_mov_imm(0, 1)
+    emit_b(ma_done)
+    label_define(ma_false)
+    emit_mov_imm(0, 0)
+    label_define(ma_done)
+    emit_add_sp(512)
+    emit_ldp_fp_lr()
+    emit_ret()
+}
 
 // ---- proc_run runtime ----
 //
@@ -4842,6 +5577,122 @@ fn call_mac(i: int, stmt_pos: bool) -> int {
         emit_bl(rt_map_set_label)
         return 7
     }
+    if name == "arg_count" || name == "pid" {
+        if nargs != 0 {
+            fail_mac("arity " + name)
+        }
+        if name == "pid" {
+            emit_mov_imm(16, 20)
+            emit_svc()
+            return 1
+        }
+        emit_load_data(0, argc_label)
+        return 1
+    }
+    if name == "arg" {
+        if nargs != 1 {
+            fail_mac("arity arg")
+        }
+        let t = expr_mac(first_arg)
+        if t != 1 {
+            fail_mac("argument type arg")
+        }
+        // One unsigned compare covers negative and
+        // past-the-end indices, as in the native backend.
+        emit_load_data(1, argc_label)
+        emit_cmp_rr(0, 1)
+        let in_range = label_new()
+        emit_bcond(3, in_range)
+        emit_trap_call(trap_arg, 24)
+        label_define(in_range)
+        emit_load_data(1, argv_label)
+        emit_ldr_indexed(0, 1, 0)
+        return 2
+    }
+    if name == "env_get" || name == "read_file" ||
+       name == "is_file" || name == "file_size" ||
+       name == "mkdir_all" {
+        if nargs != 1 {
+            fail_mac("arity " + name)
+        }
+        let t = expr_mac(first_arg)
+        if t != 2 {
+            fail_mac("argument type " + name)
+        }
+        if name == "env_get" {
+            emit_bl(rt_env_get_label)
+            return 2
+        }
+        if name == "read_file" {
+            emit_bl(rt_read_file_label)
+            return 2
+        }
+        if name == "is_file" {
+            emit_bl(rt_is_file_label)
+            return 6
+        }
+        if name == "file_size" {
+            emit_bl(rt_file_size_label)
+            return 1
+        }
+        emit_bl(rt_mkdir_all_label)
+        return 6
+    }
+    if name == "write_file" {
+        if nargs != 2 {
+            fail_mac("arity write_file")
+        }
+        let t = expr_mac(first_arg)
+        if t != 2 {
+            fail_mac("argument type write_file")
+        }
+        emit_push(0)
+        let t2 = expr_mac(nnext[first_arg])
+        if t2 != 2 {
+            fail_mac("argument type write_file")
+        }
+        emit_mov_rr(1, 0)
+        emit_pop(0)
+        emit_bl(rt_write_file_label)
+        return 6
+    }
+    if name == "clear" {
+        if nargs != 1 {
+            fail_mac("arity clear")
+        }
+        if !stmt_pos {
+            fail_mac("clear returns void")
+        }
+        if nkind[first_arg] != "ident" {
+            fail_mac("clear target")
+        }
+        let li = find_local(ntext[first_arg])
+        if li >= 0 {
+            if local_kinds[li] != 3 &&
+               local_kinds[li] != 4 {
+                fail_mac("clear target")
+            }
+            if local_mut[li] == 0 {
+                fail_mac("clear on immutable " +
+                    ntext[first_arg])
+            }
+        } else {
+            let gi = find_glob(ntext[first_arg])
+            if gi < 0 || (glob_kinds[gi] != 3 &&
+               glob_kinds[gi] != 4) {
+                fail_mac("clear target")
+            }
+            if glob_mut[gi] == 0 {
+                fail_mac("clear on immutable " +
+                    ntext[first_arg])
+            }
+        }
+        // Length 0, capacity kept; aliases see the
+        // cleared array, as in the native backend.
+        expr_mac(first_arg)
+        emit_str_imm(31, 0, 0)
+        return 7
+    }
     if name == "proc_run" {
         if nargs != 8 {
             fail_mac("arity proc_run")
@@ -4970,7 +5821,14 @@ fn call_mac(i: int, stmt_pos: bool) -> int {
     let mut ai = 0
     while p >= 0 {
         let t = expr_mac(p)
-        if t != param_kinds[fn_param_at[id] + ai] {
+        // An empty array literal has no element kind of
+        // its own; it fits [string] at a typed boundary,
+        // as it does for proc_run.
+        let empty_ok =
+            param_kinds[fn_param_at[id] + ai] == 4 &&
+            nkind[p] == "array" && nchild[p] < 0
+        if t != param_kinds[fn_param_at[id] + ai] &&
+           !empty_ok {
             fail_mac("argument type " + name)
         }
         copy_value_mac(t)
@@ -5171,7 +6029,9 @@ emit_cbz(0, done)
                 emit_mov_imm(0, 0)
             } else {
                 let t = expr_mac(a)
-                if t != cur_ret {
+                let empty_ok = cur_ret == 4 &&
+                    nkind[a] == "array" && nchild[a] < 0
+                if t != cur_ret && !empty_ok {
                     fail_mac("return type")
                 }
                 copy_value_mac(t)
@@ -5446,7 +6306,8 @@ fn collect_mac(prog: int) {
             let mut p = nchild[i]
             while p >= 0 && nkind[p] == "param" {
                 if ntext[p] == "->" {
-                    fn_ret[id] = type_kind(ntext[nchild[p]])
+                    fn_ret[id] =
+                        type_node_kind_mac(nchild[p])
                 } else {
                     if is_reserved(ntext[p]) {
                         fail_mac("reserved name " + ntext[p])
@@ -5455,7 +6316,7 @@ fn collect_mac(prog: int) {
                         fail_mac("untyped parameter")
                     }
                     push(param_kinds,
-                        type_kind(ntext[nchild[p]]))
+                        type_node_kind_mac(nchild[p]))
                     fn_nparam[id] += 1
                     if fn_nparam[id] > 6 {
                         fail_mac("more than six parameters")
@@ -5603,6 +6464,7 @@ fn collect_mac(prog: int) {
 
 fn lower_program_mac(prog: int) {
     proc_needed = needs_proc_mac(prog)
+    scan_host_mac(prog)
     if needs_float_mac(prog) {
         splice_float_runtime_mac(prog)
     }
@@ -5625,9 +6487,17 @@ fn lower_program_mac(prog: int) {
     arena_off_label = dlabel_new()
     dlabel_define(arena_off_label)
     data_u64(0)
-    if proc_needed {
+    if proc_needed || env_needed {
         envp_label = dlabel_new()
         dlabel_define(envp_label)
+        data_u64(0)
+    }
+    if arg_needed {
+        argc_label = dlabel_new()
+        dlabel_define(argc_label)
+        data_u64(0)
+        argv_label = dlabel_new()
+        dlabel_define(argv_label)
         data_u64(0)
     }
     arena_base_label = dlabel_new()
@@ -5646,6 +6516,17 @@ fn lower_program_mac(prog: int) {
     trap_chr = pool_trap("chr out of range\n")
     trap_repeat = pool_trap("repeat: result too large\n")
     trap_key_pre = pool_trap("key not found: ")
+    if arg_needed {
+        trap_arg = pool_trap("arg index out of bounds\n")
+    }
+    if env_needed {
+        empty_str_label = pool_string("")
+    }
+    if read_needed {
+        msg_cannot_open = pool_string("cannot open ")
+        msg_cannot_read = pool_string("cannot read ")
+        msg_nul_byte = pool_string("error: NUL byte in ")
+    }
     let mut gi = 1
     while gi < len(glob_names) {
         data_align(8)
@@ -5694,10 +6575,20 @@ fn lower_program_mac(prog: int) {
     rt_map_keys_label = label_new()
     rt_map_copy_label = label_new()
     rt_proc_label = label_new()
+    rt_env_get_label = label_new()
+    rt_read_file_label = label_new()
+    rt_write_file_label = label_new()
+    rt_is_file_label = label_new()
+    rt_file_size_label = label_new()
+    rt_mkdir_all_label = label_new()
+    rt_std_fd_label = label_new()
+    rt_exit_naming_label = label_new()
     // Entry stub: LC_MAIN lands here with dyld's argc,
-    // argv, envp and apple pointers in x0-x3. Only
-    // envp is kept, and only when proc_run is used, so
-    // other programs are byte-identical to before.
+    // argv, envp and apple pointers in x0-x3. Each is
+    // kept only when a builtin that needs it is used
+    // (envp for proc_run/env_get, argc/argv for
+    // arg/arg_count), so other programs are
+    // byte-identical to before.
     // Global initializers can contain match binders,
     // which live in frame slots below x29, so the stub
     // needs a real frame of its own: without one the
@@ -5717,8 +6608,12 @@ fn lower_program_mac(prog: int) {
     }
     emit_stp_fp_lr()
     emit_mov_fp_sp()
-    if proc_needed {
+    if proc_needed || env_needed {
         emit_store_data(envp_label, 2)
+    }
+    if arg_needed {
+        emit_store_data(argc_label, 0)
+        emit_store_data(argv_label, 1)
     }
     let entry_frame = ((8 * entry_slots + 15) / 16) * 16
     if entry_frame > 0 {
@@ -5787,6 +6682,28 @@ fn lower_program_mac(prog: int) {
     emit_rt_map_has()
     emit_rt_map_keys()
     emit_rt_map_copy()
+    if read_needed || write_needed {
+        emit_rt_std_fd()
+    }
+    if read_needed {
+        emit_rt_exit_naming()
+        emit_rt_read_file()
+    }
+    if write_needed {
+        emit_rt_write_file()
+    }
+    if env_needed {
+        emit_rt_env_get()
+    }
+    if isfile_needed {
+        emit_rt_is_file()
+    }
+    if filesize_needed {
+        emit_rt_file_size()
+    }
+    if mkdir_needed {
+        emit_rt_mkdir_all()
+    }
     if proc_needed {
         emit_rt_proc()
     }
