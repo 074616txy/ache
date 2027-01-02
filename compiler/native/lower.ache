@@ -59,6 +59,7 @@ let mut hot_regs = [0]
 let mut cur_hot = 0
 let mut used_mask = 0
 let mut ra_calls = 0
+let mut ra_for = 0
 let mut ra_visits = 0
 let mut defer_visits = 0
 let mut void_ok = 0
@@ -464,6 +465,7 @@ fn scan_hot(i: int, depth: int) {
     else if depth >= 3 { w = 1000 }
     if k == "ident" { scan_add(ntext[i], w)
         return }
+    if k == "for" { ra_for = 1 }
     if k == "call" {
         ra_calls += 1
         let mut a = nnext[nchild[i]]
@@ -472,7 +474,9 @@ fn scan_hot(i: int, depth: int) {
         return
     }
     if k == "bin" && (ntext[i] == "+=" || ntext[i] == "-=" ||
-       ntext[i] == "*=" || ntext[i] == "/=" || ntext[i] == "%=") &&
+       ntext[i] == "*=" || ntext[i] == "/=" || ntext[i] == "%=" ||
+       ntext[i] == "&=" || ntext[i] == "|=" || ntext[i] == "^=" ||
+       ntext[i] == "<<=" || ntext[i] == ">>=") &&
        nkind[nchild[i]] == "ident" {
         scan_add(ntext[nchild[i]], w)
     }
@@ -493,10 +497,11 @@ fn prepare_regs(fnode: int) {
     cur_hot = 0
     used_mask = 0
     ra_calls = 0
+    ra_for = 0
     ra_visits = 0
     let mut p = nchild[fnode]
     while p >= 0 && nkind[p] == "param" {
-        if ntext[p] != "->" { scan_add(ntext[p], 4) }
+        if ntext[p] != "->" { scan_add(ntext[p], 0) }
         p = nnext[p]
     }
     if p >= 0 { scan_hot(p, 0) }
@@ -523,16 +528,63 @@ fn prepare_regs(fnode: int) {
         picked += 1
     }
     if picked > 0 { cur_hot = 1 }
+    if ra_for == 1 { cur_hot = 1 }
+    // Dynamic candidates need the push placeholder too.
+    let mut j = 1
+    while j < len(hot_names) {
+        if hot_scores[j] >= 10 { cur_hot = 1 }
+        j += 1
+    }
+}
+
+fn alloc_free_reg_except(except: int) -> int {
+    let mut cand = 0
+    while cand < 5 {
+        let r = reg_of_idx(cand)
+        let mut taken = 0
+        if r == except { taken = 1 }
+        let mut i = 1
+        while i <= live {
+            if local_regs[i] == r { taken = 1 }
+            i += 1
+        }
+        if taken == 0 {
+            cur_hot = 1
+            let mut bit = 1
+            i = 0
+            while i < 5 {
+                if reg_of_idx(i) == r {
+                    used_mask = used_mask | bit }
+                bit = bit * 2
+                i += 1
+            }
+            return r
+        }
+        cand += 1
+    }
+    return 0
 }
 
 fn alloc_reg(name: string, k: int) -> int {
-    if cur_hot == 0 || k <= 0 || k >= 100 || k == 7 {
+    if k != 1 && k != 2 && k != 3 && k != 4 && k != 5 &&
+       k != 6 && k != 8 {
         return 0 }
     let mut i = 1
     let mut reg = 0
+    let mut score = 0
     while i < len(hot_names) {
-        if hot_names[i] == name { reg = hot_regs[i] }
+        if hot_names[i] == name {
+            reg = hot_regs[i]
+            score = hot_scores[i]
+        }
         i += 1
+    }
+    // Dynamic candidates: a loop-hot binding may borrow any
+    // register no live binding holds, even without a top-five
+    // reservation, so disjoint scopes reuse registers. A later
+    // reservation holder that finds its register taken spills.
+    if reg == 0 && score >= 10 {
+        reg = alloc_free_reg_except(0)
     }
     if reg == 0 {
         return 0 }
@@ -542,6 +594,7 @@ fn alloc_reg(name: string, k: int) -> int {
         return 0 }
         i += 1
     }
+    cur_hot = 1
     let mut bit = 1
     i = 0
     while i < 5 {
@@ -5129,6 +5182,18 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
                     return
                 }
             }
+            if nkind[a] == "ident" && nkind[b] == "ident" &&
+               name_is_var(ntext[a]) && name_is_var(ntext[b]) {
+                let reg_lid = native_find(ntext[a])
+                let reg_rid = native_find(ntext[b])
+                if reg_lid > 0 && reg_rid > 0 &&
+                   local_regs[reg_lid] != 0 && local_regs[reg_rid] != 0 &&
+                   ident_kind(reg_lid) == 1 && ident_kind(reg_rid) == 1 {
+                    emit_cmp_rr(local_regs[reg_lid], local_regs[reg_rid])
+                    emit_jcc(branch_cc(op, sense), label)
+                    return
+                }
+            }
             let left = expr_native(a)
             if left >= 100000 && (op == "==" || op == "!=") {
                 // Snapshot the left enum before the right side
@@ -5853,7 +5918,7 @@ fn loop_native(i: int) {
             if expr_native(nnext[nchild[a]]) != 1 {
                 fail_native("range bound type")
             }
-            if index_reg != 0 { live -= 1 }
+            if index_reg != 0 { locals_truncate_native(live - 1) }
         } else {
             let t = expr_native(a)
             if t != 3 && t != 4 { fail_native("for iterable") }
@@ -5865,6 +5930,15 @@ fn loop_native(i: int) {
             emit_mov_load_mem(rax, rax, 0)
         }
         let limit = save_result()
+        let mut limit_reg = 0
+        if range {
+            limit_reg = alloc_free_reg_except(index_reg)
+            if limit_reg != 0 {
+                emit_mov_load_rbp(limit_reg, limit)
+                native_local("", 1, 0, 0)
+                local_regs[live] = limit_reg
+            }
+        }
         if !range {
             // Walk a snapshot of the elements taken at entry,
             // like the C backend: mutating or growing the array
@@ -5886,7 +5960,8 @@ fn loop_native(i: int) {
         label_define(top)
         if index_reg != 0 { emit_mov_rr(rsi, index_reg) }
         else { emit_mov_load_rbp(rsi, index_slot) }
-        emit_mov_load_rbp(rcx, limit)
+        if limit_reg != 0 { emit_mov_rr(rcx, limit_reg) }
+        else { emit_mov_load_rbp(rcx, limit) }
         emit_cmp_rr(rsi, rcx)
         emit_jcc(13, loop_end)
         if range {
