@@ -7632,6 +7632,116 @@ fn check_mid_native_groups() {
     probe_out("loopnamesvar", "39\n")
     probe_err("loopnamesvar", "")
     pass("PASS native loop optimizer name table overflow abandons transform (proc_run)")
+    // Bounds-check elimination over offset indices and
+    // canonical while counters, with the length hoisted:
+    // xs[i + 1] under len(xs) - 1, xs[i - 1] from 1,
+    // float and bool arrays, and a while counter whose
+    // only write is the final increment. The negatives
+    // keep their traps: a resize through an alias is a
+    // call and disqualifies the proof, an offset past the
+    // bound is not proven, and incrementing before the
+    // access is not the canonical shape.
+    diff_probe("loopbce",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30, 40]\n" +
+        "    let mut s = 0\n" +
+        "    for i in 0..len(xs) - 1 {\n" +
+        "        s += xs[i] + xs[i + 1] + len(xs)\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "    for i in 1..len(xs) { s += xs[i - 1] }\n" +
+        "    print(s)\n" +
+        "    let mut fs = [1.5, 2.5, 3.5]\n" +
+        "    let mut f = 0.0\n" +
+        "    for i in 0..len(fs) { f += fs[i] }\n" +
+        "    print(str_float(f))\n" +
+        "    let mut bs = [true, false, true]\n" +
+        "    let mut c = 0\n" +
+        "    for i in 0..len(bs) {\n" +
+        "        if bs[i] { c += 1 }\n" +
+        "    }\n" +
+        "    print(c)\n" +
+        "    let mut j = 0\n" +
+        "    let mut t = 0\n" +
+        "    while j < len(xs) - 1 {\n" +
+        "        t += xs[j] + xs[j + 1]\n" +
+        "        j += 1\n" +
+        "    }\n" +
+        "    print(t)\n" +
+        "    let mut k = 0\n" +
+        "    let mut u = 0\n" +
+        "    while k <= len(xs) - 1 {\n" +
+        "        if k == 1 { k += 1; continue }\n" +
+        "        u += xs[k]\n" +
+        "        k += 1\n" +
+        "    }\n" +
+        "    print(u)\n" +
+        "    print(k)\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("loopbce", "162\n" + "222\n" + "7.5\n" +
+        "2\n" + "150\n" + "80\n" + "4\n")
+    probe_err("loopbce", "")
+    diff_probe("loopbcealias",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30]\n" +
+        "    let mut ys = xs\n" +
+        "    let mut s = 0\n" +
+        "    for i in 0..len(xs) {\n" +
+        "        if i == 1 { truncate(ys, 1) }\n" +
+        "        s += xs[i]\n" +
+        "        print(s)\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("loopbcealias", "10\n")
+    probe_err("loopbcealias",
+        "index out of bounds: 1 (len 1)\n")
+    diff_probe("loopbcewhilealias",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30]\n" +
+        "    let mut ys = xs\n" +
+        "    let mut s = 0\n" +
+        "    let mut j = 0\n" +
+        "    while j < len(xs) {\n" +
+        "        if j == 2 { truncate(ys, 2) }\n" +
+        "        s += xs[j]\n" +
+        "        print(s)\n" +
+        "        j += 1\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("loopbcewhilealias", "10\n" + "30\n")
+    probe_err("loopbcewhilealias",
+        "index out of bounds: 2 (len 2)\n")
+    diff_probe("loopbceoffset",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30]\n" +
+        "    let mut s = 0\n" +
+        "    for i in 0..len(xs) {\n" +
+        "        s += xs[i + 1]\n" +
+        "        print(s)\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("loopbceoffset", "20\n" + "50\n")
+    probe_err("loopbceoffset",
+        "index out of bounds: 3 (len 3)\n")
+    diff_probe("loopbceearlyinc",
+        "fn main() {\n" +
+        "    let mut xs = [10, 20, 30]\n" +
+        "    let mut s = 0\n" +
+        "    let mut j = 0\n" +
+        "    while j < len(xs) {\n" +
+        "        j += 1\n" +
+        "        s += xs[j]\n" +
+        "        print(s)\n" +
+        "    }\n" +
+        "    print(s)\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("loopbceearlyinc", "20\n" + "50\n")
+    probe_err("loopbceearlyinc",
+        "index out of bounds: 3 (len 3)\n")
+    pass("PASS native loop bounds elimination offsets and while counters (proc_run)")
     // Split scans with Knuth-Morris-Pratt: hits never
     // overlap and a separator-prefix run stays linear.
     diff_probe("splitkmp",
