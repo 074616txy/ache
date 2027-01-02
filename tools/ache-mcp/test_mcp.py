@@ -603,7 +603,7 @@ def main():
          "func inc2() int { g += 10; return g }\n"
          "func main() { fmt.Println(true && inc(), "
          "len(make([]int, inc2())), g) }\n",
-         "unsupported"),
+         "evaluation-order"),
         # A nil map write panics in Go; map_new() would
         # silently accept it.
         ("package main\nimport \"fmt\"\n"
