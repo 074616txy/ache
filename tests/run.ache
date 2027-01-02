@@ -2171,7 +2171,36 @@ fn check_check_diff_corpus() {
     check_diff_diverging()
     check_diff_minint_neg()
     check_diff_map_eval()
+    check_diff_named_early()
 }
+fn check_diff_named_early() {
+    // Named fixtures from the first check_diff stretch
+    // of run.sh, in shell order; their build/run and
+    // emit_diff assertions stay in the shell for now,
+    // the check_diff lines move here.
+    check_diff_source("lambda", "fn main() { let f = |x| x + 1; print(f(1)) }\n")
+    check_diff_source("badcallee", "fn main() { print((1)(nope)) }\n")
+    check_diff_source("barepat", "enum E { A(int), B } fn main() { let e = E.A(7); print(match e { E.A => 1, E.B => 2 }) }\n")
+    check_diff_source("barepat2", "enum E { A(int), B }\nfn main() {\n    let e = E.A(7)\n    print(match e {\n        E.A => 1,\n        E.B => 2\n    })\n}\n")
+    check_diff_source("wildpat", "enum E { A(int), B } fn main() { let e = E.A(7); print(match e { E.A(_) => 1, E.B => 2 }) }\n")
+    check_diff_source("boolmatch", "fn main() { print(match true { true => \"yes\", false => \"no\" }); print(match false { false => \"no\", true => \"yes\" }) }\n")
+    check_diff_source("exprstmt", "struct P { x: int }\nfn main() { [1, 2]; let mut x = 1; 1; x; P(1); \"s\"; 1.5; true; match 1 { 1 => 10, _ => 20 } x = 2; print(x) }\n")
+    check_diff_source("mapgetor", "fn main() { let mut counts = map_new(); print(map_get_or(counts, \"ache\", 7)); map_set(counts, \"ache\", 0); print(map_get_or(counts, \"ache\", 7)); print(map_get_or(counts, \"blood\", -1)); let words = [\"ache\", \"blood\", \"ache\", \"ache\", \"blood\"]; for w in words { map_set(counts, w, map_get_or(counts, w, 0) + 1) } print(map_get(counts, \"ache\")); print(map_get(counts, \"blood\")); print(map_len(counts)); let frozen = counts; print(map_get_or(frozen, \"ache\", 9)); print(map_get_or(frozen, \"nope\", 9)) }\n")
+    check_diff_source("readbig", "fn main() { print(len(read_file(arg(1)))); print(len(read_stdin())) }\n")
+    check_diff_source("fieldowner-neg", "struct Q { x: int } struct P { x: string } fn f() -> P { return P(\"s\") } fn g(v: int) -> int { return v } fn main() { print(g(f().x)) }\n")
+    check_diff_source("shadowctor", "enum E { A(int), B } fn main() { let E = 100; print(E); print(match E.A(7) { E.A(x) => x, E.B => 0 }) }\n")
+    check_diff_source("shadowbare", "enum E { A(int), B } fn main() { let E = 5; let v = E.B; print(E) }\n")
+    check_diff_source("shadow", "fn main() { let x = 10; if true { let x = x + 1; print(x) } }\n")
+    check_diff_source("fieldowner", "struct Other { v: int } struct Inner { v: string } struct Outer { inner: Inner } fn f() -> Inner { return Inner(\"s\") } fn main() { let o = Outer(Inner(\"t\")); print(o.inner.v); print(f().v) }\n")
+    check_diff_source("enumshadow", "struct P { x: int } enum E { A, B } fn main() { let E = P(7); print(E.x) }\n")
+    check_diff_source("typename", "enum E { A, B } fn f(E: E) -> int { return match E { E.A => 1, E.B => 2 } } fn main() { let E = E.B; print(f(E)); print(match E { E.A => 10, E.B => 20 }) }\n")
+    check_diff_source("forshadow", "enum E { A, B } fn main() { for E in 0..match E.B { E.A => 1, E.B => 2 } { print(E) } }\n")
+    check_diff_source("shadowty", "let x = 1\nfn main() { if true { let x = \"s\"; print(x + \"!\") } print(x + 1); for x in [\"a\"] { print(x + \"b\") } print(x + 2) }\n")
+    check_diff_source("voidarm", "fn main() { let mut xs = [1]; match 1 { 1 => push(xs, 42), _ => push(xs, 0) } print(xs[0]) }\n")
+    check_diff_source("badesc", "fn main() { print(\"a\\qb\") }\n")
+    print("PASS check_diff named early corpus (proc_run)")
+}
+
 // check_diff audit (run.sh at 998600b): 620 call sites.
 // Shadowed before this slice: 349 sites -- the examples/
 // compiler glob, type-name, position and diverging loops

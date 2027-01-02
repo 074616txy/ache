@@ -1209,14 +1209,11 @@ reject "call of literal" 'fn main() { print((1)(2)) }'
 reject "call of call result" 'fn f() -> int { return 1 } fn main() { print(f()(2)) }'
 reject "lambda" 'fn main() { let f = |x| x + 1; print(f(1)) }'
 printf 'fn main() { let f = |x| x + 1; print(f(1)) }\n' > "$T/ache-lambda.ache"
-check_diff "$T/ache-lambda.ache"
 # a bad call target still checks its arguments first
 printf 'fn main() { print((1)(nope)) }\n' > "$T/ache-badcallee.ache"
-check_diff "$T/ache-badcallee.ache"
 # a bare payload variant pattern would silently drop the payload;
 # (_) is the explicit spelling, in seed and self-hosted checker alike
 printf 'enum E { A(int), B } fn main() { let e = E.A(7); print(match e { E.A => 1, E.B => 2 }) }\n' > "$T/ache-barepat.ache"
-check_diff "$T/ache-barepat.ache"
 reject "bare payload pattern" 'enum E { A(int), B } fn main() { let e = E.A(7); print(match e { E.A => 1, E.B => 2 }) }'
 # the diagnostic points at the offending arm, not the match, and
 # names the (_) spelling
@@ -1226,12 +1223,9 @@ case "$err" in
     "error 5:"*"(_) to ignore it: 'A'") ;;
     *) echo "FAIL bare payload diagnostic: $err"; exit 1 ;;
 esac
-check_diff "$T/ache-barepat2.ache"
 printf 'enum E { A(int), B } fn main() { let e = E.A(7); print(match e { E.A(_) => 1, E.B => 2 }) }\n' > "$T/ache-wildpat.ache"
-check_diff "$T/ache-wildpat.ache"
 # bool match with both arms is exhaustive without a wildcard
 printf 'fn main() { print(match true { true => "yes", false => "no" }); print(match false { false => "no", true => "yes" }) }\n' > "$T/ache-boolmatch.ache"
-check_diff "$T/ache-boolmatch.ache"
 "$SEED" build "$T/ache-boolmatch.ache" -o "$T/ache-boolmatch"
 out=$("$T/ache-boolmatch") || { echo "FAIL bool match exhaustive (rc=$?)"; exit 1; }
 [ "$out" = "yes
@@ -1243,7 +1237,6 @@ printf 'struct P { x: int }\nfn main() { [1, 2]; let mut x = 1; 1; x; P(1); "s";
 "$SEED" build "$T/ache-exprstmt.ache" -o "$T/ache-exprstmt"
 out=$("$T/ache-exprstmt") || { echo "FAIL expression statement (rc=$?)"; exit 1; }
 [ "$out" = "2" ] || { echo "FAIL expression statement"; exit 1; }
-check_diff "$T/ache-exprstmt.ache"
 printf 'fn main() { 1 / 0; print(1) }\n' > "$T/ache-exprtrap.ache"
 "$SEED" build "$T/ache-exprtrap.ache" -o "$T/ache-exprtrap"
 expect_fail 1 "expression statement trap ran" "$T/ache-exprtrap" > "$T/ache-exprtrap.out" 2> "$T/ache-exprtrap.err"
@@ -1287,7 +1280,6 @@ printf 'fn main() { let mut counts = map_new(); print(map_get_or(counts, "ache",
 2
 3
 9" ] || { echo "FAIL map_get_or"; "$T/ache-mapgetor"; exit 1; }
-check_diff "$T/ache-mapgetor.ache"
 emit_diff "$T/ache-mapgetor.ache"
 reject "map_get_or map type" 'fn main() { print(map_get_or(1, "k", 0)) }'
 check_diff "$T/ache-reject.ache"
@@ -1383,7 +1375,6 @@ for n in 0 1 8191 8192 65535 65536 65537 200000; do
     [ "$("$T/ache-readbig" "$T/ache-readbig.bin" < "$T/ache-readbig.bin")" = "$n
 $n" ] || { echo "FAIL read_file/read_stdin size $n"; exit 1; }
 done
-check_diff "$T/ache-readbig.ache"
 emit_diff "$T/ache-readbig.ache"
 # IO failures exit 2 everywhere: a generated program trapping in
 # read_file/list_dir/read_line/read_stdin, the seed CLI, and the
@@ -1421,7 +1412,6 @@ out=$("$T/ache-fieldowner") || { echo "FAIL field owner type (rc=$?)"; exit 1; }
 [ "$out" = "t
 s" ] || { echo "FAIL field owner type"; exit 1; }
 printf 'struct Q { x: int } struct P { x: string } fn f() -> P { return P("s") } fn g(v: int) -> int { return v } fn main() { print(g(f().x)) }\n' > "$T/ache-fieldowner-neg.ache"
-check_diff "$T/ache-fieldowner-neg.ache"
 printf 'struct P { x: int } enum E { A, B } fn main() { let E = P(7); print(E.x) }\n' > "$T/ache-enumshadow.ache"
 "$SEED" build "$T/ache-enumshadow.ache" -o "$T/ache-enumshadow"
 out=$("$T/ache-enumshadow") || { echo "FAIL enum name shadowed by local (rc=$?)"; exit 1; }
@@ -1442,12 +1432,10 @@ out=$("$T/ache-forshadow") || { echo "FAIL loop variable shadows enum in bound (
 # bare variant is field access on the local and the diagnostic
 # names the shadow
 printf 'enum E { A(int), B } fn main() { let E = 100; print(E); print(match E.A(7) { E.A(x) => x, E.B => 0 }) }\n' > $T/ache-shadowctor.ache
-check_diff $T/ache-shadowctor.ache
 "$SEED" build $T/ache-shadowctor.ache -o $T/ache-shadowctor
 [ "$($T/ache-shadowctor)" = "100
 7" ] || { echo "FAIL variant construction under shadow"; exit 1; }
 printf 'enum E { A(int), B } fn main() { let E = 5; let v = E.B; print(E) }\n' > $T/ache-shadowbare.ache
-check_diff $T/ache-shadowbare.ache
 "$SEED" check $T/ache-shadowbare.ache 2> $T/ache-seed.err || true
 printf "error 1:55: variant hidden by the local variable named 'E'\n" | diff - $T/ache-seed.err
 # emitter written in Ache: output must match the seed emit-c byte for
@@ -1465,19 +1453,16 @@ emit_diff "$T/ache-shadowcoll3.ache"
 # the shadowing fixtures above the emitter build only ever ran the
 # seed; diff them too, plus a name shadowed by a different type and
 # used again after the block, so a stale per-node type cannot hide
-for f in "$T/ache-shadow.ache" "$T/ache-fieldowner.ache" "$T/ache-enumshadow.ache" "$T/ache-typename.ache" "$T/ache-forshadow.ache"; do check_diff "$f"; emit_diff "$f"; done
+for f in "$T/ache-shadow.ache" "$T/ache-fieldowner.ache" "$T/ache-enumshadow.ache" "$T/ache-typename.ache" "$T/ache-forshadow.ache"; do emit_diff "$f"; done
 printf 'let x = 1\nfn main() { if true { let x = "s"; print(x + "!") } print(x + 1); for x in ["a"] { print(x + "b") } print(x + 2) }\n' > "$T/ache-shadowty.ache"
-check_diff "$T/ache-shadowty.ache"
 emit_diff "$T/ache-shadowty.ache"
 printf 'fn main() { let mut xs = [1]; match 1 { 1 => push(xs, 42), _ => push(xs, 0) } print(xs[0]) }\n' > "$T/ache-voidarm.ache"
-check_diff "$T/ache-voidarm.ache"
 emit_diff "$T/ache-voidarm.ache"
 emit_diff "$T/ache-boolmatch.ache"
 emit_diff "$T/ache-badcallee.ache"
 emit_diff "$T/ache-lambda.ache"
 emit_diff "$T/ache-exprstmt.ache"
 emit_diff "$T/ache-exprtrap.ache"
-check_diff "$T/ache-badesc.ache"
 emit_diff "$T/ache-badesc.ache"
 emit_diff "$T/ache-escapes.ache"
 "$SEED" build compiler/emit.ache -o $T/ache-emit
@@ -1508,14 +1493,12 @@ emit_diff $T/ache-shadowcoll1.ache
 emit_diff $T/ache-shadowcoll2.ache
 emit_diff $T/ache-shadowcoll3.ache
 printf 'fn main() { let mut xs = [1]; match 1 { 1 => push(xs, 42), _ => push(xs, 0) } print(xs[0]) }\n' > $T/ache-voidarm.ache
-check_diff $T/ache-voidarm.ache
 emit_diff $T/ache-voidarm.ache
 emit_diff $T/ache-boolmatch.ache
 emit_diff $T/ache-badcallee.ache
 emit_diff $T/ache-lambda.ache
 emit_diff $T/ache-exprstmt.ache
 emit_diff $T/ache-exprtrap.ache
-check_diff $T/ache-badesc.ache
 emit_diff $T/ache-badesc.ache
 emit_diff $T/ache-escapes.ache
 # the checker and emitter mirrors scan CR line endings the same way
