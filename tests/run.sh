@@ -7698,10 +7698,23 @@ emit_diff "$T/ache-builder-diff.ache"
 "$T/ache-builder-diff" > "$T/ache-builder-diff.out"
 printf '1\n1\n1\n1\n1\n1\n0\n1\nbuilder differential ok\n' > "$T/ache-builder-diff.expected"
 diff "$T/ache-builder-diff.expected" "$T/ache-builder-diff.out" || { echo "FAIL builder differential"; exit 1; }
+# The perf driver measures itself with cpu_time_ms (CPU
+# time, not wall clock, so a loaded machine cannot flake
+# this) and exits 1 over budget; peak RSS is printed for
+# diagnosis only. Measured on the development machine:
+# 4 MB from 400k appends plus 200k char appends is well
+# under 0.1 s CPU; the same shape with s += is quadratic
+# and leaks every intermediate (100 KB built that way
+# already took ~0.4 s CPU and ~480 MB RSS), so a 2 s
+# budget separates linear from quadratic with a wide
+# margin on either side. cpu_time_ms postdates the
+# stage0 seed, so this driver is built with the unified
+# compiler, like tests/pathoracle.ache.
 cat std/builder.ache > "$T/ache-builder-perf.ache"
 cat >> "$T/ache-builder-perf.ache" <<'EOF'
 
-fn main() {
+fn main() -> int {
+    let start = cpu_time_ms()
     let b = builder_new()
     let mut i = 0
     while i < 400000 {
@@ -7716,43 +7729,31 @@ fn main() {
         j += 1
     }
     print(len(builder_build(c)))
+    let cpu = cpu_time_ms() - start
+    print("builder perf: " + str(cpu) +
+        " ms CPU (budget 2000 ms), peak RSS " +
+        str(peak_rss_bytes()) + " bytes")
+    if cpu >= 2000 {
+        return 1
+    }
+    return 0
 }
 EOF
-"$SEED" build "$T/ache-builder-perf.ache" -o "$T/ache-builder-perf"
-command -v python3 > /dev/null 2>&1 || { echo "FAIL builder perf budget needs python3"; exit 1; }
-python3 - "$T/ache-builder-perf" <<'PYEOF' || { echo "FAIL builder perf budget"; exit 1; }
-import os, sys
-
-# CPU time (rusage), not wall clock, so a loaded machine cannot
-# flake this. Measured on the development machine: 4 MB from
-# 400k appends plus 200k char appends is well under 0.1 s CPU;
-# the same shape with s += is quadratic and leaks every
-# intermediate (100 KB built that way already took ~0.4 s CPU
-# and ~480 MB RSS), so a 2 s budget separates linear from
-# quadratic with a wide margin on either side.
-r, w = os.pipe()
-pid = os.fork()
-if pid == 0:
-    os.dup2(w, 1)
-    os.close(r)
-    os.close(w)
-    os.execv(sys.argv[1], [sys.argv[1]])
-os.close(w)
-out = b""
-while True:
-    chunk = os.read(r, 4096)
-    if not chunk:
-        break
-    out += chunk
-os.close(r)
-_, status, ru = os.wait4(pid, 0)
-cpu = ru.ru_utime + ru.ru_stime
-if status != 0 or out != b"4000000\n200000\n":
-    print("FAIL builder perf output", status, out)
-    sys.exit(1)
-print("builder perf: %.3f s CPU (budget 2 s)" % cpu)
-sys.exit(0 if cpu < 2.0 else 1)
-PYEOF
+"$T/ache-unified" build --target linux-x86_64 \
+    "$T/ache-builder-perf.ache" -o "$T/ache-builder-perf" \
+    || { echo "FAIL builder perf build"; exit 1; }
+$TO "$T/ache-builder-perf" > "$T/ache-builder-perf.out" \
+    || { cat "$T/ache-builder-perf.out"; \
+        echo "FAIL builder perf budget"; exit 1; }
+head -2 "$T/ache-builder-perf.out" > "$T/ache-builder-perf.head"
+printf '4000000\n200000\n' > "$T/ache-builder-perf.expected"
+diff "$T/ache-builder-perf.expected" "$T/ache-builder-perf.head" \
+    || { echo "FAIL builder perf output"; exit 1; }
+grep -Eq '^builder perf: [0-9]+ ms CPU \(budget 2000 ms\), peak RSS [0-9]+ bytes$' \
+    "$T/ache-builder-perf.out" \
+    || { cat "$T/ache-builder-perf.out"; \
+        echo "FAIL builder perf line"; exit 1; }
+cat "$T/ache-builder-perf.out"
 # std/test.ache is pure Ache with no main of its own; use is by
 # concatenation, so the drivers below are test.ache plus a main.
 # The passing driver covers every assertion kind and pins the
@@ -7853,10 +7854,11 @@ diff "$T/ache-ex-testing.expected" "$T/ache-ex-testing.out" || { echo "FAIL test
 # std/args.ache and std/text.ache are pure Ache with no main of
 # their own; use is by concatenation, so the drivers below are the
 # library plus a main. The args driver registers a fixed spec and
-# prints a canonical result; the python block diffs it against
-# hand-pinned expectations for the documented grammar, including
-# the deliberate divergences from argparse (no abbreviation,
-# intermixed positionals, strict int grammar, help precedence).
+# prints a canonical result; tests/argsoracle.ache diffs it
+# against hand-pinned expectations for the documented grammar,
+# including the deliberate divergences from argparse (no
+# abbreviation, intermixed positionals, strict int grammar,
+# help precedence).
 # The text driver dispatches on argv and transforms stdin; the
 # python block diffs it against str.center, str.title, textwrap
 # and a dict.fromkeys dedupe where the semantics agree, and pins
@@ -7942,125 +7944,17 @@ cat > "$T/ache-args-errkeep.expected" <<'EOF'
 0
 EOF
 diff "$T/ache-args-errkeep.expected" "$T/ache-args-errkeep.out" || { echo "FAIL args errkeep"; exit 1; }
-command -v python3 > /dev/null 2>&1 || { echo "FAIL args differential needs python3"; exit 1; }
-python3 - "$T/ache-args-driver" <<'PYEOF' || { echo "FAIL args differential"; exit 1; }
-import subprocess, sys
-DRIVER = sys.argv[1]
-def ok(verbose=0, quiet=0, output="-", count=1, ratio="0.5", tags=(), files=()):
-    lines = ["verbose=%d" % verbose, "quiet=%d" % quiet,
-             "output=%s" % output, "count=%d" % count, "ratio=%s" % ratio]
-    lines += ["tag=[%s]" % t for t in tags]
-    lines += ["file=[%s]" % f for f in files]
-    return "\n".join(lines) + "\n"
-CASES = [
-    ([], ok(), 0),
-    (["f"], ok(files=["f"]), 0),
-    (["a", "b"], ok(files=["a", "b"]), 0),
-    (["-"], ok(files=["-"]), 0),
-    (["--"], ok(), 0),
-    (["--", "-v"], ok(files=["-v"]), 0),
-    (["--", "--help"], ok(files=["--help"]), 0),
-    (["--", "--"], ok(files=["--"]), 0),
-    (["f", "--", "-o"], ok(files=["f", "-o"]), 0),
-    (["-v"], ok(verbose=1), 0),
-    (["-vv"], ok(verbose=2), 0),
-    (["-vq"], ok(verbose=1, quiet=1), 0),
-    (["-qv"], ok(verbose=1, quiet=1), 0),
-    (["-vqv"], ok(verbose=2, quiet=1), 0),
-    (["-q", "-q"], ok(quiet=1), 0),
-    (["-o", "out"], ok(output="[out]"), 0),
-    (["-oout"], ok(output="[out]"), 0),
-    (["-o=out"], ok(output="[out]"), 0),
-    (["-vo", "out"], ok(verbose=1, output="[out]"), 0),
-    (["-voout"], ok(verbose=1, output="[out]"), 0),
-    (["-ov"], ok(output="[v]"), 0),
-    (["-o", "-"], ok(output="[-]"), 0),
-    (["-n", "42"], ok(count=42), 0),
-    (["-n42"], ok(count=42), 0),
-    (["-n-5"], ok(count=-5), 0),
-    (["-vn", "7"], ok(verbose=1, count=7), 0),
-    (["-o", "a=b"], ok(output="[a=b]"), 0),
-    (["-o", ""], ok(output="[]"), 0),
-    (["--verbose", "--verbose"], ok(verbose=2), 0),
-    (["--quiet"], ok(quiet=1), 0),
-    (["--output", "out"], ok(output="[out]"), 0),
-    (["--output=out"], ok(output="[out]"), 0),
-    (["--output="], ok(output="[]"), 0),
-    (["--output=-v"], ok(output="[-v]"), 0),
-    (["--count=-5"], ok(count=-5), 0),
-    (["--count", "-5"], ok(count=-5), 0),
-    (["--tag", "a", "--tag=b"], ok(tags=["a", "b"]), 0),
-    (["--output", "a", "--output", "b"], ok(output="[b]"), 0),
-    (["--tag="], ok(tags=[""]), 0),
-    (["--ratio", "1.5"], ok(ratio="1.5"), 0),
-    (["--ratio=.25"], ok(ratio="0.25"), 0),
-    (["--ratio", "-2e3"], ok(ratio="-2000.0"), 0),
-    (["f", "-v", "g"], ok(verbose=1, files=["f", "g"]), 0),
-    (["-v", "f", "-o", "out", "g"],
-     ok(verbose=1, output="[out]", files=["f", "g"]), 0),
-    (["--tag", "a", "f", "--tag", "b"],
-     ok(tags=["a", "b"], files=["f"]), 0),
-    (["f", "-5"], ok(files=["f", "-5"]), 0),
-    (["-5"], ok(files=["-5"]), 0),
-    (["--count", "007"], ok(count=7), 0),
-    (["--count", "-0"], ok(count=0), 0),
-    (["--count", "9223372036854775807"],
-     ok(count=9223372036854775807), 0),
-    (["--count", "-9223372036854775808"],
-     ok(count=-9223372036854775808), 0),
-    (["-h"], "HELP\n", 0),
-    (["--help"], "HELP\n", 0),
-    (["-v", "-h"], "HELP\n", 0),
-    (["-h", "--unknown"], "HELP\n", 0),
-    (["--version"], "VERSION\n", 0),
-    (["--output=a=b=c"], ok(output="[a=b=c]"), 0),
-    (["a b"], ok(files=["a b"]), 0),
-    ([""], ok(files=[""]), 0),
-]
-ERRORS = [
-    (["-o"], 2), (["-o", "-v"], 2), (["-o", "--"], 2),
-    (["--output"], 2), (["--output", "-v"], 2),
-    (["--verb"], 1), (["--verbos"], 1), (["--unknown"], 1),
-    (["--unknown=x"], 1), (["-x"], 1), (["-vx"], 1), (["-xv"], 1),
-    (["---"], 1), (["---x"], 1), (["--=x"], 1), (["--="], 1),
-    (["-v=2"], 4), (["--verbose=true"], 4), (["--quiet="], 4),
-    (["--count", "9223372036854775808"], 3),
-    (["--count", "-9223372036854775809"], 3),
-    (["--count=+7"], 3), (["--count=7_000"], 3),
-    (["--count= 7"], 3), (["--count=7 "], 3),
-    (["--count=0x10"], 3), (["--count=3.5"], 3),
-    (["--count="], 3), (["--count=abc"], 3),
-    (["--ratio=inf"], 3), (["--ratio=nan"], 3),
-    (["--ratio=1e999"], 3), (["--ratio=."], 3),
-    (["--unknown", "-h"], 1), (["-o", "-h"], 2),
-]
-fails = 0
-for argv, want, wantrc in CASES:
-    r = subprocess.run([DRIVER] + argv, capture_output=True,
-                       timeout=30)
-    got = r.stdout.decode()
-    if r.returncode != wantrc or got != want or r.stderr:
-        fails += 1
-        print("FAIL args %r rc=%d want %r got %r err %r"
-              % (argv, r.returncode, want, got, r.stderr))
-for argv, kind in ERRORS:
-    r = subprocess.run([DRIVER] + argv, capture_output=True,
-                       timeout=30)
-    got = r.stdout.decode()
-    if r.returncode != 2 or not got.startswith("ERR %d " % kind) \
-            or r.stderr:
-        fails += 1
-        print("FAIL args-err %r rc=%d want kind %d got %r"
-              % (argv, r.returncode, kind, got))
-# The suggestion is part of the diagnostic contract.
-r = subprocess.run([DRIVER, "--verbos"], capture_output=True, timeout=30)
-if b"did you mean '--verbose'" not in r.stdout:
-    fails += 1
-    print("FAIL args suggestion: %r" % r.stdout)
-total = len(CASES) + len(ERRORS) + 1
-print("args differential: %d cases, %d failures" % (total, fails))
-sys.exit(1 if fails else 0)
-PYEOF
+# The oracle is tests/argsoracle.ache: pinned vectors
+# for the documented grammar plus the hand-pinned error
+# kinds and suggestion wording, compared against the
+# driver above case by case. proc_run postdates the
+# seed, so it is built with the unified compiler, like
+# tests/run.ache.
+"$T/ache-unified" build --target linux-x86_64 \
+    tests/argsoracle.ache -o "$T/ache-argsoracle" \
+    || { echo "FAIL tests/argsoracle.ache build"; exit 1; }
+$TO "$T/ache-argsoracle" "$T/ache-args-driver" "$T" \
+    || { echo "FAIL args differential"; exit 1; }
 cat std/text.ache > "$T/ache-text-driver.ache"
 cat >> "$T/ache-text-driver.ache" <<'EOF'
 
