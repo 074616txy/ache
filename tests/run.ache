@@ -4871,6 +4871,11 @@ fn check_diag_golden() {
         "struct P {\n    x: int\n}\nfn main() {\n    let c = chan[P](1)\n    print(1)\n}\n")
     diag_golden("chanbytes", "2:18",
         "fn main() {\n    let c = chan[bytes](1)\n    print(1)\n}\n")
+    // Calling a field that exists but holds no function
+    // names the field, anchored at the field name, not
+    // an unknown method.
+    diag_golden("fieldcall", "6:13",
+        "struct P {\n    x: int\n}\nfn main() {\n    let p = P(1)\n    print(p.x())\n}\n")
     pass("PASS diag golden corpus (proc_run)")
 }
 
