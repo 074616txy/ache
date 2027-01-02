@@ -3332,7 +3332,7 @@ fn builtin_ret(name: string) -> int {
     if name == "write_file" || name == "map_has" || name == "map_remove" || name == "contains" ||
        name == "starts_with" || name == "ends_with" || name == "env_has" ||
        name == "env_set" || name == "env_unset" || name == "chdir" ||
-       name == "append_file" || name == "write_bytes" ||
+       name == "append_file" || name == "write_bytes" || name == "append_bytes" ||
        name == "make_executable" || name == "file_exists" ||
        name == "is_dir" || name == "is_file" || name == "mkdir" ||
        name == "file_readable" || name == "is_symlink" || name == "set_file_mode" || name == "rlimit_set" || name == "mkdir_all" ||
@@ -5269,7 +5269,7 @@ fn is_reserved(name: string) -> bool {
                  "map_keys", "parse_float", "str_float", "fields", "lines",
                  "env_get",
                  "env_has", "env_set", "env_unset", "cwd", "chdir", "pid", "append_file", "sort", "read_line", "read_stdin",
-                 "write_bytes", "make_executable", "now_ms", "monotonic_ms",
+                 "write_bytes", "append_bytes", "make_executable", "now_ms", "monotonic_ms",
                  "sleep_ms", "abs", "min", "max", "gcd", "lcm", "sort_strings",
                  "clamp", "signum", "pow_int", "capitalize", "is_alnum",
                  "reverse", "list_dir", "path_join", "path_dir",
@@ -6054,7 +6054,7 @@ fn builtin_arity(name: string) -> int {
        name == "trunc" {
         return 1
     }
-    if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
+    if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "append_bytes" || name == "byte_at" || name == "map_get" ||
        name == "map_has" || name == "map_remove" || name == "join" || name == "split" ||
        name == "starts_with" || name == "ends_with" || name == "repeat" ||
        name == "parse_int_or" || name == "parse_float_or" || name == "gcd" ||
@@ -6201,7 +6201,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         }
         return 0
     }
-    if name == "write_bytes" {
+    if name == "write_bytes" || name == "append_bytes" {
         if ai == 0 {
             return 3
         }
@@ -11851,7 +11851,7 @@ fn is_passthrough_builtin(name: string) -> bool {
            name == "cpu_time_ms" || name == "append_file" ||
            name == "sort" || name == "read_line" || name == "read_stdin" ||
            name == "now_ms" || name == "monotonic_ms" || name == "sleep_ms" ||
-           name == "write_bytes" || name == "make_executable" ||
+           name == "write_bytes" || name == "append_bytes" || name == "make_executable" ||
            name == "sort_strings" || name == "reverse" || name == "list_dir" ||
            name == "path_join" || name == "path_dir" || name == "path_base" ||
            name == "path_ext" || name == "path_stem" ||
@@ -16277,15 +16277,22 @@ fn emit_prelude() {
     // and untouched, and a write or close failure unlinks
     // the file this call created, so no partial output is
     // left behind -- the native backend's semantics.
+    // append_bytes is the append_file counterpart for binary
+    // data: it creates the file when missing (mode 0666
+    // before umask, like append_file) and appends otherwise,
+    // following symlinks; a failed write leaves whatever
+    // prefix landed, exactly as append_file does, because
+    // the file was not this call's to unlink.
     // make_executable adds the execute bits,
     // keeping the rest of the mode.
-    w("static __attribute__((unused)) bool ache_write_bytes(const char* path, AcheArray* bytes) {\n")
+    w("static bool ache_bytes_to_file(const char* path, AcheArray* bytes, int append, const char* who) {\n")
     w("  for (int64_t i = 0; i < bytes->len; i++)\n")
-    w("    if (bytes->data[i] < 0 || bytes->data[i] > 255) { fflush(stdout); fprintf(stderr, \"write_bytes: byte out of range\\n\"); exit(1); }\n")
+    w("    if (bytes->data[i] < 0 || bytes->data[i] > 255) { fflush(stdout); fprintf(stderr, \"%s: byte out of range\\n\", who); exit(1); }\n")
     w("  if (!strcmp(path, \"/dev/stdin\")) return false;\n")
     w("  int is_std = !strcmp(path, \"/dev/stdout\") || !strcmp(path, \"/dev/stderr\");\n")
     w("  FILE* f = NULL; int fd = -1;\n")
-    w("  if (is_std) { f = ache_open_write(path, \"wb\"); if (!f) return false; }\n")
+    w("  if (is_std) { f = ache_open_write(path, append ? \"ab\" : \"wb\"); if (!f) return false; }\n")
+    w("  else if (append) { fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666); if (fd < 0) return false; }\n")
     w("  else { fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600); if (fd < 0) return false; }\n")
     w("  unsigned char buf[8192]; size_t n = 0; int ok = 1;\n")
     w("  for (int64_t i = 0; i <= bytes->len && ok; i++) {\n")
@@ -16298,9 +16305,11 @@ fn emit_prelude() {
     w("  }\n")
     w("  if (is_std) return ache_close_stream(f) == 0 && ok;\n")
     w("  if (close(fd) != 0) ok = 0;\n")
-    w("  if (!ok) unlink(path);\n")
+    w("  if (!ok && !append) unlink(path);\n")
     w("  return ok != 0;\n")
     w("}\n")
+    w("static __attribute__((unused)) bool ache_write_bytes(const char* path, AcheArray* bytes) { return ache_bytes_to_file(path, bytes, 0, \"write_bytes\"); }\n")
+    w("static __attribute__((unused)) bool ache_append_bytes(const char* path, AcheArray* bytes) { return ache_bytes_to_file(path, bytes, 1, \"append_bytes\"); }\n")
     w("/* to_bytes/from_bytes convert between a string and its byte array,\n")
     w("   the in-memory counterpart of write_bytes: to_bytes is O(n) where\n")
     w("   byte_at in a loop re-measures the string. A string cannot hold\n")
