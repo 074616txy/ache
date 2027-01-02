@@ -2839,6 +2839,8 @@ fn instantiate_generic(decl: int, args: [string]) -> string {
         push(st_name, spelling)
         push(st_arity, nfields)
         push(st_var_count, nfields)
+        push(st_first_fld, 0)
+        push(st_first_var, 0)
         push(st_node, clone)
         map_set(st_idx, spelling, len(st_name) - 1)
         // Register every field before resolving any field type:
@@ -2854,7 +2856,17 @@ fn instantiate_generic(decl: int, args: [string]) -> string {
             push(fld_aux, "")
             push(fld_type_node, nchild[p])
             let fi = len(fld_name) - 1
-            map_set(fld_idx, spelling + "." + ntext[p], fi)
+            if st_first_fld[st_find(spelling)] == 0 {
+                st_first_fld[st_find(spelling)] = fi
+            }
+            let fcnt = map_get_or(fld_chain_cnt, ntext[p], 0)
+            if fcnt > 0 {
+                push(fld_next, map_get(fld_chain_idx, ntext[p]))
+            } else {
+                push(fld_next, 0)
+            }
+            map_set(fld_chain_cnt, ntext[p], fcnt + 1)
+            map_set(fld_chain_idx, ntext[p], fi)
             if !map_has(fld_name_idx, ntext[p]) {
                 map_set(fld_name_idx, ntext[p], fi)
             }
