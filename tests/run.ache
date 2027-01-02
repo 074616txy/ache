@@ -643,6 +643,7 @@ fn check_reject_corpus() {
     clear(reject_diffs)
     reject_cases_1()
     reject_cases_2()
+    reject_cases_3()
     let mut i = 0
     while i < len(reject_labels) {
         reject_one(reject_labels[i], reject_sources[i],
@@ -957,6 +958,159 @@ fn reject_cases_2() {
         "fn main() { print(lcm(1, \"x\")) }", true)
     add_reject("gcd arity",
         "fn main() { print(gcd(1)) }", true)
+}
+
+fn reject_cases_3() {
+    add_reject("gcd redefinition",
+        "fn gcd(a: int, b: int) -> int { return a } fn main() { }", true)
+    add_reject("lcm redefinition",
+        "fn lcm(a: int, b: int) -> int { return a } fn main() { }", true)
+    add_reject("let shadows gcd",
+        "fn main() { let gcd = 1; print(gcd) }", true)
+    add_reject("sort_strings int array",
+        "fn main() { let mut xs = [2, 1]; sort_strings(xs) }", true)
+    add_reject("sort_strings immutable",
+        "fn main() { let ws = [\"b\", \"a\"]; sort_strings(ws) }", true)
+    add_reject("reverse immutable",
+        "fn main() { let xs = [1, 2]; reverse(xs) }", true)
+    add_reject("reverse string",
+        "fn main() { let mut s = \"ab\"; reverse(s) }", true)
+    add_reject("reverse is void",
+        "fn main() { let mut xs = [1]; print(reverse(xs)) }", true)
+    add_reject("sort_strings redefinition",
+        "fn sort_strings(xs: int) { } fn main() { }", true)
+    add_reject("pop immutable",
+        "fn main() { let xs = [1, 2]; print(pop(xs)) }", true)
+    add_reject("pop string",
+        "fn main() { let mut s = \"ab\"; print(pop(s)) }", true)
+    add_reject("pop arity",
+        "fn main() { let mut xs = [1]; print(pop(xs, xs)) }", true)
+    add_reject("pop redefinition",
+        "fn pop(xs: int) -> int { return xs } fn main() { }", true)
+    add_reject("remove_at immutable",
+        "fn main() { let xs = [1, 2]; print(remove_at(xs, 0)) }", true)
+    add_reject("remove_at string",
+        "fn main() { let mut s = \"ab\"; print(remove_at(s, 0)) }", true)
+    add_reject("remove_at index type",
+        "fn main() { let mut xs = [1]; print(remove_at(xs, \"0\")) }", true)
+    add_reject("remove_at arity",
+        "fn main() { let mut xs = [1]; print(remove_at(xs)) }", true)
+    add_reject("remove_at redefinition",
+        "fn remove_at(xs: int, i: int) -> int { return i } fn main() { }", true)
+    add_reject("insert immutable",
+        "fn main() { let xs = [1, 2]; insert(xs, 0, 9) }", true)
+    add_reject("insert string",
+        "fn main() { let mut s = \"ab\"; insert(s, 0, 9) }", true)
+    add_reject("insert index type",
+        "fn main() { let mut xs = [1]; insert(xs, \"0\", 9) }", true)
+    add_reject("insert value type",
+        "fn main() { let mut xs = [1]; insert(xs, 0, \"9\") }", true)
+    add_reject("insert string value type",
+        "fn main() { let mut ws = [\"a\"]; insert(ws, 0, 9) }", true)
+    add_reject("insert arity",
+        "fn main() { let mut xs = [1]; insert(xs, 0) }", true)
+    add_reject("insert is void",
+        "fn main() { let mut xs = [1]; print(insert(xs, 0, 9)) }", true)
+    add_reject("insert redefinition",
+        "fn insert(xs: int, i: int, v: int) { } fn main() { }", true)
+    add_reject("clear immutable",
+        "fn main() { let xs = [1, 2]; clear(xs) }", true)
+    add_reject("clear string",
+        "fn main() { let mut s = \"ab\"; clear(s) }", true)
+    add_reject("clear arity",
+        "fn main() { let mut xs = [1]; clear(xs, xs) }", true)
+    add_reject("clear is void",
+        "fn main() { let mut xs = [1]; print(clear(xs)) }", true)
+    add_reject("clear redefinition",
+        "fn clear(xs: int) { } fn main() { }", true)
+    add_reject("truncate immutable",
+        "fn main() { let xs = [1, 2]; truncate(xs, 1) }", true)
+    add_reject("truncate string",
+        "fn main() { let mut s = \"ab\"; truncate(s, 1) }", true)
+    add_reject("truncate length type",
+        "fn main() { let mut xs = [1]; truncate(xs, \"1\") }", true)
+    add_reject("truncate arity",
+        "fn main() { let mut xs = [1]; truncate(xs) }", true)
+    add_reject("truncate is void",
+        "fn main() { let mut xs = [1]; print(truncate(xs, 0)) }", true)
+    add_reject("truncate redefinition",
+        "fn truncate(xs: int, n: int) { } fn main() { }", true)
+    add_reject("swap immutable",
+        "fn main() { let xs = [1, 2]; swap(xs, 0, 1) }", true)
+    add_reject("swap string",
+        "fn main() { let mut s = \"ab\"; swap(s, 0, 1) }", true)
+    add_reject("swap index type",
+        "fn main() { let mut xs = [1]; swap(xs, 0, \"1\") }", true)
+    add_reject("swap arity",
+        "fn main() { let mut xs = [1]; swap(xs, 0) }", true)
+    add_reject("swap is void",
+        "fn main() { let mut xs = [1]; print(swap(xs, 0, 0)) }", true)
+    add_reject("swap redefinition",
+        "fn swap(xs: int, i: int, j: int) { } fn main() { }", true)
+    add_reject("ends_with arity",
+        "fn main() { print(ends_with(\"a\")) }", true)
+    add_reject("ends_with int arg",
+        "fn main() { print(ends_with(\"a\", 1)) }", true)
+    add_reject("ends_with redefinition",
+        "fn ends_with(a: string, b: string) -> bool { return true } fn main() { }", true)
+    add_reject("replace arity",
+        "fn main() { print(replace(\"a\", \"b\")) }", true)
+    add_reject("replace int arg",
+        "fn main() { print(replace(\"a\", \"b\", 1)) }", true)
+    add_reject("replace redefinition",
+        "fn replace(a: string, b: string, c: string) -> string { return a } fn main() { }", true)
+    add_reject("split arity",
+        "fn main() { print(len(split(\"a\"))) }", true)
+    add_reject("split int separator",
+        "fn main() { print(len(split(\"a\", 1))) }", true)
+    add_reject("split redefinition",
+        "fn split(s: string, sep: string) -> string { return s } fn main() { print(len(split(\"a\", \",\"))) }", true)
+    add_reject("starts_with arity",
+        "fn main() { print(starts_with(\"a\")) }", true)
+    add_reject("starts_with int arg",
+        "fn main() { print(starts_with(\"a\", 1)) }", true)
+    add_reject("starts_with redefinition",
+        "fn starts_with(a: string, b: string) -> bool { return true } fn main() { }", false)
+    add_reject("strip_prefix arity",
+        "fn main() { print(strip_prefix(\"a\")) }", true)
+    add_reject("strip_prefix int arg",
+        "fn main() { print(strip_prefix(\"a\", 1)) }", true)
+    add_reject("strip_prefix redefinition",
+        "fn strip_prefix(a: string, b: string) -> string { return a } fn main() { }", true)
+    add_reject("strip_suffix arity",
+        "fn main() { print(strip_suffix(\"a\")) }", true)
+    add_reject("strip_suffix int arg",
+        "fn main() { print(strip_suffix(\"a\", 1)) }", true)
+    add_reject("strip_suffix redefinition",
+        "fn strip_suffix(a: string, b: string) -> string { return a } fn main() { }", true)
+    add_reject("index_of arity",
+        "fn main() { print(index_of(\"a\")) }", true)
+    add_reject("index_of int arg",
+        "fn main() { print(index_of(\"a\", 1)) }", true)
+    add_reject("index_of redefinition",
+        "fn index_of(a: string, b: string) -> int { return 0 } fn main() { }", true)
+    add_reject("last_index_of arity",
+        "fn main() { print(last_index_of(\"a\")) }", true)
+    add_reject("last_index_of int arg",
+        "fn main() { print(last_index_of(\"a\", 1)) }", true)
+    add_reject("last_index_of redefinition",
+        "fn last_index_of(a: string, b: string) -> int { return 0 } fn main() { }", true)
+    add_reject("index_of_from arity",
+        "fn main() { print(index_of_from(\"a\", \"b\")) }", true)
+    add_reject("index_of_from int arg",
+        "fn main() { print(index_of_from(\"a\", 1, 0)) }", true)
+    add_reject("index_of_from string start",
+        "fn main() { print(index_of_from(\"a\", \"b\", \"c\")) }", true)
+    add_reject("index_of_from redefinition",
+        "fn index_of_from(a: string, b: string, c: int) -> int { return 0 } fn main() { }", true)
+    add_reject("count arity",
+        "fn main() { print(count(\"a\")) }", true)
+    add_reject("count int arg",
+        "fn main() { print(count(\"a\", 1)) }", true)
+    add_reject("count redefinition",
+        "fn count(a: string, b: string) -> int { return 0 } fn main() { }", true)
+    add_reject("is_digit string arg",
+        "fn main() { print(is_digit(\"a\")) }", true)
 }
 
 
