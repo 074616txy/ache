@@ -6874,7 +6874,6 @@ while IFS='|' read -r want src; do
     printf 'native subset: %s\n' "$want" | cmp - "$tmp/err"
 done <<'EOF'
 more than six parameters|fn f(a: int, b: int, c: int, d: int, e: int, g: int, h: int) -> int { return a } fn main() { print(f(1, 2, 3, 4, 5, 6, 7)) }
-function call in global initializer f|fn f() -> int { return 1 } let g = f(); fn main() { print(g) }
 EOF
 echo "PASS native subset rejections"
 # Global initializers may call user functions: the checker
