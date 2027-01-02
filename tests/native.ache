@@ -3710,7 +3710,39 @@ fn check_closed_pipe() {
             "", dir, ["PATH=/none"], 60000, 21))
     expect_rc("closed pipe unknown bit", 0 - 1,
         proc_run(["/bin/true"], "/dev/null", "", "",
-            dir, ["PATH=/none"], 60000, 33))
+            dir, ["PATH=/none"], 60000, 129))
+    // The pty bits 5/6: capture is the merged terminal
+    // output with ONLCR, the script feeds the child,
+    // echo is off unless bit 6, and conflicts are -1.
+    write_or_fail(dir + "/pty-script.txt",
+        "one\n" + chr(4))
+    expect_rc("pty cat script", 0,
+        proc_run(["/bin/cat"], dir + "/pty-script.txt",
+            dir + "/pty-cap.txt", "", dir,
+            ["PATH=/none"], 60000, 33))
+    if read_file(dir + "/pty-cap.txt") != "one\r\n" {
+        fail("FAIL pty cat capture ["
+            + read_file(dir + "/pty-cap.txt") + "]")
+    }
+    expect_rc("pty echo on", 0,
+        proc_run(["/bin/cat"], dir + "/pty-script.txt",
+            dir + "/pty-cap.txt", "", dir,
+            ["PATH=/none"], 60000, 97))
+    if read_file(dir + "/pty-cap.txt")
+        != "one\r\none\r\n" {
+        fail("FAIL pty echo capture ["
+            + read_file(dir + "/pty-cap.txt") + "]")
+    }
+    expect_rc("pty echo without pty", 0 - 1,
+        proc_run(["/bin/true"], "/dev/null", "", "",
+            dir, ["PATH=/none"], 60000, 65))
+    expect_rc("pty closed pipe conflict", 0 - 1,
+        proc_run(["/bin/true"], "/dev/null", "", "",
+            dir, ["PATH=/none"], 60000, 41))
+    expect_rc("pty stderr path conflict", 0 - 1,
+        proc_run(["/bin/true"], "/dev/null", "",
+            dir + "/pty-err.txt", dir,
+            ["PATH=/none"], 60000, 33))
     expect_rc("closed pipe empty argv", 127,
         proc_run([], "/dev/null", "", "", dir,
             ["PATH=/none"], 60000, 9))
