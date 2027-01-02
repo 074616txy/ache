@@ -138,6 +138,8 @@ BUILTINS = {
     "file_mode": ("file_mode(path: string) -> int", "permission bits, or -1"),
     "set_file_mode": ("set_file_mode(path: string, mode: int) -> bool", "chmod"),
     "umask_set": ("umask_set(mask: int) -> int", "set file-creation mask, returns previous; linux-x86_64 only"),
+    "rlimit_get": ("rlimit_get(name: string) -> int", "soft resource limit (cpu/fsize/nofile/as), -1 for unlimited or unknown"),
+    "rlimit_set": ("rlimit_set(name: string, value: int) -> bool", "set soft resource limit, hard limit preserved"),
     "random_bytes": ("random_bytes(n: int) -> [int]", "n bytes from the OS CSPRNG, fail-closed"),
     "arena_mark": ("arena_mark() -> int", "scoped-arena mark; bind directly with let"),
     "arena_reset": ("arena_reset(m: int)", "reclaim everything allocated since the mark"),

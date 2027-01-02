@@ -3205,6 +3205,130 @@ fn emit_set_file_mode() {
     emit_ret()
 }
 
+// rlimit_get(name) / rlimit_set(name, value): the soft
+// resource limit, for shell-style programs that lower a
+// limit before proc_run (children inherit it). Only four
+// names are accepted -- cpu (RLIMIT_CPU 0), fsize
+// (RLIMIT_FSIZE 1), nofile (RLIMIT_NOFILE 7) and as
+// (RLIMIT_AS 9); any other name is -1 / false, never a
+// trap. The 16-byte struct rlimit (soft at +0, hard at
+// +8) lives on the stack. rlimit_set reads the current
+// pair, replaces only the soft field, and passes the
+// hard field through unchanged, so the hard limit can
+// never be raised (or lowered) through this builtin; a
+// value past the hard limit is false with nothing
+// changed. -1 means unlimited in both directions: it
+// reads back for an unlimited soft limit and sets only
+// when the hard limit is already unlimited; a value
+// below -1 is false. A finite soft limit past INT64_MAX
+// saturates at INT64_MAX instead of wrapping negative.
+// No calls, so stack alignment does not matter; the
+// syscalls clobber rcx/r11 as always. The name matcher
+// leaves the resource number in r8 and clobbers rax.
+
+// Match rdi against the four accepted names byte by byte
+// (terminating NUL included, so "cpux" and "cpu " miss);
+// jump to fail on no match.
+fn emit_rlimit_resource(fail: int) {
+    let names = ["cpu", "fsize", "nofile", "as"]
+    let resources = [0, 1, 7, 9]
+    let done = label_new()
+    let mut i = 0
+    while i < 4 {
+        let next = label_new()
+        let mut j = 0
+        while j <= len(names[i]) {
+            let mut want = 0
+            if j < len(names[i]) {
+                want = byte_at(names[i], j)
+            }
+            emit_movzx_byte_mem(rax, rdi, j)
+            emit_cmp_imm8(rax, want)
+            emit_jcc(5, next)
+            j += 1
+        }
+        emit_mov_imm32(r8, resources[i])
+        emit_jmp(done)
+        label_define(next)
+        i += 1
+    }
+    emit_jmp(fail)
+    label_define(done)
+}
+
+fn emit_rlimit_get() {
+    let fail = label_new()
+    let done = label_new()
+    emit_sub_rsp(16)
+    emit_rlimit_resource(fail)
+    emit_mov_rr(rdi, r8)
+    emit_lea_mem(rsi, rsp, 0)
+    emit_mov_imm32(rax, 97)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(5, fail)
+    emit_mov_load_mem(rax, rsp, 0)
+    emit_cmp_imm8(rax, -1)
+    emit_jcc(4, done)
+    emit_test_rr(rax, rax)
+    emit_jcc(13, done)
+    emit_mov_imm(rax, 9223372036854775807)
+    label_define(done)
+    emit_add_rsp(16)
+    emit_ret()
+    label_define(fail)
+    emit_add_rsp(16)
+    emit_mov_imm(rax, -1)
+    emit_ret()
+}
+
+fn emit_rlimit_set() {
+    let fail = label_new()
+    let unlimited = label_new()
+    let store = label_new()
+    let do_set = label_new()
+    emit_mov_rr(r9, rsi)
+    emit_sub_rsp(16)
+    emit_rlimit_resource(fail)
+    emit_mov_rr(rdi, r8)
+    emit_lea_mem(rsi, rsp, 0)
+    emit_mov_imm32(rax, 97)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(5, fail)
+    emit_cmp_imm8(r9, -1)
+    emit_jcc(12, fail)
+    emit_jcc(4, unlimited)
+    emit_mov_load_mem(rcx, rsp, 8)
+    emit_cmp_imm8(rcx, -1)
+    emit_jcc(4, store)
+    emit_cmp_rr(r9, rcx)
+    emit_jcc(7, fail)
+    label_define(store)
+    emit_mov_store_mem(rsp, 0, r9)
+    emit_jmp(do_set)
+    label_define(unlimited)
+    emit_mov_load_mem(rcx, rsp, 8)
+    emit_cmp_imm8(rcx, -1)
+    emit_jcc(5, fail)
+    emit_mov_imm(rax, -1)
+    emit_mov_store_mem(rsp, 0, rax)
+    label_define(do_set)
+    emit_mov_rr(rdi, r8)
+    emit_lea_mem(rsi, rsp, 0)
+    emit_mov_imm32(rax, 160)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_mov_imm32(rax, 0)
+    emit_setcc(4, rax)
+    emit_add_rsp(16)
+    emit_ret()
+    label_define(fail)
+    emit_xor_rr(rax, rax)
+    emit_add_rsp(16)
+    emit_ret()
+}
+
 fn emit_stat_probe(kind: int) {
     let fail = label_new()
     let done = label_new()

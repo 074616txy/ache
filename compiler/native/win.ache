@@ -336,6 +336,7 @@ fn is_reserved(name: string) -> bool {
         "is_upper", "lcm", "lines", "map_get_or",
         "map_remove", "map_values", "mkdir_all", "parse_float_or",
         "parse_int_or", "pid", "proc_run", "pow_int", "random_bytes", "arena_mark", "arena_reset",
+        "rlimit_get", "rlimit_set",
         "arena_promote", "send", "recv", "close", "read_bytes", "umask_set",
         "remove_dir", "round", "rsplit_once", "signum",
         "split_once", "strip_prefix", "strip_suffix", "to_float",

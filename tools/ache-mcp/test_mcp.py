@@ -2089,8 +2089,9 @@ def main():
                {"message": "error: unknown type 'map'"})
     assert exp["matched"] == "unknown type", exp
     blt = tool("list_builtins", {})
-    assert blt["count"] == 135 and "gcd" in blt["builtins"], blt
+    assert blt["count"] == 137 and "gcd" in blt["builtins"], blt
     assert "is_symlink" in blt["builtins"] and "file_mode" in blt["builtins"] and "set_file_mode" in blt["builtins"] and "umask_set" in blt["builtins"], blt
+    assert "rlimit_get" in blt["builtins"] and "rlimit_set" in blt["builtins"], blt
     assert "arena_mark" in blt["builtins"] and "arena_reset" in blt["builtins"] and "arena_promote" in blt["builtins"], blt
     ref = tool("language_reference", {"topic": "maps"})
     assert "map_get" in ref["text"], ref

@@ -232,7 +232,12 @@ The shadows drive child processes through the
 The remaining subset drivers keep `proc_run` in
 their reserved name list, so a program calling it
 is rejected cleanly with that driver's subset
-diagnostic rather than miscompiled. `env_get`,
+diagnostic rather than miscompiled. The same holds
+for `rlimit_get`/`rlimit_set`, which only the
+`linux-x86_64` driver dispatches: every other target
+keeps both names reserved and rejects them cleanly.
+They also postdate the stage0 seed, so compiler
+sources must not call them. `env_get`,
 `arg`/`arg_count`, and the other host builtins the
 shadows use (`pid`, `clear`, `read_file`/`write_file`,
 `is_file`/`file_size`, `mkdir_all`, array parameters)

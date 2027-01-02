@@ -27,7 +27,7 @@
 // return, global initializer, match binding -- deep-copies it
 // first, so no two bindings ever alias the same object.
 let mut rt = []
-let mut rt_count = 161
+let mut rt_count = 163
 let mut rt_used = []
 let mut globals_native = [""]
 let mut global_k = [0]
@@ -3341,8 +3341,7 @@ fn native_arity(name: string) -> int {
        name == "map_values" || name == "read_bytes" ||
        name == "random_bytes" || name == "arena_reset" ||
        name == "arena_promote" ||
-       name == "remove_dir" || name == "round" ||
-       name == "umask_set" ||
+       name == "remove_dir" || name == "round" || name == "umask_set" || name == "rlimit_get" ||
        name == "trunc" || name == "capitalize" ||
        name == "is_alnum" || name == "signum" {
         return 1 }
@@ -3361,7 +3360,8 @@ fn native_arity(name: string) -> int {
        name == "parse_float_or" || name == "strip_prefix" ||
        name == "strip_suffix" || name == "split_once" ||
        name == "rsplit_once" || name == "env_set" ||
-       name == "map_remove" || name == "pow_int" {
+       name == "map_remove" || name == "pow_int" ||
+       name == "rlimit_set" {
         return 2 }
     if name == "slice" || name == "replace" ||
        name == "insert" || name == "swap" || name == "pad_left" ||
@@ -4146,6 +4146,16 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 1 { fail_native("set_file_mode type") }
         call_rt(154)
+        return 6
+    } else if name == "rlimit_get" {
+        check_arity(name, nargs, 1)
+        if k != 2 { fail_native("rlimit_get type") }
+        call_rt(161)
+        return 1
+    } else if name == "rlimit_set" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 1 { fail_native("rlimit_set type") }
+        call_rt(162)
         return 6
     } else if name == "parse_int" {
         check_arity(name, nargs, 1)
@@ -8938,6 +8948,17 @@ fn native_io() {
     if rt_used[154] == 1 {
     label_define(rt[154])
     emit_set_file_mode()
+    }
+    // rlimit_get / rlimit_set: soft resource limits for
+    // cpu/fsize/nofile/as only, hard limit passed through
+    // unchanged (see the emitters in elf.ache).
+    if rt_used[161] == 1 {
+    label_define(rt[161])
+    emit_rlimit_get()
+    }
+    if rt_used[162] == 1 {
+    label_define(rt[162])
+    emit_rlimit_set()
     }
 
     // umask_set(mask) -> int: the previous file-creation
