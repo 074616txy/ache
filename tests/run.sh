@@ -8598,6 +8598,19 @@ check_diff "$T/ache-regex-driver.ache"
 emit_diff "$T/ache-regex-driver.ache"
 "$SEED" emit-c "$T/ache-regex-driver.ache" > "$T/ache-regex-driver.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-regex-driver" "$T/ache-regex-driver.c"
+cat std/regex.ache > "$T/ache-regex-biggroup.ache"
+cat >> "$T/ache-regex-biggroup.ache" <<'EOF'
+
+fn main() {
+    regex_compile("(a)")
+    print(regex_replace("zzz", "\\g<18446744073709551617>"))
+    print("unreachable")
+}
+EOF
+"$SEED" emit-c "$T/ache-regex-biggroup.ache" > "$T/ache-regex-biggroup.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-regex-biggroup" "$T/ache-regex-biggroup.c"
+rc=0; "$T/ache-regex-biggroup" > "$T/ache-regex-biggroup.out" 2> "$T/ache-regex-biggroup.err" || rc=$?
+[ $rc -eq 1 ] && [ ! -s "$T/ache-regex-biggroup.out" ] && [ "$(cat "$T/ache-regex-biggroup.err")" = "regex: replacement group out of range" ] || { echo "FAIL regex biggroup rc=$rc err=$(cat "$T/ache-regex-biggroup.err")"; exit 1; }
 command -v python3 > /dev/null 2>&1 || { echo "FAIL regex differential needs python3"; exit 1; }
 python3 - "$T/ache-regex-driver" <<'PYEOF' || { echo "FAIL regex differential"; exit 1; }
 import re, subprocess, sys
