@@ -737,6 +737,72 @@ fn reject_cases_1() {
         "fn map_get_or(m: int) -> int { return m } fn main() { }", true)
     add_reject("let shadows map_get_or",
         "fn main() { let map_get_or = 1; print(map_get_or) }", true)
+    add_reject("map_values type",
+        "fn main() { print(len(map_values(1))) }", true)
+    add_reject("map_values arity",
+        "fn main() { let mut m = map_new(); print(len(map_values(m, m))) }", true)
+    add_reject("map_values redefinition",
+        "fn map_values(m: int) -> int { return m } fn main() { print(1) }", true)
+    add_reject("let shadows map_values",
+        "fn main() { let map_values = 1; print(map_values) }", true)
+    add_reject("map_remove immutable",
+        "fn main() { let m = map_new(); print(map_remove(m, \"k\")) }", true)
+    add_reject("map_remove key type",
+        "fn main() { let mut m = map_new(); print(map_remove(m, 1)) }", true)
+    add_reject("map_remove arity",
+        "fn main() { let mut m = map_new(); print(map_remove(m)) }", true)
+    add_reject("map_remove redefinition",
+        "fn map_remove(m: int, k: string) -> bool { return true } fn main() { }", true)
+    add_reject("parse_int_or float default",
+        "fn main() { print(parse_int_or(\"1\", 1.5)) }", true)
+    add_reject("parse_float_or int default",
+        "fn main() { print(parse_float_or(\"1\", 1)) }", true)
+    add_reject("parse_int_or int input",
+        "fn main() { print(parse_int_or(1, 2)) }", true)
+    add_reject("parse_int_or arity",
+        "fn main() { print(parse_int_or(\"1\")) }", true)
+    add_reject("parse_float_or arity",
+        "fn main() { print(parse_float_or(\"1\", 2.0, 3.0)) }", true)
+    add_reject("parse_int_or redefinition",
+        "fn parse_int_or(s: string, d: int) -> int { return d } fn main() { }", true)
+    add_reject("parse_float_or redefinition",
+        "fn parse_float_or(s: string, d: float) -> float { return d } fn main() { }", true)
+    add_reject("let shadows parse_int_or",
+        "fn main() { let parse_int_or = 1; print(parse_int_or) }", true)
+    add_reject("split_once int sep",
+        "fn main() { print(len(split_once(\"a\", 1))) }", true)
+    add_reject("rsplit_once int input",
+        "fn main() { print(len(rsplit_once(1, \"a\"))) }", true)
+    add_reject("split_once arity",
+        "fn main() { print(len(split_once(\"a\"))) }", true)
+    add_reject("split_once redefinition",
+        "fn split_once(s: string, sep: string) -> int { return 0 } fn main() { }", true)
+    add_reject("rsplit_once redefinition",
+        "fn rsplit_once(s: string, sep: string) -> int { return 0 } fn main() { }", true)
+    add_reject("let shadows split_once",
+        "fn main() { let split_once = 1; print(split_once) }", true)
+    add_reject("env_get int arg",
+        "fn main() { print(env_get(1)) }", true)
+    add_reject("env_has arity",
+        "fn main() { print(env_has(\"A\", \"B\")) }", true)
+    add_reject("env_get redefinition",
+        "fn env_get(s: string) -> string { return s } fn main() { print(env_get(\"A\")) }", true)
+    add_reject("arg arity",
+        "fn main() { print(arg()) }", true)
+    add_reject("arg string index",
+        "fn main() { print(arg(\"1\")) }", true)
+    add_reject("arg_count arity",
+        "fn main() { print(arg_count(1)) }", true)
+    add_reject("arg redefinition",
+        "fn arg(i: int) -> string { return \"x\" } fn main() { print(arg(1)) }", true)
+    add_reject("arg_count redefinition",
+        "fn arg_count() -> int { return 0 } fn main() { print(arg_count()) }", true)
+    add_reject("append_file int arg",
+        "fn main() { print(append_file(\"/tmp/x\", 1)) }", true)
+    add_reject("append_file arity",
+        "fn main() { print(append_file(\"/tmp/x\")) }", true)
+    add_reject("append_file redefinition",
+        "fn append_file(p: string, d: string) -> bool { return true } fn main() { print(append_file(\"a\", \"b\")) }", true)
 }
 
 
