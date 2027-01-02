@@ -154,53 +154,90 @@ written.
 
 ## Test suites: shell originals and Ache shadows
 
-Three shell suites remain: `tests/run.sh`,
-`tests/native.sh`, and `tests/platform-real.sh`.
-Each of the first two also builds and runs an Ache
-shadow of part of itself, in addition to the shell
-originals, which stay authoritative; no shell block
-has been deleted on a shadow's say-so yet. (The
-bootstrap suite is the exception: it is already
-`tests/bootstrap.ache` only, with no shell version.
-See the bootstrap contract below.)
+Three shell suites remain, 27,842 lines in total:
+`tests/run.sh` (17,713), `tests/native.sh` (9,477),
+and `tests/platform-real.sh` (652). Each has an Ache
+shadow -- `tests/run.ache` (2,116 lines),
+`tests/native.ache` (909), and
+`tests/platform-real.ache` (196), 3,221 lines in
+total -- built and run in addition to the shell
+originals (`run.sh` builds the first and third,
+`native.sh` the second), which stay authoritative;
+no shell block has been deleted on a shadow's
+say-so yet. (The bootstrap suite is the exception:
+it is already `tests/bootstrap.ache` only, with no
+shell version. See the bootstrap contract below.)
 
-- `tests/run.ache` shadows `tests/run.sh`. It covers
-  the pure file-reading checks (builtin-name,
-  reserved-word, reserved-type-name, and
-  `init_depth` sync guards; every builtin documented
-  in `docs/language.md`; the VS Code extension files;
-  no C sources in the tree) plus a child-process
-  corpus: examples build and run against their
-  goldens, lex/parse fixtures, the pack/dump round
-  trip, the full 375-case reject corpus (with
-  `check_diff` parity where the shell does it), the
-  accept and CLI-contract corpora, and `check_diff`
-  differential slices (examples/compiler, type-name,
-  position, diverging-body and tail corpora). The
-  bulk of `run.sh` is still shell only,
-  including the per-target driver checks and
-  structural validation described above.
-- `tests/native.ache` shadows `tests/native.sh`:
-  assembly markers, the stage0 manifest hash, the
-  three-generation fixed point, seed output
-  mode/symlink contract, size and cold self-compile,
-  the CLI contract, `check` against the seed, plain
-  builds, default output naming, building with no C
-  toolchain on `PATH`, and the selective-runtime ELF
-  format and runtime closure probes. The
-  builtin-by-builtin native corpus is still shell
-  only.
-- `tests/platform-real.ache` shadows
-  `tests/platform-real.sh`'s host detection, target
-  selection, and probe generation: non-matching
-  hosts report `SKIP`, naming a target explicitly
-  makes a host mismatch fail, and the first three
-  probes (recursion/arrays/maps, stderr with
-  non-ASCII output, deep recursion) cross-build for
-  `macos-arm64`, `windows-x86_64`, and
-  `linux-arm64`. It does not execute any probe on
-  real hardware; that stays with
-  `tests/platform-real.sh`, as described above.
+| Shadow | Covered | Still shell only |
+| --- | --- | --- |
+| `run.ache` (18 groups) | Pure checks: builtin-name, reserved-word, reserved-type-name and `init_depth` sync guards; every builtin documented in `docs/language.md`; VS Code files exist with the language id and grammar path; no C sources. Child-process corpora: 11 examples against goldens, lex/parse fixtures, pack/dump round trip, the full 375-case reject corpus, an 8-case accept corpus, a 14-case CLI contract, and the `check_diff` slices below | Everything else in `run.sh`, including the per-target driver checks and structural validation above, the format-constants, loader, stdlib-differential, docs-snippet, fmt and MCP groups, and the VS Code strict-JSON, grammar and `node --check` checks beside the file-existence ones |
+| `native.ache` (11 of 171 `PASS` groups) | Assembly markers, stage0 manifest hash, three-generation fixed point, seed native backend, seed output mode/symlink contract, size and cold self-compile, CLI contract, `check` against the seed, plain builds, default output naming, no-C-toolchain builds, selective-runtime ELF sizes and runtime closure probes | The other 160 `PASS` groups, including the five CLI output-contract groups (unreadable input, bad source keeps output, output onto input, broken-symlink temp/mode, rebuild/unwritable) interleaved between default naming and no-toolchain, the Z3 leg, and the builtin-by-builtin native corpus |
+| `platform-real.ache` | Host detection and target selection (non-matching hosts report `SKIP`; naming a target explicitly makes a host mismatch fail), and the first three probes (recursion/arrays/maps, stderr with non-ASCII output, deep recursion) cross-built for `macos-arm64`, `windows-x86_64` and `linux-arm64` -- 9 builds, 0 executions | All real-hardware probe execution (14 `PASS` sites in `platform-real.sh`, reached per matching target), the remaining probes, and Rosetta host detection (`Darwin/x86_64` on Apple Silicon), which the shadow does not mirror |
+
+### `check_diff` coverage in `run.sh`
+
+`run.sh` has 620 `check_diff` call sites (623
+mentions: the definition, two comments, and the
+calls). By argument: 328 on the shared reject file,
+271 on a named scratch fixture, 10 with a loop
+variable in the fixture name, 7 on a checked-in
+`examples/` file, 3 on a `$f` loop variable, and 1
+inside the `deep_reject` helper. The shadow covers
+344 of the 620 sites: all 328 reject-file sites
+(327 reject cases carry `check_diff` parity; one
+site re-checks the previous reject file), the
+examples/compiler glob site, the type-name (6
+fixtures), position (24) and diverging-body (14,
+run once where the shell runs div1-7 then div1-14)
+loop sites, and the 11 named-fixture sites of the
+37-site tail corpus (its 26 reject sites are
+already counted in the reject corpus). The
+remaining 276 sites are 260 named-fixture, 6
+loop-variable, 7 `examples/`, 2 `$f` (the neg and
+shadow lists) and 1 helper site. Those need their
+fixture generation ported with them: the named
+fixtures are built by `printf`/heredoc/`awk`/`cat`
+earlier in the file, often reused or mutated
+between checks and interleaved with build/run and
+`emit_diff` assertions, so the `check_diff` line
+alone is rarely the whole block.
+
+### What could be deleted next, and what blocks it
+
+In order of increasing entanglement, once a shadow
+has proven itself:
+
+1. The pure checks in `run.sh` (sync guards,
+   documented builtins, VS Code existence, no C
+   sources). The one coupling: the documented-
+   builtins check reads the name list the sync
+   guard writes, so those two go together or the
+   list generation moves.
+2. `reject`/`check_diff` pairs in `run.sh` (375
+   cases, 327 with parity), pair by pair where the
+   shared reject file is not read again afterwards.
+   They are scattered through the file, interleaved
+   with accept blocks that stay.
+3. The `check_diff` loops of the first portion
+   (examples/compiler, type-name, position,
+   diverging). Only the loops go: the surrounding
+   verdict, diagnostic-text and build/run
+   assertions are not all in the shadow (the
+   position diagnostics are; the diverging
+   build/run checks are not).
+4. The shadowed CLI/build/default-naming/
+   no-toolchain and selective-runtime groups in
+   `native.sh`. The fixed-point head cannot go:
+   the shell builds N3 to build the shadow, and
+   the rest of the suite runs that N3 from the
+   staged work directory. The `cli/` fixtures
+   (`hello.ache`, `recur.ache`, `arrays.ache`,
+   `typeerr.ache`) are also reused by the
+   unshadowed output-contract groups between them.
+5. Nothing in `platform-real.sh` yet: see the
+   dispatch blockers below.
+
+### Dispatch blockers: `proc_run` is not enough
 
 The shadows drive child processes through the
 `proc_run` builtin, dispatched on five targets:
@@ -213,11 +250,21 @@ The shadows drive child processes through the
 The remaining subset drivers keep `proc_run` in
 their reserved name list, so a program calling it
 is rejected cleanly with that driver's subset
-diagnostic rather than miscompiled. `env_get` and
-`arg_count`, which the shadows also use, are not
-yet dispatched on every `proc_run` target, so a
-shadow cannot yet be built for every Mac, Windows,
-or arm64 host `platform-real.sh` targets, and
+diagnostic rather than miscompiled. But no subset
+driver dispatches the argument, environment or
+file builtins the shadows also need, so today every
+shadow is built for `linux-x86_64` only, whatever
+`proc_run` does. The smallest shadow,
+`platform-real.ache`, is missing exactly ten
+builtins on each of `windows-x86_64`,
+`macos-arm64` and `linux-arm64`: `arg`,
+`arg_count`, `clear`, `env_get`, `file_size`,
+`is_file`, `mkdir_all`, `pid`, `read_file` and
+`write_file` -- and beyond builtins it uses
+`[string]` parameters and mutable globals, which
+the subset drivers also reject (arrays are locals
+only; globals are constant-initialized). Until
+those land on the Mac, Windows and arm64 drivers,
 real-hardware probe execution stays in shell.
 `proc_run` also postdates the stage0 seed, so the
 shadows are built with a current compiler --
