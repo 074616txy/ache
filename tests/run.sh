@@ -6940,6 +6940,25 @@ fn main() {
     print(json_parse("nope"))
     print(json_error_offset())
     print(json_error_message())
+    let walk = json_parse("{\"x\":[10,20,30],\"y\":\"s\"}")
+    let mut cur = json_first_child(json_get(walk, "x"))
+    let mut total = 0
+    while cur != -1 {
+        total = total + json_int(cur)
+        cur = json_next_sibling(cur)
+    }
+    print(total)
+    print(json_first_child(json_get(walk, "y")))
+    print(json_first_child(-1))
+    print(json_next_sibling(-1))
+    print(json_first_child(json_parse("[]")))
+    let mut keys = ""
+    let mut member = json_first_child(walk)
+    while member != -1 {
+        keys = keys + json_key(member)
+        member = json_next_sibling(member)
+    }
+    print(keys)
 }
 EOF
 "$SEED" build "$T/ache-json-api.ache" -o "$T/ache-json-api"
@@ -6973,6 +6992,12 @@ null
 -1
 1
 invalid literal
+60
+-1
+-1
+-1
+-1
+xy
 EOF
 diff "$T/ache-json-api.expected" "$T/ache-json-api.out" || { echo "FAIL json api"; exit 1; }
 # The oracle is tests/jsonoracle.ache: pinned json.dumps
