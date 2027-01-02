@@ -161,6 +161,73 @@ r = read()
 check(r.get("id") == 9 and ("result" in r or "error" in r),
       "bad params answered", r)
 
+# multi-file buffer: relative imports resolve beside the
+# document, channel builtins hover, and pub/trait/let
+# declarations are symbols. A missing import is a diagnostic,
+# never a clean file.
+import tempfile
+proj = tempfile.mkdtemp(prefix="ache-lsp-proj-")
+with open(os.path.join(proj, "lib.ache"), "w") as f:
+    f.write("pub fn f() -> int { return 41 }\n")
+main_uri = "file://" + os.path.join(proj, "main.ache")
+main_text = ("use \"lib.ache\" as lib\n"
+             "pub fn g() -> int { return lib.f() }\n"
+             "let answer = 42\n"
+             "fn main() { print(g() + 1) }\n")
+send({"jsonrpc": "2.0", "method": "textDocument/didOpen",
+      "params": {"textDocument": {"uri": main_uri, "version": 1,
+                                  "text": main_text}}})
+r = read()
+check(r["params"]["diagnostics"] == [],
+      "importing buffer is clean", r["params"]["diagnostics"])
+check(sorted(os.listdir(proj)) == ["lib.ache"],
+      "no temp buffer left in project", os.listdir(proj))
+send({"jsonrpc": "2.0", "id": 10,
+      "method": "textDocument/documentSymbol",
+      "params": {"textDocument": {"uri": main_uri}}})
+r = read()
+names = [(s["name"], s["kind"]) for s in r["result"]]
+check(names == [("g", 12), ("answer", 14),
+                ("main", 12)], "pub/let symbols", names)
+trait_uri = "file://" + os.path.join(proj, "trait.ache")
+send({"jsonrpc": "2.0", "method": "textDocument/didOpen",
+      "params": {"textDocument": {"uri": trait_uri, "version": 1,
+                                  "text": "trait T { fn m(self: Self) -> int }\n"
+                                          "fn main() { print(1) }\n"}}})
+r = read()
+send({"jsonrpc": "2.0", "id": 14,
+      "method": "textDocument/documentSymbol",
+      "params": {"textDocument": {"uri": trait_uri}}})
+r = read()
+names = [(s["name"], s["kind"]) for s in r["result"]]
+check(names == [("T", 11), ("main", 12)], "trait symbol", names)
+send({"jsonrpc": "2.0", "method": "textDocument/didChange",
+      "params": {"textDocument": {"uri": main_uri, "version": 2},
+                 "contentChanges": [{"text":
+                     "use \"nope.ache\" as nope\n"
+                     "fn main() { print(nope.f()) }\n"}]}})
+r = read()
+check(len(r["params"]["diagnostics"]) >= 1,
+      "missing import diagnosed", r["params"]["diagnostics"])
+chan_uri = "file://" + os.path.join(proj, "chan.ache")
+send({"jsonrpc": "2.0", "method": "textDocument/didOpen",
+      "params": {"textDocument": {"uri": chan_uri, "version": 1,
+                                  "text": "send recv close\n"}}})
+r = read()  # diagnostics (parse error) for the hover fixture
+for i, col in enumerate((1, 6, 11)):
+    send({"jsonrpc": "2.0", "id": 11 + i,
+          "method": "textDocument/hover",
+          "params": {"textDocument": {"uri": chan_uri},
+                     "position": {"line": 0, "character": col}}})
+    r = read()
+    check(r["result"] is not None, "channel builtin hover", r)
+# deeply nested JSON body -> parse error, server keeps serving
+body = b"[" * 100000 + b"]" * 100000
+p.stdin.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+p.stdin.flush()
+r = read()
+check(r["error"]["code"] == -32700, "deep json parse error", r)
+
 send({"jsonrpc": "2.0", "id": 8, "method": "shutdown", "params": None})
 r = read()
 check(r["result"] is None, "shutdown null", r)
