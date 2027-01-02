@@ -27,7 +27,7 @@
 // return, global initializer, match binding -- deep-copies it
 // first, so no two bindings ever alias the same object.
 let mut rt = []
-let mut rt_count = 167
+let mut rt_count = 168
 let mut rt_used = []
 let mut globals_native = [""]
 let mut global_k = [0]
@@ -2423,6 +2423,7 @@ fn close_rt() {
         rt_dep(125, 5)
         rt_dep(126, 7)
         rt_dep(128, 7); rt_dep(128, 27)
+        rt_dep(167, 2); rt_dep(167, 7); rt_dep(167, 27)
         rt_dep(130, 2); rt_dep(130, 3); rt_dep(130, 4)
         rt_dep(131, 2); rt_dep(131, 7)
         rt_dep(132, 2); rt_dep(132, 3); rt_dep(132, 4)
@@ -3381,7 +3382,7 @@ fn native_arity(name: string) -> int {
         return 1 }
     if name == "push" || name == "byte_at" || name == "contains" ||
        name == "index_of" || name == "write_bytes" || name == "split" ||
-       name == "join" || name == "map_get" || name == "min" ||
+       name == "join" || name == "map_get" || name == "map_get_opt" || name == "min" ||
        name == "max" || name == "rename_file" || name == "set_file_mode" ||
        name == "remove_at" || name == "truncate" ||
        name == "starts_with" || name == "ends_with" ||
@@ -4715,6 +4716,13 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
             fail_native("map_get_or type")
         }
         call_rt(128)
+    } else if name == "map_get_opt" {
+        check_arity(name, nargs, 2)
+        if k != 5 || kinds[1] != 2 {
+            fail_native("map_get_opt type")
+        }
+        call_rt(167)
+        return 200001
     } else if name == "parse_int_or" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 1 { fail_native("parse_int_or type") }
@@ -10376,6 +10384,41 @@ fn native_maps() {
     emit_epilogue()
     label_define(miss_or)
     emit_mov_load_rbp(rax, -40)
+    emit_epilogue()
+    }
+
+    // map_get_opt(map, key) -> Option[int]: the recoverable
+    // map_get, Some(value) on a hit and None on a miss in one
+    // probe, never the missing-key trap; a stored 0 is
+    // Some(0). Slots: -8 map, -16 key, -24 the lookup index,
+    // -32 the lookup hash, -40 the value, -48 the result.
+    if rt_used[167] == 1 {
+    label_define(rt[167])
+    emit_prologue(6)
+    emit_spill_args(2)
+    let miss_opt = label_new()
+    emit_map_lookup(miss_opt)
+    emit_mov_rr(rcx, rax)
+    emit_mov_load_rbp(rdi, -8)
+    emit_mov_load_mem(rdi, rdi, 24)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    emit_mov_store_rbp(-40, rax)
+    emit_mov_imm32(rdi, 16)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-48, rax)
+    emit_mov_imm32(rcx, 1)
+    emit_mov_store_mem(rax, 0, rcx)
+    emit_mov_load_rbp(rcx, -40)
+    emit_mov_load_rbp(rax, -48)
+    emit_mov_store_mem(rax, 8, rcx)
+    emit_mov_load_rbp(rax, -48)
+    emit_epilogue()
+    label_define(miss_opt)
+    emit_mov_imm32(rdi, 16)
+    emit_call(rt[2])
+    emit_xor_rr(rcx, rcx)
+    emit_mov_store_mem(rax, 0, rcx)
+    emit_mov_store_mem(rax, 8, rcx)
     emit_epilogue()
     }
 

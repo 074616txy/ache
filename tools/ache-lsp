@@ -129,6 +129,7 @@ BUILTINS = {
     "lcm": ("lcm(a: int, b: int) -> int", "least common multiple"),
     "lines": ("lines(s: string) -> [string]", "split into lines"),
     "map_get_or": ("map_get_or(m, k: string, d: int) -> int", "map entry or default"),
+    "map_get_opt": ("map_get_opt(m, k: string) -> Option[int]", "map entry as Some(value), or None if missing"),
     "map_remove": ("map_remove(m, k: string) -> bool", "remove a map entry"),
     "map_values": ("map_values(m) -> [int]", "snapshot of map values"),
     "mkdir_all": ("mkdir_all(path: string) -> bool", "create directory and parents"),

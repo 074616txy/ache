@@ -9033,6 +9033,71 @@ fn check_late_proc_groups() {
         li += 1
     }
     pass("PASS native symlink_create/fifo_create (proc_run)")
+    // map_get_opt: the recoverable map_get, native-only
+    // (it postdates the seed, so no seed reference). A
+    // stored 0 is Some(0), a miss is None with no trap,
+    // and ? propagates the miss. The key expression runs
+    // exactly once.
+    native_probe("map-get-opt",
+        "let mut calls = 0\n"
+        + "fn key() -> string { calls += 1; return \"a\" }\n"
+        + "fn plus_one(m: map[string,int], k: string)"
+        + " -> Option[int] {\n"
+        + "    let v = map_get_opt(m, k)?\n"
+        + "    return Some(v + 1)\n"
+        + "}\n"
+        + "fn main() {\n"
+        + "    let mut m = map_new()\n"
+        + "    map_set(m, \"a\", 0)\n"
+        + "    map_set(m, \"neg\", -42)\n"
+        + "    map_set(m, \"\", 7)\n"
+        + "    print(match map_get_opt(m, \"a\")"
+        + " { Some(v) => v, None => -1 })\n"
+        + "    print(match map_get_opt(m, \"b\")"
+        + " { Some(v) => v, None => -1 })\n"
+        + "    print(match map_get_opt(m, \"neg\")"
+        + " { Some(v) => v, None => 1 })\n"
+        + "    print(match map_get_opt(m, \"\")"
+        + " { Some(v) => v, None => -1 })\n"
+        + "    print(match plus_one(m, \"neg\")"
+        + " { Some(v) => v, None => 99 })\n"
+        + "    print(match plus_one(m, \"zz\")"
+        + " { Some(v) => v, None => 99 })\n"
+        + "    print(match map_get_opt(m, key())"
+        + " { Some(v) => v, None => -1 })\n"
+        + "    print(calls)\n"
+        + "    map_remove(m, \"a\")\n"
+        + "    print(match map_get_opt(m, \"a\")"
+        + " { Some(v) => v, None => -7 })\n"
+        + "    print(12345)\n"
+        + "}\n", 0)
+    probe_out("map-get-opt",
+        "0\n-1\n-42\n7\n-41\n99\n0\n1\n-7\n12345\n")
+    probe_err("map-get-opt", "")
+    let opt_rejects = [
+        "fn main() { print(map_get_opt(1, \"k\")) }\n",
+        "fn main() { let m = map_new(); print(map_get_opt(m, 1)) }\n",
+        "fn main() { let m = map_new(); print(map_get_opt(m)) }\n",
+        "fn main() { let m = map_new(); print(map_get_opt(m, \"k\", 0)) }\n",
+        "fn map_get_opt(m: int) -> int { return m } fn main() { print(1) }\n",
+        "fn main() { let map_get_opt = 1; print(map_get_opt) }\n",
+        "fn main() { let m = map_new(); let x: int = map_get_opt(m, \"k\"); print(x) }\n"]
+    if len(opt_rejects) != 7 {
+        fail("FAIL native map_get_opt reject list truncated")
+    }
+    let mut oi = 0
+    while oi < len(opt_rejects) {
+        // The annotation case names the target type, not
+        // the builtin, in its diagnostic.
+        let mut needle = "map_get_opt"
+        if oi == 6 {
+            needle = "let annotation type mismatch"
+        }
+        late_reject("map-get-opt-reject-" + str(oi),
+            opt_rejects[oi], needle)
+        oi += 1
+    }
+    pass("PASS native map_get_opt (proc_run)")
     // Mutating builtins and index assignment through a
     // field chain, including the capture case: the
     // header is taken before the right side runs, so a
@@ -9815,13 +9880,13 @@ fn check_w14_early_groups() {
     }
     let dispatched = w14_quoted_names(slice(lower_src,
         dispatch_at, dispatch_end), "name == ")
-    if len(reserved) != 141 {
+    if len(reserved) != 142 {
         fail("FAIL native coverage reserved count "
-            + str(len(reserved)) + " want 141")
+            + str(len(reserved)) + " want 142")
     }
-    if len(dispatched) != 141 {
+    if len(dispatched) != 142 {
         fail("FAIL native coverage dispatched count "
-            + str(len(dispatched)) + " want 141")
+            + str(len(dispatched)) + " want 142")
     }
     for name in reserved {
         if!w14_name_in(dispatched, name) {
@@ -9835,7 +9900,7 @@ fn check_w14_early_groups() {
                 + name)
         }
     }
-    pass("PASS native builtin coverage: 141 of 141 reserved names dispatched (proc_run)")
+    pass("PASS native builtin coverage: 142 of 142 reserved names dispatched (proc_run)")
     // The final twelve reserved builtins,
     // differentially against the seed: trim sides, strip
     // affixes, split_once pair, lines, map_values,
@@ -11175,9 +11240,9 @@ fn main() {
         fail("FAIL subset_reject corpus size "
             + str(subset_reject_count) + " want 25")
     }
-    if pass_count != 175 {
+    if pass_count != 176 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 175")
+            + " want 176")
     }
     print("PASS tests/native.ache shadow checks")
 }

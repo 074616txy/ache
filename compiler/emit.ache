@@ -3537,6 +3537,9 @@ fn builtin_ret(name: string) -> int {
        name == "arena_reset" {
         return 4
     }
+    if name == "map_get_opt" {
+        return 14
+    }
     if name == "map_new" {
         return 8
     }
@@ -5496,7 +5499,7 @@ fn is_reserved(name: string) -> bool {
                  "arena_reset", "arena_promote", "send", "recv", "close", "proc_run",
                  "umask_set", "rlimit_get", "rlimit_set",
                  "peak_rss_bytes", "cpu_time_ms", "symlink_create",
-                 "fifo_create"]
+                 "fifo_create", "map_get_opt"]
     for n in names {
         if n == name {
             return true
@@ -5645,6 +5648,9 @@ fn expr_type_name_compute(idx: int) -> string {
             return ""
         }
         if nkind[f] == "ident" {
+            if ntext[f] == "map_get_opt" {
+                return "Option[int]"
+            }
             if ntext[f] == "recv" {
                 let a = nnext[f]
                 let mut cs = ""
@@ -6298,7 +6304,7 @@ fn builtin_arity(name: string) -> int {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
-       name == "map_has" || name == "map_remove" || name == "join" || name == "split" ||
+       name == "map_has" || name == "map_remove" || name == "map_get_opt" || name == "join" || name == "split" ||
        name == "starts_with" || name == "ends_with" || name == "repeat" ||
        name == "parse_int_or" || name == "parse_float_or" || name == "gcd" ||
        name == "lcm" || name == "strip_prefix" || name == "strip_suffix" ||
@@ -6432,7 +6438,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         }
         return 0
     }
-    if name == "map_get" || name == "map_has" || name == "map_remove" {
+    if name == "map_get" || name == "map_has" || name == "map_remove" || name == "map_get_opt" {
         if ai == 0 {
             return 8
         }
@@ -12144,7 +12150,7 @@ fn is_passthrough_builtin(name: string) -> bool {
     return name == "read_file" || name == "write_file" || name == "arg" ||
            name == "arg_count" || name == "byte_at" ||
            name == "exit" || name == "map_new" || name == "map_get" ||
-           name == "map_get_or" ||
+           name == "map_get_or" || name == "map_get_opt" ||
            name == "map_has" || name == "map_set" || name == "map_remove" ||
            name == "join" || name == "split" || name == "split_once" ||
            name == "rsplit_once" || name == "chr" ||
@@ -14999,6 +15005,16 @@ fn emit_prelude() {
     w("}\n")
     w("typedef struct { int64_t *data; int64_t len, cap; } AcheArray;\n")
     w("typedef struct { int64_t tag; int64_t v; } AcheOpt;\n")
+    w("/* map_get_opt is the recoverable map_get: Some(value) on a\n")
+    w("   hit, None on a miss, in one probe and never a trap. A\n")
+    w("   stored 0 is Some(0), which map_get_or cannot tell from\n")
+    w("   its fallback. */\n")
+    w("static __attribute__((unused)) AcheOpt ache_map_get_opt(AcheMap* m, const char* k) {\n")
+    w("  uint64_t hash = ache_hash(k);\n")
+    w("  uint64_t h = hash & (uint64_t)(m->cap - 1);\n")
+    w("  while (m->keys[h]) { if (m->keys[h] == k || (m->hashes[h] == hash && !strcmp(m->keys[h], k))) { AcheOpt r = {1, m->vals[h]}; return r; } h = (h + 1) & (uint64_t)(m->cap - 1); }\n")
+    w("  AcheOpt r = {0, 0}; return r;\n")
+    w("}\n")
     w("typedef struct { void* fn; void* env; } AcheFn;\n")
     w("typedef struct AcheChan AcheChan;\n")
     w("typedef struct AcheFuture AcheFuture;\n")

@@ -4338,6 +4338,9 @@ fn builtin_ret(name: string) -> int {
        name == "arena_reset" {
         return 4
     }
+    if name == "map_get_opt" {
+        return 14
+    }
     if name == "map_new" {
         return 8
     }
@@ -6305,7 +6308,7 @@ fn is_reserved(name: string) -> bool {
                  "arena_reset", "arena_promote", "send", "recv", "close", "proc_run",
                  "umask_set", "rlimit_get", "rlimit_set",
                  "peak_rss_bytes", "cpu_time_ms", "symlink_create",
-                 "fifo_create"]
+                 "fifo_create", "map_get_opt"]
     for n in names {
         map_set(reserved_idx, n, 1)
         if len(n) > reserved_max { reserved_max = len(n) }
@@ -6454,6 +6457,9 @@ fn expr_type_name_compute(idx: int) -> string {
             return ""
         }
         if nkind[f] == "ident" {
+            if ntext[f] == "map_get_opt" {
+                return "Option[int]"
+            }
             if ntext[f] == "recv" {
                 let a = nnext[f]
                 let mut cs = ""
@@ -7107,7 +7113,7 @@ fn builtin_arity(name: string) -> int {
         return 1
     }
     if name == "write_file" || name == "append_file" || name == "write_bytes" || name == "byte_at" || name == "map_get" ||
-       name == "map_has" || name == "map_remove" || name == "join" || name == "split" ||
+       name == "map_has" || name == "map_remove" || name == "map_get_opt" || name == "join" || name == "split" ||
        name == "starts_with" || name == "ends_with" || name == "repeat" ||
        name == "parse_int_or" || name == "parse_float_or" || name == "gcd" ||
        name == "lcm" || name == "strip_prefix" || name == "strip_suffix" ||
@@ -7241,7 +7247,7 @@ fn builtin_arg_ty(name: string, ai: int) -> int {
         }
         return 0
     }
-    if name == "map_get" || name == "map_has" || name == "map_remove" {
+    if name == "map_get" || name == "map_has" || name == "map_remove" || name == "map_get_opt" {
         if ai == 0 {
             return 8
         }

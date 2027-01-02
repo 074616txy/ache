@@ -277,8 +277,12 @@ blood
 ```
 
 `map_keys` returns the keys sorted. `map_get` on a missing key
-traps (`key not found: <key>`, exit code 1); test with
-`map_has` first when a key may be absent.
+traps (`key not found: <key>`, exit code 1). When a key may be
+absent, `map_get_opt(m, key) -> Option[int]` is the recoverable
+form: `Some(value)` on a hit (a stored 0 is `Some(0)`), `None`
+on a miss, never a trap, in one probe. `map_get_or(m, key,
+fallback)` returns the fallback on a miss instead, and
+`map_has` tests presence without reading the value.
 
 Maps follow the same aliasing rules as arrays: binding,
 assignment, parameters, and returns share the one map, an
@@ -421,7 +425,7 @@ ache
 
 ## Builtins
 
-There are 141 builtin functions. Their names are reserved: you
+There are 142 builtin functions. Their names are reserved: you
 cannot declare a function, variable, field, or variant with one
 of these names. Signatures below use `[int]` and `[string]` for
 the two array types and `map[string,int]` for the string-to-int
@@ -491,6 +495,8 @@ Maps:
 
 - `map_new() -> map[string,int]`, `map_set(m, key, v: int)`,
   `map_get(m, key) -> int`,
+  `map_get_opt(m, key) -> Option[int]` -- `Some(value)` or
+  `None`, never traps,
   `map_get_or(m, key, fallback: int) -> int`,
   `map_has(m, key) -> bool`, `map_remove(m, key) -> bool`,
   `map_len(m) -> int`, `map_keys(m) -> [string]`,
