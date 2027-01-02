@@ -935,7 +935,9 @@ limits in detail; the short version:
   bodies and message building: `http_parse_request` /
   `http_parse_response` into an `HttpHead` struct with the
   headers as one normalized block, `http_header_get` /
-  `http_header_set` accessors and editors, `http_framing` /
+  `http_header_set` accessors and editors, `http_header_pairs`
+  for a linear walk of a whole block (per-index accessors
+  rescan each call), `http_framing` /
   `http_content_length` / `http_keep_alive` body framing,
   `http_decode_chunked` / `http_encode_chunked`,
   `http_build_request` / `http_build_response`,

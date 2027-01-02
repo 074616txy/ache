@@ -7135,6 +7135,59 @@ invalid literal
 xy
 EOF
 diff "$T/ache-json-api.expected" "$T/ache-json-api.out" || { echo "FAIL json api"; exit 1; }
+# Building a deep chain downward must stay near-linear: the
+# cycle check in json_attachable is a union-find root lookup,
+# not a walk over every ancestor (which made this quadratic in
+# depth). The orphan half pins overwrite invalidation: a subtree
+# orphaned by json_set overwrite can be re-attached legally,
+# and cycle attempts through it are still refused.
+cat std/json.ache > "$T/ache-json-deepchain.ache"
+cat >> "$T/ache-json-deepchain.ache" <<'DEEPCHAIN'
+
+fn main() {
+    let root = json_new_array()
+    let mut tip = root
+    let mut i = 0
+    while i < 20000 {
+        let next = json_new_array()
+        json_push(tip, next)
+        tip = next
+        i = i + 1
+    }
+    print(json_push(tip, root))
+    print(json_push(tip, tip))
+    let mut depth = 0
+    let mut cur = root
+    while json_first_child(cur) != -1 {
+        cur = json_first_child(cur)
+        depth = depth + 1
+    }
+    print(depth)
+    json_push(tip, json_new_int(7))
+    print(json_int(json_first_child(tip)))
+    let holder = json_new_object()
+    let inner = json_new_array()
+    let leaf = json_new_array()
+    json_push(leaf, json_new_int(1))
+    json_push(inner, leaf)
+    json_set(holder, "a", inner)
+    let orphan = json_first_child(json_get(holder, "a"))
+    json_set(holder, "a", json_new_int(2))
+    print(json_stringify(holder))
+    let wrap = json_new_array()
+    print(json_push(wrap, orphan))
+    print(json_stringify(wrap))
+    print(json_push(json_first_child(orphan), wrap))
+    print(json_push(json_first_child(orphan), orphan))
+}
+DEEPCHAIN
+"$SEED" build "$T/ache-json-deepchain.ache" -o "$T/ache-json-deepchain"
+"$T/ache-json-deepchain" > "$T/ache-json-deepchain.out" \
+    || { echo "FAIL json deepchain run"; exit 1; }
+printf '0\n0\n20000\n7\n{"a":2}\n1\n[[1]]\n0\n0\n' \
+    > "$T/ache-json-deepchain.want"
+diff "$T/ache-json-deepchain.want" "$T/ache-json-deepchain.out" \
+    || { echo "FAIL json deepchain output"; exit 1; }
 # The oracle is tests/jsonoracle.ache: pinned json.dumps
 # vectors plus the hand-pinned divergences and error
 # offsets, compared against the driver above case by
@@ -8270,6 +8323,35 @@ WIDEALT
 printf '1\n1\n1\n2\n1\n1\n1\n' > "$T/ache-regex-widealt.want"
 diff "$T/ache-regex-widealt.want" "$T/ache-regex-widealt.out" \
     || { echo "FAIL regex widealt output"; exit 1; }
+# Thousands of capture groups must match, not blow up: capture
+# blocks are chunked copy-on-write, so a save copies the header
+# plus one chunk instead of every slot. A flat copy made this
+# quadratic in group count and hard-failed at 4000 groups with
+# "array too large"; the alternation half pins the same path
+# through branch saves.
+cat std/regex.ache > "$T/ache-regex-manygroups.ache"
+cat >> "$T/ache-regex-manygroups.ache" <<'MANYGROUPS'
+
+fn main() {
+    print(regex_compile(repeat("(a)", 4000)))
+    print(regex_fullmatch(repeat("a", 4000)))
+    print(regex_group_count())
+    print(regex_span_start(4000))
+    print(regex_span_end(4000))
+    print(regex_compile(repeat("(a)|", 999) + "(a)"))
+    print(regex_search("a"))
+    print(regex_span_start(0))
+    print(regex_span_end(0))
+}
+MANYGROUPS
+"$SEED" build "$T/ache-regex-manygroups.ache" -o "$T/ache-regex-manygroups"
+"$T/ache-regex-manygroups" > "$T/ache-regex-manygroups.out" \
+    2> "$T/ache-regex-manygroups.err" \
+    || { echo "FAIL regex manygroups run"; \
+        cat "$T/ache-regex-manygroups.err"; exit 1; }
+printf '1\n1\n4000\n3999\n4000\n1\n1\n0\n1\n' > "$T/ache-regex-manygroups.want"
+diff "$T/ache-regex-manygroups.want" "$T/ache-regex-manygroups.out" \
+    || { echo "FAIL regex manygroups output"; exit 1; }
 # std/collections.ache is pure Ache with no main of its own; use
 # is by concatenation, so the driver below is the library plus a
 # main interpreting an op script from stdin (arg(1) picks the
@@ -9457,10 +9539,10 @@ fn show_head(h: HttpHead) {
     print(show(h.reason))
     print(h.body_offset)
     print(http_header_count(h.headers))
+    let pairs = http_header_pairs(h.headers)
     let mut i = 0
-    while i < http_header_count(h.headers) {
-        print(show(http_header_name_at(h.headers, i)) + "=" +
-            show(http_header_value_at(h.headers, i)))
+    while i < len(pairs.names) {
+        print(show(pairs.names[i]) + "=" + show(pairs.values[i]))
         i += 1
     }
     print(http_framing(h.headers))
@@ -9627,6 +9709,46 @@ EOF
 $TO_LONG "$T/ache-httporacle" "$T/ache-http-driver" "$T" \
     || { echo "FAIL http differential"; exit 1; }
 echo "PASS http differential"
+# Walking a whole header block goes through http_header_pairs,
+# one split and one pass. Indexing with name_at/value_at
+# instead rescans from the top per call: quadratic time and
+# allocated bytes (10000 headers took seconds and gigabytes).
+cat std/http.ache > "$T/ache-http-manyheaders.ache"
+cat >> "$T/ache-http-manyheaders.ache" <<'MANYHEADERS'
+
+fn main() {
+    let p = http_header_pairs("")
+    print(len(p.names))
+    let q = http_header_pairs("Host: a\nX-Empty:\nX-Dup: 1\nX-Dup:  2 ")
+    print(len(q.names))
+    print(q.names[0] + "=" + q.values[0])
+    print(q.names[1] + "=" + q.values[1])
+    print(q.names[3] + "=" + q.values[3])
+    let mut parts = split("", ",")
+    let mut i = 0
+    while i < 10000 {
+        push(parts, "X-H" + str(i) + ": v" + str(i))
+        i += 1
+    }
+    let all = http_header_pairs(join(parts, "\n"))
+    let mut total = 0
+    let mut j = 0
+    while j < len(all.names) {
+        total += len(all.names[j]) + len(all.values[j])
+        j += 1
+    }
+    print(len(all.names))
+    print(all.names[9999] + "=" + all.values[9999])
+    print(total)
+}
+MANYHEADERS
+"$SEED" build "$T/ache-http-manyheaders.ache" -o "$T/ache-http-manyheaders"
+"$T/ache-http-manyheaders" > "$T/ache-http-manyheaders.out" \
+    || { echo "FAIL http manyheaders run"; exit 1; }
+printf '0\n4\nHost=a\nX-Empty=\nX-Dup=2\n10000\nX-H9999=v9999\n117780\n' \
+    > "$T/ache-http-manyheaders.want"
+diff "$T/ache-http-manyheaders.want" "$T/ache-http-manyheaders.out" \
+    || { echo "FAIL http manyheaders output"; exit 1; }
 # Runnable example programs that do real work: examples/wc.ache is
 # standalone; examples/json-pretty.ache and examples/csv-sum.ache
 # are main-only files built by concatenation over std/json.ache
