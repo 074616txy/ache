@@ -6939,7 +6939,7 @@ done <<'EOF'
 generic function id|fn id[T](x: T) -> T { return x } fn main() -> int { return id(1) }
 generic struct Box|struct Box[T] { v: T } fn main() -> int { return Box(1).v }
 type Box|fn f(b: Box[int]) -> int { return 1 } struct Box[T] { v: T } fn main() -> int { return 0 }
-generic struct Box|fn main() -> int { let b: Box[int] = Box(1) return b.v } struct Box[T] { v: T }
+generic struct Box|fn main() -> int { let b: Box[int] = Box(1); return b.v } struct Box[T] { v: T }
 EOF
 echo "PASS native generics rejections"
 cat >intmin.ache <<'EOF'
