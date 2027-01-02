@@ -79,10 +79,12 @@ the template and the model together, or remove the obligation.
 
 ### Bootstrap tests
 
-`./tests/bootstrap.sh` rebuilds the current compiler from the
+`tests/bootstrap.ache` rebuilds the current compiler from the
 frozen historical seed through the bridge revisions pinned in
 `bootstrap/manifest.toml`, and requires the result to be
-byte-identical to the daily build path. It needs those
+byte-identical to the daily build path. Build it with the
+unified current compiler (`ache build --target linux-x86_64
+tests/bootstrap.ache -o bootstrap-test`), then run it. It needs those
 revisions in the local git history (a full clone). The rules
 behind it -- the Bootstrap Subset compiler sources may use,
 and the two-stage rule for new language features -- are in

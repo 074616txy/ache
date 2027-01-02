@@ -61,12 +61,24 @@ cp "$stage0_file" "$SEED"
 chmod 755 "$SEED"
 # Shadow test runner: tests/run.ache reimplements the pure
 # checks below and later in this file (sync guards, builtin
-# documentation, VS Code files, no C sources) in Ache. It runs
-# in addition to the shell originals, which stay authoritative
-# until the shadow has proven itself; delete nothing yet.
-"$SEED" build tests/run.ache -o "$T/ache-test-runner" \
+# documentation, VS Code files, no C sources) plus a proc_run
+# helper corpus (examples, fixtures, pack/dump) in Ache. It
+# runs in addition to the shell originals, which stay
+# authoritative until the shadow has proven itself; delete
+# nothing yet. proc_run postdates the stage0 seed, so the
+# runner is built with the unified current compiler.
+"$SEED" build tools/assemble-build.ache -o "$T/assemble-build" \
+    || { echo "FAIL assemble-build build"; exit 1; }
+$TO "$T/assemble-build" > "$T/ache-build.ache" \
+    || { echo "FAIL assemble-build run"; exit 1; }
+"$SEED" build "$T/ache-build.ache" -o "$T/ache-unified" \
+    || { echo "FAIL unified ache build"; exit 1; }
+"$T/ache-unified" build --target linux-x86_64 tests/run.ache \
+    -o "$T/ache-test-runner" \
     || { echo "FAIL tests/run.ache build"; exit 1; }
-$TO "$T/ache-test-runner" . > "$T/ache-test-runner.out" \
+mkdir -p "$T/run-proc"
+$TO "$T/ache-test-runner" . "$SEED" "$T/run-proc" \
+    > "$T/ache-test-runner.out" \
     || { cat "$T/ache-test-runner.out"; echo "FAIL tests/run.ache shadow checks"; exit 1; }
 cat "$T/ache-test-runner.out"
 grep -Fxq 'PASS tests/run.ache shadow checks' "$T/ache-test-runner.out" \
@@ -16260,7 +16272,7 @@ echo "PASS android-arm64 target driver"
 
 
 
-# Unified build dispatch: tools/assemble-build.py
+# Unified build dispatch: tools/assemble-build.ache
 # concatenates the parser, all eight target drivers with
 # prefixed top-level names, and the dispatcher in
 # compiler/native/build.ache into one Ache program. The
@@ -16269,16 +16281,13 @@ echo "PASS android-arm64 target driver"
 # same malformed command lines with exit 2 before
 # touching any file, and preserve an existing output on
 # a subset rejection. The linux-x86_64 output also runs.
-# tools/assemble-build.ache is the Ache port of the
-# assembler; it must produce byte-identical output to
-# the Python reference, which stays until the port is
-# trusted everywhere the .py runs.
-if command -v python3 > /dev/null 2>&1; then
-python3 tools/assemble-build.py > "$T/ache-build.ache"
+# The assembler is itself an Ache program, built with
+# the stage0 seed; its output must be deterministic.
 "$SEED" build tools/assemble-build.ache -o "$T/assemble-build"
-$TO "$T/assemble-build" > "$T/ache-build-ache.ache"
-cmp "$T/ache-build.ache" "$T/ache-build-ache.ache" || {
-    echo "FAIL assemble-build.ache differs from .py"; exit 1; }
+$TO "$T/assemble-build" > "$T/ache-build.ache"
+$TO "$T/assemble-build" > "$T/ache-build-again.ache"
+cmp "$T/ache-build.ache" "$T/ache-build-again.ache" || {
+    echo "FAIL assemble-build.ache not deterministic"; exit 1; }
 "$SEED" check "$T/ache-build.ache" > /dev/null
 "$SEED" build "$T/ache-build.ache" -o "$T/ache"
 cat > "$T/ache-uni.ache" <<'EOF'
@@ -16574,9 +16583,6 @@ rc=0; "$T/ache" build --target linux-x86_64 \
     "$T/ache-cli.err" || {
     echo "FAIL unified annotation checker rc=$rc"; exit 1; }
 echo "PASS unified build dispatch"
-else
-echo "SKIP unified build dispatch (python3 not found)"
-fi
 
 # Native subset bootstrap is opt-in (ACHE_NATIVE=1): it needs
 # Linux x86-64, so the default suite stays portable. Opting in

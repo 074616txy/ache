@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          # Full history: tests/bootstrap.sh rebuilds from the
+          # Full history: tests/bootstrap.ache rebuilds from the
           # frozen seed and bridge revisions pinned in
           # bootstrap/manifest.toml.
           fetch-depth: 0
@@ -29,7 +29,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for f in tests/run.sh tests/native.sh tests/bootstrap.sh; do
+          for f in tests/run.sh tests/native.sh; do
             git ls-files --error-unmatch -- "$f" >/dev/null
           done
           fail=0
@@ -72,6 +72,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ./tests/bootstrap.sh 2>&1 | tee "$RUNNER_TEMP/bootstrap.log"
+          stage0_file=$(sed -n 's/^stage0_file = "\([^"]*\)"$/\1/p' bootstrap/manifest.toml)
+          stage0_hash=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' bootstrap/manifest.toml)
+          [ "$(sha256sum "$stage0_file" | awk '{print $1}')" = "$stage0_hash" ]
+          cp "$stage0_file" "$RUNNER_TEMP/seed"; chmod 755 "$RUNNER_TEMP/seed"
+          "$RUNNER_TEMP/seed" build tools/assemble-build.ache -o "$RUNNER_TEMP/assemble-build"
+          "$RUNNER_TEMP/assemble-build" > "$RUNNER_TEMP/ache-build.ache"
+          "$RUNNER_TEMP/seed" build "$RUNNER_TEMP/ache-build.ache" -o "$RUNNER_TEMP/ache"
+          "$RUNNER_TEMP/ache" build --target linux-x86_64 tests/bootstrap.ache -o "$RUNNER_TEMP/bootstrap-test"
+          "$RUNNER_TEMP/bootstrap-test" . 2>&1 | tee "$RUNNER_TEMP/bootstrap.log"
           grep -Fxq 'PASS bootstrap historical rebuild: frozen seed chain reaches the current compiler byte for byte' "$RUNNER_TEMP/bootstrap.log"
           grep -Fxq 'ALL BOOTSTRAP TESTS PASS' "$RUNNER_TEMP/bootstrap.log"

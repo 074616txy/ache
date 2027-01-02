@@ -53,7 +53,8 @@ version go to stdout.
 
 Each target driver is a standalone Ache program
 (parser + format writer + driver, marker-sliced as in
-`tests/run.sh`). `tools/assemble-build.py` concatenates
+`tests/run.sh`). `tools/assemble-build.ache` (built with the
+stage0 compiler) concatenates
 all eight drivers with per-target prefixed top-level
 names behind the dispatcher in
 `compiler/native/build.ache`, producing one Ache
@@ -176,7 +177,7 @@ pinned explicitly.
   revision known to build the current compiler
   sources in one step.
 
-`tests/bootstrap.sh` enforces it: frozen seed, then
+`tests/bootstrap.ache` enforces it: frozen seed, then
 each bridge, then the current sources iterated to a
 fixed point, and the result must be byte-identical
 to the daily build path (the pinned stage0 compiler
@@ -221,7 +222,7 @@ in a change whose compiler sources do not use it.
 Only a later change may use it in the compiler
 sources, and that change must first move
 `minimum_direct_rev` (adding a bridge if the chain
-needs one) and keep `tests/bootstrap.sh` green.
+needs one) and keep the bootstrap suite green.
 Using a feature in the compiler sources in the same
 change that introduces it breaks every older
 compiler's ability to build the tree, and the break

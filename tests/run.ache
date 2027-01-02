@@ -1,14 +1,19 @@
 // Shadow test runner, written in Ache: the pure (file-reading
-// only) checks from tests/run.sh, reimplemented so the shell
-// blocks can eventually be deleted. For now run.sh builds and
-// runs this in addition to the shell originals, which remain
-// authoritative; nothing here replaces them yet.
+// only) checks from tests/run.sh plus a proc_run helper corpus
+// (examples build/run against goldens, lex/parse fixtures,
+// pack/dump round trip), reimplemented so the shell blocks can
+// eventually be deleted. For now run.sh builds and runs this
+// in addition to the shell originals, which remain
+// authoritative; nothing here replaces them yet. Building
+// this file needs a current compiler (proc_run postdates the
+// stage0 seed): run.sh builds it with the unified binary.
 //
-// Usage: run [repo-root]
-//   repo-root defaults to "."; every path below is relative
-//   to it. Prints one PASS line per check and a final PASS
-//   line. The first mismatch prints FAIL with the differing
-//   names or paths and exits 1. Usage errors exit 2.
+// Usage: run [repo-root] [seed] [scratch-dir]
+//   repo-root defaults to "."; seed defaults to the stage0
+//   compiler under the root; scratch defaults to a per-pid
+//   directory under /tmp. Prints one PASS line per check and
+//   a final PASS line. The first mismatch prints FAIL and
+//   exits 1. Usage errors exit 2.
 //
 // Checks, mirroring run.sh:
 //   - builtin name sync: the quoted names in is_reserved in
@@ -39,6 +44,8 @@
 // lists would pass.
 
 let mut root = "."
+let mut seed = ""
+let mut scratch = ""
 let mut c_left = split("", ",")
 
 fn fail(msg: string) {
@@ -398,16 +405,177 @@ fn check_no_c_sources() {
     print("PASS no C sources")
 }
 
+// ---- proc_run helper corpus ----
+// Helpers mirroring the shell idioms they replace: run a
+// child with output to files (never a shell), compare a
+// file against a golden, and expect an exact failure code.
+
+fn run_child(argv: [string], out_path: string,
+    err_path: string, workdir: string) -> int {
+    return proc_run(argv, "", out_path, err_path, workdir,
+        [], 60000, 0)
+}
+
+fn expect_rc(label: string, want: int, got: int) {
+    if got != want {
+        fail("FAIL " + label + " rc=" + str(got)
+            + " want=" + str(want))
+    }
+}
+
+fn expect_file_eq(label: string, got_path: string,
+    want_rel: string) {
+    let got = read_file(got_path)
+    let want = read_rel(want_rel)
+    if got != want {
+        print("FAIL " + label)
+        print("--- want (" + want_rel + ")")
+        print(want)
+        print("--- got")
+        print(got)
+        exit(1)
+    }
+}
+
+fn seed_run(label: string, argv: [string],
+    out_name: string) -> int {
+    let mut full = [seed]
+    for a in argv {
+        push(full, a)
+    }
+    return run_child(full, scratch + "/" + out_name,
+        scratch + "/" + out_name + ".err", root)
+}
+
+fn check_examples() {
+    let names = ["hello", "fib", "arrays", "structs",
+        "maps", "globals", "strings", "enums", "match",
+        "types"]
+    for name in names {
+        let bin = scratch + "/ex-" + name
+        let rc = seed_run("build " + name,
+            ["build", "examples/" + name + ".ache",
+             "-o", bin], "build-" + name + ".log")
+        expect_rc("build examples/" + name, 0, rc)
+        let out = scratch + "/ex-" + name + ".out"
+        let rrc = run_child([bin], out, out + ".err", root)
+        expect_rc("run examples/" + name, 0, rrc)
+        expect_file_eq("examples/" + name + " output", out,
+            "tests/" + name + ".expected")
+    }
+    // The io example writes a scratch file in its cwd.
+    let rc = seed_run("build io",
+        ["build", "examples/io.ache", "-o",
+         scratch + "/ex-io"], "build-io.log")
+    expect_rc("build examples/io", 0, rc)
+    let out = scratch + "/ex-io.out"
+    let rrc = run_child([scratch + "/ex-io"], out,
+        out + ".err", scratch)
+    expect_rc("run examples/io", 0, rrc)
+    expect_file_eq("examples/io output", out,
+        "tests/io.expected")
+    if read_file(scratch + "/ache-io-test.txt")
+        != "ache io works" {
+        fail("FAIL io example scratch file")
+    }
+    print("PASS examples build and run (proc_run)")
+}
+
+fn check_fixtures() {
+    let cases = [
+        "lex|examples/vision/hello.ache|tests/vision-hello.tokens",
+        "parse|examples/vision/hello.ache|tests/vision-hello.ast",
+        "parse|examples/types.ache|tests/types.ast",
+        "parse|examples/match.ache|tests/match.ast"]
+    let mut i = 0
+    for row in cases {
+        let parts = split(row, "|")
+        let out_name = "fixture-" + str(i) + ".out"
+        let rc = seed_run(parts[0] + " " + parts[1],
+            [parts[0], parts[1]], out_name)
+        expect_rc(parts[0] + " " + parts[1], 0, rc)
+        expect_file_eq(parts[0] + " " + parts[1],
+            scratch + "/" + out_name, parts[2])
+        i += 1
+    }
+    // Negative fixtures: exact exit codes, not just failure.
+    let rc = seed_run("check vision",
+        ["check", "examples/vision/hello.ache"], "neg.out")
+    expect_rc("fixture hello accepted as runnable", 1, rc)
+    write_file(scratch + "/bad.ache",
+        "let x = \"unterminated\n")
+    let rc2 = seed_run("lex bad",
+        ["lex", scratch + "/bad.ache"], "neg2.out")
+    expect_rc("bad string", 1, rc2)
+    write_file(scratch + "/bad3.ache", "fn main( { }\n")
+    let rc3 = seed_run("parse bad",
+        ["parse", scratch + "/bad3.ache"], "neg3.out")
+    expect_rc("bad syntax", 1, rc3)
+    let rc4 = seed_run("lex dir", ["lex", "examples"],
+        "neg4.out")
+    expect_rc("lex directory", 2, rc4)
+    print("PASS lex/parse fixtures (proc_run)")
+}
+
+fn check_pack_roundtrip() {
+    let pack = scratch + "/fib.acheb"
+    let rc = seed_run("pack fib",
+        ["pack", "examples/fib.ache", pack], "pack.log")
+    expect_rc("pack examples/fib", 0, rc)
+    let rc2 = seed_run("info fib", ["info", pack],
+        "info.log")
+    expect_rc("info fib.acheb", 0, rc2)
+    let rc3 = seed_run("dump fib", ["dump", pack],
+        "dump.txt")
+    expect_rc("dump fib.acheb", 0, rc3)
+    let rc4 = seed_run("parse fib",
+        ["parse", "examples/fib.ache"], "parse-fib.txt")
+    expect_rc("parse examples/fib", 0, rc4)
+    if read_file(scratch + "/dump.txt")
+        != read_file(scratch + "/parse-fib.txt") {
+        fail("FAIL pack/dump round trip differs from parse")
+    }
+    // A text file renamed .acheb is not a module.
+    write_file(scratch + "/fake.acheb",
+        read_rel("examples/fib.ache"))
+    let rc5 = seed_run("info fake",
+        ["info", scratch + "/fake.acheb"], "fake.log")
+    expect_rc("text accepted as module", 1, rc5)
+    print("PASS pack/dump round trip (proc_run)")
+}
+
+fn check_proc_corpus() {
+    if seed == "" {
+        seed = join_path("bootstrap/ache-linux-x86_64")
+    }
+    if scratch == "" {
+        scratch = "/tmp/ache-run-proc-" + str(pid())
+    }
+    if!mkdir_all(scratch) {
+        fail("FAIL cannot create scratch " + scratch)
+    }
+    check_examples()
+    check_fixtures()
+    check_pack_roundtrip()
+}
+
+
 fn main() {
-    if arg_count() > 2 {
-        eprint("usage: run [repo-root]")
+    if arg_count() > 4 {
+        eprint("usage: run [repo-root] [seed] [scratch]")
         exit(2)
     }
-    if arg_count() == 2 {
+    if arg_count() >= 2 {
         root = arg(1)
     }
+    if arg_count() >= 3 {
+        seed = arg(2)
+    }
+    if arg_count() == 4 {
+        scratch = arg(3)
+    }
     if root == "" {
-        eprint("usage: run [repo-root]")
+        eprint("usage: run [repo-root] [seed] [scratch]")
         exit(2)
     }
     let builtins = check_builtin_names()
@@ -417,5 +585,6 @@ fn main() {
     check_documented(builtins)
     check_vscode()
     check_no_c_sources()
+    check_proc_corpus()
     print("PASS tests/run.ache shadow checks")
 }
