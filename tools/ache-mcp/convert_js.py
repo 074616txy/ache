@@ -249,6 +249,15 @@ def tokenize(source, line0=1):
                         "not converted", start_line)
                 if j < n and source[j] == "n":
                     err("BigInt literals are not converted", start_line)
+                if not is_float and len(raw) > 16:
+                    # 17+ digits always exceeds 2^53-1; refuse
+                    # here so a huge literal (past Python's int
+                    # digit limit) reports int-range instead of
+                    # raising ValueError out of the tokenizer.
+                    raise RefuseDiag(
+                        start_line, "int-range",
+                        "integer literal beyond 2^53-1 is already "
+                        "rounded in JS; write it as a float")
                 val = float(raw) if is_float else int(raw)
                 toks.append(Tok("num", val, start_line, is_float))
                 i = j
@@ -2385,7 +2394,7 @@ class JsConverter:
                 return [pad + self._incdec(v, env, consts,
                                            statement=True)]
             if v["kind"] == "assign":
-                return [pad + self.assign_stmt(v, env, consts)]
+                return self.assign_stmt(v, env, consts, pad)
             return [pad + self.expr(v, env, consts)]
         if k == "if":
             lines = ["%sif %s {" % (
@@ -2534,7 +2543,7 @@ class JsConverter:
                   "empty array %r: element type cannot be proven "
                   "from push() calls" % name)
 
-    def assign_stmt(self, n, env, consts):
+    def assign_stmt(self, n, env, consts, pad=""):
         target, op, value = n["target"], n["op"], n["value"]
         if op != "=" and target["kind"] == "index" and \
                 not (_is_pure(target["obj"])
@@ -2567,7 +2576,7 @@ class JsConverter:
                           "assignment changes the type of %r from "
                           "%s to %s; JS allows it, Ache does not"
                           % (name, tt, vt))
-            return "%s = %s" % (name, v)
+            return ["%s%s = %s" % (pad, name, v)]
         if target["kind"] == "index":
             if target["obj"]["kind"] == "name" and \
                     target["obj"]["name"] in getattr(
@@ -2582,16 +2591,50 @@ class JsConverter:
                           "(strings are immutable; objects are "
                           "unsupported)")
             self.require_int(target["index"], env, "an index")
+            if self._neg_literal(target["index"]):
+                self.diag(n, "unsupported",
+                          "negative index assignment sets a "
+                          "property in JS, not an element; it is "
+                          "not converted")
             vt = self.type_hint(value, env)
             if vt is not None and vt != ot[5:]:
                 self.diag(n, "ambiguous-type",
                           "assigning a %s into a %s array; JS "
                           "arrays are heterogeneous, Ache arrays "
                           "are not" % (vt, ot[5:]))
-            return "%s[%s] = %s" % (
-                self.expr(target["obj"], env, consts),
-                self.expr(target["index"], env, consts),
-                self.expr(value, env, consts))
+            # JS extends the array when the index equals the
+            # length (xs[xs.length] = v appends); Ache index
+            # assignment traps there, and a helper cannot push
+            # through an immutable array parameter. Expand at
+            # the statement site, binding obj/index/value once
+            # in JS evaluation order. A sparse index (i > len)
+            # or a negative one falls into the else branch and
+            # traps, where JS would create holes / a property.
+            while True:
+                self._tmp_counter = \
+                    getattr(self, "_tmp_counter", 0) + 1
+                base = "__set%d" % self._tmp_counter
+                names = (base, base + "_i", base + "_v")
+                if all(nm not in env and nm not in self.globals
+                       and nm not in self.functions
+                       for nm in names):
+                    break
+            obj, idx, val = names
+            return [
+                "%slet mut %s = %s" % (
+                    pad, obj,
+                    self.expr(target["obj"], env, consts)),
+                "%slet %s = %s" % (
+                    pad, idx,
+                    self.expr(target["index"], env, consts)),
+                "%slet %s = %s" % (
+                    pad, val, self.expr(value, env, consts)),
+                "%sif %s == len(%s) {" % (pad, idx, obj),
+                "%s    push(%s, %s)" % (pad, obj, val),
+                "%s} else {" % pad,
+                "%s    %s[%s] = %s" % (pad, obj, idx, val),
+                "%s}" % pad,
+            ]
         if target["kind"] == "member":
             self.diag(n, "unsupported",
                       "property assignment is not converted "
@@ -2622,7 +2665,7 @@ class JsConverter:
                 lines.append(ipad + self._incdec(
                     u, env, consts, statement=True))
             elif u["kind"] == "assign":
-                lines.append(ipad + self.assign_stmt(u, env, consts))
+                lines += self.assign_stmt(u, env, consts, ipad)
             else:
                 lines.append(ipad + self.expr(u, env, consts))
         lines.append(pad + "}")

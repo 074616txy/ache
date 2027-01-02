@@ -603,9 +603,11 @@ fn regex_p_counted() -> int {
         } else {
             rmax = -1
         }
-    } else {
+    } else if rmin >= 0 {
         rmax = rmin
     }
+    // No digits and no comma ({}): rmax keeps its -2 sentinel,
+    // so the check below rejects it and { stays a literal.
     if i >= n || byte_at(src, i) != 125 {
         return 0
     }
