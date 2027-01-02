@@ -59,6 +59,18 @@ stage0_hash=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' bootstrap/manife
     || { echo "FAIL stage0 hash"; exit 1; }
 cp "$stage0_file" "$SEED"
 chmod 755 "$SEED"
+# Shadow test runner: tests/run.ache reimplements the pure
+# checks below and later in this file (sync guards, builtin
+# documentation, VS Code files, no C sources) in Ache. It runs
+# in addition to the shell originals, which stay authoritative
+# until the shadow has proven itself; delete nothing yet.
+"$SEED" build tests/run.ache -o "$T/ache-test-runner" \
+    || { echo "FAIL tests/run.ache build"; exit 1; }
+$TO "$T/ache-test-runner" . > "$T/ache-test-runner.out" \
+    || { cat "$T/ache-test-runner.out"; echo "FAIL tests/run.ache shadow checks"; exit 1; }
+cat "$T/ache-test-runner.out"
+grep -Fxq 'PASS tests/run.ache shadow checks' "$T/ache-test-runner.out" \
+    || { echo "FAIL tests/run.ache (no PASS line)"; exit 1; }
 # Sync guard: the builtin name set is written in is_reserved in
 # check.ache and emit.ache, plus each subset driver. The native
 # compiler runs the checker, so lower.ache keeps no copy. Adding
