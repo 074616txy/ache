@@ -13065,11 +13065,18 @@ $TO "$T/ache-lspdriver" "$SEED" "$T/ache-fmt" . \
 echo "PASS lsp driver"
 # Package manager: tools/ache-pkg against path and file:// git
 # fixtures built under $T -- no network, HOME pinned into scratch.
+# The driver is Ache (tests/pkgdriver.ache, built with the
+# unified compiler because proc_run postdates the seed) and
+# empties each child's environment itself; the package
+# manager it drives is still tools/ache-pkg.
+"$T/ache-unified" build --target linux-x86_64 \
+    tests/pkgdriver.ache -o "$T/ache-pkgdriver" \
+    || { echo "FAIL tests/pkgdriver.ache build"; exit 1; }
 if command -v timeout > /dev/null 2>&1; then
-    timeout 180 python3 tests/pkg_driver.py "$SEED" "$T" \
+    timeout 180 "$T/ache-pkgdriver" "$SEED" . "$T" \
         || { echo "FAIL pkg driver"; exit 1; }
 else
-    python3 tests/pkg_driver.py "$SEED" "$T" \
+    "$T/ache-pkgdriver" "$SEED" . "$T" \
         || { echo "FAIL pkg driver"; exit 1; }
 fi
 echo "PASS pkg driver"
