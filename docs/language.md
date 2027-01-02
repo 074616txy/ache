@@ -159,8 +159,8 @@ sum ok
 Recursion is fine. A function whose return type is declared
 must return on every path; the checker enforces that. Keep a
 return value on the same line as `return`: a bare `return`
-followed by an expression on the next line returns that
-expression.
+in a function with a declared return type is an error, even
+with an expression on the next line.
 
 ## Arrays
 
@@ -204,9 +204,10 @@ A bare `[]` is an int array, but at a typed boundary
 (annotation, argument, return, field, payload) it fits any of
 the four array types, so `let mut xs: [string] = []` is an
 empty string array.
-Iterating an array fixes the length at loop entry (pushing
-inside does not extend the loop), but element writes are seen
-by later iterations.
+Iterating an array walks a snapshot taken at loop entry:
+pushing inside does not extend the loop, and element writes
+are not seen by later iterations (they still land in the
+array itself).
 
 Arrays are reference-like: binding another name to an array
 aliases the same storage, so a `push` through one name is
