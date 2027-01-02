@@ -297,8 +297,18 @@ fn esc_path(s: string) -> string {
     return join(parts, "")
 }
 
+// Diagnostics in an imported file name that file, like
+// check_die and die do; the entry file (index 0) stays bare.
+fn file_where(file_idx: int) -> string {
+    if file_idx > 0 {
+        return file_paths[file_idx] + ":"
+    }
+    return ""
+}
+
 fn lex_error(line: int, col: int, msg: string) {
-    eprint("error " + str(line) + ":" + str(col) + " " + msg)
+    eprint("error " + file_where(cur_file) + str(line) + ":" +
+           str(col) + " " + msg)
     exit(1)
 }
 
@@ -981,14 +991,15 @@ fn parse_primary() -> int {
                 let bc = tcol[tp]
                 tp += 1
                 if is_op("}") {
-                    eprint("error " + str(bl) + ":" + str(bc) +
+                    eprint("error " + file_where(cur_file) +
+                           str(bl) + ":" + str(bc) +
                            " empty f-string hole")
                     exit(1)
                 }
                 let hole = parse_expr()
                 if is_op(":") || is_op("!") {
-                    eprint("error " + str(tline[tp]) + ":" +
-                           str(tcol[tp]) +
+                    eprint("error " + file_where(cur_file) +
+                           str(tline[tp]) + ":" + str(tcol[tp]) +
                            " format specs are not supported in f-strings")
                     exit(1)
                 }
