@@ -9,6 +9,7 @@
 # the chain from the frozen historical seed still reaches it.
 # Linux x86-64 only, and it needs the historical revisions in
 # the local git history (a full clone, not a shallow one).
+if [ -n "${ACHE_REQUIRE_SANITIZE:-}" ]; then echo "FAIL sanitizer required but C seed sources are gone"; exit 1; fi
 set -euo pipefail
 case ${TMPDIR:-} in
     ''|/*) ;;

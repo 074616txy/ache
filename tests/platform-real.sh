@@ -32,6 +32,7 @@
 # elsewhere, copy it over, and set ACHE_BUILD_BIN.
 # Run it as ./tests/platform-real.sh or with bash; it is
 # not sh-portable (pipefail, PIPESTATUS).
+if [ -n "${ACHE_REQUIRE_SANITIZE:-}" ]; then echo "FAIL sanitizer required but C seed sources are gone"; exit 1; fi
 set -eo pipefail
 
 # Pin a relative TMPDIR against the caller's cwd before

@@ -4746,7 +4746,7 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         // deep-copied a struct/enum result and zeroed rax for
         // void, so the copy and zeroing stmt_native would do
         // after an ordinary call are skipped with it.
-        if tail == 1 && nargs <= 6 && fn_types[id] == cur_ret {
+        if tail == 1 && ndefers == 0 && nargs <= 6 && fn_types[id] == cur_ret {
             emit_tail_epilogue(fn_labels[id])
             tail_done = 1
         } else if nargs > 6 {
@@ -5515,6 +5515,11 @@ fn expr_native(i: int) -> int {
         emit_jcc(5, ok)
         emit_mov_load_rbp(rax, q)
         emit_copy_value(cur_ret)
+        if ndefers > 0 {
+            let home = save_result()
+            expand_defers_native(0)
+            emit_mov_load_rbp(rax, home)
+        }
         emit_return_epilogue()
         label_define(ok)
         emit_mov_load_rbp(rax, q)
@@ -6934,8 +6939,8 @@ fn native_sort() {
     label_define(rt[96])
     emit_heapsort(0)
     }
-    // sort on [float]: ascending IEEE order, NaN last-or-unordered
-    // comparisons leave the pair unswapped only when not greater.
+    // sort on [float]: ascending total order, NaN greatest
+    // (see emit_float_ge_jump), as in the C backend.
     if rt_used[151] == 1 {
     label_define(rt[151])
     emit_heapsort(2)

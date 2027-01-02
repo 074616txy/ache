@@ -641,6 +641,7 @@ emit_diff() {
     ee=0; $TO "$T/ache-emit" "$1" > "$T/ache-self.c" 2> "$T/ache-self.err" || ee=$?
     if [ $se -ne $ee ]; then echo "FAIL emit exit differs: $1"; exit 1; fi
     [ $se -le 1 ] || { echo "FAIL emit exit not clean: $1 (rc=$se)"; exit 1; }
+    diff "$T/ache-seed.err" "$T/ache-self.err"
     if [ $se -eq 0 ]; then
         [ -s "$T/ache-self.c" ] || { echo "FAIL emit wrote nothing: $1"; exit 1; }
     else
@@ -1481,6 +1482,7 @@ emit_diff() {
     ee=0; $TO "$T/ache-emit" "$1" > "$T/ache-self.c" 2> "$T/ache-self.err" || ee=$?
     if [ $se -ne $ee ]; then echo "FAIL emit exit differs: $1"; exit 1; fi
     [ $se -le 1 ] || { echo "FAIL emit exit not clean: $1 (rc=$se)"; exit 1; }
+    diff "$T/ache-seed.err" "$T/ache-self.err"
     if [ $se -eq 0 ]; then
         [ -s "$T/ache-self.c" ] || { echo "FAIL emit wrote nothing: $1"; exit 1; }
     else
@@ -5422,7 +5424,7 @@ infer_cache_leg() {
     echo "infer cache $label: ${cpu}s user CPU (budget ${budget}s)"
 }
 infer_cache_leg 0.2 "seed check" "$T/ache-infer-cache-seed-check.out" "$SEED" check "$T/ache-infer-cache.ache"
-infer_cache_leg 0.5 "seed emit-c" "$T/ache-infer-cache-seed.c" "$SEED" check "$T/ache-infer-cache.ache"
+infer_cache_leg 0.5 "seed check (repeat)" "$T/ache-infer-cache-seed.c" "$SEED" check "$T/ache-infer-cache.ache"
 infer_cache_leg 0.5 "ache check" "$T/ache-infer-cache-self-check.out" "$T/ache-check" "$T/ache-infer-cache.ache"
 infer_cache_leg 1 "ache emit" "$T/ache-infer-cache-self.c" "$T/ache-emit" "$T/ache-infer-cache.ache"
 [ "$(cat "$T/ache-infer-cache-seed-check.out")" = "ok" ] || { echo "FAIL infer cache seed check output"; exit 1; }
@@ -5459,7 +5461,7 @@ match_chain_leg() {
     echo "match chain $label: ${cpu}s user CPU (budget ${budget}s)"
 }
 match_chain_leg 0.3 "seed check" "$T/ache-match-chain-seed-check.out" "$SEED" check "$T/ache-match-chain.ache"
-match_chain_leg 0.6 "seed emit-c" "$T/ache-match-chain-seed.c" "$SEED" check "$T/ache-match-chain.ache"
+match_chain_leg 0.6 "seed check (repeat)" "$T/ache-match-chain-seed.c" "$SEED" check "$T/ache-match-chain.ache"
 match_chain_leg 0.8 "ache check" "$T/ache-match-chain-self-check.out" "$T/ache-check" "$T/ache-match-chain.ache"
 match_chain_leg 1.5 "ache emit" "$T/ache-match-chain-self.c" "$T/ache-emit" "$T/ache-match-chain.ache"
 [ "$(cat "$T/ache-match-chain-seed-check.out")" = "ok" ] || { echo "FAIL match chain seed check output"; exit 1; }
@@ -5494,7 +5496,7 @@ field_key_leg() {
     echo "field key $label: ${cpu}s user CPU (budget ${budget}s)"
 }
 field_key_leg 0.3 "seed check" "$T/ache-field-key-seed-check.out" env ACHE_MAX_SOURCE_BYTES=16777216 "$SEED" check "$T/ache-field-key.ache"
-field_key_leg 0.4 "seed emit-c" "$T/ache-field-key-seed.c" env ACHE_MAX_SOURCE_BYTES=16777216 "$SEED" check "$T/ache-field-key.ache"
+field_key_leg 0.4 "seed check (repeat)" "$T/ache-field-key-seed.c" env ACHE_MAX_SOURCE_BYTES=16777216 "$SEED" check "$T/ache-field-key.ache"
 field_key_leg 0.9 "ache check" "$T/ache-field-key-self-check.out" env ACHE_MAX_SOURCE_BYTES=16777216 "$T/ache-check" "$T/ache-field-key.ache"
 field_key_leg 1.1 "ache emit" "$T/ache-field-key-self.c" env ACHE_MAX_SOURCE_BYTES=16777216 "$T/ache-emit" "$T/ache-field-key.ache"
 [ "$(cat "$T/ache-field-key-seed-check.out")" = "ok" ] || { echo "FAIL field key seed check output"; exit 1; }
@@ -5575,7 +5577,7 @@ typename_cache_leg() {
     echo "typename cache $label: ${cpu}s user CPU (budget ${budget}s)"
 }
 typename_cache_leg 0.4 "seed check" "$T/ache-typename-cache-seed-check.out" "$SEED" check "$T/ache-typename-cache.ache"
-typename_cache_leg 0.45 "seed emit-c" "$T/ache-typename-cache-seed.c" "$SEED" check "$T/ache-typename-cache.ache"
+typename_cache_leg 0.45 "seed check (repeat)" "$T/ache-typename-cache-seed.c" "$SEED" check "$T/ache-typename-cache.ache"
 typename_cache_leg 1.0 "ache check" "$T/ache-typename-cache-self-check.out" "$T/ache-check" "$T/ache-typename-cache.ache"
 typename_cache_leg 1.0 "ache emit" "$T/ache-typename-cache-self.c" "$T/ache-emit" "$T/ache-typename-cache.ache"
 [ "$(cat "$T/ache-typename-cache-seed-check.out")" = "ok" ] || { echo "FAIL typename cache seed check output"; exit 1; }
@@ -17142,7 +17144,7 @@ fi
 c_left=$(find . \( -name '*.c' -o -name '*.h' \) ! -path './.git/*' ! -path './tools/ache-mcp/samples/*' || true)
 [ -z "$c_left" ] || { echo "FAIL C sources remain:"; echo "$c_left"; exit 1; }
 [ ! -e seed/ache.c ] && [ ! -e seed/native_build.c ] || { echo "FAIL seed C remains"; exit 1; }
-echo "PASS no C sources remain"
+echo "PASS no C sources outside tools/ache-mcp/samples"
 {
     awk '/^fn main\(\)/{exit} {print}' compiler/check.ache
     awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/elf.ache
