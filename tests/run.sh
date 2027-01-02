@@ -2457,7 +2457,6 @@ grep -Fxq 'deadlock: tasks blocked' "$T/ache-future-dead.err"
 # source order (default instead of blocking), and a matching
 # operation claims its waiter so no ready task can steal a
 # promised value. Deterministic interleaving throughout.
-emit_diff examples/channels.ache
 "$SEED" parse examples/channels.ache > "$T/ache-seed.ast"
 "$T/ache-parse" examples/channels.ache > "$T/ache-self.ast"
 diff "$T/ache-seed.ast" "$T/ache-self.ast"
@@ -2502,7 +2501,6 @@ for src in \
   'struct P { c: chan[int] }; fn main() { let p = P(chan[string](1)) print(1) }'; do
     printf '%s\n' "$src" > "$T/ache-chan-bad.ache"
     expect_fail 1 "bad channel program accepted: $src" "$SEED" check "$T/ache-chan-bad.ache" 2>/dev/null
-    emit_diff "$T/ache-chan-bad.ache"
 done
 # buffered promotion, close draining to repeated None, channels
 # through struct fields, globals, returns and a generic close,
@@ -2559,7 +2557,6 @@ fn main() {
     spawn showf(spawn compute())
 }
 EOF
-emit_diff "$T/ache-chan-flow.ache"
 "$T/ache-emit" "$T/ache-chan-flow.ache" > "$T/ache-chan-flow.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-chan-flow" "$T/ache-chan-flow.c"
 printf '1\n2\n3\n-1\n-1\n7\ng\n1.5\n1\n4.0\n5\n4.0\n' | diff - <("$T/ache-chan-flow")
@@ -2608,7 +2605,6 @@ fn main() {
     }
 }
 EOF
-emit_diff "$T/ache-chan-select.ache"
 "$T/ache-emit" "$T/ache-chan-select.ache" > "$T/ache-chan-select.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-chan-select" "$T/ache-chan-select.c"
 printf '1\n2\ndefault\nfed\n3\n4\nsent\n0\n0\ndefault\n' | diff - <("$T/ache-chan-select")
@@ -2645,7 +2641,6 @@ fn main() {
     }
 }
 EOF
-emit_diff "$T/ache-chan-claim.ache"
 "$T/ache-emit" "$T/ache-chan-claim.ache" > "$T/ache-chan-claim.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-chan-claim" "$T/ache-chan-claim.c"
 printf '2\n1\nr1\ns2\nclosed\n-1\n' | diff - <("$T/ache-chan-claim")
@@ -2657,7 +2652,6 @@ for spec in \
   'fn main() { let c = chan[int](0); print(match recv(c) { Some(n) => n, None => -1 }) }|deadlock: tasks blocked' \
   'fn main() { let c = chan[int](-1); print(1) }|channel capacity out of range'; do
     printf '%s\n' "${spec%%|*}" > "$T/ache-chan-trap.ache"
-    emit_diff "$T/ache-chan-trap.ache"
     "$T/ache-emit" "$T/ache-chan-trap.ache" > "$T/ache-chan-trap.c"
     cc -O2 -Wall -Wextra -Werror -o "$T/ache-chan-trap" "$T/ache-chan-trap.c"
     expect_fail 1 "channel trap did not fire: $spec" "$T/ache-chan-trap" 2> "$T/ache-chan-trap.err"
@@ -2673,7 +2667,6 @@ fn main() {
     print("main")
 }
 EOF
-emit_diff "$T/ache-chan-trap.ache"
 "$T/ache-emit" "$T/ache-chan-trap.ache" > "$T/ache-chan-trap.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-chan-trap" "$T/ache-chan-trap.c"
 expect_fail 1 "blocked sender survived close" "$T/ache-chan-trap" > "$T/ache-chan-trap.out" 2> "$T/ache-chan-trap.err"
@@ -2743,7 +2736,6 @@ fn main() {
     print("main done")
 }
 EOF
-emit_diff "$T/ache-timers.ache"
 "$T/ache-emit" "$T/ache-timers.ache" > "$T/ache-timers.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-timers" "$T/ache-timers.c"
 printf 'spawned\nshort\nlong\nfirst\nsecond\ntimed out\n1\n2\n7\nsent8\npeer\nmain after 0\nmain done\ndeferred body\ndeferred woke\n' | diff - <("$T/ache-timers")
@@ -2753,7 +2745,6 @@ cat > "$T/ache-timers-drain.ache" <<'EOF'
 async fn napper() { sleep_ms(30); print("napper woke") }
 fn main() { spawn napper(); print("main") }
 EOF
-emit_diff "$T/ache-timers-drain.ache"
 "$T/ache-emit" "$T/ache-timers-drain.ache" > "$T/ache-timers-drain.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-timers-drain" "$T/ache-timers-drain.c"
 printf 'main\nnapper woke\n' | diff - <("$T/ache-timers-drain")
@@ -2776,7 +2767,6 @@ fn main() {
     print("main")
 }
 EOF
-emit_diff "$T/ache-timers-yield.ache"
 "$T/ache-emit" "$T/ache-timers-yield.ache" > "$T/ache-timers-yield.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-timers-yield" "$T/ache-timers-yield.c"
 printf 'main\nsetter woke\nyielder done\n' | diff - <($TO "$T/ache-timers-yield")
@@ -2796,13 +2786,11 @@ for src in \
   'fn main() { let c = chan[int](1); select { recv(c) => { print(1) } timeout(sleep_ms(1)) => { print(2) } } }'; do
     printf '%s\n' "$src" > "$T/ache-timers-bad.ache"
     expect_fail 1 "bad timer program accepted: $src" "$SEED" check "$T/ache-timers-bad.ache" 2>/dev/null
-    emit_diff "$T/ache-timers-bad.ache"
 done
 for spec in \
   'async fn f() { sleep_ms(-1) } fn main() { spawn f() }|sleep_ms: negative duration' \
   'fn main() { let c = chan[int](0); select { recv(c) => { print(1) } timeout(-1) => { print(2) } } }|select timeout: negative duration'; do
     printf '%s\n' "${spec%%|*}" > "$T/ache-timers-trap.ache"
-    emit_diff "$T/ache-timers-trap.ache"
     "$T/ache-emit" "$T/ache-timers-trap.ache" > "$T/ache-timers-trap.c"
     cc -O2 -Wall -Wextra -Werror -o "$T/ache-timers-trap" "$T/ache-timers-trap.c"
     expect_fail 1 "timer trap did not fire: $spec" "$T/ache-timers-trap" 2> "$T/ache-timers-trap.err"

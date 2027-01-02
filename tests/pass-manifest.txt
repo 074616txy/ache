@@ -207,7 +207,7 @@ pass	tests/run.ache	PASS check_diff/emit_diff generics corpus (proc_run)
 pass	tests/run.ache	PASS check_diff/emit_diff named traits corpus (proc_run)
 pass	tests/run.ache	PASS check_diff/emit_diff patterns corpus (proc_run)
 pass	tests/run.ache	PASS check_diff/emit_diff named defer corpus (proc_run)
-pass	tests/run.ache	PASS check_diff named async corpus (proc_run)
+pass	tests/run.ache	PASS check_diff/emit_diff named async corpus (proc_run)
 pass	tests/run.ache	PASS diag golden corpus (proc_run)
 pass	tests/run.ache	PASS check_diff/emit_diff interp corpus (proc_run)
 pass	tests/run.ache	PASS check_diff tail corpus (proc_run)
@@ -280,7 +280,7 @@ conditional	tests/platform-real.ache	PASS platform-real execution (deep recursio
 conditional	tests/platform-real.ache	PASS platform-real execution (arg trap keeps stdout, exits 1)
 pass	tests/platform-real.ache	PASS tests/platform-real.ache shadow checks
 count	tests/run.ache	395	add_reject\(
-count	tests/run.ache	93	check_diff_source\(
+count	tests/run.ache	34	check_diff_source\(
 count	tests/run.ache	21	expect_seed\(
 count	tests/run.ache	15	expect_seed_cli\(
 count	tests/run.ache	5	check_emit_one\(
@@ -289,7 +289,7 @@ count	tests/native.ache	35	probe_out\(
 count	tests/native.ache	35	probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	406	^[[:space:]]*check_diff[[:space:]]
-count	tests/run.sh	247	^[[:space:]]*emit_diff[[:space:]]
+count	tests/run.sh	235	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	79	^[[:space:]]*diag_golden\(
 count	tests/native.sh	47	^run_probe[[:space:]]
 count	tests/native.sh	99	^[a-z_]+_(probe|reject|trap)[[:space:]]
