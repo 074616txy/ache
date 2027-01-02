@@ -1732,6 +1732,9 @@ static __attribute__((unused)) AcheArray* ache_read_bytes(const char* path) {
    2; there is no fallback to time, pid, or a PRNG, because
    a caller asking for random bytes is usually minting a
    key or nonce. */
+#if defined(__linux__)
+ssize_t getrandom(void* buf, size_t len, unsigned int flags);
+#endif
 static __attribute__((unused)) AcheArray* ache_random_bytes(int64_t n) {
   if (n < 0 || n > 1048576) { fprintf(stderr, "random_bytes: length out of range\n"); exit(1); }
   AcheArray* a = malloc(sizeof(AcheArray));
