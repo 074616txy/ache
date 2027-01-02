@@ -69,7 +69,7 @@ conditional	tests/run.sh	PASS cold self-compile	SKIP cold self-compile
 pass	tests/run.sh	ALL TESTS PASS
 conditional	tests/native.sh	PASS z3 proof	SKIP z3 proof (python3 or libz3 not found)
 pass	tests/native.ache	PASS native differential fuzz (proc_run)
-pass	tests/native.sh	PASS native fixed point: three identical generations
+pass	tests/native.ache	PASS native fixed point: three identical generations (proc_run)
 pass	tests/native.ache	PASS native pad/replace/fields probes against stage0 reference (proc_run)
 pass	tests/native.ache	PASS native pad traps (proc_run)
 pass	tests/native.ache	PASS native path builtins (proc_run)
@@ -81,21 +81,21 @@ pass	tests/native.ache	PASS native env_get/env_has against stage0 reference (pro
 pass	tests/native.ache	PASS native write_file/append_file against stage0 reference (proc_run)
 pass	tests/native.ache	PASS native list_dir/is_dir/mkdir against stage0 reference (proc_run)
 pass	tests/native.ache	PASS native list_dir open trap against stage0 reference (proc_run)
-pass	tests/native.sh	PASS native to_bytes/from_bytes against stage0 reference
-pass	tests/native.sh	PASS native from_bytes range trap against stage0 reference
-pass	tests/native.sh	PASS native stdin probes against stage0 reference
-pass	tests/native.sh	PASS native bool/void builtin positions
-pass	tests/native.sh	PASS native gcd/lcm/case/convert/parse-or/map_get_or probes
-pass	tests/native.sh	PASS native mkdir_all/copy_file against stage0 reference
-pass	tests/native.sh	PASS native last-eleven arity/kind rejections
-pass	tests/native.sh	PASS native builtin coverage: 141 of 141 reserved names dispatched
-pass	tests/native.sh	PASS native final-twelve builtin probes
-pass	tests/native.sh	PASS native last-six builtin probes
-pass	tests/native.sh	PASS native last argument register probes
-pass	tests/native.sh	PASS native frameless function probes
-pass	tests/native.sh	PASS native identifier load/store shortcuts
-pass	tests/native.sh	PASS native branch conditions and constant operands
-pass	tests/native.sh	PASS native constant folding values
+pass	tests/native.ache	PASS native to_bytes/from_bytes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native from_bytes range trap against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native stdin probes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native bool/void builtin positions (proc_run)
+pass	tests/native.ache	PASS native gcd/lcm/case/convert/parse-or/map_get_or probes (proc_run)
+pass	tests/native.ache	PASS native mkdir_all/copy_file against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native last-eleven arity/kind rejections (proc_run)
+pass	tests/native.ache	PASS native builtin coverage: 141 of 141 reserved names dispatched (proc_run)
+pass	tests/native.ache	PASS native final-twelve builtin probes (proc_run)
+pass	tests/native.ache	PASS native last-six builtin probes (proc_run)
+pass	tests/native.ache	PASS native last argument register probes (proc_run)
+pass	tests/native.ache	PASS native frameless function probes (proc_run)
+pass	tests/native.ache	PASS native identifier load/store shortcuts (proc_run)
+pass	tests/native.ache	PASS native branch conditions and constant operands (proc_run)
+pass	tests/native.ache	PASS native constant folding values (proc_run)
 pass	tests/native.ache	PASS native constant folding keeps trap order (proc_run)
 pass	tests/native.ache	PASS native loop hoisting sees bitwise compound assignment (proc_run)
 pass	tests/native.ache	PASS native constant division by the smallest int (proc_run)
@@ -114,21 +114,21 @@ pass	tests/native.ache	PASS native let annotation validation (proc_run)
 pass	tests/native.ache	PASS native array parameters and returns (proc_run)
 pass	tests/native.ache	PASS native ? unwinds defers (proc_run)
 pass	tests/native.ache	PASS native option result (proc_run)
-pass	tests/native.sh	PASS native subset rejections
-pass	tests/native.sh	PASS native source modules
-pass	tests/native.sh	PASS native stack parameters against stage0 reference
-pass	tests/native.sh	PASS native stack parameter rejections
-pass	tests/native.sh	PASS native global initializer user calls
-pass	tests/native.sh	PASS native legal shapes the checker accepts
-pass	tests/native.sh	PASS native dead-function behavior
-pass	tests/native.sh	PASS native global initializers stay roots
-pass	tests/native.sh	PASS native dead-function diagnostics
-pass	tests/native.sh	PASS native dead option and typed arrays
-pass	tests/native.sh	PASS native dead-function elimination size
-pass	tests/native.sh	PASS native runtime traps match stage0 reference
-pass	tests/native.sh	PASS native join and length cache
-pass	tests/native.sh	PASS native many-symbols compile is not quadratic
-pass	tests/native.sh	PASS native long-literal compile is not quadratic
+pass	tests/native.ache	PASS native subset rejections (proc_run)
+pass	tests/native.ache	PASS native source modules (proc_run)
+pass	tests/native.ache	PASS native stack parameters against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native stack parameter rejections (proc_run)
+pass	tests/native.ache	PASS native global initializer user calls (proc_run)
+pass	tests/native.ache	PASS native legal shapes the checker accepts (proc_run)
+pass	tests/native.ache	PASS native dead-function behavior (proc_run)
+pass	tests/native.ache	PASS native global initializers stay roots (proc_run)
+pass	tests/native.ache	PASS native dead-function diagnostics (proc_run)
+pass	tests/native.ache	PASS native dead option and typed arrays (proc_run)
+pass	tests/native.ache	PASS native dead-function elimination size (proc_run)
+pass	tests/native.ache	PASS native runtime traps match stage0 reference (proc_run)
+pass	tests/native.ache	PASS native join and length cache (proc_run)
+pass	tests/native.ache	PASS native many-symbols compile is not quadratic (proc_run)
+pass	tests/native.ache	PASS native long-literal compile is not quadratic (proc_run)
 pass	tests/native.ache	PASS native long-number compile is not quadratic (proc_run)
 pass	tests/native.ache	PASS native split runtime is not quadratic (
 pass	tests/native.ache	PASS native arena loop RSS
@@ -145,6 +145,7 @@ pass	tests/native.ache	PASS native umask_set file mode (proc_run)
 pass	tests/native.ache	PASS native umask_set trap and rejections (proc_run)
 pass	tests/native.ache	PASS native symlink_create/fifo_create (proc_run)
 pass	tests/native.ache	PASS native compiler sources match seed (proc_run)
+pass	tests/native.sh	PASS native fixed point: three identical generations
 pass	tests/native.sh	ALL NATIVE TESTS PASS
 pass	tests/native.ache	PASS native field-chain mutation (proc_run)
 pass	tests/run.ache	PASS builtin names sync
@@ -201,7 +202,6 @@ pass	tests/run.ache	PASS emit_diff arena/literal corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff std driver corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff examples/compiler (proc_run)
 pass	tests/run.ache	PASS tests/run.ache shadow checks
-pass	tests/native.ache	PASS native fixed point: three identical generations (proc_run)
 pass	tests/native.ache	PASS seed build uses native backend with no C toolchain (proc_run)
 pass	tests/native.ache	PASS seed build output mode and tmp symlink contract (proc_run)
 pass	tests/native.ache	PASS native compiler size and cold self-compile under 10s (
@@ -334,17 +334,17 @@ count	tests/run.ache	70	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )
 count	tests/run.ache	22	^[[:space:]]*expect_seed\(
 count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
 count	tests/run.ache	5	^[[:space:]]*check_emit_one\(
-count	tests/native.ache	324	^[[:space:]]*seed_reject\(
+count	tests/native.ache	352	^[[:space:]]*seed_reject\(
 count	tests/native.ache	25	^[[:space:]]*subset_reject\(
-count	tests/native.ache	184	^[[:space:]]*probe_out\(
-count	tests/native.ache	182	^[[:space:]]*probe_err\(
+count	tests/native.ache	191	^[[:space:]]*probe_out\(
+count	tests/native.ache	194	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	79	^[[:space:]]*diag_golden\(
-count	tests/native.sh	19	^run_probe[[:space:]]
-count	tests/native.sh	22	^[a-z_]+_(probe|reject|trap)[[:space:]]
-count	tests/native.sh	6	^[[:space:]]*seed_reject[[:space:]]
+count	tests/native.sh	0	^run_probe[[:space:]]
+count	tests/native.sh	0	^[a-z_]+_(probe|reject|trap)[[:space:]]
+count	tests/native.sh	0	^[[:space:]]*seed_reject[[:space:]]
 count	tests/native-reject.cases	271	^===[[:space:]]
 count	tests/platform-real.ache	11	^[[:space:]]*build_one\(target, "probe
 count	tests/platform-real.ache	11	^[[:space:]]*check_probe_run\(target, "probe
