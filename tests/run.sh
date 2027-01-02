@@ -6675,6 +6675,26 @@ reject "arena env mutation" 'fn main() { let m = arena_mark(); print(env_set("A"
 check_diff "$T/ache-reject.ache"
 reject "arena eprint float" 'fn main() { let m = arena_mark(); eprint(1.5); arena_reset(m) }'
 check_diff "$T/ache-reject.ache"
+reject "arena promoted reassign" 'fn main() { let m = arena_mark(); let mut s = arena_promote("safe"); s = repeat("A", 3); arena_reset(m); print(s) }'
+check_diff "$T/ache-reject.ache"
+reject "arena promoted compound" 'fn main() { let mut keep = ""; let m = arena_mark(); keep += arena_promote(repeat("A", 3)); arena_reset(m); print(keep) }'
+check_diff "$T/ache-reject.ache"
+reject "arena defer while live" 'fn main() { let m = arena_mark(); let s = repeat("A", 3); defer print(s); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena spawn while live" 'async fn w() { print(1) } fn main() { let m = arena_mark(); spawn w(); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena send while live" 'fn main() { let c = chan[string](1); let m = arena_mark(); send(c, repeat("A", 3)); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena yield while live" 'async fn w() { let m = arena_mark(); yield; arena_reset(m) } fn main() { spawn w() }'
+check_diff "$T/ache-reject.ache"
+reject "arena env via helper" 'fn stash(s: string) { print(env_set("K", s)) } fn main() { let m = arena_mark(); stash(repeat("A", 3)); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena float print via helper" 'fn show(x: float) { print(x) } fn main() { let m = arena_mark(); show(1.5); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena shadowed mark reset" 'fn main() { let m = arena_mark(); let s = repeat("A", 3); let n = arena_mark(); let n = 0; arena_reset(n); arena_reset(m); print(s) }'
+check_diff "$T/ache-reject.ache"
+reject "arena forged mark reset" 'fn main() { let m = arena_mark(); let s = repeat("A", 3); let m2 = arena_mark(); let m3 = 0; arena_reset(m3); arena_reset(m); print(s) }'
+check_diff "$T/ache-reject.ache"
 reject "arena assign to live mark" 'fn main() { let mut m = arena_mark(); m = 3; arena_reset(m) }'
 check_diff "$T/ache-reject.ache"
 reject "arena_promote type" 'fn main() { print(arena_promote(1)) }'
