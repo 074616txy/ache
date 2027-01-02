@@ -14163,14 +14163,14 @@ return 0LL;
 return 1LL;
 }
 if ((strcmp(ache_v_k, "un") == 0)) {
-if ((((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_i)), "-") == 0) || (strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_i)), "~") == 0)) || (strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_i)), "!") == 0))) {
+if (((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_i)), "-") == 0) || (strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_i)), "~") == 0))) {
 return ache_u_lo_invariant(ache_arr_get(ache_v_nchild, ache_v_i));
 }
 return 0LL;
 }
 if ((strcmp(ache_v_k, "bin") == 0)) {
 const char* ache_v_op = ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_i)); (void)ache_v_op;
-if ((((((((strcmp(ache_v_op, "+") == 0) || (strcmp(ache_v_op, "-") == 0)) || (strcmp(ache_v_op, "*") == 0)) || (strcmp(ache_v_op, "&") == 0)) || (strcmp(ache_v_op, "|") == 0)) || (strcmp(ache_v_op, "^") == 0)) || (ache_u_is_compare_op(ache_v_op) == 1LL))) {
+if (((((((strcmp(ache_v_op, "+") == 0) || (strcmp(ache_v_op, "-") == 0)) || (strcmp(ache_v_op, "*") == 0)) || (strcmp(ache_v_op, "&") == 0)) || (strcmp(ache_v_op, "|") == 0)) || (strcmp(ache_v_op, "^") == 0))) {
 if ((ache_u_lo_invariant(ache_arr_get(ache_v_nchild, ache_v_i)) == 0LL)) {
 return 0LL;
 }

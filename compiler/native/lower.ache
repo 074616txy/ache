@@ -4840,8 +4840,7 @@ fn lo_invariant(i: int) -> int {
         return 1
     }
     if k == "un" {
-        if ntext[i] == "-" || ntext[i] == "~" ||
-           ntext[i] == "!" {
+        if ntext[i] == "-" || ntext[i] == "~" {
             return lo_invariant(nchild[i])
         }
         return 0
@@ -4849,8 +4848,7 @@ fn lo_invariant(i: int) -> int {
     if k == "bin" {
         let op = ntext[i]
         if op == "+" || op == "-" || op == "*" ||
-           op == "&" || op == "|" || op == "^" ||
-           is_compare_op(op) == 1 {
+           op == "&" || op == "|" || op == "^" {
             if lo_invariant(nchild[i]) == 0 { return 0 }
             return lo_invariant(nnext[nchild[i]])
         }
