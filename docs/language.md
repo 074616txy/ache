@@ -162,10 +162,11 @@ expression.
 
 ## Arrays
 
-Array literals hold all `int` or all `string` elements; those
-are the only two array types today (no float, bool, nested, or
-struct arrays, and arrays cannot appear in type position, so
-they cannot be parameters or return values). Indexing is
+Array literals hold all `int`, all `string`, all `float`, or
+all `bool` elements; those are the four array types today (no
+nested or struct-element arrays). Arrays may appear in type
+position, including parameters, return values, struct fields,
+and enum payloads. Indexing is
 bounds-checked and traps with the index and length on stderr.
 
 ```ache
@@ -197,8 +198,10 @@ fn main() {
 5
 ```
 
-An empty literal `[]` is an int array; an empty string array
-comes from `split("", ",")` or `map_keys` of an empty map.
+A bare `[]` is an int array, but at a typed boundary
+(annotation, argument, return, field, payload) it fits any of
+the four array types, so `let mut xs: [string] = []` is an
+empty string array.
 Iterating an array fixes the length at loop entry (pushing
 inside does not extend the loop), but element writes are seen
 by later iterations.
@@ -396,9 +399,12 @@ Strings:
 - `strip_prefix(s, prefix) -> string`,
   `strip_suffix(s, suffix) -> string` -- remove if present
 - `starts_with(s, prefix) -> bool`, `ends_with(s, suffix) -> bool`,
-  `contains(s, sub) -> bool`, `count(s, sub) -> int`
-- `index_of(s, sub) -> int`, `last_index_of(s, sub) -> int`,
-  `index_of_from(s, sub, from: int) -> int`
+  `index_of_from(s, sub, from: int) -> int` -- strings only
+- `contains(x, v) -> bool`, `count(x, v) -> int`,
+  `index_of(x, v) -> int`, `last_index_of(x, v) -> int` --
+  substring search on a string, or element search on an
+  `[int]`, `[string]`, or `[bool]` array (`[float]` is
+  rejected)
 - `replace(s, from, to) -> string`, `repeat(s, n: int) -> string`
 - `trim(s) -> string`, `trim_start(s) -> string`,
   `trim_end(s) -> string`, `trim_chars(s, chars) -> string`,
@@ -417,7 +423,9 @@ Arrays (mutating ones need a mutable binding):
 - `push(xs, v)`, `pop(xs)` -- append and remove-last
 - `insert(xs, i: int, v)`, `remove_at(xs, i: int)`
 - `clear(xs)`, `truncate(xs, n: int)`, `swap(xs, i: int, j: int)`
-- `sort(xs)` -- int arrays, `sort_strings(xs)`, `reverse(xs)`
+- `sort(xs)` -- int, float, or bool arrays;
+  `sort_strings(xs)` for string arrays; `reverse(xs)` for
+  any array
 - `copy(x)` -- an independent copy of an array, map, string,
   struct, or enum value. A struct or enum copy is a fresh aggregate,
   like assignment: field writes on the copy do not touch the
@@ -626,8 +634,8 @@ docs/language.md
 
 ## Standard library
 
-There is no module system yet, so the pure-Ache library files in
-`std/` are used by concatenation: put the file's contents above
+The pure-Ache library files in `std/` are used by
+concatenation: put the file's contents above
 your own code in one `.ache` file (for example
 `cat std/json.ache mine.ache > program.ache`). None of them
 defines `main`. Each file's header documents its API and its
@@ -1132,14 +1140,15 @@ builder: nothing is ever freed).
 
 ## Current limits, honestly
 
-- No module system, no imports, no package manager. `use` is
-  rejected; multi-file programs are concatenation.
-- No lambdas or function values, no generics, no optional
-  chaining, no string interpolation.
-- Arrays are `[int]` and `[string]` only and cannot be
-  parameters, return values, struct fields, or enum payloads.
-  Maps are string-to-int only. Enum payloads are a single
-  scalar value.
+- Modules are `use "file.ache" as alias` with `pub` exports.
+  `tools/ache-pkg` manages path/git dependencies (vendored,
+  hash-pinned in `ache.lock`); there is no registry and there
+  are no install scripts.
+- No optional chaining (`?.` is rejected).
+- Arrays are `[int]`, `[string]`, `[float]`, and `[bool]`
+  only (no nested or struct-element arrays). Maps are
+  string-to-int only. Enum variants take at most one payload,
+  which may be a scalar or a scalar-element array.
 - Nothing is freed except by `arena_reset`: strings, arrays,
   and arena contents otherwise live until the process exits.
   Long-running loops that allocate grow memory unless they
