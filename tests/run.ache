@@ -5684,7 +5684,7 @@ fn check_proc_corpus() {
     || emit_diff_count != 520 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 731/520")
+            + str(emit_diff_count) + " want 731/674")
     }
 }
 

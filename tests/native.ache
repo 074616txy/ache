@@ -5083,6 +5083,7 @@ fn check_map_struct_example_groups() {
         read_file(join_path("tests/globals.expected")))
     probe_err("globalsexample", "")
     pass("PASS native globals example (proc_run)")
+}
 
 // Mirror of the shell native-subset rejection groups:
 // the native build must reject with rc 1, empty stdout,
