@@ -2094,17 +2094,17 @@ grep -qF '(try ?' "$T/ache-try.dump" || { echo "FAIL try node lost in pack"; exi
 for src in \
   'fn main() { let x = 1? print(x) }' \
   'fn main() { let x = "s"? print(x) }' \
-  'fn f(o: Option[int]) -> Result[int,string] { let x = o? return Ok(x) } fn main() { print(0) }' \
-  'fn f(r: Result[int,string]) -> Option[int] { let x = r? return Some(x) } fn main() { print(0) }' \
-  'fn f(r: Result[int,string]) -> Result[int,int] { let x = r? return Ok(x) } fn main() { print(0) }' \
+  'fn f(o: Option[int]) -> Result[int,string] { let x = o?; return Ok(x) } fn main() { print(0) }' \
+  'fn f(r: Result[int,string]) -> Option[int] { let x = r?; return Some(x) } fn main() { print(0) }' \
+  'fn f(r: Result[int,string]) -> Result[int,int] { let x = r?; return Ok(x) } fn main() { print(0) }' \
   'fn f() -> Option[int] { return Some(None?) } fn main() { print(0) }' \
-  'fn f() -> Result[int,string] { let x = Err("e")? return Ok(x) } fn main() { print(0) }' \
+  'fn f() -> Result[int,string] { let x = Err("e")?; return Ok(x) } fn main() { print(0) }' \
   'let g = Some(1)? fn main() { print(g) }' \
-  'fn f(o: Option[int]) -> Option[int] { let x = o?? return Some(x) } fn main() { print(0) }' \
-  'fn f(o: Option[int]) -> Option[int] { let x = o? return x } fn main() { print(0) }' \
-  'fn f(o: Option[int]) -> Option[int] { let x: string = o? return Some(1) } fn main() { print(0) }' \
-  'fn f() -> Option[int] { let x = nope? return Some(x) } fn main() { print(0) }' \
-  'fn f() -> int { let x = Some(1)? return x } fn main() { print(0) }' \
+  'fn f(o: Option[int]) -> Option[int] { let x = o??; return Some(x) } fn main() { print(0) }' \
+  'fn f(o: Option[int]) -> Option[int] { let x = o?; return x } fn main() { print(0) }' \
+  'fn f(o: Option[int]) -> Option[int] { let x: string = o?; return Some(1) } fn main() { print(0) }' \
+  'fn f() -> Option[int] { let x = nope?; return Some(x) } fn main() { print(0) }' \
+  'fn f() -> int { let x = Some(1)?; return x } fn main() { print(0) }' \
   'fn f(o: Option[int]) -> Option[int] { let x = o? } fn main() { print(0) }'; do
     printf '%s\n' "$src" > "$T/ache-try-bad.ache"
     expect_fail 1 "bad try program accepted: $src" "$SEED" check "$T/ache-try-bad.ache" 2>/dev/null
