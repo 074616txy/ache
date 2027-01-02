@@ -3895,28 +3895,28 @@ fn init_in_scope(name: string) -> bool {
     return false
 }
 
-fn init_walk_fn(fn_idx: int) {
+fn init_walk_fn(fidx: int) {
     // Generation marks indexed by declaration node: a linear scan of
     // the visited list per call made checking cubic in
     // globals x call-chain length (1000 of each took seconds).
-    while len(init_visited) <= fn_idx {
+    while len(init_visited) <= fidx {
         push(init_visited, 0)
     }
-    if init_visited[fn_idx] == init_gen {
+    if init_visited[fidx] == init_gen {
         return
     }
-    init_visited[fn_idx] = init_gen
+    init_visited[fidx] = init_gen
     let saved = init_nscope
     let saved_base = init_frame_base
     init_frame_base = saved
-    let mut p = nchild[fn_idx]
+    let mut p = nchild[fidx]
     while p >= 0 {
         if nkind[p] == "param" && ntext[p] != "->" {
             init_scope_push(ntext[p])
         }
         p = nnext[p]
     }
-    p = nchild[fn_idx]
+    p = nchild[fidx]
     while p >= 0 {
         if nkind[p] == "block" {
             init_walk(p)
