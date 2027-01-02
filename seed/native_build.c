@@ -17473,8 +17473,8 @@ return ache_v_cand;
 fflush(stdout); fprintf(stderr, "function finished without returning a value\n"); ache_exit(1);
 }
 const char* ache_u_cli_read_source(__attribute__((unused)) const char* ache_v_input) {
-if ((((!ache_is_file(ache_v_input)) || (!ache_file_readable(ache_v_input))) || (ache_file_size(ache_v_input) > 2097152LL))) {
-(void)(({ const char* _ache_eprint_v = ache_strcat("ache: cannot read ", ache_u_esc(ache_v_input)); fflush(stdout); fprintf(stderr, "%s\n", _ache_eprint_v); }));
+if ((((!ache_is_file(ache_v_input)) || (!ache_file_readable(ache_v_input))) || (ache_file_size(ache_v_input) > 4194304LL))) {
+(void)(({ const char* _ache_eprint_v = ache_strcat("ache: cannot read ", ache_u_esc_path(ache_v_input)); fflush(stdout); fprintf(stderr, "%s\n", _ache_eprint_v); }));
 (void)(ache_exit(2LL));
 }
 return ache_read_file(ache_v_input);
