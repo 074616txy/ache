@@ -4932,7 +4932,7 @@ fn bc_lookup(node: int) -> int {
 
 // rcx = array header, rdi = index, as emit_index_addr takes
 // them; a proven node skips the length load and compare.
-fn emit_index_addr_maybe(node: int, trap: int) {
+fn emit_index_addr_maybe(node: int, trap_label: int) {
     if bc_lookup(node) == 1 {
         emit_mov_load_mem(rdx, rcx, 16)
         emit_lea_indexed(rax, rdx, rdi, 3, 0)

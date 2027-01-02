@@ -15275,7 +15275,7 @@ return 1LL;
 return 0LL;
 fflush(stdout); fprintf(stderr, "function finished without returning a value\n"); ache_exit(1);
 }
-void ache_u_emit_index_addr_maybe(__attribute__((unused)) int64_t ache_v_node, __attribute__((unused)) int64_t ache_v_trap) {
+void ache_u_emit_index_addr_maybe(__attribute__((unused)) int64_t ache_v_node, __attribute__((unused)) int64_t ache_v_trap_label) {
 if ((ache_u_bc_lookup(ache_v_node) == 1LL)) {
 (void)(ache_u_emit_mov_load_mem(ache_v_rdx, ache_v_rcx, 16LL));
 (void)(ache_u_emit_lea_indexed(ache_v_rax, ache_v_rdx, ache_v_rdi, 3LL, 0LL));
