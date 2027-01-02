@@ -1305,6 +1305,286 @@ fn check_closure_probes() {
     print("PASS native selective runtime closure (proc_run)")
 }
 
+fn check_search_and_string_groups() {
+    // Array/string search, for-in snapshot, split
+    // and string builtins, ported from native.sh;
+    // exact stdout pins the differential answers.
+    write_file(scratch + "/arr-search.ache",
+        "fn main() -> int {\n" +
+        "    let a = [5, 6, 5]\n" +
+        "    print(contains(a, 6))\n" +
+        "    print(contains(a, 9))\n" +
+        "    print(index_of(a, 5))\n" +
+        "    print(last_index_of(a, 5))\n" +
+        "    print(count(a, 5))\n" +
+        "    print(index_of(a, 9))\n" +
+        "    let s = [\"pear\", \"apple\", \"pear\"]\n" +
+        "    print(contains(s, \"apple\"))\n" +
+        "    print(last_index_of(s, \"pear\"))\n" +
+        "    print(count(s, \"fig\"))\n" +
+        "    let mut e = [1]\n" +
+        "    pop(e)\n" +
+        "    print(contains(e, 1))\n" +
+        "    print(last_index_of(e, 1))\n" +
+        "    return 0\n" +
+        "}\n")
+    build_and_run("arrsearch", "arr-search.ache",
+        "1\n" +
+        "0\n" +
+        "0\n" +
+        "2\n" +
+        "2\n" +
+        "-1\n" +
+        "1\n" +
+        "2\n" +
+        "0\n" +
+        "0\n" +
+        "-1\n")
+    write_file(scratch + "/forsnap.ache",
+        "fn main() -> int {\n" +
+        "    let mut a = [10, 20, 30, 40, 50]\n" +
+        "    let mut i = 0\n" +
+        "    for x in a {\n" +
+        "        print(x)\n" +
+        "        if i < 4 { a[i + 1] = 99 }\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    let mut b = [\"a\", \"b\", \"c\"]\n" +
+        "    for y in b {\n" +
+        "        print(y)\n" +
+        "        push(b, \"z\")\n" +
+        "    }\n" +
+        "    print(len(b))\n" +
+        "    return 0\n" +
+        "}\n")
+    build_and_run("forsnap", "forsnap.ache",
+        "10\n" +
+        "20\n" +
+        "30\n" +
+        "40\n" +
+        "50\n" +
+        "a\n" +
+        "b\n" +
+        "c\n" +
+        "6\n")
+    write_file(scratch + "/split.ache",
+        "fn main() -> int {\n" +
+        "    let mut parts = split(\"\", \",\")\n" +
+        "    print(len(parts))\n" +
+        "    push(parts, \"x\")\n" +
+        "    print(len(parts))\n" +
+        "    print(join(parts, \"\"))\n" +
+        "    let long = split(\"a\", \"aaaa\")\n" +
+        "    print(len(long))\n" +
+        "    print(long[0])\n" +
+        "    return 0\n" +
+        "}\n")
+    build_and_run("split", "split.ache",
+        "0\n" +
+        "1\n" +
+        "x\n" +
+        "1\n" +
+        "a\n")
+    write_file(scratch + "/strbuiltins.ache",
+        "fn main() -> int {\n" +
+        "    print(index_of(\"hello\", \"ll\"))\n" +
+        "    print(index_of(\"hello\", \"z\"))\n" +
+        "    print(index_of(\"hello\", \"\"))\n" +
+        "    print(index_of(\"\", \"\"))\n" +
+        "    print(index_of(\"\", \"a\"))\n" +
+        "    print(index_of(\"ab\", \"abc\"))\n" +
+        "    print(index_of(\"aaaa\", \"aa\"))\n" +
+        "    let s = \"AbC xYz\"\n" +
+        "    print(lower(s))\n" +
+        "    print(s)\n" +
+        "    print(lower(\"@AZ[\\\\]^_`az\"))\n" +
+        "    print(len(lower(\"HELLO\")))\n" +
+        "    print(replace(\"aaa\", \"aa\", \"b\"))\n" +
+        "    print(replace(\"hello world\", \"o\", \"0\"))\n" +
+        "    print(replace(\"abc\", \"\", \"x\"))\n" +
+        "    print(replace(\"abc\", \"z\", \"x\"))\n" +
+        "    print(replace(\"a-b-c\", \"-\", \"\"))\n" +
+        "    print(replace(\"mississippi\", \"ss\", \"SS\"))\n" +
+        "    print(replace(\"hello\", \"l\", \"L\") + \"!\")\n" +
+        "    return 0\n" +
+        "}\n")
+    build_and_run("strbuiltins", "strbuiltins.ache",
+        "2\n" +
+        "-1\n" +
+        "0\n" +
+        "0\n" +
+        "-1\n" +
+        "-1\n" +
+        "0\n" +
+        "abc xyz\n" +
+        "AbC xYz\n" +
+        "@az[\\]^_`az\n" +
+        "5\n" +
+        "ba\n" +
+        "hell0 w0rld\n" +
+        "abc\n" +
+        "abc\n" +
+        "abc\n" +
+        "miSSiSSippi\n" +
+        "heLLo!\n")
+    write_file(scratch + "/search.ache",
+        "fn main() -> int {\n" +
+        "    print(last_index_of(\"abca\", \"a\"))\n" +
+        "    print(last_index_of(\"abca\", \"z\"))\n" +
+        "    print(last_index_of(\"abc\", \"\"))\n" +
+        "    print(last_index_of(\"\", \"\"))\n" +
+        "    print(last_index_of(\"\", \"a\"))\n" +
+        "    print(last_index_of(\"aaaa\", \"aa\"))\n" +
+        "    print(count(\"aaa\", \"aa\"))\n" +
+        "    print(count(\"aaaa\", \"aa\"))\n" +
+        "    print(count(\"abc\", \"\"))\n" +
+        "    print(count(\"\", \"\"))\n" +
+        "    print(count(\"\", \"a\"))\n" +
+        "    print(count(\"mississippi\", \"ss\"))\n" +
+        "    let a = [5, 6, 5, 6, 5]\n" +
+        "    print(contains(a, 6))\n" +
+        "    print(contains(a, 9))\n" +
+        "    print(index_of(a, 5))\n" +
+        "    print(index_of(a, 9))\n" +
+        "    print(last_index_of(a, 5))\n" +
+        "    print(last_index_of(a, 9))\n" +
+        "    print(count(a, 5))\n" +
+        "    print(count(a, 9))\n" +
+        "    let s = [\"x\", \"y\", \"x\"]\n" +
+        "    print(contains(s, \"y\"))\n" +
+        "    print(contains(s, \"z\"))\n" +
+        "    print(index_of(s, \"x\"))\n" +
+        "    print(last_index_of(s, \"x\"))\n" +
+        "    print(count(s, \"x\"))\n" +
+        "    print(contains([], 1))\n" +
+        "    print(index_of([], 1))\n" +
+        "    print(last_index_of([], 1))\n" +
+        "    print(count([], 1))\n" +
+        "    print(contains(split(\"\", \",\"), \"x\"))\n" +
+        "    print(count(split(\"\", \",\"), \"x\"))\n" +
+        "    let mut big = [0]\n" +
+        "    let mut i = 0\n" +
+        "    while i < 10000 { push(big, i % 7); i += 1 }\n" +
+        "    print(count(big, 3))\n" +
+        "    print(last_index_of(big, 6))\n" +
+        "    return 0\n" +
+        "}\n")
+    build_and_run("search", "search.ache",
+        "3\n" +
+        "-1\n" +
+        "3\n" +
+        "0\n" +
+        "-1\n" +
+        "2\n" +
+        "1\n" +
+        "2\n" +
+        "4\n" +
+        "1\n" +
+        "0\n" +
+        "2\n" +
+        "1\n" +
+        "0\n" +
+        "0\n" +
+        "-1\n" +
+        "4\n" +
+        "-1\n" +
+        "3\n" +
+        "0\n" +
+        "1\n" +
+        "0\n" +
+        "0\n" +
+        "2\n" +
+        "2\n" +
+        "0\n" +
+        "-1\n" +
+        "-1\n" +
+        "0\n" +
+        "0\n" +
+        "0\n" +
+        "1429\n" +
+        "9996\n")
+    write_file(scratch + "/grow.ache",
+        "let mut a = [1]\n" +
+        "fn grow() -> int {\n" +
+        "    let mut i = 0\n" +
+        "    while i < 100 { push(a, i); i += 1 }\n" +
+        "    return 99\n" +
+        "}\n" +
+        "fn main() -> int {\n" +
+        "    a[0] = grow()\n" +
+        "    print(a[0])\n" +
+        "    return 3\n" +
+        "}\n")
+    let grc = bin_run(["build", "grow.ache", "-o",
+        scratch + "/grow.bin"], "grow.log")
+    expect_rc("native build grow", 0, grc)
+    let gout = scratch + "/grow.out"
+    let grun = run_child([scratch + "/grow.bin"], gout,
+        gout + ".err", scratch, ["PATH=/none"], 1)
+    expect_rc("native grow main exit code", 3, grun)
+    if read_file(gout) != "99\n" {
+        fail("FAIL native grow output")
+    }
+    write_file(scratch + "/everything.ache",
+        "fn main() -> int {\n" +
+        "    let mut a = [10, 20, 30]\n" +
+        "    push(a, 40)\n" +
+        "    print(a[0] + a[3])\n" +
+        "    print(len(a))\n" +
+        "    let s = \"hello\" + \" world\"\n" +
+        "    print(s)\n" +
+        "    print(len(s))\n" +
+        "    if s == \"hello world\" { print(\"eq\") }\n" +
+        "    print(str(42))\n" +
+        "    print(slice(s, 0, 5))\n" +
+        "    print(byte_at(s, 1))\n" +
+        "    print(chr(65))\n" +
+        "    print(17 / 5)\n" +
+        "    print(17 % 5)\n" +
+        "    print(1 << 4)\n" +
+        "    print(256 >> 4)\n" +
+        "    if is_digit(53) { print(\"digit\") }\n" +
+        "    if contains(s, \"wor\") { print(\"contains\") }\n" +
+        "    let mut parts = split(\"\", \",\")\n" +
+        "    push(parts, \"x\")\n" +
+        "    push(parts, \"y\")\n" +
+        "    print(join(parts, \"\"))\n" +
+        "    print(arg_count())\n" +
+        "    print(arg(0))\n" +
+        "    print(read_file(\"everything-input.txt\"))\n" +
+        "    let mut out = [72, 105, 10]\n" +
+        "    if write_bytes(\"everything-out.bin\", out) { print(\"wrote\") }\n" +
+        "    if make_executable(\"everything-out.bin\") { print(\"chmod\") }\n" +
+        "    eprint(\"to stderr\")\n" +
+        "    return 0\n" +
+        "}\n")
+    write_file(scratch + "/everything-input.txt",
+        "file-content")
+    let erc = bin_run(["build", "everything.ache", "-o",
+        scratch + "/everything.bin"], "everything.log")
+    expect_rc("native build everything", 0, erc)
+    if elf_rx_size("everything",
+        scratch + "/everything.bin") <= 4000 {
+        fail("FAIL native everything runtime pruned")
+    }
+    let eout = scratch + "/everything.out"
+    let erun = run_child([scratch + "/everything.bin"],
+        eout, eout + ".err", scratch, ["PATH=/none"], 1)
+    expect_rc("native run everything", 0, erun)
+    let etext = read_file(eout)
+    for needle in ["50\n", "hello world\n", "xy\n",
+        "file-content\n", "wrote\n", "chmod\n"] {
+        if !contains(etext, needle) {
+            fail("FAIL native everything missing " + needle)
+        }
+    }
+    if read_file(eout + ".err") != "to stderr\n" {
+        fail("FAIL native everything stderr")
+    }
+    print("PASS native search and string groups (proc_run)")
+}
+
+
 fn main() {
     if arg_count() > 4 {
         eprint("usage: native [repo-root] [seed] [scratch]")
@@ -1362,5 +1642,6 @@ fn main() {
     check_output_path_guard()
     check_selective_runtime_sizes()
     check_closure_probes()
+    check_search_and_string_groups()
     print("PASS tests/native.ache shadow checks")
 }
