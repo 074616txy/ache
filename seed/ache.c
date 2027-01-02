@@ -4098,7 +4098,7 @@ static void check_expr(int idx) {
                 }
                 if (cur_ret_ty == TY_FN && lambda_ret_node(idx) >= 0)
                     check_same_type_name(body, cur_ret_tname, cur_ret_tn,
-                                         "lambda return type mismatch in");
+                                         "lambda return type mismatch in", "lambda", 6);
             }
             cur_ret_ty = saved_ret; cur_ret_tname = saved_rn;
             cur_ret_tn = saved_rnn; check_loop_depth = saved_loop;
@@ -4484,7 +4484,7 @@ static void check_expr(int idx) {
                         const char *part; size_t pn;
                         if (fn_spelling_part(sp, sn, ai2, &part, &pn))
                             check_same_type_name(a, part, pn,
-                                "argument type mismatch in call to");
+                                "argument type mismatch in call to", "lambda", 6);
                     }
                 }
                 break;
@@ -4516,7 +4516,7 @@ static void check_expr(int idx) {
                         const char *part; size_t pn;
                         if (fn_spelling_part(sp, sn, ai2, &part, &pn))
                             check_same_type_name(a, part, pn,
-                                "argument type mismatch in call to");
+                                "argument type mismatch in call to", name, n);
                     }
                 }
                 break;

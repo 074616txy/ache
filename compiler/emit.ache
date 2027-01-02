@@ -3248,7 +3248,7 @@ fn check_lambda(idx: int) {
         }
         if cur_ret_ty == 16 && r >= 0 {
             check_same_type_name(body, cur_ret_name,
-                                 "lambda return type mismatch in")
+                                 "lambda return type mismatch in", "lambda")
         }
     }
     cur_ret_ty = saved_ret
@@ -3317,7 +3317,7 @@ fn check_call(idx: int) {
             }
             if pt == 16 {
                 check_same_type_name(a, fn_spelling_part(sp, ai),
-                                     "argument type mismatch in call to")
+                                     "argument type mismatch in call to", "lambda")
             }
             ai += 1
             a = nnext[a]
@@ -3361,7 +3361,7 @@ fn check_call(idx: int) {
             }
             if pt == 16 {
                 check_same_type_name(a2, fn_spelling_part(sp, ai),
-                                     "argument type mismatch in call to")
+                                     "argument type mismatch in call to", name)
             }
             ai += 1
             a2 = nnext[a2]
