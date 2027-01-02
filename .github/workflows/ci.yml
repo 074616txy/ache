@@ -45,10 +45,10 @@ jobs:
           done < <(git ls-files -s -- '*.sh')
           exit "$fail"
 
-      - name: Install bubblewrap for the MCP sandbox tests
+      - name: Install bubblewrap and libz3 for the MCP sandbox and proof tests
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq bubblewrap
+          sudo apt-get install -y -qq bubblewrap libz3-4
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Show gcc version
@@ -63,8 +63,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ./tests/native.sh 2>&1 | tee "$RUNNER_TEMP/native.log"
+          ACHE_Z3=1 ./tests/native.sh 2>&1 | tee "$RUNNER_TEMP/native.log"
           grep -Fxq 'PASS native fixed point: three identical generations' "$RUNNER_TEMP/native.log"
+          grep -q '^PASS z3 proof: ' "$RUNNER_TEMP/native.log"
           grep -Fxq 'ALL NATIVE TESTS PASS' "$RUNNER_TEMP/native.log"
 
       # Historical rebuild: frozen seed -> bridges -> current
