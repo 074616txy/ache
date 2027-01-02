@@ -285,8 +285,10 @@ count	tests/native.ache	296	seed_reject\(
 count	tests/native.ache	35	probe_out\(
 count	tests/native.ache	35	probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
-count	tests/run.sh	499	^check_diff[[:space:]]
-count	tests/run.sh	0	^diag_golden[[:space:]]
+count	tests/run.sh	500	^[[:space:]]*check_diff[[:space:]]
+count	tests/run.sh	247	^[[:space:]]*emit_diff[[:space:]]
+count	tests/run.ache	79	^[[:space:]]*diag_golden\(
 count	tests/native.sh	47	^run_probe[[:space:]]
 count	tests/native.sh	99	^[a-z_]+_(probe|reject|trap)[[:space:]]
+count	tests/native.sh	11	^[[:space:]]*seed_reject[[:space:]]
 count	tests/native-reject.cases	271	^===[[:space:]]
