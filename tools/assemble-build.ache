@@ -365,6 +365,52 @@ fn member_names(text: string) -> map[string, int] {
     return set
 }
 
+
+// A chunk may not import a module or impl a trait for a
+// type it does not declare: module aliases live in one
+// flat namespace the prefix renamer cannot namespace, and
+// the method registry is keyed by target type plus method,
+// so two chunks impl-ing the same parser type collide
+// even though their trait names are prefixed apart.
+fn check_imports_impls(text: string, target: string,
+    names: map[string, int]) {
+    let n = len(text)
+    let mut i = 0
+    while i < n {
+        let e = line_end(text, i)
+        if starts_at(text, i, "use ") ||
+           starts_at(text, i, "pub use ") {
+            die(target + ": use in driver chunk")
+        }
+        if starts_at(text, i, "impl ") {
+            // impl Trait for Target {  (Target may be
+            // generic: Target[T])
+            let line = slice(text, i, e)
+            let at = index_of(line, " for ")
+            if at >= 0 {
+                let mut j = at + 5
+                while j < len(line) &&
+                    (byte_at(line, j) == 32 ||
+                     byte_at(line, j) == 9) {
+                    j += 1
+                }
+                let mut k = j
+                while k < len(line) &&
+                    is_ident_char(byte_at(line, k)) {
+                    k += 1
+                }
+                let owner = slice(line, j, k)
+                if owner != "" && !map_has(names, owner) {
+                    die(target +
+                        ": impl for type not declared in chunk: " +
+                        owner)
+                }
+            }
+        }
+        i = e + 1
+    }
+}
+
 // Validate one target chunk and return its top-level
 // names as a set. The refusal order matches the Python
 // assembler: duplicate, parser clash, missing entry,
@@ -395,6 +441,7 @@ fn check_chunk(text: string, target: string,
     if!map_has(seen, "compile_to") {
         die(target + ": driver has no compile_to entry")
     }
+    check_imports_impls(text, target, seen)
     let members = member_names(text)
     let mut member_clash: [string] = []
     for name in names {
