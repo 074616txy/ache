@@ -57,7 +57,7 @@ cp examples/vision/hello.ache "$w/vision-hello.ache"
 # stage0 is the checked-in bootstrap compiler. Its hash is the
 # trust root: tests refuse a different binary, and stage0 must
 # rebuild the compiler sources to a byte-identical generation.
-stage0_hash=64c7e06493f46a1e43a0d0c5a8f4149df1309136a599df92bcbe04fd5d1d8f3e
+stage0_hash=06a3faaaedbfbf24c5566661a02c58324148f24184d4e056c4997519c79b38a8
 [[ $(sha256sum bootstrap/ache-linux-x86_64 | awk '{print $1}') == "$stage0_hash" ]]
 cp bootstrap/ache-linux-x86_64 "$tmp/seed"
 chmod 755 "$tmp/seed"
@@ -780,8 +780,9 @@ echo "PASS native recursion, arrays and hello"
 # Before selective emission recur's RX segment was about
 # 21.5 KB and hello's about 21.2 KB (the full 114-helper
 # runtime); the bounds below sit far under those and above
-# the selective sizes (recur about 3.7 KB, hello about
-# 3.3 KB, print carrying the finish check and the stdio
+# the selective sizes (recur about 4.0 KB, hello about
+# 3.7 KB after the word-at-a-time memory runtime, print
+# carrying the finish check and the stdio
 # buffer model) with margin on both sides.
 rx_size() {
     local phoff
@@ -796,13 +797,13 @@ timeout 30 env -i PATH=/none ./hello-small.bin >"$tmp/actual.out"
 printf 'hi\n' | cmp - "$tmp/actual.out"
 [[ $(rx_size recur.bin) -lt 4500 ]]
 [[ $(rx_size hello-small.bin) -lt 4000 ]]
-# File size only moves at page crossings: a 500-byte literal
+# File size only moves at page crossings: a 350-byte literal
 # plus the full runtime spills past one page; with only print
 # retained it fits one page again.
-awk 'BEGIN { printf "fn main() -> int { print(\""; for (i = 0; i < 500; i++) printf "a"; print "\"); return 0 }" }' >biglit.ache
+awk 'BEGIN { printf "fn main() -> int { print(\""; for (i = 0; i < 350; i++) printf "a"; print "\"); return 0 }" }' >biglit.ache
 timeout 30 env -i PATH=/none ./N3 build biglit.ache -o biglit.bin
 timeout 30 env -i PATH=/none ./biglit.bin >"$tmp/actual.out"
-[[ $(wc -c <"$tmp/actual.out") == 501 ]]
+[[ $(wc -c <"$tmp/actual.out") == 351 ]]
 [[ $(wc -c <biglit.bin) == 4104 ]]
 echo "PASS native selective runtime sizes"
 # Closure probes: each program reaches a helper only through
@@ -1574,6 +1575,16 @@ fn main() {
     print(xs[0])
     xs[2] >>= 2
     print(xs[2])
+    let mut n = 0
+    print(1 << n)
+    n = 63
+    print(1 << n)
+    print((0 - 9223372036854775807 - 1) >> n)
+    let mut z = 3
+    z <<= n
+    print(z)
+    z >>= n
+    print(z)
 }
 EOF
 timeout 30 env -i PATH=/none ./N3 build cmpbit.ache -o cmpbit.bin
@@ -1581,7 +1592,7 @@ timeout 30 env -i PATH=/none ./cmpbit.bin >"$tmp/actual.out"
 "$tmp/seed" build cmpbit.ache -o "$tmp/cmpbit.ref"
 "$tmp/cmpbit.ref" >"$tmp/reference.out"
 cmp "$tmp/reference.out" "$tmp/actual.out"
-printf '8\n11\n14\n56\n7\n-2\n12\n24\n4\n40\n7\n' \
+printf '8\n11\n14\n56\n7\n-2\n12\n24\n4\n40\n7\n1\n-9223372036854775808\n-1\n-9223372036854775808\n-1\n' \
     | cmp - "$tmp/actual.out"
 cat >cmpbitshift.ache <<'EOF'
 fn main() {
@@ -1603,6 +1614,24 @@ status=0
 cmp "$tmp/reference.out" "$tmp/actual.out"
 cmp "$tmp/reference.err" "$tmp/actual.err"
 echo "PASS native bitwise compound assignment differential"
+cat >deferload.ache <<'EOF'
+fn side() -> int { print(9); return 1 }
+fn main() {
+    let mut x = 10
+    print(x + side())
+    x += side()
+    print(x)
+    print(x + (x &= 3))
+    print(x)
+    let mut y = 5
+    print(y + (y <<= 1))
+    print(y)
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build deferload.ache -o deferload.bin
+timeout 30 env -i PATH=/none ./deferload.bin >"$tmp/actual.out"
+printf '9\n11\n9\n11\n14\n3\n15\n10\n' | cmp - "$tmp/actual.out"
+echo "PASS native deferred local loads"
 # Wrong-arity calls reject cleanly (rc 1, no output), as the
 # checker rejects them, instead of reading unset registers.
 while IFS='|' read -r name src; do
@@ -7905,6 +7934,43 @@ compile_budget longnum.ache longnum.bin 3
 timeout 30 env -i PATH=/none ./longnum.bin >"$tmp/actual.out"
 printf '7\n7\n1.0\n' | cmp - "$tmp/actual.out"
 echo "PASS native long-number compile is not quadratic"
+# Runtime split: 80000 pieces over a 480000-byte string, twenty
+# rounds. Re-running index_of on the remaining suffix per piece
+# (re-measuring it and rebuilding a KMP table each time) took
+# about 88s CPU; the single-scan split is well under a second,
+# so the same 3s CPU budget separates them.
+cat >splitmany.ache <<'EOF'
+fn main() {
+    let s = repeat("alpha,beta,gamma,delta,", 20000)
+    let mut total = 0
+    let mut r = 0
+    while r < 20 {
+        let parts = split(s, ",")
+        total += len(parts) + len(join(parts, ";"))
+        r += 1
+    }
+    print(total)
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build splitmany.ache -o splitmany.bin
+status=0
+TIMEFORMAT='%U %S'
+{ time timeout 120 env -i PATH=/none ./splitmany.bin \
+    >"$tmp/actual.out" 2>"$tmp/cpu.err"; } \
+    2>"$tmp/cpu.time" || status=$?
+cpu=$(awk 'NF == 2 && $1 ~ /^[0-9]+\.[0-9]+$/ && $2 ~ /^[0-9]+\.[0-9]+$/ \
+           { print $1 + $2 }' "$tmp/cpu.time")
+if [[ $status != 0 || -z $cpu ]]; then
+    echo "FAIL native split runtime status $status (CPU '${cpu:-unparsed}')"
+    cat "$tmp/cpu.err"
+    exit 1
+fi
+if ! awk -v cpu="$cpu" 'BEGIN { exit !(cpu < 3) }'; then
+    echo "FAIL native split runtime took ${cpu}s CPU, budget 3s"
+    exit 1
+fi
+printf '10800020\n' | cmp - "$tmp/actual.out"
+echo "PASS native split runtime is not quadratic (${cpu}s CPU, budget 3s)"
 # read_file matches the C backend at any size and on failure:
 # a 3 MiB file (past the old 2 MiB native cap) reads whole,
 # a missing path and /dev/stdout are "cannot open <path>"
@@ -8453,6 +8519,40 @@ PYEOF
         | cmp - "$tmp/fin.err"
     echo "PASS native finish semantics on closed pipes and size limit"
 fi
+# SIMD dot with a short second array traps exactly like the
+# scalar loop: same index, same length, prior stdout kept.
+cat >simddottrap.ache <<'PROBE_EOF'
+fn main() -> int {
+    let xs = [1, 2, 3, 4, 5]
+    let ys = [10, 20]
+    let mut s = 0
+    print("before")
+    for j in 0..len(xs) { s += xs[j] * ys[j] }
+    print(s)
+    return 0
+}
+PROBE_EOF
+run_probe simddottrap 1
+echo "PASS native simd dot short-array trap"
+# A SIMD loop in a dead function must not leave the helpers
+# half-needed, and a huge range start keeps the scalar loop
+# instead of truncating into the imm32/disp32 forms.
+cat >simddead.ache <<'PROBE_EOF'
+fn dead(xs: [int]) -> int {
+    let mut s = 0
+    for j in 0..len(xs) { s += xs[j] * xs[j] }
+    return s
+}
+fn main() -> int {
+    let xs = [1, 2, 3]
+    let mut s = 9
+    for j in 4294967296..len(xs) { s += xs[j] }
+    print(s)
+    return 0
+}
+PROBE_EOF
+run_probe simddead 0
+echo "PASS native simd dead function and huge start"
 # Full compiler sources: each standalone tool builds natively
 # and matches the C seed on stdout, stderr and exit status.
 # lower.ache and cli.ache are not complete programs; they are

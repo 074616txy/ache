@@ -47,7 +47,7 @@ expect_fail() {
 SEED="$T/seed"
 # stage0 is the checked-in bootstrap compiler. Tests pin its
 # hash and never compile C to obtain a compiler.
-stage0_hash=64c7e06493f46a1e43a0d0c5a8f4149df1309136a599df92bcbe04fd5d1d8f3e
+stage0_hash=06a3faaaedbfbf24c5566661a02c58324148f24184d4e056c4997519c79b38a8
 [ "$(sha256sum bootstrap/ache-linux-x86_64 | awk '{print $1}')" = "$stage0_hash" ] \
     || { echo "FAIL stage0 hash"; exit 1; }
 cp bootstrap/ache-linux-x86_64 "$SEED"
@@ -6156,7 +6156,7 @@ rm -f "$T/ache-dup-out"
 expect_fail 1 "duplicate label accepted" "$T/ache-elf-dup" "$T/ache-dup-out" 2>/dev/null
 [ ! -e "$T/ache-dup-out" ] || { echo "FAIL duplicate label wrote output"; exit 1; }
 out=$(wc -c < "$T/ache-hello") || { echo "FAIL elf size (rc=$?)"; exit 1; }
-[ "$out" -eq 20488 ] || { echo "FAIL elf size"; exit 1; }
+[ "$out" -eq 16392 ] || { echo "FAIL elf size"; exit 1; }
 if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
     rmdir "$T/ache-native-demo-dir" 2>/dev/null || true
     rm -f "$T/ache-native-demo-file" "$T/ache-native-demo-moved"
@@ -11857,7 +11857,10 @@ cp examples/hello.ache "$T/docs-sh/examples/"
 while read -r docs_tag docs_src docs_exp; do
     case "$docs_tag" in
         sh)
-            (cd "$T/docs-sh" && $TO bash -e "$docs_src" > out.txt 2> err.txt) \
+            # The sh snippets compile the seed with cc, which
+            # takes far longer than the generic 30s budget on a
+            # small shared machine.
+            (cd "$T/docs-sh" && timeout 300 bash -e "$docs_src" > out.txt 2> err.txt) \
                 || { echo "FAIL docs sh snippet $docs_src"; cat "$T/docs-sh/err.txt"; exit 1; }
             diff "$docs_exp" "$T/docs-sh/out.txt" \
                 || { echo "FAIL docs sh snippet output $docs_src"; exit 1; }

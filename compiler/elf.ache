@@ -9,8 +9,8 @@
 // row of arithmetic results: imul, signed idiv quotient/remainder,
 // shifts by cl, bitwise ops, INT64_MIN via a mov imm64, and
 // cmp-imm8/setcc booleans, an imm32 add, movzx byte loads,
-// generic [ptr + disp32] addressing, and indexed
-// [base + index * scale + disp32] addressing, not and inc, generic lea and byte stores
+// generic [ptr + disp] addressing, and indexed
+// [base + index * scale + disp] addressing, not and inc, generic lea and byte stores
 // with displacement, and a fixup addend into the message, and a rip-relative
 // qword load of a rodata constant, constant shifts, and imul
 // by immediate, indirect call/jmp through a register, and
@@ -432,36 +432,36 @@ fn emit_mov_rr(dst: int, src: int) {
     emit_modrm(3, src, dst)
 }
 
-// mov r64, [ptr + disp32]. A base of rsp/r12 (rm = 4) needs a
-// SIB byte: scale 0, no index, that base. disp32 is always
-// emitted, so rbp/r13 bases need no special case either.
+// mov r64, [ptr + disp]. A base of rsp/r12 (rm = 4) needs a
+// SIB byte: scale 0, no index, that base. The displacement
+// uses the shortest form disp_mod allows.
 fn emit_mov_load_mem(reg: int, ptr: int, disp: int) {
     emit_rex(true, reg >= 8, false, ptr >= 8)
     emit_u8(0x8B)
-    emit_modrm(2, reg, ptr)
+    emit_modrm(disp_mod(ptr, disp), reg, ptr)
     if (ptr & 7) == 4 {
         emit_u8(0x24)
     }
-    emit_u32(disp)
+    emit_disp(ptr, disp)
 }
 
-// mov [ptr + disp32], r64; same addressing as the load
+// mov [ptr + disp], r64; same addressing as the load
 fn emit_mov_store_mem(ptr: int, disp: int, reg: int) {
     emit_rex(true, reg >= 8, false, ptr >= 8)
     emit_u8(0x89)
-    emit_modrm(2, reg, ptr)
+    emit_modrm(disp_mod(ptr, disp), reg, ptr)
     if (ptr & 7) == 4 {
         emit_u8(0x24)
     }
-    emit_u32(disp)
+    emit_disp(ptr, disp)
 }
 
-// mov r64, [rbp + disp32]
+// mov r64, [rbp + disp]
 fn emit_mov_load_rbp(reg: int, disp: int) {
     emit_mov_load_mem(reg, rbp, disp)
 }
 
-// mov [rbp + disp32], r64
+// mov [rbp + disp], r64
 fn emit_mov_store_rbp(disp: int, reg: int) {
     emit_mov_store_mem(rbp, disp, reg)
 }
@@ -534,19 +534,19 @@ fn emit_jmp_reg(reg: int) {
     emit_modrm(3, 4, reg)
 }
 
-// lea r64, [ptr + disp32]; an rsp/r12 base needs the SIB byte,
+// lea r64, [ptr + disp]; an rsp/r12 base needs the SIB byte,
 // same addressing as the generic load/store
 fn emit_lea_mem(reg: int, ptr: int, disp: int) {
     emit_rex(true, reg >= 8, false, ptr >= 8)
     emit_u8(0x8D)
-    emit_modrm(2, reg, ptr)
+    emit_modrm(disp_mod(ptr, disp), reg, ptr)
     if (ptr & 7) == 4 {
         emit_u8(0x24)
     }
-    emit_u32(disp)
+    emit_disp(ptr, disp)
 }
 
-// lea r64, [rbp + disp32]
+// lea r64, [rbp + disp]
 fn emit_lea_rbp(reg: int, disp: int) {
     emit_lea_mem(reg, rbp, disp)
 }
@@ -608,33 +608,33 @@ fn emit_mov_byte_mem_reg(ptr: int, src: int) {
 }
 
 
-// mov byte [ptr + disp32], imm8: building a string buffer at a
+// mov byte [ptr + disp], imm8: building a string buffer at a
 // fixed offset from its base, no pointer walk needed
 fn emit_mov_byte_store_mem_imm(ptr: int, disp: int, imm: int) {
     if ptr >= 8 {
         emit_rex(false, false, false, true)
     }
     emit_u8(0xC6)
-    emit_modrm(2, 0, ptr)
+    emit_modrm(disp_mod(ptr, disp), 0, ptr)
     if (ptr & 7) == 4 {
         emit_u8(0x24)
     }
-    emit_u32(disp)
+    emit_disp(ptr, disp)
     emit_u8(imm)
 }
 
-// mov byte [ptr + disp32], src-low-byte; same REX rule as the
+// mov byte [ptr + disp], src-low-byte; same REX rule as the
 // no-displacement form
 fn emit_mov_byte_store_mem_reg(ptr: int, disp: int, src: int) {
     if src >= 4 || ptr >= 8 {
         emit_rex(false, src >= 8, false, ptr >= 8)
     }
     emit_u8(0x88)
-    emit_modrm(2, src, ptr)
+    emit_modrm(disp_mod(ptr, disp), src, ptr)
     if (ptr & 7) == 4 {
         emit_u8(0x24)
     }
-    emit_u32(disp)
+    emit_disp(ptr, disp)
 }
 
 // mov r64, imm64: the only way to materialize a full-width
@@ -700,6 +700,14 @@ fn emit_cqo() {
     emit_u8(0x99)
 }
 
+// mul r64: unsigned rdx:rax = rax * reg; the high half in rdx
+// is the reciprocal-multiplication quotient estimate.
+fn emit_mul_rr(reg: int) {
+    emit_rex(true, false, false, reg >= 8)
+    emit_u8(0xF7)
+    emit_modrm(3, 4, reg)
+}
+
 // idiv r64: signed rdx:rax / reg, quotient rax, remainder rdx
 // (remainder takes the dividend's sign, matching C and Ache)
 fn emit_idiv_rr(reg: int) {
@@ -760,10 +768,19 @@ fn emit_setcc(cc: int, reg: int) {
 }
 
 // ALU r64, imm32 (sign-extended): kind 0 = add, 1 = or, 4 = and,
-// 5 = sub, 6 = xor, 7 = cmp. The imm8 form above only reaches
-// -128..127; frame sizes and constants past that need this.
+// 5 = sub, 6 = xor, 7 = cmp. Small constants take the imm8 form
+// (three bytes shorter, same semantics); frame sizes and
+// constants past -128..127 keep the imm32 form. The patched
+// frame subtraction does not come through here (emit_sub_rsp
+// writes its imm32 directly), so no placeholder shrinks.
 fn emit_alu_imm32(kind: int, reg: int, imm: int) {
     emit_rex(true, false, false, reg >= 8)
+    if imm >= -128 && imm <= 127 {
+        emit_u8(0x83)
+        emit_modrm(3, kind, reg)
+        emit_u8(imm)
+        return
+    }
     emit_u8(0x81)
     emit_modrm(3, kind, reg)
     emit_u32(imm)
@@ -779,68 +796,68 @@ fn emit_movzx_byte_rip(reg: int, label: int) {
     emit_rel32(label)
 }
 
-// movzx r64, byte [ptr + disp32]; same addressing as the
+// movzx r64, byte [ptr + disp]; same addressing as the
 // 64-bit load, for walking string/array bytes through a pointer
 fn emit_movzx_byte_mem(reg: int, ptr: int, disp: int) {
     emit_rex(true, reg >= 8, false, ptr >= 8)
     emit_u8(0x0F)
     emit_u8(0xB6)
-    emit_modrm(2, reg, ptr)
+    emit_modrm(disp_mod(ptr, disp), reg, ptr)
     if (ptr & 7) == 4 {
         emit_u8(0x24)
     }
-    emit_u32(disp)
+    emit_disp(ptr, disp)
 }
 
 
 // SIB byte for indexed addressing: scale is 0..3 (x1, x2, x4, x8).
 // An index of rsp (4) would encode "no index", so callers must
 // never pass it; r12 as index is fine because REX.X distinguishes
-// it. A base of rbp/r13 is fine because disp32 is always emitted.
+// it. A base of rbp/r13 at disp 0 stays mod 1 via disp_mod.
 fn emit_sib(scale: int, index: int, base: int) {
     emit_u8(((scale & 3) << 6) | ((index & 7) << 3) | (base & 7))
 }
 
-// mov r64, [base + index * scale + disp32]: array element load
+// mov r64, [base + index * scale + disp]: array element load
 fn emit_mov_load_indexed(reg: int, base: int, index: int, scale: int, disp: int) {
     emit_rex(true, reg >= 8, index >= 8, base >= 8)
     emit_u8(0x8B)
-    emit_modrm(2, reg, 4)
+    emit_modrm(disp_mod(base, disp), reg, 4)
     emit_sib(scale, index, base)
-    emit_u32(disp)
+    emit_disp(base, disp)
 }
 
-// mov [base + index * scale + disp32], r64: array element store
+// mov [base + index * scale + disp], r64: array element store
 fn emit_mov_store_indexed(base: int, index: int, scale: int, disp: int, reg: int) {
     emit_rex(true, reg >= 8, index >= 8, base >= 8)
     emit_u8(0x89)
-    emit_modrm(2, reg, 4)
+    emit_modrm(disp_mod(base, disp), reg, 4)
     emit_sib(scale, index, base)
-    emit_u32(disp)
+    emit_disp(base, disp)
 }
 
-// movzx r64, byte [base + index * scale + disp32]: string byte
+// movzx r64, byte [base + index * scale + disp]: string byte
 // load at a computed index
 fn emit_movzx_byte_indexed(reg: int, base: int, index: int, scale: int, disp: int) {
     emit_rex(true, reg >= 8, index >= 8, base >= 8)
     emit_u8(0x0F)
     emit_u8(0xB6)
-    emit_modrm(2, reg, 4)
+    emit_modrm(disp_mod(base, disp), reg, 4)
     emit_sib(scale, index, base)
-    emit_u32(disp)
+    emit_disp(base, disp)
 }
 
 
-// lea r64, [base + index * scale + disp32]: address of an
+// lea r64, [base + index * scale + disp]: address of an
 // array element, for compound assignment and element pointers
 // where a load alone is not enough. Same index restriction as
 // the indexed load/store above.
 fn emit_lea_indexed(reg: int, base: int, index: int, scale: int, disp: int) {
     emit_rex(true, reg >= 8, index >= 8, base >= 8)
     emit_u8(0x8D)
-    emit_modrm(2, reg, 4)
+    emit_modrm(disp_mod(base, disp), reg, 4)
     emit_sib(scale, index, base)
-    emit_u32(disp)
+    emit_disp(base, disp)
 }
 
 // not r64: bitwise complement, the ~ operator
@@ -1153,9 +1170,10 @@ fn emit_arena_alloc(state: int, off: int, trap_oom: int) {
 
 // ---- memory runtime ----
 //
-// memcpy/memset/memcmp with the C contract, byte loops for
-// now: correctness first, word-at-a-time later if profiling
-// ever points here. These are the primitives strcat, array
+// memcpy/memset/memcmp with the C contract, word-at-a-time:
+// 32-byte blocks, then overlapping tail loads that stay inside
+// the stated length, so no byte outside [ptr, ptr + n) is ever
+// read or written. These are the primitives strcat, array
 // growth and map keys will build on. Arguments in rdi/rsi/rdx,
 // memcpy/memset return the destination in rax, memcmp returns
 // the difference of the first differing unsigned bytes (zero
@@ -1167,10 +1185,51 @@ fn emit_arena_alloc(state: int, off: int, trap_oom: int) {
 // can come when a caller needs it.
 
 fn emit_memcpy() {
-    let loop_top = label_new()
+    let loop32 = label_new()
+    let tail = label_new()
+    let tail16 = label_new()
+    let byte_loop = label_new()
     let done = label_new()
     emit_mov_rr(r8, rdi)
-    label_define(loop_top)
+    emit_cmp_imm8(rdx, 32)
+    emit_jcc(14, tail)
+    label_define(loop32)
+    emit_mov_load_mem(rax, rsi, 0)
+    emit_mov_load_mem(rcx, rsi, 8)
+    emit_mov_load_mem(r9, rsi, 16)
+    emit_mov_load_mem(r10, rsi, 24)
+    emit_mov_store_mem(rdi, 0, rax)
+    emit_mov_store_mem(rdi, 8, rcx)
+    emit_mov_store_mem(rdi, 16, r9)
+    emit_mov_store_mem(rdi, 24, r10)
+    emit_add_imm8(rdi, 32)
+    emit_add_imm8(rsi, 32)
+    emit_alu_imm32(5, rdx, 32)
+    emit_cmp_imm8(rdx, 32)
+    emit_jcc(15, loop32)
+    label_define(tail)
+    emit_test_rr(rdx, rdx)
+    emit_jcc(14, done)
+    emit_cmp_imm8(rdx, 16)
+    emit_jcc(14, tail16)
+    emit_mov_load_mem(rax, rsi, 0)
+    emit_mov_load_mem(rcx, rsi, 8)
+    emit_mov_load_indexed(r9, rsi, rdx, 0, -16)
+    emit_mov_load_indexed(r10, rsi, rdx, 0, -8)
+    emit_mov_store_mem(rdi, 0, rax)
+    emit_mov_store_mem(rdi, 8, rcx)
+    emit_mov_store_indexed(rdi, rdx, 0, -16, r9)
+    emit_mov_store_indexed(rdi, rdx, 0, -8, r10)
+    emit_jmp(done)
+    label_define(tail16)
+    emit_cmp_imm8(rdx, 8)
+    emit_jcc(12, byte_loop)
+    emit_mov_load_mem(rax, rsi, 0)
+    emit_mov_load_indexed(rcx, rsi, rdx, 0, -8)
+    emit_mov_store_mem(rdi, 0, rax)
+    emit_mov_store_indexed(rdi, rdx, 0, -8, rcx)
+    emit_jmp(done)
+    label_define(byte_loop)
     emit_test_rr(rdx, rdx)
     emit_jcc(14, done)
     emit_movzx_byte_mem(rax, rsi, 0)
@@ -1178,33 +1237,90 @@ fn emit_memcpy() {
     emit_inc_rr(rdi)
     emit_inc_rr(rsi)
     emit_dec_rr(rdx)
-    emit_jmp(loop_top)
+    emit_jmp(byte_loop)
     label_define(done)
     emit_mov_rr(rax, r8)
     emit_ret()
 }
 
 fn emit_memset() {
-    let loop_top = label_new()
+    let loop32 = label_new()
+    let tail = label_new()
+    let tail16 = label_new()
+    let byte_loop = label_new()
     let done = label_new()
     emit_mov_rr(r8, rdi)
-    label_define(loop_top)
+    // Broadcast the fill byte to all eight lanes of rax.
+    emit_mov_rr(rax, rsi)
+    emit_alu_imm32(4, rax, 255)
+    emit_mov_rr(rcx, rax)
+    emit_shift_imm8(4, rcx, 8)
+    emit_or_rr(rax, rcx)
+    emit_mov_rr(rcx, rax)
+    emit_shift_imm8(4, rcx, 16)
+    emit_or_rr(rax, rcx)
+    emit_mov_rr(rcx, rax)
+    emit_shift_imm8(4, rcx, 32)
+    emit_or_rr(rax, rcx)
+    emit_cmp_imm8(rdx, 32)
+    emit_jcc(14, tail)
+    label_define(loop32)
+    emit_mov_store_mem(rdi, 0, rax)
+    emit_mov_store_mem(rdi, 8, rax)
+    emit_mov_store_mem(rdi, 16, rax)
+    emit_mov_store_mem(rdi, 24, rax)
+    emit_add_imm8(rdi, 32)
+    emit_alu_imm32(5, rdx, 32)
+    emit_cmp_imm8(rdx, 32)
+    emit_jcc(15, loop32)
+    label_define(tail)
     emit_test_rr(rdx, rdx)
     emit_jcc(14, done)
-    emit_mov_byte_mem_reg(rdi, rsi)
+    emit_cmp_imm8(rdx, 16)
+    emit_jcc(14, tail16)
+    emit_mov_store_mem(rdi, 0, rax)
+    emit_mov_store_mem(rdi, 8, rax)
+    emit_mov_store_indexed(rdi, rdx, 0, -16, rax)
+    emit_mov_store_indexed(rdi, rdx, 0, -8, rax)
+    emit_jmp(done)
+    label_define(tail16)
+    emit_cmp_imm8(rdx, 8)
+    emit_jcc(12, byte_loop)
+    emit_mov_store_mem(rdi, 0, rax)
+    emit_mov_store_indexed(rdi, rdx, 0, -8, rax)
+    emit_jmp(done)
+    label_define(byte_loop)
+    emit_test_rr(rdx, rdx)
+    emit_jcc(14, done)
+    emit_mov_byte_mem_reg(rdi, rax)
     emit_inc_rr(rdi)
     emit_dec_rr(rdx)
-    emit_jmp(loop_top)
+    emit_jmp(byte_loop)
     label_define(done)
     emit_mov_rr(rax, r8)
     emit_ret()
 }
 
 fn emit_memcmp() {
-    let loop_top = label_new()
+    let word_loop = label_new()
+    let byte_loop = label_new()
     let diff = label_new()
     let done = label_new()
-    label_define(loop_top)
+    label_define(word_loop)
+    emit_cmp_imm8(rdx, 8)
+    emit_jcc(12, byte_loop)
+    emit_mov_load_mem(rax, rdi, 0)
+    emit_mov_load_mem(rcx, rsi, 0)
+    emit_cmp_rr(rax, rcx)
+    let word_diff = label_new()
+    emit_jcc(5, word_diff)
+    emit_add_imm8(rdi, 8)
+    emit_add_imm8(rsi, 8)
+    emit_alu_imm32(5, rdx, 8)
+    emit_jmp(word_loop)
+    label_define(word_diff)
+    emit_mov_imm32(rdx, 8)
+    label_define(byte_loop)
     emit_test_rr(rdx, rdx)
     emit_jcc(14, done)
     emit_movzx_byte_mem(rax, rdi, 0)
@@ -1214,7 +1330,7 @@ fn emit_memcmp() {
     emit_inc_rr(rdi)
     emit_inc_rr(rsi)
     emit_dec_rr(rdx)
-    emit_jmp(loop_top)
+    emit_jmp(byte_loop)
     label_define(diff)
     emit_sub_rr(rax, rcx)
     emit_ret()
@@ -1236,17 +1352,55 @@ fn emit_memcmp() {
 // checked: na + nb + 1 overflowing traps out-of-memory rather
 // than wrapping to a small arena allocation the copies overrun.
 
+// SWAR scan: bytes until the pointer is 8-aligned, then one
+// aligned qword at a time (an aligned load never crosses a
+// page, so it cannot fault past the terminator). The classic
+// (x - 0x0101..) & ~x & 0x8080.. test finds a zero lane; the
+// final qword is rescanned bytewise for the exact index.
+// rdx/r8/r9 are preserved: callers rely on only rax/rcx moving.
 fn emit_strlen() {
-    let loop_top = label_new()
+    let align_loop = label_new()
+    let word_loop = label_new()
+    let byte_loop = label_new()
     let done = label_new()
+    emit_push(rdx)
+    emit_push(r8)
+    emit_push(r9)
     emit_xor_rr(rax, rax)
-    label_define(loop_top)
+    label_define(align_loop)
+    emit_lea_indexed(rcx, rdi, rax, 0, 0)
+    emit_mov_rr(rdx, rcx)
+    emit_alu_imm32(4, rdx, 7)
+    emit_jcc(4, word_loop)
     emit_movzx_byte_indexed(rcx, rdi, rax, 0, 0)
     emit_test_rr(rcx, rcx)
     emit_jcc(4, done)
     emit_inc_rr(rax)
-    emit_jmp(loop_top)
+    emit_jmp(align_loop)
+    label_define(word_loop)
+    emit_mov_load_indexed(rcx, rdi, rax, 0, 0)
+    emit_mov_rr(rdx, rcx)
+    emit_mov_imm64(r8, 0x01010101, 0x01010101)
+    emit_sub_rr(rdx, r8)
+    emit_mov_rr(r9, rcx)
+    emit_not_rr(r9)
+    emit_and_rr(rdx, r9)
+    emit_mov_imm64(r8, 0x80808080, 0x80808080)
+    emit_and_rr(rdx, r8)
+    emit_test_rr(rdx, rdx)
+    emit_jcc(5, byte_loop)
+    emit_add_imm8(rax, 8)
+    emit_jmp(word_loop)
+    label_define(byte_loop)
+    emit_movzx_byte_indexed(rcx, rdi, rax, 0, 0)
+    emit_test_rr(rcx, rcx)
+    emit_jcc(4, done)
+    emit_inc_rr(rax)
+    emit_jmp(byte_loop)
     label_define(done)
+    emit_pop(r9)
+    emit_pop(r8)
+    emit_pop(rdx)
     emit_ret()
 }
 
@@ -3474,7 +3628,7 @@ fn build_code() {
     emit_call(print_fn)
     emit_movzx_byte_rip(rdi, msg)
     emit_call(print_fn)
-    // generic [ptr + disp32] addressing: 111 through a computed
+    // generic [ptr + disp] addressing: 111 through a computed
     // pointer, 222 through rsp (the SIB form), then byte 'A'
     // read back with movzx through a pointer
     emit_prologue(6)
