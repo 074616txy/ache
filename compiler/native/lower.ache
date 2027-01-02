@@ -147,6 +147,7 @@ let mut snap_fix = 0
 let mut snap_pool = 0
 let mut snap_traps = 0
 let mut snap_runtime = false
+let mut snap_simd = 0
 let mut rt_used_snap = []
 
 fn fail_native(msg: string) {
@@ -398,13 +399,16 @@ fn native_local(name: string, k: int, slot: int, mut_flag: int) {
 }
 
 
-// Register allocation, first slice: the hottest int/bool locals
-// of a function live in callee-saved registers (rbx, r12-r15)
+// Register allocation: the hottest single-word locals of a
+// function live in callee-saved registers (rbx, r12-r15)
 // instead of frame slots, so they survive calls without a spill
 // and reload. A pre-scan scores identifier references by loop
 // depth and reserves registers for the top five names; the
 // reservation is only a profitability hint. Safety comes from
-// the binding-time check in alloc_reg: kind 1 only, and no other
+// the binding-time check in alloc_reg: single-word kinds only
+// (int, string, arrays, map, bool, float bits -- every local
+// access goes through the register-aware load/store_ident),
+// and no other
 // live binding may already hold the register, so shadowing a
 // hot name spills the inner binding instead of aliasing the
 // outer one, and sibling scopes reuse the register once the
@@ -507,7 +511,7 @@ fn prepare_regs(fnode: int) {
         let mut best = 0
         let mut i = 1
         while i < len(hot_names) {
-            if hot_regs[i] == 0 && hot_scores[i] >= 8 &&
+            if hot_regs[i] == 0 && hot_scores[i] >= 4 &&
                (best == 0 || hot_scores[i] > hot_scores[best]) {
                 best = i
             }
@@ -521,7 +525,7 @@ fn prepare_regs(fnode: int) {
 }
 
 fn alloc_reg(name: string, k: int) -> int {
-    if cur_hot == 0 || k != 1 {
+    if cur_hot == 0 || k <= 0 || k >= 100 || k == 7 {
         return 0 }
     let mut i = 1
     let mut reg = 0
@@ -2062,8 +2066,6 @@ fn close_rt() {
         rt_dep(11, 1); rt_dep(11, 2)
         rt_dep(12, 1)
         rt_dep(13, 1)
-        rt_dep(14, 1)
-        rt_dep(15, 1)
         rt_dep(17, 26)
         rt_dep(18, 2)
         rt_dep(19, 1); rt_dep(19, 2); rt_dep(19, 3)
@@ -2336,8 +2338,16 @@ fn combine(s: string, lk: int, rk: int) -> int {
     else if s == "*" { emit_mov_rr(rax, rdi); emit_imul_rr(rax, rsi) }
     else if s == "/" { call_rt(12) }
     else if s == "%" { call_rt(13) }
-    else if s == "<<" { call_rt(14) }
-    else if s == ">>" { call_rt(15) }
+    else if s == "<<" || s == ">>" {
+        // Inline checked shift: trap outside 0..63 instead of
+        // masking the count, exactly as the old rt helper did.
+        emit_cmp_imm8(rsi, 63)
+        emit_jcc(7, trap("shift count out of range"))
+        emit_mov_rr(rcx, rsi)
+        emit_mov_rr(rax, rdi)
+        if s == "<<" { emit_shift_cl(4, rax) }
+        else { emit_shift_cl(7, rax) }
+    }
     else if s == "&" { emit_mov_rr(rax, rdi); emit_and_rr(rax, rsi) }
     else if s == "|" { emit_mov_rr(rax, rdi); emit_or_rr(rax, rsi) }
     else if s == "^" { emit_mov_rr(rax, rdi); emit_xor_rr(rax, rsi) }
@@ -3125,6 +3135,103 @@ fn emit_gcd_loop() {
     label_define(done)
 }
 
+// Small leaf inlining: a user function whose whole body is
+// one return of a small pure int expression over its int
+// parameters (no calls, no globals, no indexing) expands at
+// the call site. Arguments evaluate left to right into fresh
+// slots exactly as a call would snapshot them, parameters
+// bind only after every argument ran (so an argument naming
+// a caller local the parameter shadows still reads the
+// caller binding), and the body expression then lowers with
+// the ordinary machinery, traps included. Anything outside
+// the shape returns -1 before emitting a byte and the call
+// proceeds as before.
+fn inline_expr_ok(node: int, names: [string], budget: int) -> int {
+    if budget <= 0 {
+        return 0 }
+    let k = nkind[node]
+    if k == "int" {
+        return 1 }
+    if k == "ident" {
+        let mut j = 0
+        while j < len(names) {
+            if names[j] == ntext[node] {
+                return 1 }
+            j += 1
+        }
+        return 0
+    }
+    if k == "un" {
+        return inline_expr_ok(nchild[node], names, budget - 1) }
+    if k == "bin" {
+        let op = ntext[node]
+        if op != "+" && op != "-" && op != "*" && op != "/" &&
+           op != "%" && op != "<<" && op != ">>" && op != "&" &&
+           op != "|" && op != "^" {
+            return 0 }
+        if inline_expr_ok(nchild[node], names, budget - 1) == 0 {
+            return 0 }
+        return inline_expr_ok(nnext[nchild[node]], names,
+                              budget - 1)
+    }
+    return 0
+}
+
+fn inline_leaf(i: int, name: string, nargs: int) -> int {
+    if nargs < 1 || nargs > 3 || name_is_var(name) {
+        return -1 }
+    let mut id = 0
+    let mut j = 1
+    while j < len(functions_native) {
+        if functions_native[j] == name { id = j }
+        j += 1
+    }
+    if id == 0 || fn_nodes[id] < 0 || fn_counts[id] != nargs ||
+       fn_types[id] != 1 {
+        return -1 }
+    j = 0
+    while j < nargs {
+        if param_kinds[fn_param_at[id] + j] != 1 {
+            return -1 }
+        j += 1
+    }
+    let mut names: [string] = []
+    let mut p = nchild[fn_nodes[id]]
+    while p >= 0 && nkind[p] == "param" {
+        if ntext[p] != "->" { push(names, ntext[p]) }
+        p = nnext[p]
+    }
+    if p < 0 || nkind[p] != "block" {
+        return -1 }
+    let stmt = nchild[p]
+    if stmt < 0 || nnext[stmt] >= 0 || nkind[stmt] != "return" {
+        return -1 }
+    let body = nchild[stmt]
+    if body < 0 || inline_expr_ok(body, names, 21) == 0 {
+        return -1 }
+    let saved_live = live
+    let saved_slot = next_slot
+    let mut slots: [int] = []
+    let mut argn = nnext[nchild[i]]
+    while argn >= 0 {
+        if expr_native(argn) != 1 {
+            fail_native("argument type " + name) }
+        push(slots, save_result())
+        argn = nnext[argn]
+    }
+    j = 0
+    while j < nargs {
+        native_local(names[j], 1, slots[j], 0)
+        j += 1
+    }
+    let k = expr_native(body)
+    locals_truncate_native(saved_live)
+    next_slot = saved_slot
+    if k != 1 {
+        fail_native("return type " + name) }
+    return 1
+}
+
 fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     let f = nchild[i]
     if nkind[f] == "field" {
@@ -3144,6 +3251,9 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     while q >= 0 { nargs += 1; q = nnext[q] }
     let want = native_arity(name)
     if want >= 0 && want != nargs { fail_native("arity " + name) }
+    let inl = inline_leaf(i, name, nargs)
+    if inl >= 0 {
+        return inl }
     // Arguments before the last are snapshotted in slots, since
     // evaluating a later argument clobbers every register. The
     // last argument is already in rax with nothing left to
@@ -4278,6 +4388,7 @@ fn match_native(i: int) -> int {
         let body = nnext[pat]
         let next = label_new()
         let saved = live
+        let saved_slot = next_slot
         if nkind[pat] == "ident" && ntext[pat] == "_" {
             wild = 1
             if nnext[arm] >= 0 { fail_native("wildcard arm comes last") }
@@ -4390,6 +4501,7 @@ fn match_native(i: int) -> int {
         if rk < 0 { rk = bk }
         else if bk != rk { fail_native("match arm type") }
         locals_truncate_native(saved)
+        next_slot = saved_slot
         emit_jmp(end)
         label_define(next)
         arm = nnext[arm]
@@ -4968,7 +5080,8 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
                const_kind(b) == 1 &&
                fits_imm32(const_value(b)) == 1 {
                 let cid = native_find(ntext[a])
-                if cid > 0 && local_regs[cid] != 0 {
+                if cid > 0 && local_regs[cid] != 0 &&
+                   ident_kind(cid) == 1 {
                     let v = const_value(b)
                     if v >= -128 && v <= 127 {
                         emit_cmp_imm8(local_regs[cid], v)
@@ -5577,7 +5690,11 @@ fn simd_try(i: int) -> int {
         return 0 }
         let one = simd_index_array(rhs, var)
         if one >= 0 && ntext[one] == ntext[argn] {
-            if const_kind(lo) != 1 || const_value(lo) < 0 {
+            // The start rides an imm32 subtraction and a
+            // disp32 lea (start * 8); past 2^28 either would
+            // truncate, so huge starts keep the scalar loop.
+            if const_kind(lo) != 1 || const_value(lo) < 0 ||
+               const_value(lo) > 268435455 {
                 return 0
             }
             let start = const_value(lo)
@@ -5657,6 +5774,7 @@ fn loop_native(i: int) {
     if nkind[i] == "for" && simd_try(i) == 1 {
         return }
     let saved = live
+    let saved_slot = next_slot
     let end_saved = loop_end
     let next_saved = loop_next
     let lo_saved = lo_count
@@ -5760,6 +5878,7 @@ fn loop_native(i: int) {
     loop_next = next_saved
     loop_depth -= 1
     locals_truncate_native(saved)
+    next_slot = saved_slot
     lo_count = lo_saved
     bc_count = bc_saved
     sr_count = sr_saved
@@ -5844,12 +5963,14 @@ fn stmt_native(i: int) {
     let a = nchild[i]
     if k == "block" {
         let saved = live
+        let saved_slot = next_slot
         let mut c = a
         while c >= 0 {
             stmt_native(c)
             c = nnext[c]
         }
         locals_truncate_native(saved)
+        next_slot = saved_slot
     } else if k == "let" {
         check_decl_name(ntext[i])
         check_reserved_word(ntext[i])
@@ -10985,14 +11106,7 @@ fn native_runtime() {
     label_define(rt[13])
     emit_mod_checked(trap("division by zero"))
     }
-    if rt_used[14] == 1 {
-    label_define(rt[14])
-    emit_shift_checked(4, trap("shift count out of range"))
-    }
-    if rt_used[15] == 1 {
-    label_define(rt[15])
-    emit_shift_checked(7, trap("shift count out of range"))
-    }
+    // rt[14] and rt[15] are spare: checked shifts inline.
     if rt_used[16] == 1 {
     label_define(rt[16])
     emit_is_digit()
@@ -11541,6 +11655,7 @@ fn snapshot_emission() {
     snap_pool = len(pool_ids)
     snap_traps = len(trap_texts)
     snap_runtime = runtime_needed
+    snap_simd = simd_needed
     truncate(rt_used_snap, 0)
     let mut i = 0
     while i < len(rt_used) {
@@ -11573,6 +11688,7 @@ fn discard_dead(fn_label: int) {
         i += 1
     }
     runtime_needed = snap_runtime
+    simd_needed = snap_simd
 }
 
 fn lower_fn_body(i: int) {

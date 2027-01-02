@@ -1613,6 +1613,16 @@ fn main() {
     print(xs[0])
     xs[2] >>= 2
     print(xs[2])
+    let mut n = 0
+    print(1 << n)
+    n = 63
+    print(1 << n)
+    print((0 - 9223372036854775807 - 1) >> n)
+    let mut z = 3
+    z <<= n
+    print(z)
+    z >>= n
+    print(z)
 }
 EOF
 timeout 30 env -i PATH=/none ./N3 build cmpbit.ache -o cmpbit.bin
@@ -1621,7 +1631,7 @@ timeout 30 env -i PATH=/none ./cmpbit.bin >"$tmp/actual.out"
 cc -O1 "$tmp/cmpbit.c" -o "$tmp/cmpbit.ref"
 "$tmp/cmpbit.ref" >"$tmp/reference.out"
 cmp "$tmp/reference.out" "$tmp/actual.out"
-printf '8\n11\n14\n56\n7\n-2\n12\n24\n4\n40\n7\n' \
+printf '8\n11\n14\n56\n7\n-2\n12\n24\n4\n40\n7\n1\n-9223372036854775808\n-1\n-9223372036854775808\n-1\n' \
     | cmp - "$tmp/actual.out"
 cat >cmpbitshift.ache <<'EOF'
 fn main() {
@@ -8627,6 +8637,25 @@ fn main() -> int {
 PROBE_EOF
 run_probe simddottrap 1
 echo "PASS native simd dot short-array trap"
+# A SIMD loop in a dead function must not leave the helpers
+# half-needed, and a huge range start keeps the scalar loop
+# instead of truncating into the imm32/disp32 forms.
+cat >simddead.ache <<'PROBE_EOF'
+fn dead(xs: [int]) -> int {
+    let mut s = 0
+    for j in 0..len(xs) { s += xs[j] * xs[j] }
+    return s
+}
+fn main() -> int {
+    let xs = [1, 2, 3]
+    let mut s = 9
+    for j in 4294967296..len(xs) { s += xs[j] }
+    print(s)
+    return 0
+}
+PROBE_EOF
+run_probe simddead 0
+echo "PASS native simd dead function and huge start"
 # Full compiler sources: each standalone tool builds natively
 # and matches the C seed on stdout, stderr and exit status.
 # lower.ache and cli.ache are not complete programs; they are
