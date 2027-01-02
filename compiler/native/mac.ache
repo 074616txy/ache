@@ -2732,7 +2732,7 @@ fn field_assign_mac(a: int, b: int, cop: string) -> int {
         emit_ldr_indexed(0, 0, 1)
         emit_push(0)
         let vt = expr_mac(b)
-        if vt != fk {
+        if vt != fk && !(fk == 8 && vt == 1) {
             fail_mac("assignment type")
         }
         if fk == 2 {
@@ -2742,7 +2742,7 @@ fn field_assign_mac(a: int, b: int, cop: string) -> int {
         } else if fk == 8 {
             emit_mov_rr(1, 0)
             emit_pop(0)
-            combine_float_mac(cop, 8, 8)
+            combine_float_mac(cop, 8, vt)
         } else {
             emit_mov_rr(1, 0)
             emit_pop(0)
@@ -3064,12 +3064,14 @@ fn bin_mac(i: int) -> int {
             }
             emit_push(0)
             let rt = expr_mac(b)
-            if rt != 8 {
+            // An int right side promotes, as the checker
+            // rules f += 1; combine_float converts it.
+            if rt != 8 && rt != 1 {
                 fail_mac("assignment type")
             }
             emit_mov_rr(1, 0)
             emit_pop(0)
-            combine_float_mac(slice(op, 0, 1), 8, 8)
+            combine_float_mac(slice(op, 0, 1), 8, rt)
             store_ident(ntext[a], 8)
             return 8
         }

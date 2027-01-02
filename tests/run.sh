@@ -14231,6 +14231,26 @@ for t in windows-x86_64 macos-arm64 linux-x86_64 linux-arm64 \
     [ $rc -ne 0 ] || {
         echo "FAIL unified $t accepted reserved let"; exit 1; }
 done
+# Float compound assignment promotes an int right side
+# on windows/macOS too, locals and struct fields alike.
+cat > "$T/ache-uni-fcompound.ache" <<'EOF'
+struct P { x: float }
+fn main() -> int {
+    let mut f = 1.5
+    f += 2
+    f *= 3
+    let mut p = P(0.5)
+    p.x -= 1
+    print(f + p.x)
+    return 0
+}
+EOF
+for t in windows-x86_64 macos-arm64 linux-x86_64; do
+    $TO "$T/ache" build --target "$t" \
+        "$T/ache-uni-fcompound.ache" \
+        -o "$T/ache-uni-fcompound.out" --force || {
+        echo "FAIL unified $t float compound promotion"; exit 1; }
+done
 # Help and version name every target.
 for flag in --help -h; do
     "$T/ache" $flag > "$T/ache-cli.out" 2> "$T/ache-cli.err" || {
