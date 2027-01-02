@@ -3382,7 +3382,7 @@ out=$(od -An -tu1 "$T/ache-bytes.bin" | tr -s ' ') || { echo "FAIL write_bytes c
 [ "$(stat -c %a "$T/ache-bytes.bin")" = "600" ] || { echo "FAIL write_bytes mode"; exit 1; }
 printf 'keep' > "$T/ache-bytes-target.bin"
 ln -s "$T/ache-bytes-target.bin" "$T/ache-bytes-link.bin"
-printf 'fn main() { print(write_bytes("'"$T"'/ache-bytes.bin", [67])) print(write_bytes("'"$T"'/ache-bytes-link.bin", [67])) }\n' > "$T/ache-bytes-excl.ache"
+printf 'fn main() { print(write_bytes("'"$T"'/ache-bytes.bin", [67])); print(write_bytes("'"$T"'/ache-bytes-link.bin", [67])) }\n' > "$T/ache-bytes-excl.ache"
 "$SEED" emit-c "$T/ache-bytes-excl.ache" > "$T/ache-bytes-excl.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-bytes-excl" "$T/ache-bytes-excl.c"
 out=$("$T/ache-bytes-excl") || { echo "FAIL write_bytes exclusive (rc=$?)"; exit 1; }
@@ -13657,7 +13657,7 @@ EOF
     done
     # Heap growth past the first page: 20000 pushes and
     # a long concat must grow memory, not trap.
-    printf '%s\n' 'fn main() -> int { let mut xs = [] let mut i = 0 while i < 20000 { push(xs, i) i += 1 } print(len(xs)) print(xs[19999]) print(len(repeat("abcd", 30000))) return 0 }' > "$T/ache-wasm-grow.ache"
+    printf '%s\n' 'fn main() -> int { let mut xs = []; let mut i = 0 while i < 20000 { push(xs, i) i += 1 } print(len(xs)); print(xs[19999]); print(len(repeat("abcd", 30000))); return 0 }' > "$T/ache-wasm-grow.ache"
     $TO "$T/ache-wasi" build --target wasm32-wasi \
         "$T/ache-wasm-grow.ache" -o "$T/ache-wasm-grow.wasm"
     rc=0; $TO node --no-warnings "$T/ache-wasm-run.mjs" \
