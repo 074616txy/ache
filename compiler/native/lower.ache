@@ -6983,6 +6983,12 @@ fn native_env() {
     let ov_value = label_new()
     emit_jcc(4, ov_value)
     emit_cmp_imm8(rax, 1)
+    emit_jcc(5, ov_next)
+    // The unset marker is name + \x01 + NUL: a \x01 with more
+    // name bytes after it belongs to a longer name, not to an
+    // unset of this prefix.
+    emit_movzx_byte_indexed(rax, rsi, rcx, 0, 1)
+    emit_test_rr(rax, rax)
     emit_jcc(4, absent)
     emit_jmp(ov_next)
     label_define(ov_value)

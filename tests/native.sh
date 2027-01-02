@@ -7124,6 +7124,25 @@ fn main() -> int {
 EOF
 run_probe envproc 0
 echo "PASS native env_set/env_unset/cwd/chdir/pid"
+# A name containing the overlay's \x01 unset marker byte must
+# not unset (or hide) its prefix variable.
+cat >envmarker.ache <<'PROBE_EOF'
+fn main() -> int {
+    let weird = "ACHE_MARK" + chr(1) + "B"
+    print(env_set("ACHE_MARK", "real"))
+    print(env_unset(weird))
+    print(env_has("ACHE_MARK"))
+    print(env_get("ACHE_MARK"))
+    print(env_set(weird, "odd"))
+    print(env_get("ACHE_MARK"))
+    print(env_get(weird))
+    print(env_unset("ACHE_MARK"))
+    print(env_get(weird))
+    return 0
+}
+PROBE_EOF
+run_probe envmarker 0
+echo "PASS native env overlay marker byte"
 # Full compiler sources: each standalone tool builds natively
 # and matches the C seed on stdout, stderr and exit status.
 # lower.ache and cli.ache are not complete programs; they are
