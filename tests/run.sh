@@ -53,7 +53,7 @@ expect_fail() {
 SEED="$T/seed"
 # stage0 is the checked-in bootstrap compiler. Tests pin its
 # hash and never compile C to obtain a compiler.
-stage0_hash=2fea1f76738c63d3ceedc4b74878bb73522499b543c6adc6262872491ce8a4de
+stage0_hash=12ab35487508168813502d87b193e6a2c19584d5a12e9a5f37a39ff9c9d1d3a2
 [ "$(sha256sum bootstrap/ache-linux-x86_64 | awk '{print $1}')" = "$stage0_hash" ] \
     || { echo "FAIL stage0 hash"; exit 1; }
 cp bootstrap/ache-linux-x86_64 "$SEED"
