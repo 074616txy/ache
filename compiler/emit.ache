@@ -2659,21 +2659,40 @@ fn arena_validate_callees() {
         return
     }
     // Propagate unsafety backwards along the recorded edges:
-    // a caller of an unsafe function is unsafe itself.
+    // a caller of an unsafe function is unsafe itself. Build
+    // the reverse adjacency (callee -> its callers, as a
+    // linked list through caller_of/next_edge, headed by a
+    // map) once, then BFS: rescanning every edge for every
+    // newly unsafe function was O(unsafe * edges), quadratic
+    // on a long call chain reaching one unsafe leaf (a
+    // 16000-function chain checked in ~1.1s, almost all of it
+    // here). The unsafe set is unchanged; only the discovery
+    // order differs, and the site scan below still reports
+    // the first offending site in recording order.
+    let mut rev_head = map_new()
+    let mut caller_of = [""]
+    let mut next_edge = [0]
+    let mut e = 1
+    while e < len(arena_edge_callee) {
+        push(caller_of, arena_edge_caller[e])
+        push(next_edge,
+             map_get_or(rev_head, arena_edge_callee[e], 0))
+        map_set(rev_head, arena_edge_callee[e],
+                len(caller_of) - 1)
+        e += 1
+    }
     let mut q = 1
     while q < len(arena_unsafe_names) {
         let cur = arena_unsafe_names[q]
         q += 1
-        let mut e = 1
-        while e < len(arena_edge_callee) {
-            if arena_edge_callee[e] == cur {
-                let caller = arena_edge_caller[e]
-                if !map_has(arena_unsafe_fns, caller) {
-                    map_set(arena_unsafe_fns, caller, 1)
-                    push(arena_unsafe_names, caller)
-                }
+        let mut ei = map_get_or(rev_head, cur, 0)
+        while ei > 0 {
+            let caller = caller_of[ei]
+            if !map_has(arena_unsafe_fns, caller) {
+                map_set(arena_unsafe_fns, caller, 1)
+                push(arena_unsafe_names, caller)
             }
-            e += 1
+            ei = next_edge[ei]
         }
     }
     let mut i = 1
