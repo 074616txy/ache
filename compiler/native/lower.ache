@@ -73,6 +73,9 @@ let mut cur_stmt_pos = -1
 let mut cur_block_saved = 0
 let mut cur_block_depth = 0
 let mut expire_ok = 0
+let mut borrow_first = 0
+let mut borrow_last = 0
+let mut borrow_score = 0
 let mut cur_hot = 0
 // hot_allowed is prepare_regs' final word on whether this
 // frame reserved callee-saved placeholders; frame_hot is
@@ -698,6 +701,23 @@ fn alloc_free_reg_except(except: int) -> int {
             if local_regs[i] == r { taken = 1 }
             i += 1
         }
+        // A dynamic borrow must not steal a register
+        // reserved for a hotter interval that overlaps the
+        // borrower's and has not bound yet: the borrower
+        // binds first only by declaration order, and the
+        // reservation holder would spill for its whole
+        // interval. The loop limit borrows with the
+        // highest score and may steal.
+        i = 1
+        while i < len(hot_names) {
+            if hot_regs[i] == r &&
+               hot_first[i] <= borrow_last &&
+               borrow_first <= hot_last[i] &&
+               hot_scores[i] >= borrow_score {
+                taken = 1
+            }
+            i += 1
+        }
         if taken == 0 {
             let mut bit = 1
             i = 0
@@ -732,11 +752,17 @@ fn alloc_reg(name: string, k: int) -> int {
     let mut i = 1
     let mut reserved = 0
     let mut score = 0
+    borrow_first = 0
+    borrow_last = 0
+    borrow_score = 0
     while i < len(hot_names) {
         if hot_names[i] == name {
             reserved = hot_regs[i]
             score = hot_scores[i]
             alloc_last = hot_last[i]
+            borrow_first = hot_first[i]
+            borrow_last = hot_last[i]
+            borrow_score = score
         }
         i += 1
     }
@@ -755,6 +781,15 @@ fn alloc_reg(name: string, k: int) -> int {
             while i <= live {
                 if local_regs[i] == reg { taken = 1 }
                 i += 1
+            }
+            if taken == 1 && score >= 10 {
+                // The reservation is held by a live binding
+                // (a shadow or an interval the scan merged);
+                // borrow a different free register instead
+                // of spilling for the whole interval.
+                reg = alloc_free_reg_except(reg)
+                taken = 0
+                if reg == 0 { taken = 1 }
             }
             if taken == 0 {
                 let mut bit = 1
@@ -7176,6 +7211,9 @@ fn loop_native(i: int) {
                ra_block_pos[i] == cur_stmt_pos {
                 expire_ok = 1
             }
+            borrow_first = cur_stmt_pos
+            borrow_last = cur_stmt_pos
+            borrow_score = 1000000
             limit_reg = alloc_free_reg_except(index_reg)
             expire_ok = 0
             if next_slot > saved_slot {
