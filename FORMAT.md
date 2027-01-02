@@ -141,9 +141,13 @@ Section types:
   loop, no reserved builtin name in a binding position
   (fn, struct, let, parameter, for variable, match
   binder) and no primitive type name on a struct or enum,
-  no duplicate type, field, variant, function, global or
-  parameter, no name colliding across those declaration
-  kinds, and every match pattern is a wildcard, a
+  no duplicate type, field, variant, function, global,
+  parameter, type parameter, trait, method or
+  implementation (one trait implemented twice for one
+  target), no name colliding across those declaration
+  kinds, a `main` taking no arguments, not generic,
+  returning `int` or nothing, and every match
+  pattern is a wildcard, a
   literal (optionally negated), or a variant with at most
   one binder, with no duplicate arm.
   Readers reject anything else. Line and col anchor the

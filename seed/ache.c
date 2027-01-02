@@ -12911,8 +12911,13 @@ static void validate_context(int idx, int loop_depth) {
         corrupt_ctx("reserved builtin name");
     if (nd->kind == N_MATCH) validate_match_arms(idx);
     if (nd->kind == N_FN || nd->kind == N_LAMBDA) {
-        IdSet params = {0, 0, 0};
+        IdSet params = {0, 0, 0}, tparams = {0, 0, 0};
         for (int p = nd->child; p >= 0; p = nodes[p].next) {
+            if (nodes[p].kind == N_TPARAM) {
+                if (idset_add(&tparams, nodes[p].s, 0))
+                    corrupt_ctx("duplicate type parameter");
+                continue;
+            }
             if (nodes[p].kind != N_PARAM || ctx_is_arrow(p)) continue;
             if (is_builtin_name(nodes[p].s, nodes[p].n))
                 corrupt_ctx("reserved builtin name");
@@ -12920,6 +12925,16 @@ static void validate_context(int idx, int loop_depth) {
                 corrupt_ctx("duplicate parameter");
         }
         idset_free(&params);
+        idset_free(&tparams);
+    }
+    if (nd->kind == N_TRAIT || nd->kind == N_IMPL) {
+        IdSet methods = {0, 0, 0};
+        for (int p = nd->child; p >= 0; p = nodes[p].next) {
+            if (nodes[p].kind != N_FN) continue;
+            if (idset_add(&methods, nodes[p].s, 0))
+                corrupt_ctx("duplicate method");
+        }
+        idset_free(&methods);
     }
     for (int c = nd->child; c >= 0; c = nodes[c].next) {
         int depth = loop_depth;
@@ -12931,7 +12946,8 @@ static void validate_context(int idx, int loop_depth) {
     }
 }
 static void validate_module_context(int prog) {
-    IdSet types = {0, 0, 0}, fns = {0, 0, 0}, globals = {0, 0, 0};
+    IdSet types = {0, 0, 0}, fns = {0, 0, 0}, globals = {0, 0, 0},
+          traits = {0, 0, 0}, impls = {0, 0, 0};
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {
         if (nodes[c].kind != N_STRUCT && nodes[c].kind != N_ENUM) continue;
         if ((nodes[c].n == 3 && !strncmp(nodes[c].s, "int", 3)) ||
@@ -12960,9 +12976,36 @@ static void validate_module_context(int prog) {
                 corrupt_ctx("reserved builtin name");
             if (idset_add(&fns, nodes[c].s, 0))
                 corrupt_ctx("duplicate function");
+            /* Pack runs the checker first, so a main it wrote
+               takes no arguments, is not generic, and returns
+               int or nothing. A flattened submodule main
+               (alias.main) is an ordinary function here. */
+            if (nodes[c].n == 4 && !strncmp(nodes[c].s, "main", 4)) {
+                for (int p = nodes[c].child; p >= 0;
+                     p = nodes[p].next) {
+                    if (nodes[p].kind == N_TPARAM)
+                        corrupt_ctx("main cannot be generic");
+                    if (nodes[p].kind != N_PARAM) continue;
+                    if (!ctx_is_arrow(p))
+                        corrupt_ctx("main takes no arguments");
+                    int ret = nodes[p].child;
+                    if (ret < 0 || nodes[ret].kind != N_IDENT ||
+                        nodes[ret].n != 3 ||
+                        strncmp(nodes[ret].s, "int", 3))
+                        corrupt_ctx("main must return int or nothing");
+                }
+            }
         } else if (nodes[c].kind == N_LET) {
             if (idset_add(&globals, nodes[c].s, 0))
                 corrupt_ctx("duplicate global");
+        } else if (nodes[c].kind == N_TRAIT) {
+            if (idset_add(&traits, nodes[c].s, 0))
+                corrupt_ctx("duplicate trait");
+        } else if (nodes[c].kind == N_IMPL) {
+            int target = nodes[c].child;
+            if (target >= 0 && nodes[target].kind == N_IDENT &&
+                idset_add(&impls, nodes[c].s, nodes[target].s))
+                corrupt_ctx("duplicate implementation");
         }
     }
     /* Collisions across declaration kinds, checked after every
@@ -12974,10 +13017,19 @@ static void validate_module_context(int prog) {
             corrupt_ctx("global name collides with type");
         if (nodes[c].kind == N_LET && idset_has(&fns, nodes[c].s, 0))
             corrupt_ctx("global name collides with function");
+        if (nodes[c].kind == N_FN && idset_has(&traits, nodes[c].s, 0))
+            corrupt_ctx("function name collides with trait");
+        if (nodes[c].kind == N_LET && idset_has(&traits, nodes[c].s, 0))
+            corrupt_ctx("global name collides with trait");
+        if ((nodes[c].kind == N_STRUCT || nodes[c].kind == N_ENUM) &&
+            idset_has(&traits, nodes[c].s, 0))
+            corrupt_ctx("type name collides with trait");
     }
     idset_free(&types);
     idset_free(&fns);
     idset_free(&globals);
+    idset_free(&traits);
+    idset_free(&impls);
     validate_context(prog, 0);
     pattern_key_cache_free();
 }
