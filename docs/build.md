@@ -102,3 +102,98 @@ of the language (see each driver header under
 file IO or most builtins. Programs outside a
 target's subset are rejected before any output is
 written.
+
+## Bootstrap contract
+
+The compiler must stay rebuildable from a fixed,
+historical starting point, not only from itself. Three
+identical self-built generations prove a fixed point;
+they do not prove the compiler is faithful to its
+sources, and they say nothing about whether an older
+compiler can still build the current sources. That
+second property is the one that silently breaks when
+the compiler sources start using a language feature
+the previous compiler does not know yet, so it is
+pinned explicitly.
+
+`bootstrap/manifest.toml` is the contract. It names:
+
+- a **frozen seed**: a historical revision whose
+  `seed/native_build.c` (the native compiler emitted
+  as C) is compiled on its own, with no hand-written
+  C compiler involved, as stage 0. The frozen seed is
+  never regenerated; moving it would move the trust
+  root.
+- **bridges**: historical revisions built in order,
+  each by the previous stage, ending with a compiler
+  that builds the current sources directly.
+- **`minimum_direct_rev`**: the oldest compiler
+  revision known to build the current compiler
+  sources in one step.
+
+`tests/bootstrap.sh` enforces it: frozen seed, then
+each bridge, then the current sources iterated to a
+fixed point, and the result must be byte-identical
+to the daily build path (current seed building the
+current sources). It needs the pinned revisions in
+the local git history, so it runs in CI on a full
+checkout; a missing revision is a failure, not a
+skip. `tests/native.sh` remains the current-version
+fixed-point and drift check.
+
+### The Bootstrap Subset
+
+Compiler sources (`compiler/check.ache`,
+`compiler/elf.ache`, `compiler/native/lower.ache`,
+`compiler/native/cli.ache`, as assembled by the
+marker recipe in `tests/native.sh`) may only use
+language features the `minimum_direct_rev` compiler
+accepts. Today that subset is small, because the
+compiler is written with parallel arrays and maps
+rather than the richer types it implements: `int`,
+`bool`, and `string` values, with `float` only as an
+inferred local; `[int]` and `[string]` arrays,
+including one array-typed parameter; string-to-int
+maps through the map builtins; `let` annotations
+only to type empty array literals; functions of at
+most six parameters, with forward references and
+recursion; `if`/`while`/`for`-in over string arrays;
+and compound assignment (`+=`, `-=`, `*=`). The
+assembled compiler uses no structs, enums, `match`,
+lambdas, generics, or imports, and calls only about
+forty of the builtins. Growing any of that is a
+subset change and follows the two-stage rule below.
+The operational definition is the pinned compiler
+itself: if it rejects the assembled compiler
+sources, the subset was exceeded, whatever this list
+says.
+
+### Two-stage rule for new features
+
+A new language feature lands in the compiler first,
+in a change whose compiler sources do not use it.
+Only a later change may use it in the compiler
+sources, and that change must first move
+`minimum_direct_rev` (adding a bridge if the chain
+needs one) and keep `tests/bootstrap.sh` green.
+Using a feature in the compiler sources in the same
+change that introduces it breaks every older
+compiler's ability to build the tree, and the break
+is usually discovered years later, when the
+intermediate revisions needed to repair it may no
+longer build.
+
+### What is trusted
+
+A user with only Ache sources cannot start; the
+trust root can be shrunk and published, not removed.
+The daily path trusts the current seed and the host
+C toolchain. The audit path trusts the frozen
+historical seed, the bridge sources, and the host C
+toolchain for stage 0 only; every later stage runs
+with no C toolchain on `PATH`. Byte-identity between
+the two paths is evidence the chain is intact, not
+proof against a self-propagating malicious compiler
+(the trusting-trust problem); that would need an
+independent implementation and diverse
+double-compiling, which this contract does not claim.
