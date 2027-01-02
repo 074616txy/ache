@@ -150,6 +150,7 @@ pass	tests/native.sh	PASS native for-range past scan budget keeps slot limit
 pass	tests/native.sh	PASS native proc_run
 pass	tests/native.sh	PASS native umask_set file mode
 pass	tests/native.sh	PASS native umask_set trap and rejections
+pass	tests/native.sh	PASS native symlink_create/fifo_create
 pass	tests/native.sh	PASS native compiler sources match seed
 pass	tests/native.sh	ALL NATIVE TESTS PASS
 pass	tests/native.sh	PASS native field-chain mutation

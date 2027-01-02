@@ -5769,6 +5769,62 @@ for src in 'fn main() { print(umask_set()) }' \
     grep -qF "umask_set" "$tmp/err"
 done
 echo "PASS native umask_set trap and rejections"
+# symlink_create/fifo_create: N3-only (stage0 does not know
+# the builtins), so no seed reference; the probe pins the
+# dangling-target success and every no-silent-success
+# failure (existing path of each kind, empty target or
+# path, missing parent), and the shell checks the links
+# and the fifo that landed on disk.
+mkdir link-probe
+cat >link-probe.ache <<'EOF'
+fn main() {
+    print(write_file("a.txt", "hi\n"))
+    print(symlink_create("a.txt", "link_file"))
+    print(symlink_create("nope", "broken"))
+    print(symlink_create("a.txt", "link_file"))
+    print(symlink_create("", "empty_target"))
+    print(symlink_create("a.txt", ""))
+    print(symlink_create("a.txt", "no/dir/link"))
+    print(is_symlink("link_file"))
+    print(is_symlink("broken"))
+    print(file_exists("broken"))
+    print(read_file("link_file"))
+    print(fifo_create("pipe"))
+    print(fifo_create("pipe"))
+    print(fifo_create(""))
+    print(fifo_create("no/dir/pipe"))
+    print(is_file("pipe"))
+    print(file_exists("pipe"))
+    print(symlink_create("x", "pipe"))
+    print(fifo_create("link_file"))
+    print(fifo_create("a.txt"))
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build link-probe.ache -o link-probe.bin
+cp link-probe.bin link-probe/prog
+status=0
+(cd link-probe && timeout 30 env -i PATH=/none ./prog) \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+[[ $status == 0 && ! -s "$tmp/actual.err" ]]
+printf '1\n1\n1\n0\n0\n0\n0\n1\n1\n0\nhi\n\n1\n0\n0\n0\n0\n1\n0\n0\n0\n' \
+    | cmp - "$tmp/actual.out"
+[[ -L link-probe/link_file && -L link-probe/broken ]]
+[[ $(readlink link-probe/link_file) == a.txt ]]
+[[ $(readlink link-probe/broken) == nope ]]
+[[ -p link-probe/pipe && ! -e link-probe/empty_target ]]
+for src in 'fn main() { print(symlink_create("a")) }' \
+           'fn main() { print(symlink_create("a", 1)) }' \
+           'fn main() { print(fifo_create()) }' \
+           'fn main() { print(fifo_create(1)) }' \
+           'fn symlink_create(a: string, b: string) -> bool { return true } fn main() { print(1) }' \
+           'fn fifo_create(a: string) -> bool { return true } fn main() { print(1) }'; do
+    printf '%s\n' "$src" >link-reject.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build link-reject.ache \
+        -o link-reject.bin >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e link-reject.bin ]]
+done
+echo "PASS native symlink_create/fifo_create"
 # Mutating builtins and index assignment through a field chain:
 # the checker accepts a mutable root with fields between it and
 # the array or map, and mutation goes through the stable header

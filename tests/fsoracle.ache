@@ -1,0 +1,420 @@
+// Oracle for the std/fs.ache differential, written in
+// Ache: build the fixture trees, run the fs driver
+// (std/fs.ache plus the small dispatch main in
+// tests/run.sh) once per case and compare exit code,
+// stdout and stderr exactly, then verify the resulting
+// on-disk state with builtins. This replaces the python3
+// heredoc that used to build the fixtures with
+// os.symlink/os.mkfifo and compute the expectations live
+// with os/shutil/fnmatch; the symlink_create and
+// fifo_create builtins are what let the fixtures be made
+// here instead.
+//
+// The expectations below are pinned vectors for the
+// fixture tree built in main, frozen at port time, and
+// the divergences the heredoc pinned by hand stay pinned:
+// listings are newline-joined strings (arrays cannot be
+// returned), a broken symlink is "missing", walk follows
+// symlinked directories and is stopped only by its depth
+// cap, glob character classes are literal bytes, and
+// there is no recursive delete to test because the module
+// deliberately does not offer one. The oracle never calls
+// std/fs itself, so it cannot agree with the library by
+// construction; a behavior change in the library fails
+// here until the pin is updated on purpose.
+//
+// Usage: fsoracle DRIVER ROOT-DIR
+// Prints "fs differential: N cases, M failures" and
+// exits 1 when M is nonzero. Usage errors exit 2.
+// proc_run, symlink_create and fifo_create postdate the
+// stage0 seed, so run.sh builds this with the unified
+// compiler, like tests/run.ache.
+
+let mut driver = ""
+let mut root = ""
+let mut total = 0
+let mut fails = 0
+
+fn vis(s: string) -> string {
+    return replace(s, "\n", "\\n")
+}
+
+fn bracket(s: string) -> string {
+    return "[" + s + "]"
+}
+
+// Full paths under base for each pinned relative name,
+// newline-joined inside brackets, the driver's show form.
+fn paths(base: string, rels: [string]) -> string {
+    let mut parts = split("", ",")
+    for r in rels {
+        push(parts, base + "/" + r)
+    }
+    return bracket(join(parts, "\n"))
+}
+
+fn run_driver(argv: [string], env: [string]) -> int {
+    let mut full = [driver]
+    for a in argv {
+        push(full, a)
+    }
+    return proc_run(full, "/dev/null",
+        root + "/fsoracle.out", root + "/fsoracle.err",
+        "", env, 30000, 0)
+}
+
+fn check(argv: [string], want: string) {
+    check_env(argv, want, [])
+}
+
+fn check_env(argv: [string], want: string,
+        env: [string]) {
+    total += 1
+    let rc = run_driver(argv, env)
+    let got = read_file(root + "/fsoracle.out")
+    let err = read_file(root + "/fsoracle.err")
+    if rc != 0 || got != want + "\n" || len(err) != 0 {
+        fails += 1
+        print("FAIL fs [" + join(argv, " ") + "] rc=" +
+            str(rc) + " want [" + vis(want) + "] got [" +
+            vis(got) + "] err [" + vis(err) + "]")
+    }
+}
+
+// State reads go through here so a driver that failed to
+// create the file reports a counted failure instead of
+// trapping the oracle on read_file.
+fn read_or_empty(path: string) -> string {
+    if is_file(path) {
+        return read_file(path)
+    }
+    return ""
+}
+
+fn check_state(name: string, ok: bool) {
+    total += 1
+    if!ok {
+        fails += 1
+        print("FAIL fs " + name + " state")
+    }
+}
+
+fn check_trap(argv: [string]) {
+    total += 1
+    let rc = run_driver(argv, [])
+    let got = read_file(root + "/fsoracle.out")
+    let err = read_file(root + "/fsoracle.err")
+    if rc != 1 || len(err) == 0 || len(got) != 0 {
+        fails += 1
+        print("FAIL fs trap [" + join(argv, " ") +
+            "] rc=" + str(rc) + " err [" + vis(err) + "]")
+    }
+}
+
+fn setup(ok: bool, what: string) {
+    if!ok {
+        print("FAIL fs fixture " + what)
+        exit(1)
+    }
+}
+
+fn main() {
+    if arg_count() != 3 {
+        eprint("usage: fsoracle DRIVER ROOT-DIR")
+        exit(2)
+    }
+    driver = arg(1)
+    root = arg(2)
+    // Fixture tree, mirrored expectations pinned below.
+    let tree = root + "/tree"
+    setup(mkdir_all(tree + "/sub/deep"), "tree dirs")
+    setup(mkdir(tree + "/empty_dir"), "empty_dir")
+    setup(write_file(tree + "/a.txt", "hello\n"), "a.txt")
+    setup(write_file(tree + "/b.md", "# title\n"), "b.md")
+    setup(write_file(tree + "/.hidden", "h"), ".hidden")
+    setup(write_file(tree + "/sub/c.txt", "see\n"), "c.txt")
+    setup(write_file(tree + "/sub/d.log", "log\nlog\n"),
+        "d.log")
+    setup(write_file(tree + "/sub/deep/e.txt", "deep\n"),
+        "e.txt")
+    setup(symlink_create("a.txt", tree + "/link_file"),
+        "link_file")
+    setup(symlink_create("sub", tree + "/link_dir"),
+        "link_dir")
+    setup(symlink_create("nope", tree + "/broken"),
+        "broken")
+    setup(fifo_create(tree + "/pipe"), "pipe")
+
+    // fs_kind against the fixture kinds.
+    check(["kind", tree + "/a.txt"], "file")
+    check(["kind", tree + "/sub"], "dir")
+    check(["kind", tree + "/pipe"], "other")
+    check(["kind", tree + "/broken"], "missing")
+    check(["kind", tree + "/nope"], "missing")
+    check(["kind", tree + "/link_file"], "file")
+    check(["kind", tree + "/link_dir"], "dir")
+    check(["kind", ""], "missing")
+    check(["kind", "/"], "dir")
+
+    // read_or: present, empty-ish, missing, directory,
+    // fifo (must not block: the fifo is not a regular
+    // file, so the fallback wins).
+    check(["read_or", tree + "/a.txt", "FB"],
+        bracket("hello\n"))
+    check(["read_or", tree + "/.hidden", "FB"],
+        bracket("h"))
+    check(["read_or", tree + "/nope", "FB"], bracket("FB"))
+    check(["read_or", tree + "/sub", "FB"], bracket("FB"))
+    check(["read_or", tree + "/pipe", "FB"], bracket("FB"))
+
+    // count_lines against the pinned model.
+    check(["count_lines", ""], "0")
+    check(["count_lines", "a"], "1")
+    check(["count_lines", "a\n"], "1")
+    check(["count_lines", "a\nb"], "2")
+    check(["count_lines", "a\nb\n"], "2")
+    check(["count_lines", "\n"], "1")
+    check(["count_lines", "\n\n"], "2")
+    check(["count_lines", "a\r\nb\r\n"], "2")
+
+    // Mutations on a scratch subtree, state verified
+    // with builtins.
+    let work = root + "/work"
+    setup(mkdir(work), "work")
+    let deep = work + "/x/y/z"
+    check(["ensure_dir", deep], "1")
+    check(["ensure_dir", deep], "1")
+    check_state("ensure_dir", is_dir(deep))
+    let blocker = work + "/blocker"
+    setup(write_file(blocker, "x"), "blocker")
+    check(["ensure_dir", blocker + "/sub"], "0")
+    check(["ensure_dir", blocker], "0")
+    check(["ensure_dir", ""], "0")
+    check(["ensure_dir", "/"], "1")
+    check(["ensure_parent", "bare.txt"], "1")
+    let nested = work + "/p/q/f.txt"
+    check(["write_mkdirs", nested, "data"], "1")
+    check_state("write_mkdirs",
+        read_or_empty(nested) == "data")
+    check(["write_lines", nested, "one\ntwo"], "1")
+    check_state("write_lines newline",
+        read_or_empty(nested) == "one\ntwo\n")
+    check(["write_lines", nested, ""], "1")
+    check_state("write_lines empty",
+        read_or_empty(nested) == "")
+    check(["append_line", nested, "three"], "1")
+    check_state("append_line",
+        read_or_empty(nested) == "three\n")
+    let touched = work + "/touched.txt"
+    check(["touch", touched], "1")
+    check(["touch", touched], "1")
+    check(["touch", work], "0")
+    let atomic = work + "/atomic.txt"
+    check(["write_atomic", atomic, "v1"], "1")
+    check(["write_atomic", atomic, "v2"], "1")
+    let mut leftovers = 0
+    for n in list_dir(work) {
+        if contains(n, ".tmp") {
+            leftovers += 1
+        }
+    }
+    check_state("write_atomic",
+        read_or_empty(atomic) == "v2" && leftovers == 0)
+    check(["write_atomic", work + "/no/f.txt", "v"], "0")
+    let copied = work + "/copied.txt"
+    check(["copy", atomic, copied], "1")
+    check(["copy", atomic, atomic], "1")
+    check(["copy", work + "/nope", copied], "0")
+    check(["copy", work, copied], "0")
+    check_state("copy", read_or_empty(copied) == "v2")
+    let moved = work + "/moved.txt"
+    check(["move", copied, moved], "1")
+    check_state("move", !file_exists(copied) &&
+        read_or_empty(moved) == "v2")
+    check(["move", work, moved], "0")
+    check(["move", work + "/nope", moved], "0")
+
+    // Listing, walking, sizing against the pinned tree.
+    // The walk pins follow the symlinked directory
+    // exactly as the module does and stop at the same
+    // depth cap; depth 9 reaches no deeper than depth 3
+    // in this tree.
+    let top = [".hidden", "a.txt", "b.md", "broken",
+        "empty_dir", "link_dir", "link_file", "pipe",
+        "sub"]
+    check(["list", tree],
+        bracket(join(top, "\n")))
+    check(["list", tree + "/empty_dir"], "[]")
+    check(["list", tree + "/a.txt"], "[]")
+    check(["list", tree + "/nope"], "[]")
+    check(["list_files", tree, "txt"],
+        paths(tree, ["a.txt"]))
+    check(["list_files", tree, ".txt"],
+        paths(tree, ["a.txt"]))
+    check(["list_files", tree, "md"],
+        paths(tree, ["b.md"]))
+    check(["list_files", tree, ""],
+        paths(tree, [".hidden", "a.txt", "b.md",
+            "link_file"]))
+    check(["list_files", tree, "log"], "[]")
+    check(["list_files", tree, "TXT"], "[]")
+    let walk2 = [".hidden", "a.txt", "b.md", "broken",
+        "empty_dir", "link_dir", "link_dir/c.txt",
+        "link_dir/d.log", "link_dir/deep", "link_file",
+        "pipe", "sub", "sub/c.txt", "sub/d.log",
+        "sub/deep"]
+    let walk3 = [".hidden", "a.txt", "b.md", "broken",
+        "empty_dir", "link_dir", "link_dir/c.txt",
+        "link_dir/d.log", "link_dir/deep",
+        "link_dir/deep/e.txt", "link_file", "pipe",
+        "sub", "sub/c.txt", "sub/d.log", "sub/deep",
+        "sub/deep/e.txt"]
+    check(["walk", tree, "0"], "[]")
+    check(["walk", tree, "1"], paths(tree, top))
+    check(["walk", tree, "2"], paths(tree, walk2))
+    check(["walk", tree, "3"], paths(tree, walk3))
+    check(["walk", tree, "9"], paths(tree, walk3))
+    check(["walk", tree + "/a.txt", "3"], "[]")
+    check(["find_ext", tree, "txt", "9"],
+        paths(tree, ["a.txt", "link_dir/c.txt",
+            "link_dir/deep/e.txt", "sub/c.txt",
+            "sub/deep/e.txt"]))
+    check(["find_ext", tree, "log", "2"],
+        paths(tree, ["link_dir/d.log", "sub/d.log"]))
+    check(["find_ext", tree, "", "1"],
+        paths(tree, [".hidden", "a.txt", "b.md",
+            "link_file"]))
+    check(["dir_size", tree, "0"], "0")
+    check(["dir_size", tree, "1"], "21")
+    check(["dir_size", tree, "2"], "45")
+    check(["dir_size", tree, "9"], "55")
+    check(["dir_size", tree + "/a.txt", "3"], "-1")
+    check(["empty_dir", tree + "/empty_dir"], "1")
+    check(["empty_dir", tree], "0")
+    check(["empty_dir", tree + "/a.txt"], "0")
+
+    // Glob matching against the pinned fnmatch values,
+    // minus its character classes, which the module
+    // deliberately treats as literal bytes.
+    check(["glob_match", "*.txt", "a.txt"], "1")
+    check(["glob_match", "*.txt", ".hidden.txt"], "1")
+    check(["glob_match", "*", ".hidden"], "1")
+    check(["glob_match", "a?c", "abc"], "1")
+    check(["glob_match", "a?c", "ac"], "0")
+    check(["glob_match", "a*c", "abbbc"], "1")
+    check(["glob_match", "a*c", "ab"], "0")
+    check(["glob_match", "", ""], "1")
+    check(["glob_match", "*", ""], "1")
+    check(["glob_match", "?", ""], "0")
+    check(["glob_match", "a*b*c", "aXbYc"], "1")
+    check(["glob_match", "a*b*c", "acb"], "0")
+    check(["glob_match", "*.tar.gz", "x.tar.gz"], "1")
+    check(["glob_match", "exact", "exact"], "1")
+    check(["glob_match", "exact", "exact2"], "0")
+    check(["glob_match", "[a]", "[a]"], "1")
+    check(["glob_match", "[a]", "a"], "0")
+    check(["glob", tree, "*.txt"],
+        paths(tree, ["a.txt"]))
+    check(["glob", tree, "s*"], paths(tree, ["sub"]))
+    check(["glob", tree, "*"], paths(tree, top))
+    check(["glob", tree, "?.md"], paths(tree, ["b.md"]))
+
+    // join_under: lexical containment, escapes are "".
+    check(["join_under", "a/b", "c"], bracket("a/b/c"))
+    check(["join_under", "a/b", "c/../d"],
+        bracket("a/b/d"))
+    check(["join_under", "a/b", "../c"], bracket(""))
+    check(["join_under", "a", ".."], bracket(""))
+    check(["join_under", "a", "../a"], bracket("a"))
+    check(["join_under", "a", "/etc"], bracket(""))
+    check(["join_under", "a", ""], bracket("a"))
+    check(["join_under", "", "b"], bracket(""))
+    check(["join_under", ".", "b"], bracket("b"))
+    check(["join_under", ".", "../b"], bracket(""))
+    check(["join_under", ".", "a/../b"], bracket("b"))
+    check(["join_under", "/", "etc/passwd"],
+        bracket("/etc/passwd"))
+    check(["join_under", "/a", "../b"], bracket(""))
+    check(["join_under", "a", "b/../../c"], bracket(""))
+    check(["join_under", "../a", "b"],
+        bracket("../a/b"))
+    check(["join_under", "a//b/", "./c"],
+        bracket("a/b/c"))
+
+    // Environment and process helpers, env controlled
+    // per case: a bare name unsets, name=value sets.
+    check_env(["env_or", "FS_TEST_VAR", "dflt"],
+        "[dflt]", ["FS_TEST_VAR"])
+    check_env(["env_or", "FS_TEST_VAR", "dflt"], "[]",
+        ["FS_TEST_VAR="])
+    check_env(["env_or", "FS_TEST_VAR", "dflt"], "[set]",
+        ["FS_TEST_VAR=set"])
+    check_env(["env_nonempty", "FS_TEST_VAR", "dflt"],
+        "[dflt]", ["FS_TEST_VAR="])
+    let env_int_in = ["42", " -7 ", "+3", "0", "4x", "",
+        "-", "9223372036854775807",
+        "9223372036854775808", "-9223372036854775808",
+        "-9223372036854775809", "99999999999999999999"]
+    let env_int_want = ["42", "-7", "3", "0", "9", "9",
+        "9", "9223372036854775807", "9",
+        "-9223372036854775808", "9", "9"]
+    let mut ei = 0
+    while ei < len(env_int_in) {
+        check_env(["env_int", "FS_TEST_VAR", "9"],
+            env_int_want[ei],
+            ["FS_TEST_VAR=" + env_int_in[ei]])
+        ei += 1
+    }
+    check_env(["env_int", "FS_TEST_VAR", "9"], "9",
+        ["FS_TEST_VAR"])
+    let env_bool_in = ["1", "TRUE", "yes", "On", "0",
+        "false", "NO", "off", "maybe", "maybe", ""]
+    let env_bool_fb = ["0", "0", "0", "0", "1", "1",
+        "1", "1", "1", "0", "1"]
+    let env_bool_want = ["1", "1", "1", "1", "0", "0",
+        "0", "0", "1", "0", "1"]
+    let mut bi = 0
+    while bi < len(env_bool_in) {
+        check_env(["env_bool", "FS_TEST_VAR",
+            env_bool_fb[bi]], env_bool_want[bi],
+            ["FS_TEST_VAR=" + env_bool_in[bi]])
+        bi += 1
+    }
+    check_env(["home"], "[/home/tester]",
+        ["HOME=/home/tester"])
+    check_env(["home"], "[]", ["HOME"])
+    check_env(["temp_dir"], "[/var/tmp]",
+        ["TMPDIR=/var/tmp"])
+    check_env(["temp_dir"], "[/tmp]", ["TMPDIR"])
+    check_env(["temp_dir"], "[/tmp]", ["TMPDIR="])
+    let expand_in = ["~", "~/x/y", "~//x", "~other/x",
+        "a/~", "/abs"]
+    let expand_want = ["/home/tester",
+        "/home/tester/x/y", "/home/tester/x",
+        "~other/x", "a/~", "/abs"]
+    let mut xi = 0
+    while xi < len(expand_in) {
+        check_env(["expand_user", expand_in[xi]],
+            bracket(expand_want[xi]),
+            ["HOME=/home/tester"])
+        xi += 1
+    }
+    check_env(["expand_user", "~/x"], "[~/x]", ["HOME"])
+    check(["program_name"],
+        bracket(path_base(driver)))
+    check(["arg_or", "0", "none"], "[arg_or]")
+    check(["arg_or", "2", "none"], "[none]")
+    check(["arg_or", "-1", "none"], "[none]")
+
+    // Programmer-error traps: negative depth exits 1
+    // with stderr and no stdout.
+    check_trap(["walk", tree, "-1"])
+    check_trap(["find_ext", tree, "txt", "-1"])
+    check_trap(["dir_size", tree, "-1"])
+
+    print("fs differential: " + str(total) +
+        " cases, " + str(fails) + " failures")
+    if fails != 0 {
+        exit(1)
+    }
+}
