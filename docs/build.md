@@ -53,7 +53,8 @@ version go to stdout.
 
 Each target driver is a standalone Ache program
 (parser + format writer + driver, marker-sliced as in
-`tests/run.sh`). `tools/assemble-build.py` concatenates
+`tests/run.sh`). `tools/assemble-build.ache` (built with the
+stage0 compiler) concatenates
 all eight drivers with per-target prefixed top-level
 names behind the dispatcher in
 `compiler/native/build.ache`, producing one Ache

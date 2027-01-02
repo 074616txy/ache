@@ -127,15 +127,17 @@ fi
 
 ACHE=${ACHE_BUILD_BIN:-}
 if [ -z "$ACHE" ]; then
-    command -v python3 > /dev/null 2>&1 || {
-        echo "FAIL python3 needed to assemble the compiler (or set ACHE_BUILD_BIN)"
-        exit 1
-    }
     stage0_file=$(sed -n 's/^stage0_file = "\([^"]*\)"$/\1/p' bootstrap/manifest.toml)
     stage0_hash=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' bootstrap/manifest.toml)
     [ -n "$stage0_file" ] && [ -n "$stage0_hash" ] || {
         echo "FAIL stage0 manifest entry missing"; exit 1; }
-    actual=$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$stage0_file")
+    if command -v sha256sum > /dev/null 2>&1; then
+        actual=$(sha256sum "$stage0_file" | awk '{print $1}')
+    elif command -v shasum > /dev/null 2>&1; then
+        actual=$(shasum -a 256 "$stage0_file" | awk '{print $1}')
+    else
+        echo "FAIL sha256sum or shasum needed (or set ACHE_BUILD_BIN)"; exit 1
+    fi
     [ "$actual" = "$stage0_hash" ] || {
         echo "FAIL stage0 hash mismatch"; exit 1; }
     [ -x "$stage0_file" ] || {
@@ -144,7 +146,8 @@ if [ -z "$ACHE" ]; then
     }
     cp "$stage0_file" "$T/seed"
     chmod 755 "$T/seed"
-    python3 tools/assemble-build.py > "$T/ache-build.ache"
+    "$T/seed" build tools/assemble-build.ache -o "$T/assemble-build"
+    "$T/assemble-build" > "$T/ache-build.ache"
     "$T/seed" check "$T/ache-build.ache" > /dev/null
     "$T/seed" build "$T/ache-build.ache" -o "$T/ache"
     ACHE="$T/ache"

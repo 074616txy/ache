@@ -26,12 +26,7 @@
 // binary is the assembled Ache program, and nothing at
 // run time shells out to a sibling driver.
 //
-// This is the Ache port of tools/assemble-build.py; the
-// two must produce byte-identical output (tests/run.sh
-// checks). The Python slice markers are anchored regexes
-// whose bodies are all literal text, so here they are
-// plain line prefixes. The banner still names the .py
-// file: changing it would change the assembled bytes.
+// Slice markers are plain line prefixes.
 //
 // Usage: assemble-build [repo-root] > ache-build.ache
 // The root defaults to the current directory.
@@ -400,7 +395,7 @@ fn main() {
             sorted_join(clash))
     }
     let mut parts: [string] = []
-    push(parts, "// Assembled by tools/assemble-build.py: parser,\n" +
+    push(parts, "// Assembled by tools/assemble-build.ache: parser,\n" +
         "// eight prefixed target drivers, and the unified\n" +
         "// build dispatcher. Do not edit; edit the driver\n" +
         "// sources and reassemble.\n")

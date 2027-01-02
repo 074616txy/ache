@@ -1,7 +1,7 @@
 // Ache unified build dispatcher: one `ache build
 // --target <target>` surface over every native target
 // driver. This file is not a program on its own. The
-// assembler (tools/assemble-build.py) concatenates the
+// assembler (tools/assemble-build.ache) concatenates the
 // shared parser, each target's format writer and driver
 // with that target's top-level names prefixed
 // (win_compile_to, mac_compile_to, and so on), and
