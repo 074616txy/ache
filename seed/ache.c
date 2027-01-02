@@ -1186,9 +1186,9 @@ static int parse_program(void) {
             int annot = parse_annotation();
             expect_op("="); add_child(node, parse_expr());
             if (annot >= 0) add_child(node, annot);
-            if (is_op(";")) tp++;
             add_child(prog, node);
         } else die("pub, use, fn, struct, enum or let");
+        require_sep();
     }
     return prog;
 }
