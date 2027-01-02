@@ -671,7 +671,12 @@ message}`.
 
 ### check_ache
 
-Type-check Ache code with the stage0 compiler.
+Type-check Ache code with the stage0 compiler. Code strings
+are self-contained: `use "path"` imports are refused, since
+they would read a host file at compile time, outside the run
+sandbox. Inline the library instead. The same refusal
+applies to `build_ache`, `run_ache`, and
+`estimate_footprint`.
 
 Parameters: `code` (required).
 Returns: `{ok, rc, stdout, stderr, ms}`. Exit codes: 0 ok, 1
