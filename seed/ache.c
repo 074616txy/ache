@@ -3892,6 +3892,7 @@ static char *annotation_write(int annot, char *o) {
     *o++ = ']';
     return o;
 }
+static char **spelling_keep; static int nspelling_keep, spelling_keep_cap;
 static void annotation_spelling(int annot, const char **out_s, size_t *out_n) {
     if (nodes[annot].kind == N_IDENT) {
         *out_s = nodes[annot].s; *out_n = nodes[annot].n; return;
@@ -3901,6 +3902,13 @@ static void annotation_spelling(int annot, const char **out_s, size_t *out_n) {
     if (!buf) { fprintf(stderr, "error: out of memory\n"); exit(1); }
     char *end = annotation_write(annot, buf);
     *end = 0;
+    if (nspelling_keep == spelling_keep_cap) {
+        spelling_keep_cap = spelling_keep_cap * 2 + 16;
+        spelling_keep = realloc(spelling_keep,
+                                sizeof(char*) * spelling_keep_cap);
+        if (!spelling_keep) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+    }
+    spelling_keep[nspelling_keep++] = buf;
     *out_s = buf; *out_n = (size_t)(end - buf);
 }
 /* The annotation's type, or -1 for no annotation. An unknown
