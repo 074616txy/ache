@@ -3087,7 +3087,26 @@ fn arena_expr_mentions_old(idx: int, depth: int) -> bool {
 
 fn arena_record_alias(sym: int, init: int) {
     arena_clear_alias(sym)
-    if arena_depth == 0 || sym <= 0 || init < 0 {
+    if sym <= 0 || init < 0 {
+        return
+    }
+    if arena_is_call(init, "copy") {
+        // copy is shallow: mutating a container field of the
+        // copy writes into the copied value's storage, which
+        // may predate a caller's mark. Mark the binding so
+        // the mutate check can record this function unsafe.
+        if arena_depth > 0 {
+            if arena_expr_mentions_old(init, 0) {
+                push(arena_alias_sym, sym)
+                push(arena_alias_of, -1)
+            }
+        } else {
+            push(arena_alias_sym, sym)
+            push(arena_alias_of, -3)
+        }
+        return
+    }
+    if arena_depth == 0 {
         return
     }
     if !arena_ptr_ty(sym_ty[sym]) {
@@ -3148,6 +3167,18 @@ fn arena_check_store(root: int, ty: int, rhs: int,
         check_node = root
         check_die("value may escape the arena into", name)
     }
+    if place && arena_depth > 0 && rhs >= 0 &&
+       arena_expr_mentions_old(rhs, 0) {
+        // h.xs = xs puts the older array inside a fresh
+        // struct; later mutation through h.xs must follow
+        // the same provenance as a direct alias.
+        let sym = local_find(name)
+        if sym > 0 {
+            arena_clear_alias(sym)
+            push(arena_alias_sym, sym)
+            push(arena_alias_of, -1)
+        }
+    }
     if local_find(name) == 0 && global_lookup(name) > 0 {
         check_node = root
         check_die("value may escape the arena into", name)
@@ -3163,6 +3194,9 @@ fn arena_check_mutate(a0: int) {
         return
     }
     let name = ntext[root]
+    if arena_alias_target(local_find(name)) == -3 {
+        arena_record_direct()
+    }
     if local_find(name) == 0 && global_lookup(name) > 0 {
         check_node = root
         check_die("value may escape the arena into", name)
@@ -3190,6 +3224,13 @@ fn arena_check_user_args(f: int) {
                 check_node = root
                 check_die("value may escape the arena into",
                           ntext[root])
+            }
+            // Wrapping an older container in a struct or
+            // enum construction does not make it younger.
+            if arena_expr_mentions_old(a, 0) {
+                check_node = a
+                check_die("value may escape the arena into",
+                          "argument")
             }
         }
         a = nnext[a]

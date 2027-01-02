@@ -1325,6 +1325,12 @@ fn reject_cases_4() {
         "fn helper() { sleep_ms(1) } fn main() { let m = arena_mark(); helper(); arena_reset(m) }", true)
     add_reject("arena indirect call while live",
         "fn main() { let f = |x: int| env_set(\"A\", \"b\"); let m = arena_mark(); print(f(1)); arena_reset(m) }", true)
+    add_reject("arena copy of self mutates older storage",
+        "trait T { fn go(self: Self) -> int } struct H { xs: [string] } impl T for H { fn go(self: H) -> int { let mut c = copy(self); push(c.xs, repeat(\"A\", 8)); return 1 } } fn main() { let mut h = H([\"a\"]); let m = arena_mark(); print(h.go()); arena_reset(m); print(h.xs[1]) }", true)
+    add_reject("arena wrapped older container argument",
+        "struct H { xs: [string] } struct O { inner: H } fn stash(o: O) { let mut c = copy(o.inner); push(c.xs, repeat(\"A\", 8)) } fn main() { let mut h = H([\"a\"]); let m = arena_mark(); stash(O(h)); arena_reset(m); print(h.xs[1]) }", true)
+    add_reject("arena field assigned older array",
+        "struct H { xs: [string] } fn main() { let mut xs = [\"a\"]; let m = arena_mark(); let mut h = H([\"x\"]); h.xs = xs; push(h.xs, repeat(\"A\", 8)); arena_reset(m); print(xs[1]) }", true)
     add_reject("arena_mark in global initializer",
         "let g = arena_mark()\nfn main() { print(g) }", true)
     add_reject("trim_chars arity",
