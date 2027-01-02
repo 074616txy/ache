@@ -1010,7 +1010,7 @@ for spec in "1 error 7:19: argument type mismatch in call to 'take'" \
             "3 error 7:18: return type mismatch in 'return'" \
             "4 error 8:7: assignment type mismatch with '='" \
             "5 error 7:28: comparing different enum types with '=='" \
-            "6 error 7:21: match arms have different types in 'B'"; do
+            "6 error 7:48: match arms have different types in 'B'"; do
     set -- $spec; n=$1; shift
     rc=0; "$SEED" check "$T/ache-tn$n.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
     [ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "$*" ] || { echo "FAIL type-name diagnostic $n rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
@@ -2115,10 +2115,10 @@ done
 # explicit spelling does; a genuinely undetermined argument
 # (None) keeps the cannot-infer report.
 for spec in \
-  "error 1:67: type argument must be a scalar type in 'Box'|struct P { x: int } struct Box[T] { v: T } fn main() { let b = Box(P(1)); print(b.v.x) }" \
-  "error 1:47: type argument must be a scalar type in 'Box'|struct Box[T] { v: T } fn main() { let b = Box([1, 2]); print(len(b.v)) }" \
-  "error 1:74: type argument must be a scalar type in 'id'|fn id[T](x: T) -> T { return x } struct P { x: int } fn main() { print(id(P(1)).x) }" \
-  "error 1:66: cannot infer type argument for 'get'|fn get[T](o: Option[T]) -> int { return 0 } fn main() { print(get(None)) }"; do
+  "error 1:64: type argument must be a scalar type in 'Box'|struct P { x: int } struct Box[T] { v: T } fn main() { let b = Box(P(1)); print(b.v.x) }" \
+  "error 1:44: type argument must be a scalar type in 'Box'|struct Box[T] { v: T } fn main() { let b = Box([1, 2]); print(len(b.v)) }" \
+  "error 1:72: type argument must be a scalar type in 'id'|fn id[T](x: T) -> T { return x } struct P { x: int } fn main() { print(id(P(1)).x) }" \
+  "error 1:63: cannot infer type argument for 'get'|fn get[T](o: Option[T]) -> int { return 0 } fn main() { print(get(None)) }"; do
     want=${spec%%|*}; src=${spec#*|}
     printf '%s\n' "$src" > "$T/ache-gennonscalar-bad.ache"
     rc=0; "$SEED" check "$T/ache-gennonscalar-bad.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?

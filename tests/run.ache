@@ -1914,7 +1914,7 @@ fn check_diff_type_names() {
         "error 7:18: return type mismatch in 'return'",
         "error 8:7: assignment type mismatch with '='",
         "error 7:28: comparing different enum types with '=='",
-        "error 7:21: match arms have different types in 'B'"]
+        "error 7:48: match arms have different types in 'B'"]
     if len(tails) != len(wants) {
         fail("FAIL type-name corpus length drift")
     }
@@ -4068,12 +4068,12 @@ fn check_diff_generics() {
             check_emit_diff_source(label, bad[i]))
         i += 1
     }
-    diag_golden("generics", "5:15",
+    diag_golden("generics", "5:11",
         "fn same[T](x: T, y: T) -> T {\n    return x\n}\nfn main() {\n    print(same(1, \"s\"))\n}\n")
     // First instantiation must not leave the diagnostic
     // context on the generic definition: the mismatch
     // reports at the call, not at the return type.
-    diag_golden("generics-explicit", "5:18",
+    diag_golden("generics-explicit", "5:11",
         "fn id[T](x: T) -> T {\n    return x\n}\nfn main() {\n    print(id[int](\"s\"))\n}\n")
     // An explicit type argument naming nothing is an
     // unknown type at the argument, not a non-scalar
@@ -4085,7 +4085,7 @@ fn check_diff_generics() {
         "trait Show {\n    fn show(self: Self) -> string\n}\nfn show[T: Show](x: T) -> string {\n    return x.show()\n}\nfn main() {\n    print(show[Nope](42))\n}\n")
     diag_golden("generics-unknown-decl-arg", "5:16",
         "struct Box[T] {\n    v: T\n}\nfn main() {\n    let b: Box[Nope] = Box(1)\n}\n")
-    diag_golden("generics-known-nonscalar-arg", "8:16",
+    diag_golden("generics-known-nonscalar-arg", "8:11",
         "struct P {\n    x: int\n}\nfn id[T](x: T) -> T {\n    return x\n}\nfn main() {\n    print(id[P](2))\n}\n")
     let nonscalar = [
         "struct P { x: int } struct Box[T] { v: T } fn main() { let b = Box(P(1)); print(b.v.x) }\n",
@@ -4615,8 +4615,10 @@ fn check_diag_golden() {
         "enum Shape {\n    Circle(float),\n    Square(float),\n    Point\n}\nfn area(s: Shape) -> float {\n    return match s {\n        Shape.Circle(r) => 3.0 * r * r,\n        Shape.Point => 0.0\n    }\n}\nfn main() {\n}\n")
     diag_golden("duparm", "8:15",
         "enum Shape {\n    Circle(float),\n    Point\n}\nfn area(s: Shape) -> float {\n    return match s {\n        Shape.Circle(r) => 1.0,\n        Shape.Circle(r) => 2.0,\n        Shape.Point => 0.0\n    }\n}\nfn main() {\n}\n")
-    diag_golden("armtype", "2:12",
+    diag_golden("armtype", "4:14",
         "fn grade(score: int) -> string {\n    return match score {\n        100 => \"perfect\",\n        _ => 42\n    }\n}\nfn main() {\n    print(grade(100))\n}\n")
+    diag_golden("captureassign", "4:9",
+        "fn main() {\n    let mut n = 0\n    let f = |x: int| -> int {\n        n = x\n        return n\n    }\n    print(f(1))\n}\n")
     diag_golden("break", "2:5",
         "fn main() {\n    break\n}\n")
     diag_golden("continue", "2:5",
@@ -4711,7 +4713,7 @@ fn check_diag_golden() {
         "fn main() {\n    let x: string = []\n    print(len(x))\n}\n")
     diag_golden("annotemptyglobal", "1:8",
         "let g: int = []\nfn main() {\n    print(g)\n}\n")
-    diag_golden("traits", "5:15",
+    diag_golden("traits", "5:11",
         "trait Area { fn area(self: Self) -> int }\nstruct Other { x: int }\nfn show[T: Area](v: T) -> int { return v.area() }\nfn main() {\n    print(show(Other(1)))\n}\n")
     diag_golden("defer", "1:21",
         "fn main() { defer { return } }\n")
