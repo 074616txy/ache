@@ -43,13 +43,14 @@
 //     run.sh follows with check_diff also hold the
 //     self-hosted checker to the seed on stdout, stderr and
 //     exit code, byte for byte.
-//   - check_diff differential, first portion: seed check vs
-//     the self-hosted checker (compiler/check.ache built by
+//   - check_diff differential: seed check vs the
+//     self-hosted checker (compiler/check.ache built by
 //     the seed) on examples/*.ache, the vision fixture and
 //     compiler/*.ache, plus the type-name, diagnostic
-//     position and diverging-body corpora that follow them
-//     in run.sh. Exit code, stdout and stderr must match
-//     exactly, and the exit code must be 0 or 1.
+//     position, diverging-body and minint/neg corpora that
+//     follow them in run.sh, and the tail corpus below.
+//     Exit code, stdout and stderr must match exactly, and
+//     the exit code must be 0 or 1.
 //
 // Extraction follows the shell originals: the function body
 // runs from the line holding the marker to the first line
@@ -1824,43 +1825,169 @@ fn check_diff_diverging() {
     print("PASS check_diff diverging corpus (proc_run)")
 }
 
+// The smallest int is spellable only directly under a
+// unary minus (minint1-7), then the neg1-63 list with
+// manyparams and the 600-deep expression between neg29
+// and neg30, in run.sh list order. Shell runs both
+// blocks through check_diff only; verdicts pinned here
+// from the seed (manyparams and neg48 accept).
+fn check_diff_minint_neg() {
+    let labels = [
+        "minint1", "minint2", "minint3", "minint4", "minint5", "minint6",
+        "minint7", "neg1", "neg2", "neg3", "neg4", "neg5",
+        "neg6", "neg7", "neg8", "neg9", "neg10", "neg11",
+        "neg12", "neg13", "neg14", "neg15", "neg16", "neg17",
+        "neg18", "neg19", "neg20", "neg21", "neg22", "neg23",
+        "neg24", "neg25", "neg26", "neg27", "neg28", "neg29",
+        "manyparams", "deep", "neg30", "neg31", "neg32", "neg33",
+        "neg34", "neg35", "neg36", "neg37", "neg38", "neg39",
+        "neg40", "neg41", "neg42", "neg43", "neg44", "neg45",
+        "neg46", "neg47", "neg48", "neg49", "neg50", "neg51",
+        "neg52", "neg53", "neg54", "neg55", "neg56", "neg57",
+        "neg58", "neg59", "neg60", "neg61", "neg62", "neg63"]
+    let sources = [
+        "fn main() { print(-9223372036854775808); "
+            + "print(-0x8000000000000000) }\n",
+        "fn main() { print(9223372036854775808) }\n",
+        "fn main() { print(-9223372036854775809) }\n",
+        "fn main() { print(-0x8000000000000001) }\n",
+        "fn main() { print(0 - 9223372036854775808) }\n",
+        "fn main() { let x = -9223372036854775808; "
+            + "print(match x { -0x8000000000000000 => 7, _ => "
+            + "8 }) }\n",
+        "fn main() { let x = 0; print(match x { "
+            + "-9223372036854775808 => 1, -0x8000000000000000 "
+            + "=> 2, _ => 3 }) }\n",
+        "fn main() { print(nope) }\n",
+        "fn f(a: int) -> int { return a }\nfn main() { "
+            + "print(f(\"s\")) }\n",
+        "fn main() { let xs = [1, \"a\"] }\n",
+        "fn main() { continue }\n",
+        "enum E { A, B(int) }\nfn main() { let e = E.C(1) }\n",
+        "fn f() { print(1) } fn main() { let x = f(); print(x) }\n",
+        "fn f() -> string { return \"s\" } fn g(x: int) -> "
+            + "int { return x } fn main() { print(g(f())) }\n",
+        "fn f(a: int, a: int) -> int { return a } fn "
+            + "main() { print(f(1, 2)) }\n",
+        "fn main() { print(main()) }\n",
+        "fn f() { print(1) } fn main() { print(f()) }\n",
+        "enum E { A, B } fn main() { print(E.A) }\n",
+        "fn f() { print(1) } let x = f(); fn main() { print(1) }\n",
+        "let x = 1; let x = 2; fn main() { print(x) }\n",
+        "let print = 1; fn main() { print(1) }\n",
+        "fn f() -> int { return 1 } let f = 2; fn main() "
+            + "{ print(f) }\n",
+        "let x = nope; fn main() { print(x) }\n",
+        "fn main() { if 1 { print(1) } }\n",
+        "fn main() { while \"s\" { break } }\n",
+        "fn main() { for x in 5 { print(x) } }\n",
+        "enum S { A } enum C { R } fn f() -> S { return "
+            + "C.R } fn main() { print(1) }\n",
+        "enum E { A(int), B } fn main() { let e = E.A(\"s\") }\n",
+        "enum E { A(int), B } fn main() { let e = E.B() }\n",
+        "fn f() -> int { return 1 } fn main() { let f = "
+            + "2; print(f()) }\n",
+        "fn main() { print(!1) }\n",
+        "fn main() { let x = 1; print(x.y) }\n",
+        "fn main() { let mut b = true; b += true }\n",
+        "fn main() { eprint([1, 2]) }\n",
+        "enum S { A } enum C { R } struct P { s: S } fn "
+            + "main() { let p = P(C.R) }\n",
+        "fn main() { p.x = 1 }\n",
+        "fn f(a0: int, a1: int, a2: int, a3: int, a4: "
+            + "int, a5: int, a6: int, a7: int, a8: int, a9: "
+            + "int, a10: int, a11: int, a12: int, a13: int, "
+            + "a14: int, a15: int, a16: int, a17: int, a18: "
+            + "int, a19: int) -> int { return a19 } fn main() "
+            + "{ print(f(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, "
+            + "12, 13, 14, 15, 16, 17, 18, 19)) }\n",
+        "fn main() { print(1" + repeat("+1", 600)
+            + ") }\n",
+        "enum E { A(int), B } fn main() { let e = E.B; "
+            + "print(match e { E.A(v) => v }) }\n",
+        "fn main() { print(match 1 { 1 => 10, _ => \"s\" }) }\n",
+        "fn main() { print(match 1 { _ => 1, 1 => 2 }) }\n",
+        "struct P { x: int } struct P { y: int } fn "
+            + "main() { print(1) }\n",
+        "struct P { x: int, x: string } fn main() { print(1) }\n",
+        "enum E { A, A } fn main() { print(1) }\n",
+        "fn f() -> int { let x = 1 } fn main() { print(f()) }\n",
+        "fn f(a) -> int { return a } fn main() { print(f(1)) }\n",
+        "fn main() -> string { return \"s\" }\n",
+        "struct P { x: int } enum E { A(P) } fn main() { print(1) }\n",
+        "struct P { x: int } fn P() -> int { return 1 } "
+            + "fn main() { print(1) }\n",
+        "fn main() { print(match [1] { _ => 1 }) }\n",
+        "fn main() { print(match 1 { }) }\n",
+        "enum E { A, B } fn main() { let e = E.A; "
+            + "print(match e { E.A => 1, E.A => 2, _ => 0 }) }\n",
+        "fn main() { print(match 1 { x => x, _ => 0 }) }\n",
+        "fn main() { print(match 1 { \"a\" => 1, _ => 0 }) }\n",
+        "fn main() { print(match 1 { 1 => 1, 1 => 2, _ => 0 }) }\n",
+        "fn f() -> int { return b }\nlet a = f()\nlet b = "
+            + "42\nfn main() { print(a) }\n",
+        "fn f(b: int) -> int { return b }\nlet a = "
+            + "f(7)\nlet b = 42\nfn main() { print(a) }\n",
+        "fn g() -> int { return b }\nfn f() -> int { "
+            + "return g() }\nlet a = f()\nlet b = 42\nfn main() { "
+            + "print(a) }\n",
+        "fn f(s: string) -> string { return s } fn "
+            + "main() { print(len(f(nil))) }\n",
+        "fn main() { let x = nil; print(x) }\n",
+        "let x = nil; fn main() { print(x) }\n",
+        "fn main() { print(nil) }\n",
+        "fn main() { print(len(nil)) }\n",
+        "fn main() { let mut s = \"a\"; s += nil; print(s) }\n",
+        "fn main() { let xs = [\"a\", nil]; print(xs[0]) }\n",
+        "fn f() -> string { return nil } fn main() { print(f()) }\n",
+        "fn main() { let x = 1..5; print(x) }\n",
+        "fn main() { for i in (1..3)..9 { print(i) } }\n",
+        "struct A { a: A } fn main() { print(1) }\n",
+        "struct A { b: B } struct B { a: A } fn main() { print(1) }\n",
+        "fn main() { for i in [1..3] { print(i) } }\n",
+        "fn f(x: int) -> int { return x } fn main() { "
+            + "for i in [f(1..3)] { print(i) } }\n"]
+    let wants = [
+        0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+    let mut i = 0
+    while i < len(labels) {
+        let rc = check_diff_source(labels[i],
+            sources[i])
+        expect_rc(labels[i], wants[i], rc)
+        i += 1
+    }
+    print("PASS check_diff minint/neg corpus (proc_run)")
+}
+
 fn check_check_diff_corpus() {
     build_ache_check()
     check_diff_tree_files()
     check_diff_type_names()
     check_diff_positions()
     check_diff_diverging()
+    check_diff_minint_neg()
 }
-// check_diff audit (run.sh at the time of porting): 622
-// mentions = 1 definition (line 937) + 1 comment (982) +
-// 620 call sites. By argument: 328 on the shared reject
-// file ($T/ache-reject.ache, rewritten by each reject()),
-// 271 on a named $T fixture, 10 with a loop variable in
-// the $T name, 3 on a $f loop variable (the examples/
-// compiler glob, the neg list, the shadow list), 7 on a
-// checked-in examples/ file, and 1 on "$1" inside the
-// deep_reject helper. Call sites undercount executions:
-// the glob, list and helper sites each expand to many
-// files.
-//
-// Ported here: the last 37 call sites (run.sh lines
-// 16646-16903, the array-search through bitwise2
-// regression blocks): 11 named fixtures and 26 reject
-// fixtures, sources verbatim and in order. The shell
-// originals stay authoritative; this is a shadow.
-//
-// Remaining 583 call sites, by blocker: 302 reject-file
-// sites are mechanical (the source sits in the preceding
-// reject() call) but belong to earlier sections; 260
-// named-$T sites need their fixture generation ported
-// with them (printf/heredoc/awk/cat earlier in the file,
-// often reused or mutated between checks and interleaved
-// with build/run/emit_diff assertions; 15 are std/*
-// drivers built by concatenating a std file with a main,
-// 2 are module-test entries needing sibling files); the
-// 10 var-in-name, 3 $f and 1 helper sites need their
-// loop/helper fixture generation; the 7 examples sites
-// are checked in and easy, but also earlier-section.
+// check_diff audit (run.sh at 998600b): 620 call sites.
+// Shadowed before this slice: 349 sites -- the examples/
+// compiler glob, type-name, position and diverging loops
+// (5 sites, many fixtures), 327 reject-file sites via the
+// reject corpus diff flags, 6 checked-in examples sites
+// already covered by the glob, and the 37-site tail corpus
+// below (its 26 reject fixtures duplicate reject-corpus
+// parity). Remaining was 271 sites, not 583: the earlier
+// 583 figure subtracted only the tail from 620 and missed
+// the corpora above. This slice ports the next 2 sites in
+// shell order (minint loop, neg list; 72 fixtures), leaving
+// 269: 260 named-$T, 5 var-in-name, 1 $f list, 1 examples
+// (modules/main), 1 deep_reject helper, 1 reject-file
+// (line 6793). Named-$T sites need their fixture generation
+// ported with them, often interleaved with build/run and
+// emit_diff assertions; 15 are std/* drivers built by
+// concatenating a std file with a main, 2 are module-test
+// entries needing sibling files.
 fn check_checker_agrees(label: string, path: string,
     self_bin: string, want_reject: bool) {
     let seed_rc = seed_run("check-diff seed " + label,
