@@ -4787,11 +4787,11 @@ fn check_proc_corpus() {
     check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
-    if check_diff_count != 713
+    if check_diff_count != 716
     || emit_diff_count != 463 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 713/463")
+            + str(emit_diff_count) + " want 716/463")
     }
 }
 
