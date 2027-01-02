@@ -2136,7 +2136,6 @@ printf '%s\n' 'fn id[T](x: T) -> T { return x }' \
   '    let int = 1' \
   '    print(Box[int])' \
   '}' > "$T/ache-generics-ok.ache"
-check_diff "$T/ache-generics-ok.ache"
 emit_diff "$T/ache-generics-ok.ache"
 "$SEED" parse "$T/ache-generics-ok.ache" > "$T/ache-seed.ast"
 "$T/ache-parse" "$T/ache-generics-ok.ache" > "$T/ache-self.ast"
@@ -2193,11 +2192,8 @@ for src in \
   'fn get[T](x: T) -> T { return later } let a = get(1) let later = 2 fn main() { print(a) }'; do
     printf '%s\n' "$src" > "$T/ache-generics-bad.ache"
     expect_fail 1 "bad generics program accepted: $src" "$SEED" check "$T/ache-generics-bad.ache" 2>/dev/null
-    check_diff "$T/ache-generics-bad.ache"
     emit_diff "$T/ache-generics-bad.ache"
 done
-printf 'fn same[T](x: T, y: T) -> T {\n    return x\n}\nfn main() {\n    print(same(1, "s"))\n}\n' > "$T/ache-diag-generics.ache"
-diag_golden generics 5:15 "$T/ache-diag-generics.ache"
 # Inference that fails only because the argument's type is a
 # known non-scalar names the scalar-only rule, like the
 # explicit spelling does; a genuinely undetermined argument
@@ -2211,7 +2207,6 @@ for spec in \
     printf '%s\n' "$src" > "$T/ache-gennonscalar-bad.ache"
     rc=0; "$SEED" check "$T/ache-gennonscalar-bad.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
     [ $rc -eq 1 ] && [ "$(cat "$T/ache-seed.err")" = "$want" ] || { echo "FAIL generic nonscalar diagnostic: $src"; cat "$T/ache-seed.err"; exit 1; }
-    check_diff "$T/ache-gennonscalar-bad.ache"
     emit_diff "$T/ache-gennonscalar-bad.ache"
 done
 for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \

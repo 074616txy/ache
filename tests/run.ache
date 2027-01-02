@@ -2173,6 +2173,7 @@ fn check_check_diff_corpus() {
     check_diff_map_eval()
     check_diff_named_early()
     check_diff_named_types()
+    check_diff_generics()
     check_diag_golden()
 }
 fn check_diff_named_early() {
@@ -2375,6 +2376,66 @@ fn check_diff_named_types() {
     expect_rc("diag-nomain", 1,
         check_diff_source("diag-nomain", ""))
     print("PASS check_diff named types corpus (proc_run)")
+}
+
+fn check_diff_generics() {
+    // Generics fixtures from run.sh, in shell order:
+    // the accepted foundation program, the rejected
+    // list, the diag_golden row, and the nonscalar
+    // inference list. Their emit_diff, parse, build/run,
+    // pack and exact-diagnostic assertions stay in the
+    // shell; the check_diff lines and the diag row move
+    // here and the verdict is pinned as the shell pins it.
+    expect_rc("generics-ok", 0,
+        check_diff_source("generics-ok", "fn id[T](x: T) -> T { return x }\nstruct Box[T] { v: T }\nstruct Pair[T, U] { a: T, b: U }\nstruct Wrap { b: Box[int] }\nfn unbox[T](b: Box[T]) -> T { return b.v }\nfn flip[T, U](p: Pair[T, U]) -> Pair[U, T] { return Pair(p.b, p.a) }\nfn twice[T](x: T) -> T { return id(id(x)) }\nlet g = id(5)\nfn main() {\n    print(id(1))\n    print(id(\"hi\"))\n    print(id[int](2))\n    print(twice(3))\n    print(g)\n    let b = Box(3)\n    print(unbox(b))\n    let c: Box[string] = Box(\"x\")\n    print(c.v)\n    let q = flip(Pair(1, \"y\"))\n    print(q.a)\n    print(q.b)\n    print(Wrap(Box(4)).b.v)\n    print(Box[int](6).v)\n    let Box = [10, 20]\n    let int = 1\n    print(Box[int])\n}\n"))
+    let bad = [
+        "fn same[T](x: T, y: T) -> T { return x } fn main() { print(same(1, \"s\")) }\n",
+        "fn get[T](o: Option[T]) -> int { return 0 } fn main() { print(get(None)) }\n",
+        "fn make[T](x: int) -> T { return x } fn main() { print(1) }\n",
+        "struct Box[T] { v: int } fn main() { print(1) }\n",
+        "struct Box[T] { v: T } fn main() { let b: Box[Box[int]] = Box(Box(1)) print(b.v.v) }\n",
+        "fn id[T](x: T) -> T { return x } fn main() { print(id[int,string](1)) }\n",
+        "struct Box[T] { v: T } fn f(b: Box) -> int { return 1 } fn main() { print(1) }\n",
+        "fn id[T](x: Nope) -> T { return x } fn main() { print(1) }\n",
+        "fn id[T,T](x: T) -> T { return x } fn main() { print(1) }\n",
+        "fn id[int](x: int) -> int { return x } fn main() { print(1) }\n",
+        "struct T { v: int } fn id[T](x: T) -> T { return x } fn main() { print(1) }\n",
+        "fn id[T](x: T) -> T { let T = 1 return x } fn main() { print(id(1)) }\n",
+        "struct Node[T] { next: Node[T], v: T } fn main() { print(1) }\n",
+        "struct Box[T] { v: T } fn main() { let b: Box[int] = Box(\"s\") print(b.v) }\n",
+        "struct Box[T] { v: T } fn f(b: Box[int]) -> int { return b.v } fn main() { print(f(Box(\"s\"))) }\n",
+        "fn id[T](x: T) -> T { return x } fn main() { print(id[int](\"s\")) }\n",
+        "fn inc[T](x: T) -> T { return x + 1 } fn main() { print(inc(\"s\")) }\n",
+        "fn main[T](x: T) { print(1) }\n",
+        "fn id[T](x: T) -> T { return x } fn id(x: int) -> int { return x } fn main() { print(1) }\n",
+        "fn main() { print(nope[int](1)) }\n",
+        "struct Pair[T,U] { a: T, b: U } fn main() { let p = Pair(1) print(p.a) }\n",
+        "struct Box[T] { v: Option[T] } fn main() { let b = Box(Some(1)) print(1) }\n",
+        "fn get[T](x: T) -> T { return later } let a = get(1) let later = 2 fn main() { print(a) }\n"
+    ]
+    let mut i = 0
+    while i < len(bad) {
+        let label = "generics-bad " + str(i + 1)
+        expect_rc(label, 1,
+            check_diff_source(label, bad[i]))
+        i += 1
+    }
+    diag_golden("generics", "5:15",
+        "fn same[T](x: T, y: T) -> T {\n    return x\n}\nfn main() {\n    print(same(1, \"s\"))\n}\n")
+    let nonscalar = [
+        "struct P { x: int } struct Box[T] { v: T } fn main() { let b = Box(P(1)); print(b.v.x) }\n",
+        "struct Box[T] { v: T } fn main() { let b = Box([1, 2]); print(len(b.v)) }\n",
+        "fn id[T](x: T) -> T { return x } struct P { x: int } fn main() { print(id(P(1)).x) }\n",
+        "fn get[T](o: Option[T]) -> int { return 0 } fn main() { print(get(None)) }\n"
+    ]
+    i = 0
+    while i < len(nonscalar) {
+        let label = "gennonscalar-bad " + str(i + 1)
+        expect_rc(label, 1,
+            check_diff_source(label, nonscalar[i]))
+        i += 1
+    }
+    print("PASS check_diff generics corpus (proc_run)")
 }
 
 fn diag_golden(label: string, pos: string,
