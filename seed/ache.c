@@ -342,12 +342,12 @@ enum { N_PROGRAM, N_USE, N_FN, N_PARAM, N_BLOCK, N_LET, N_IF, N_FOR, N_WHILE,
        N_RETURN, N_EXPR, N_CALL, N_FIELD, N_INDEX, N_BIN, N_UN, N_TRY,
        N_LAMBDA, N_IDENT, N_INT, N_FLOAT, N_STRING, N_BOOL, N_NIL, N_ARRAY,
        N_STRUCT, N_ENUM, N_MATCH, N_ARM, N_BREAK, N_CONTINUE, N_FNTYPE,
-       N_TPARAM, N_TYPEAPP, N_TRAIT, N_IMPL };
+       N_TPARAM, N_TYPEAPP, N_TRAIT, N_IMPL, N_ORPAT };
 static const char *node_names[] = {
     "program","use","fn","param","block","let","if","for","while","return",
     "expr","call","field","index","bin","un","try","lambda","ident","int",
     "float","string","bool","nil","array","struct","enum","match","arm","break","continue","fntype",
-    "tparam","typeapp","trait","impl"
+    "tparam","typeapp","trait","impl","orpat"
 };
 typedef struct { int kind, child, next, last, flag, line, col, file; const char *s; size_t n; } Node;
 static char **file_paths; static int nfile_paths, file_paths_cap;
@@ -743,15 +743,35 @@ static int parse_primary(void) {
         while (!is_op("}")) {
             int arm = new_node(N_ARM, 0, 0);
             nodes[arm].line = cur()->line; nodes[arm].col = cur()->col;
+            int pat;
             if (is_op("-")) { /* negative literal pattern */
                 Token *t = cur(); tp++;
-                int pat = new_node(N_UN, t->s, t->n);
+                pat = new_node(N_UN, t->s, t->n);
                 add_child(pat, parse_postfix());
-                add_child(arm, pat);
-            } else add_child(arm, parse_postfix()); /* pattern */
+            } else pat = parse_postfix(); /* pattern */
+            if (is_op("|")) { /* or-pattern alternatives */
+                int orp = new_node(N_ORPAT, 0, 0);
+                nodes[orp].line = nodes[pat].line;
+                nodes[orp].col = nodes[pat].col;
+                add_child(orp, pat);
+                while (is_op("|")) {
+                    tp++;
+                    if (is_op("-")) {
+                        Token *t = cur(); tp++;
+                        int alt = new_node(N_UN, t->s, t->n);
+                        add_child(alt, parse_postfix());
+                        add_child(orp, alt);
+                    } else add_child(orp, parse_postfix());
+                }
+                pat = orp;
+            }
+            add_child(arm, pat);
+            int guard = -1;
+            if (is_kw("if")) { tp++; guard = parse_expr(); }
             expect_op("=>");
             { int saved_depth = bracket_depth; bracket_depth = 0;
               add_child(arm, parse_expr()); bracket_depth = saved_depth; }
+            if (guard >= 0) add_child(arm, guard);
             add_child(node, arm);
             require_comma_sep();
         }
@@ -1763,6 +1783,21 @@ static int is_compound_op(const char *s, size_t n) {
 }
 static int infer(int idx); /* memoizing wrapper below */
 static int expr_empty_array(int expr); /* defined with the checker below */
+static int pat_binder_alt(int pat) {
+    if (pat < 0) return -1;
+    if (nodes[pat].kind == N_ORPAT) {
+        for (int alt = nodes[pat].child; alt >= 0; alt = nodes[alt].next)
+            if (pat_binder_alt(alt) >= 0) return alt;
+        return -1;
+    }
+    if (nodes[pat].kind == N_CALL) {
+        int bind = nodes[nodes[pat].child].next;
+        if (bind >= 0 && nodes[bind].kind == N_IDENT &&
+            !(nodes[bind].n == 1 && nodes[bind].s[0] == '_'))
+            return pat;
+    }
+    return -1;
+}
 static int infer_compute(int idx) {
     Node *nd = &nodes[idx];
     switch (nd->kind) {
@@ -1821,8 +1856,9 @@ static int infer_compute(int idx) {
             }
             int pat = nodes[arm].child, body = nodes[pat].next;
             int bound = 0;
-            if (nodes[pat].kind == N_CALL) {
-                int pf = nodes[pat].child;
+            int balt = pat_binder_alt(pat);
+            if (balt >= 0) {
+                int pf = nodes[balt].child;
                 int bind = nodes[pf].next;
                 if (bind >= 0 && nodes[bind].kind == N_IDENT &&
                     !(nodes[bind].n==1 && nodes[bind].s[0]=='_') &&
@@ -2769,6 +2805,95 @@ static void mark_skip_subtree(int idx) {
     for (int c = nodes[idx].child; c >= 0; c = nodes[c].next)
         mark_skip_subtree(c);
 }
+static void gen_payload_value(int pt, int ctor_pat) {
+    if (ctor_pat) {
+        if (pt == TY_FLOAT) printf("ache_i2f(_m.v)");
+        else if (pt == TY_STR) printf("(const char*)(uintptr_t)_m.v");
+        else if (pt == TY_BOOL) printf("(bool)_m.v");
+        else printf("_m.v");
+    } else if (pt == TY_FLOAT) printf("_m.v.f");
+    else if (pt == TY_STR) printf("_m.v.s");
+    else if (is_array_ty(pt)) printf("_m.v.a");
+    else printf("_m.v.i");
+}
+static void gen_sub_test(int sub, int pt, int ctor_pat) {
+    if (nodes[sub].kind == N_IDENT) { printf("1"); return; }
+    if (nodes[sub].kind == N_BIN && nodes[sub].n == 1 &&
+        nodes[sub].s[0] == '|') {
+        printf("(");
+        gen_sub_test(nodes[sub].child, pt, ctor_pat);
+        printf(" || ");
+        gen_sub_test(nodes[nodes[sub].child].next, pt, ctor_pat);
+        printf(")");
+        return;
+    }
+    if (pt == TY_STR) {
+        printf("strcmp(");
+        gen_payload_value(pt, ctor_pat);
+        printf(", ");
+        gen_expr(sub);
+        printf(") == 0");
+    } else {
+        gen_payload_value(pt, ctor_pat);
+        printf(" == ");
+        gen_expr(sub);
+    }
+}
+static void gen_pat_test(int pat, int sty, int subj) {
+    if (nodes[pat].kind == N_ORPAT) {
+        printf("(");
+        int first = 1;
+        for (int alt = nodes[pat].child; alt >= 0; alt = nodes[alt].next) {
+            if (!first) printf(" || ");
+            gen_pat_test(alt, sty, subj);
+            first = 0;
+        }
+        printf(")");
+        return;
+    }
+    if (nodes[pat].kind == N_IDENT && nodes[pat].n == 1 &&
+        nodes[pat].s[0] == '_') { printf("1"); return; }
+    if (nodes[pat].kind == N_IDENT &&
+        is_ctor_name(nodes[pat].s, nodes[pat].n, "None")) {
+        printf("_m.tag == 0");
+        return;
+    }
+    if (nodes[pat].kind == N_CALL &&
+        nodes[nodes[pat].child].kind == N_IDENT &&
+        (is_ctor_name(nodes[nodes[pat].child].s, nodes[nodes[pat].child].n, "Some") ||
+         is_ctor_name(nodes[nodes[pat].child].s, nodes[nodes[pat].child].n, "Ok") ||
+         is_ctor_name(nodes[nodes[pat].child].s, nodes[nodes[pat].child].n, "Err"))) {
+        int pf = nodes[pat].child;
+        int err = is_ctor_name(nodes[pf].s, nodes[pf].n, "Err");
+        size_t snn = 0;
+        const char *sn = expr_type_name(subj, &snn);
+        int pt = sn ? opt_payload_ty(sn, snn, err ? 1 : 0) : TY_UNKNOWN;
+        printf("(_m.tag == %d && ", err ? 0 : 1);
+        gen_sub_test(nodes[pf].next, pt, 1);
+        printf(")");
+        return;
+    }
+    if (nodes[pat].kind == N_FIELD || nodes[pat].kind == N_CALL) {
+        int pf = nodes[pat].kind == N_CALL ? nodes[pat].child : pat;
+        printf("(_m.tag == %d",
+               variant_tag(nodes[nodes[pf].child].s, nodes[nodes[pf].child].n,
+                           nodes[pf].s, nodes[pf].n));
+        if (nodes[pat].kind == N_CALL) {
+            int pt = variant_payload(nodes[nodes[pf].child].s,
+                                     nodes[nodes[pf].child].n,
+                                     nodes[pf].s, nodes[pf].n);
+            printf(" && ");
+            gen_sub_test(nodes[pf].next, pt, 0);
+        }
+        printf(")");
+        return;
+    }
+    if (sty == TY_STR) {
+        printf("strcmp(_m, "); gen_expr(pat); printf(") == 0");
+    } else {
+        printf("_m == "); gen_expr(pat);
+    }
+}
 static void gen_expr(int idx) {
     Node *nd = &nodes[idx];
     /* Fold pure constant subtrees to one literal. Plain literals
@@ -3340,81 +3465,55 @@ static void gen_expr(int idx) {
             } else {
                 printf("int64_t _m = "); gen_expr(subj); printf("; ");
             }
-            printf("(void)_m; ");
-            int first = 1;
+            printf("(void)_m; int _done = 0; (void)_done; ");
             for (int arm = nodes[subj].next; arm >= 0; arm = nodes[arm].next) {
                 int pat = nodes[arm].child, body = nodes[pat].next;
-                int wild = nodes[pat].kind == N_IDENT && nodes[pat].n==1 && nodes[pat].s[0]=='_';
-                if (!first) printf("else ");
-                if (!wild) {
-                    printf("if (");
-                    if (nodes[pat].kind == N_IDENT &&
-                        is_ctor_name(nodes[pat].s, nodes[pat].n, "None")) {
-                        printf("_m.tag == 0");
-                    } else if (nodes[pat].kind == N_CALL &&
-                        nodes[nodes[pat].child].kind == N_IDENT &&
-                        (is_ctor_name(nodes[nodes[pat].child].s, nodes[nodes[pat].child].n, "Some") ||
-                         is_ctor_name(nodes[nodes[pat].child].s, nodes[nodes[pat].child].n, "Ok") ||
-                         is_ctor_name(nodes[nodes[pat].child].s, nodes[nodes[pat].child].n, "Err"))) {
-                        int pf = nodes[pat].child;
-                        printf("_m.tag == %d",
-                               is_ctor_name(nodes[pf].s, nodes[pf].n, "Err") ? 0 : 1);
-                    } else if (nodes[pat].kind == N_FIELD || nodes[pat].kind == N_CALL) {
-                        int pf = nodes[pat].kind == N_CALL ? nodes[pat].child : pat;
-                        printf("_m.tag == %d", variant_tag(nodes[nodes[pf].child].s, nodes[nodes[pf].child].n, nodes[pf].s, nodes[pf].n));
-                    } else if (sty == TY_STR) {
-                        printf("strcmp(_m, "); gen_expr(pat); printf(") == 0");
-                    } else {
-                        printf("_m == "); gen_expr(pat);
-                    }
-                    printf(") ");
-                }
-                printf("{ ");
+                int guard = nodes[body].next;
+                printf("if (!_done && ");
+                gen_pat_test(pat, sty, subj);
+                printf(") { ");
                 int bound = 0;
-                if (nodes[pat].kind == N_CALL) {
-                    int pf = nodes[pat].child;
+                int balt = pat_binder_alt(pat);
+                if (balt >= 0) {
+                    int pf = nodes[balt].child;
                     int bind = nodes[pf].next;
-                    if (bind >= 0 && nodes[bind].kind == N_IDENT &&
-                        !(nodes[bind].n==1 && nodes[bind].s[0]=='_')) {
-                        int pt;
-                        int ctor_pat = nodes[pf].kind == N_IDENT &&
-                            (is_ctor_name(nodes[pf].s, nodes[pf].n, "Some") ||
-                             is_ctor_name(nodes[pf].s, nodes[pf].n, "Ok") ||
-                             is_ctor_name(nodes[pf].s, nodes[pf].n, "Err"));
-                        if (ctor_pat) {
-                            size_t snn = 0;
-                            const char *sn = expr_type_name(subj, &snn);
-                            pt = sn ? opt_payload_ty(sn, snn,
-                                is_ctor_name(nodes[pf].s, nodes[pf].n, "Err") ? 1 : 0)
-                                    : TY_UNKNOWN;
-                        } else pt = variant_payload(nodes[nodes[pf].child].s, nodes[nodes[pf].child].n, nodes[pf].s, nodes[pf].n);
-                        int id = shadow_id(nodes[bind].s, nodes[bind].n);
-                        local_add(nodes[bind].s, nodes[bind].n, pt);
-                        syms[nsyms-1].id = id;
-                        bound = 1;
-                        if (pt == TY_FLOAT) printf("double ");
-                        else if (pt == TY_STR) printf("const char* ");
-                        else if (pt == TY_BOOL) printf("bool ");
-                        else if (is_array_ty(pt)) printf("AcheArray* ");
-                        else printf("int64_t ");
-                        print_sym_name(nodes[bind].s, nodes[bind].n, id);
-                        if (ctor_pat) {
-                            if (pt == TY_FLOAT) printf(" = ache_i2f(_m.v); ");
-                            else if (pt == TY_STR) printf(" = (const char*)(uintptr_t)_m.v; ");
-                            else if (pt == TY_BOOL) printf(" = (bool)_m.v; ");
-                            else printf(" = _m.v; ");
-                        }
-                        else if (pt == TY_FLOAT) printf(" = _m.v.f; ");
-                        else if (pt == TY_STR) printf(" = _m.v.s; ");
-                        else if (is_array_ty(pt)) printf(" = _m.v.a; ");
-                        else printf(" = _m.v.i; ");
-                        printf("(void)"); print_sym_name(nodes[bind].s, nodes[bind].n, id);
-                        printf("; ");
-                    }
+                    int pt;
+                    int ctor_pat = nodes[pf].kind == N_IDENT &&
+                        (is_ctor_name(nodes[pf].s, nodes[pf].n, "Some") ||
+                         is_ctor_name(nodes[pf].s, nodes[pf].n, "Ok") ||
+                         is_ctor_name(nodes[pf].s, nodes[pf].n, "Err"));
+                    if (ctor_pat) {
+                        size_t snn = 0;
+                        const char *sn = expr_type_name(subj, &snn);
+                        pt = sn ? opt_payload_ty(sn, snn,
+                            is_ctor_name(nodes[pf].s, nodes[pf].n, "Err") ? 1 : 0)
+                                : TY_UNKNOWN;
+                    } else pt = variant_payload(nodes[nodes[pf].child].s, nodes[nodes[pf].child].n, nodes[pf].s, nodes[pf].n);
+                    int id = shadow_id(nodes[bind].s, nodes[bind].n);
+                    local_add(nodes[bind].s, nodes[bind].n, pt);
+                    syms[nsyms-1].id = id;
+                    bound = 1;
+                    if (pt == TY_FLOAT) printf("double ");
+                    else if (pt == TY_STR) printf("const char* ");
+                    else if (pt == TY_BOOL) printf("bool ");
+                    else if (is_array_ty(pt)) printf("AcheArray* ");
+                    else printf("int64_t ");
+                    print_sym_name(nodes[bind].s, nodes[bind].n, id);
+                    printf(" = ");
+                    gen_payload_value(pt, ctor_pat);
+                    printf("; (void)");
+                    print_sym_name(nodes[bind].s, nodes[bind].n, id);
+                    printf("; ");
                 }
-                printf("_r = "); gen_expr(body); printf("; } ");
+                if (guard >= 0) {
+                    printf("if (");
+                    gen_expr(guard);
+                    printf(") { ");
+                }
+                printf("_r = "); gen_expr(body); printf("; _done = 1; ");
+                if (guard >= 0) printf("} ");
+                printf("} ");
                 if (bound) locals_truncate(nsyms - 1);
-                first = 0;
             }
             printf("_r; })");
             break;
@@ -4040,8 +4139,9 @@ static int expr_aliases_immutable(int idx, const ShadowName *shadow) {
             int pat = nodes[arm].child, body = nodes[pat].next;
             const ShadowName *sh = shadow;
             ShadowName binder;
-            if (nodes[pat].kind == N_CALL) {
-                int pf = nodes[pat].child;
+            int balt = pat_binder_alt(pat);
+            if (balt >= 0) {
+                int pf = nodes[balt].child;
                 int bind = nodes[pf].next;
                 if (bind >= 0 && nodes[bind].kind == N_IDENT &&
                     !(nodes[bind].n == 1 && nodes[bind].s[0] == '_')) {
@@ -4058,6 +4158,8 @@ static int expr_aliases_immutable(int idx, const ShadowName *shadow) {
                 }
             }
             if (expr_aliases_immutable(body, sh)) return 1;
+            if (nodes[body].next >= 0 &&
+                expr_aliases_immutable(nodes[body].next, sh)) return 1;
         }
         return 0;
     }
@@ -4543,8 +4645,9 @@ static const char *expr_type_name_compute(int idx, size_t *out_n) {
             /* rebind the pattern name, or Some(v) => Some(v)
                spells Option[?] and fits any annotation */
             int pat = nodes[arm].child, bound = 0;
-            if (nodes[pat].kind == N_CALL) {
-                int pf = nodes[pat].child;
+            int balt = pat_binder_alt(pat);
+            if (balt >= 0) {
+                int pf = nodes[balt].child;
                 int bind = pf >= 0 ? nodes[pf].next : -1;
                 if (bind >= 0 && nodes[bind].kind == N_IDENT &&
                     !(nodes[bind].n == 1 && nodes[bind].s[0] == '_')) {
@@ -4858,6 +4961,72 @@ static void bstrset_free(BStrSet *set) {
     free(set->slots); free(set->hashes);
     set->slots = 0; set->hashes = 0; set->cap = set->count = 0;
 }
+/* Nested pattern inside a constructor: a binder or _ covers the
+   whole payload; a literal (or an or of literals) covers only
+   those values, so the arm is partial like a guarded arm. */
+static const char *sub_binder_s; static size_t sub_binder_n;
+static int sub_binder_ty, sub_full;
+static char **sub_keys; static int sub_nkeys, sub_keys_cap;
+static int strset_has(StrSet *set, const char *key);
+static void check_subpattern_lit(int sub, int pt,
+                                 const char *owner, size_t owner_n) {
+    if (nodes[sub].kind == N_BIN && nodes[sub].n == 1 &&
+        nodes[sub].s[0] == '|') {
+        check_subpattern_lit(nodes[sub].child, pt, owner, owner_n);
+        check_subpattern_lit(nodes[nodes[sub].child].next, pt,
+                             owner, owner_n);
+        return;
+    }
+    int lit = sub;
+    if (nodes[lit].kind == N_UN && nodes[lit].n == 1 &&
+        nodes[lit].s[0] == '-')
+        lit = nodes[lit].child;
+    if (nodes[lit].kind != N_INT && nodes[lit].kind != N_FLOAT &&
+        nodes[lit].kind != N_STRING && nodes[lit].kind != N_BOOL)
+        check_die("nested pattern must be a literal, a name, or _ in",
+                  owner, owner_n);
+    check_expr(sub);
+    if (pt != TY_UNKNOWN && infer(sub) != pt)
+        check_die("nested pattern type does not match payload in",
+                  owner, owner_n);
+    char *key = pattern_key(sub);
+    for (int i = 0; i < sub_nkeys; i++)
+        if (!strcmp(sub_keys[i], key))
+            check_die("duplicate nested pattern in", owner, owner_n);
+    if (sub_nkeys == sub_keys_cap) {
+        sub_keys_cap = sub_keys_cap * 2 + 8;
+        sub_keys = realloc(sub_keys, sub_keys_cap * sizeof(char *));
+        if (!sub_keys) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+    }
+    sub_keys[sub_nkeys++] = key;
+}
+static void check_subpattern(int sub, int pt,
+                             const char *owner, size_t owner_n) {
+    sub_binder_s = 0; sub_binder_n = 0;
+    sub_binder_ty = TY_UNKNOWN; sub_full = 0;
+    for (int i = 0; i < sub_nkeys; i++) free(sub_keys[i]);
+    sub_nkeys = 0;
+    if (nodes[sub].kind == N_IDENT) {
+        if (nodes[sub].n == 1 && nodes[sub].s[0] == '_') {
+            sub_full = 1;
+            return;
+        }
+        if (is_builtin_name(nodes[sub].s, nodes[sub].n)) {
+            check_node = sub;
+            check_die("reserved builtin name", nodes[sub].s, nodes[sub].n);
+        }
+        if (is_reserved_word(nodes[sub].s, nodes[sub].n)) {
+            check_node = sub;
+            check_die("reserved name", nodes[sub].s, nodes[sub].n);
+        }
+        sub_binder_s = nodes[sub].s;
+        sub_binder_n = nodes[sub].n;
+        sub_binder_ty = pt;
+        sub_full = 1;
+        return;
+    }
+    check_subpattern_lit(sub, pt, owner, owner_n);
+}
 static int check_depth;
 /* An int literal's magnitude must fit lim: INT64_MAX normally,
    or 2^63 directly under a unary minus, where it spells
@@ -5071,15 +5240,15 @@ static void scan_lambda_body(int idx, int lam) {
         for (int arm = nodes[nd->child].next; arm >= 0; arm = nodes[arm].next) {
             int pat = nodes[arm].child, body = nodes[pat].next;
             int saved = nbound;
-            if (nodes[pat].kind == N_CALL) {
-                int pf = nodes[pat].child;
-                int bind = pf >= 0 ? nodes[pf].next : -1;
-                if (bind >= 0 && nodes[bind].kind == N_IDENT && nbound < 512) {
-                    bound_names[nbound] = nodes[bind].s;
-                    bound_nlens[nbound] = nodes[bind].n; nbound++;
-                }
+            int balt = pat_binder_alt(pat);
+            if (balt >= 0 && nbound < 512) {
+                int bind = nodes[nodes[balt].child].next;
+                bound_names[nbound] = nodes[bind].s;
+                bound_nlens[nbound] = nodes[bind].n; nbound++;
             }
             scan_lambda_body(body, lam);
+            if (nodes[body].next >= 0)
+                scan_lambda_body(nodes[body].next, lam);
             nbound = saved;
         }
         return;
@@ -5361,121 +5530,260 @@ static void check_expr(int idx) {
             size_t enn = 0; const char *en = 0;
             if (sty == TY_ENUM || sty == TY_OPTION || sty == TY_RESULT)
                 en = expr_type_name(nd->child, &enn);
-            int narms = 0, has_wild = 0, arm_ty = TY_UNKNOWN;
+            int narms = 0, has_wild = 0, ncovered = 0, arm_ty = TY_UNKNOWN;
             int saw_empty = 0;
             StrSet seen = {0, 0, 0};
             size_t arm_tn_n = 0; const char *arm_tn = 0;
             for (int arm = nodes[nd->child].next; arm >= 0; arm = nodes[arm].next) {
                 narms++;
                 int pat = nodes[arm].child, body = nodes[pat].next;
-                /* arm errors point at the pattern, not the match */
+                int guard = nodes[body].next;
                 check_node = pat;
                 int saved = nsyms;
-                int wild = nodes[pat].kind == N_IDENT && nodes[pat].n==1 && nodes[pat].s[0]=='_';
-                if (wild) {
-                    if (nodes[arm].next >= 0)
-                        check_die("wildcard arm must be last in", "match", 5);
-                    has_wild = 1;
-                } else if (sty == TY_ENUM) {
-                    int pf = nodes[pat].kind == N_CALL ? nodes[pat].child : pat;
-                    check_node = pf;
-                    if (nodes[pf].kind != N_FIELD ||
-                        nodes[nodes[pf].child].kind != N_IDENT ||
-                        !is_enum(nodes[nodes[pf].child].s, nodes[nodes[pf].child].n))
-                        check_die("enum match pattern must be a variant:", "match", 5);
-                    int base = nodes[pf].child;
-                    if (en && (nodes[base].n != enn || strncmp(nodes[base].s, en, enn)))
-                        check_die("pattern is a variant of a different enum:", nodes[pf].s, nodes[pf].n);
-                    int tag = variant_tag(nodes[base].s, nodes[base].n, nodes[pf].s, nodes[pf].n);
-                    if (tag < 0) check_die("unknown variant", nodes[pf].s, nodes[pf].n);
-                    char *vkey = malloc(24);
-                    if (!vkey) { fprintf(stderr, "error: out of memory\n"); exit(1); }
-                    snprintf(vkey, 24, "v:%d", tag);
-                    if (strset_add(&seen, vkey))
-                        check_die("duplicate match arm for variant", nodes[pf].s, nodes[pf].n);
-                    int pt = variant_payload(nodes[base].s, nodes[base].n, nodes[pf].s, nodes[pf].n);
-                    if (nodes[pat].kind != N_CALL && pt != TY_VOID)
-                        /* a bare payload variant would silently drop
-                           the payload; (_) says so explicitly */
-                        check_die("variant takes a payload, match it with parentheses, (_) to ignore it:", nodes[pf].s, nodes[pf].n);
-                    if (nodes[pat].kind == N_CALL) {
-                        if (pt == TY_VOID)
-                            check_die("variant takes no payload, match it without parentheses:", nodes[pf].s, nodes[pf].n);
-                        int bind = nodes[pf].next;
-                        if (bind < 0 || nodes[bind].next >= 0 ||
-                            nodes[bind].kind != N_IDENT)
-                            check_die("variant pattern binds exactly one name:", nodes[pf].s, nodes[pf].n);
-                        if (!(nodes[bind].n==1 && nodes[bind].s[0]=='_')) {
-                            if (is_builtin_name(nodes[bind].s, nodes[bind].n)) {
-                                check_node = bind;
-                                check_die("reserved builtin name", nodes[bind].s, nodes[bind].n);
-                            }
-                            if (is_reserved_word(nodes[bind].s, nodes[bind].n)) {
-                                check_node = bind;
-                                check_die("reserved name", nodes[bind].s, nodes[bind].n);
-                            }
-                            local_add(nodes[bind].s, nodes[bind].n, pt);
+                const char *binder_s = 0; size_t binder_n = 0;
+                int binder_ty = TY_UNKNOWN, first_alt = 1;
+                StrSet arm_seen = {0, 0, 0}, arm_full_set = {0, 0, 0};
+                int arm_full_count = 0;
+                int alt = nodes[pat].kind == N_ORPAT ? nodes[pat].child : pat;
+                while (alt >= 0) {
+                    check_node = alt;
+                    const char *alt_binder_s = 0; size_t alt_binder_n = 0;
+                    int alt_binder_ty = TY_UNKNOWN, alt_full = 0;
+                    char *cover_key = 0;
+                    const char *dup_msg = "duplicate match arm in";
+                    const char *dup_name = "match"; size_t dup_n = 5;
+                    char **keys = 0; int nkeys = 0, keys_cap = 0;
+                    int wild = nodes[alt].kind == N_IDENT &&
+                        nodes[alt].n == 1 && nodes[alt].s[0] == '_';
+                    if (wild) {
+                        if (nodes[pat].kind == N_ORPAT)
+                            check_die("wildcard cannot be an or-pattern alternative in",
+                                      "match", 5);
+                        if (guard < 0) {
+                            if (nodes[arm].next >= 0)
+                                check_die("wildcard arm must be last in",
+                                          "match", 5);
+                            has_wild = 1;
                         }
-                    }
-                } else if (sty == TY_OPTION || sty == TY_RESULT) {
-                    const char *cname = 0; size_t cn = 0; int which = 0;
-                    int pf = nodes[pat].kind == N_CALL ? nodes[pat].child : pat;
-                    if (nodes[pf].kind == N_IDENT) { cname = nodes[pf].s; cn = nodes[pf].n; }
-                    int is_some = cname && is_ctor_name(cname, cn, "Some");
-                    int is_none = cname && is_ctor_name(cname, cn, "None");
-                    int is_ok = cname && is_ctor_name(cname, cn, "Ok");
-                    int is_err = cname && is_ctor_name(cname, cn, "Err");
-                    if (sty == TY_OPTION && !is_some && !is_none)
-                        check_die("Option match pattern must be Some or None in", "match", 5);
-                    if (sty == TY_RESULT && !is_ok && !is_err)
-                        check_die("Result match pattern must be Ok or Err in", "match", 5);
-                    char *vkey = malloc(cn + 3);
-                    if (!vkey) { fprintf(stderr, "error: out of memory\n"); exit(1); }
-                    sprintf(vkey, "c:%.*s", (int)cn, cname);
-                    if (strset_add(&seen, vkey))
-                        check_die("duplicate match arm for constructor", cname, cn);
-                    which = is_err ? 1 : 0;
-                    if (is_none) {
-                        if (nodes[pat].kind == N_CALL)
-                            check_die("None takes no payload, match it without parentheses:", cname, cn);
+                    } else if (sty == TY_ENUM) {
+                        int pf = nodes[alt].kind == N_CALL
+                            ? nodes[alt].child : alt;
+                        if (nodes[pf].kind != N_FIELD ||
+                            nodes[nodes[pf].child].kind != N_IDENT ||
+                            !is_enum(nodes[nodes[pf].child].s,
+                                     nodes[nodes[pf].child].n))
+                            check_die("enum match pattern must be a variant:",
+                                      "match", 5);
+                        check_node = pf;
+                        int base = nodes[pf].child;
+                        if (en && (nodes[base].n != enn ||
+                                   strncmp(nodes[base].s, en, enn)))
+                            check_die("pattern is a variant of a different enum:",
+                                      nodes[pf].s, nodes[pf].n);
+                        int tag = variant_tag(nodes[base].s, nodes[base].n,
+                                              nodes[pf].s, nodes[pf].n);
+                        if (tag < 0)
+                            check_die("unknown variant", nodes[pf].s,
+                                      nodes[pf].n);
+                        dup_msg = "duplicate match arm for variant";
+                        dup_name = nodes[pf].s; dup_n = nodes[pf].n;
+                        cover_key = malloc(24);
+                        if (!cover_key) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+                        snprintf(cover_key, 24, "v:%d", tag);
+                        int pt = variant_payload(nodes[base].s, nodes[base].n,
+                                                 nodes[pf].s, nodes[pf].n);
+                        if (nodes[alt].kind != N_CALL && pt != TY_VOID)
+                            check_die("variant takes a payload, match it with parentheses, (_) to ignore it:",
+                                      nodes[pf].s, nodes[pf].n);
+                        if (nodes[alt].kind == N_CALL) {
+                            if (pt == TY_VOID)
+                                check_die("variant takes no payload, match it without parentheses:",
+                                      nodes[pf].s, nodes[pf].n);
+                            int bind = nodes[pf].next;
+                            if (bind < 0 || nodes[bind].next >= 0)
+                                check_die("variant pattern binds exactly one name:",
+                                      nodes[pf].s, nodes[pf].n);
+                            check_subpattern(bind, pt, nodes[pf].s,
+                                             nodes[pf].n);
+                            alt_binder_s = sub_binder_s;
+                            alt_binder_n = sub_binder_n;
+                            alt_binder_ty = sub_binder_ty;
+                            alt_full = sub_full;
+                            if (alt_full) {
+                                keys = malloc(sizeof(char *)); keys[0] = cover_key;
+                                nkeys = 1; keys_cap = 1;
+                            } else {
+                                keys_cap = sub_nkeys;
+                                keys = malloc(keys_cap * sizeof(char *));
+                                for (int i = 0; i < sub_nkeys; i++) {
+                                    size_t ln = strlen(cover_key) +
+                                        strlen(sub_keys[i]) + 2;
+                                    keys[i] = malloc(ln);
+                                    snprintf(keys[i], ln, "%s:%s",
+                                             cover_key, sub_keys[i]);
+                                }
+                                nkeys = sub_nkeys;
+                            }
+                        } else {
+                            alt_full = 1;
+                            keys = malloc(sizeof(char *)); keys[0] = cover_key;
+                            nkeys = 1; keys_cap = 1;
+                        }
+                    } else if (sty == TY_OPTION || sty == TY_RESULT) {
+                        const char *cname = 0; size_t cn = 0;
+                        int pf = nodes[alt].kind == N_CALL
+                            ? nodes[alt].child : alt;
+                        if (nodes[pf].kind == N_IDENT) {
+                            cname = nodes[pf].s; cn = nodes[pf].n;
+                        }
+                        int is_some = cname && is_ctor_name(cname, cn, "Some");
+                        int is_none = cname && is_ctor_name(cname, cn, "None");
+                        int is_ok = cname && is_ctor_name(cname, cn, "Ok");
+                        int is_err = cname && is_ctor_name(cname, cn, "Err");
+                        if (sty == TY_OPTION && !is_some && !is_none)
+                            check_die("Option match pattern must be Some or None in",
+                                      "match", 5);
+                        if (sty == TY_RESULT && !is_ok && !is_err)
+                            check_die("Result match pattern must be Ok or Err in",
+                                      "match", 5);
+                        dup_msg = "duplicate match arm for constructor";
+                        dup_name = cname; dup_n = cn;
+                        cover_key = malloc(cn + 3);
+                        if (!cover_key) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+                        sprintf(cover_key, "c:%.*s", (int)cn, cname);
+                        if (is_none) {
+                            if (nodes[alt].kind == N_CALL)
+                                check_die("None takes no payload, match it without parentheses:",
+                                          cname, cn);
+                            alt_full = 1;
+                            keys = malloc(sizeof(char *)); keys[0] = cover_key;
+                            nkeys = 1; keys_cap = 1;
+                        } else {
+                            if (nodes[alt].kind != N_CALL)
+                                check_die("constructor takes a payload, match it with parentheses, (_) to ignore it:",
+                                          cname, cn);
+                            int bind = nodes[pf].next;
+                            if (bind < 0 || nodes[bind].next >= 0)
+                                check_die("constructor pattern binds exactly one name:",
+                                          cname, cn);
+                            int pt = en ? opt_payload_ty(en, enn,
+                                                         is_err ? 1 : 0)
+                                        : TY_UNKNOWN;
+                            check_subpattern(bind, pt, cname, cn);
+                            alt_binder_s = sub_binder_s;
+                            alt_binder_n = sub_binder_n;
+                            alt_binder_ty = sub_binder_ty;
+                            if (alt_binder_s && pt == TY_UNKNOWN)
+                                check_die("match binder needs a fully known payload type in",
+                                          cname, cn);
+                            alt_full = sub_full;
+                            if (alt_full) {
+                                keys = malloc(sizeof(char *)); keys[0] = cover_key;
+                                nkeys = 1; keys_cap = 1;
+                            } else {
+                                keys_cap = sub_nkeys;
+                                keys = malloc(keys_cap * sizeof(char *));
+                                for (int i = 0; i < sub_nkeys; i++) {
+                                    size_t ln = strlen(cover_key) +
+                                        strlen(sub_keys[i]) + 2;
+                                    keys[i] = malloc(ln);
+                                    snprintf(keys[i], ln, "%s:%s",
+                                             cover_key, sub_keys[i]);
+                                }
+                                nkeys = sub_nkeys;
+                            }
+                        }
                     } else {
-                        if (nodes[pat].kind != N_CALL)
-                            check_die("constructor takes a payload, match it with parentheses, (_) to ignore it:", cname, cn);
-                        int bind = nodes[pf].next;
-                        if (bind < 0 || nodes[bind].next >= 0 ||
-                            nodes[bind].kind != N_IDENT)
-                            check_die("constructor pattern binds exactly one name:", cname, cn);
-                        if (!(nodes[bind].n==1 && nodes[bind].s[0]=='_')) {
-                            if (is_builtin_name(nodes[bind].s, nodes[bind].n)) {
-                                check_node = bind;
-                                check_die("reserved builtin name", nodes[bind].s, nodes[bind].n);
-                            }
-                            if (is_reserved_word(nodes[bind].s, nodes[bind].n)) {
-                                check_node = bind;
-                                check_die("reserved name", nodes[bind].s, nodes[bind].n);
-                            }
-                            int pt = en ? opt_payload_ty(en, enn, which) : TY_UNKNOWN;
-                            if (pt == TY_UNKNOWN)
-                                check_die("match binder needs a fully known payload type in", cname, cn);
-                            local_add(nodes[bind].s, nodes[bind].n, pt);
+                        if (nodes[alt].kind == N_IDENT)
+                            check_die("variable patterns are not supported, use _ instead of",
+                                      nodes[alt].s, nodes[alt].n);
+                        int lit = alt;
+                        if (nodes[lit].kind == N_UN && nodes[lit].n == 1 &&
+                            nodes[lit].s[0] == '-')
+                            lit = nodes[lit].child;
+                        if (nodes[lit].kind != N_INT &&
+                            nodes[lit].kind != N_FLOAT &&
+                            nodes[lit].kind != N_STRING &&
+                            nodes[lit].kind != N_BOOL)
+                            check_die("match pattern must be a literal or _ in",
+                                      "match", 5);
+                        check_expr(alt);
+                        int pt = infer(alt);
+                        if (sty != TY_UNKNOWN && pt != sty)
+                            check_die("match pattern type does not match subject in",
+                                      "match", 5);
+                        keys = malloc(sizeof(char *));
+                        keys[0] = pattern_key(alt);
+                        nkeys = 1; keys_cap = 1;
+                        if (sty == TY_BOOL) {
+                            alt_full = 1;
+                            cover_key = keys[0];
                         }
                     }
-                } else {
-                    if (nodes[pat].kind == N_IDENT)
-                        check_die("variable patterns are not supported, use _ instead of", nodes[pat].s, nodes[pat].n);
-                    int lit = pat;
-                    if (nodes[lit].kind == N_UN && nodes[lit].n==1 && nodes[lit].s[0]=='-')
-                        lit = nodes[lit].child;
-                    if (nodes[lit].kind != N_INT && nodes[lit].kind != N_FLOAT &&
-                        nodes[lit].kind != N_STRING && nodes[lit].kind != N_BOOL)
-                        check_die("match pattern must be a literal or _ in", "match", 5);
-                    check_expr(pat);
+                    /* Only an unguarded arm covers: a guarded arm
+                       may repeat a pattern an earlier guarded arm
+                       tried, but no arm may repeat what an
+                       unguarded arm covered. */
+                    for (int i = 0; i < nkeys; i++) {
+                        if (strset_has(&seen, keys[i]) ||
+                            strset_add(&arm_seen, keys[i]))
+                            check_die(dup_msg, dup_name, dup_n);
+                    }
+                    if (cover_key) {
+                        if (strset_has(&seen, cover_key) ||
+                            strset_has(&arm_full_set, cover_key))
+                            check_die(dup_msg, dup_name, dup_n);
+                        if (alt_full) {
+                            strset_add(&arm_full_set, cover_key);
+                            arm_full_count++;
+                        }
+                    }
+                    if (first_alt) {
+                        binder_s = alt_binder_s; binder_n = alt_binder_n;
+                        binder_ty = alt_binder_ty; first_alt = 0;
+                    } else if ((alt_binder_s == 0) != (binder_s == 0) ||
+                               (alt_binder_s &&
+                                (alt_binder_n != binder_n ||
+                                 strncmp(alt_binder_s, binder_s, binder_n))) ||
+                               alt_binder_ty != binder_ty)
+                        check_die("or-pattern alternatives must bind the same name with the same type in",
+                                  "match", 5);
+                    if (cover_key && !alt_full &&
+                        !(nkeys > 0 && cover_key == keys[0]))
+                        free(cover_key);
+                    free(keys);
+                    alt = nodes[pat].kind == N_ORPAT ? nodes[alt].next : -1;
+                }
+                if (guard < 0) {
+                    for (int i = 0; i < arm_seen.cap; i++)
+                        if (arm_seen.slots[i])
+                            strset_add(&seen, arm_seen.slots[i]);
+                    for (int i = 0; i < arm_full_set.cap; i++)
+                        if (arm_full_set.slots[i])
+                            strset_add(&seen, arm_full_set.slots[i]);
+                    ncovered += arm_full_count;
+                }
+                if (guard >= 0) {
+                    for (int i = 0; i < arm_seen.cap; i++)
+                        free(arm_seen.slots[i]);
+                    for (int i = 0; i < arm_full_set.cap; i++) {
+                        char *k = arm_full_set.slots[i];
+                        int shared = 0;
+                        for (int j = 0; j < arm_seen.cap; j++)
+                            if (arm_seen.slots[j] == k) shared = 1;
+                        if (k && !shared) free(k);
+                    }
+                }
+                free(arm_seen.slots);
+                free(arm_full_set.slots);
+                if (binder_s) local_add(binder_s, binder_n, binder_ty);
+                if (guard >= 0) {
+                    check_node = guard;
+                    check_expr(guard);
+                    int gt = infer(guard);
+                    if (gt != TY_BOOL && gt != TY_UNKNOWN)
+                        check_die("match guard must be bool in", "match", 5);
                     check_node = pat;
-                    int pt = infer(pat);
-                    if (sty != TY_UNKNOWN && pt != sty)
-                        check_die("match pattern type does not match subject in", "match", 5);
-                    if (strset_add(&seen, pattern_key(pat)))
-                        check_die("duplicate match arm in", "match", 5);
                 }
                 check_expr(body);
                 check_node = idx;
@@ -5501,7 +5809,8 @@ static void check_expr(int idx) {
                         check_die("match arms have different types in", "match", 5);
                 } else if (bt != TY_UNKNOWN && bt != arm_ty)
                     check_die("match arms have different types in", "match", 5);
-                else if (bt == TY_STRUCT || bt == TY_ENUM || bt == TY_OPTION || bt == TY_RESULT || bt == TY_FN) {
+                else if (bt == TY_STRUCT || bt == TY_ENUM ||
+                         bt == TY_OPTION || bt == TY_RESULT || bt == TY_FN) {
                     size_t bn = 0;
                     const char *btn = expr_type_name(body, &bn);
                     int conflict = 0;
@@ -5521,15 +5830,14 @@ static void check_expr(int idx) {
                     int si = sym_index_find(&struct_idx, struct_syms,
                                             nstruct_syms, 0, 0, en, enn);
                     int total = si >= 0 ? struct_syms[si].mut : 0;
-                    if (narms < total)
+                    if (ncovered < total)
                         check_die("match is not exhaustive, missing variants of", en, enn);
-                } else if ((sty == TY_OPTION || sty == TY_RESULT) && narms < 2)
+                } else if ((sty == TY_OPTION || sty == TY_RESULT) &&
+                           ncovered < 2)
                     check_die("match is not exhaustive, missing constructors of", en ? en : "match", en ? enn : 5);
                 else if (sty != TY_UNKNOWN &&
-                           !(sty == TY_BOOL && narms == 2) &&
-                           sty != TY_OPTION && sty != TY_RESULT)
-                    /* bool has two values; duplicate arms are
-                       already rejected, so two arms cover both */
+                         !(sty == TY_BOOL && ncovered == 2) &&
+                         sty != TY_OPTION && sty != TY_RESULT)
                     check_die("match is not exhaustive, add a _ arm in", "match", 5);
             }
             break;
@@ -6341,8 +6649,9 @@ static void check_no_tp_shadow(int idx, GenDecl *g) {
     }
     if (kind == N_ARM) {
         int pat = nodes[idx].child;
-        if (pat >= 0 && nodes[pat].kind == N_CALL) {
-            int bind = nodes[nodes[pat].child].next;
+        int balt = pat_binder_alt(pat);
+        if (balt >= 0) {
+            int bind = nodes[nodes[balt].child].next;
             if (bind >= 0 && nodes[bind].kind == N_IDENT &&
                 tp_index(g, nodes[bind].s, nodes[bind].n) >= 0) {
                 check_node = bind;
@@ -8415,13 +8724,13 @@ static void init_walk(int idx) {
             for (int arm = nodes[nd->child].next; arm >= 0; arm = nodes[arm].next) {
                 int pat = nodes[arm].child, body = nodes[pat].next;
                 int saved = init_nscope;
-                if (nodes[pat].kind == N_CALL) {
-                    int bind = nodes[nodes[pat].child].next;
-                    if (bind >= 0 && nodes[bind].kind == N_IDENT &&
-                        !(nodes[bind].n == 1 && nodes[bind].s[0] == '_'))
-                        init_scope_push(nodes[bind].s, nodes[bind].n);
+                int balt = pat_binder_alt(pat);
+                if (balt >= 0) {
+                    int bind = nodes[nodes[balt].child].next;
+                    init_scope_push(nodes[bind].s, nodes[bind].n);
                 }
                 init_walk(body);
+                if (nodes[body].next >= 0) init_walk(nodes[body].next);
                 init_scope_truncate(saved);
             }
             break;
@@ -11839,7 +12148,7 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
     if (nnodes >= ACHE_MODULE_MAX_NODES) { fprintf(stderr, "corrupt .acheb: too many nodes (limit %d)\n", ACHE_MODULE_MAX_NODES); exit(1); }
     if (r->at >= r->len) { fprintf(stderr, "corrupt .acheb: truncated\n"); exit(1); }
     int kind = r->p[r->at++];
-    if (kind > N_IMPL) { fprintf(stderr, "corrupt .acheb: bad node kind %d\n", kind); exit(1); }
+    if (kind > N_ORPAT) { fprintf(stderr, "corrupt .acheb: bad node kind %d\n", kind); exit(1); }
     /* pack writes a program root, a mut flag (0 or 1, and 1 only
        on a let), and 1-based positions that fit the int fields
        they are read back into. Anything else is not a module
@@ -12171,16 +12480,16 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
             [N_FLOAT]=0,[N_STRING]=0,[N_BOOL]=0,[N_NIL]=0,[N_ARRAY]=0,
             [N_STRUCT]=0,[N_ENUM]=0,[N_MATCH]=2,[N_ARM]=2,
             [N_BREAK]=0,[N_CONTINUE]=0,[N_FNTYPE]=1,
-            [N_TPARAM]=0,[N_TYPEAPP]=1,[N_TRAIT]=0,[N_IMPL]=1 };
+            [N_TPARAM]=0,[N_TYPEAPP]=1,[N_TRAIT]=0,[N_IMPL]=1,[N_ORPAT]=2 };
         static const int max_kids[] = {
             [N_PROGRAM]=-1,[N_USE]=-1,[N_FN]=-1,[N_PARAM]=1,[N_BLOCK]=-1,
             [N_LET]=2,[N_IF]=3,[N_FOR]=2,[N_WHILE]=2,[N_RETURN]=1,
             [N_EXPR]=1,[N_CALL]=-1,[N_FIELD]=1,[N_INDEX]=2,[N_BIN]=2,
             [N_UN]=1,[N_TRY]=1,[N_LAMBDA]=-1,[N_IDENT]=0,[N_INT]=0,
             [N_FLOAT]=0,[N_STRING]=0,[N_BOOL]=0,[N_NIL]=0,[N_ARRAY]=-1,
-            [N_STRUCT]=-1,[N_ENUM]=-1,[N_MATCH]=-1,[N_ARM]=2,
+            [N_STRUCT]=-1,[N_ENUM]=-1,[N_MATCH]=-1,[N_ARM]=3,
             [N_BREAK]=0,[N_CONTINUE]=0,[N_FNTYPE]=-1,
-            [N_TPARAM]=-1,[N_TYPEAPP]=-1,[N_TRAIT]=-1,[N_IMPL]=-1 };
+            [N_TPARAM]=-1,[N_TYPEAPP]=-1,[N_TRAIT]=-1,[N_IMPL]=-1,[N_ORPAT]=-1 };
         int bad = kids < (uint64_t)min_kids[kind] ||
                   (max_kids[kind] >= 0 && kids > (uint64_t)max_kids[kind]);
         int i = 0;
@@ -12301,6 +12610,8 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
                 break;
             }
             case N_MATCH: bad = i == 0 ? !expr : ck != N_ARM; break;
+            case N_ARM: bad = i == 0 ? !(expr || ck == N_ORPAT) : !expr; break;
+            case N_ORPAT: bad = !expr; break;
             case N_LET:
                 /* the optional second child is the annotation:
                    an ident naming a scalar type, or an array
@@ -12324,12 +12635,25 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
                binding one is not pack output. The binder is
                the ident after the variant field in the arm's
                pattern call; other idents are references. */
-            if (kind == N_ARM && i == 0 && ck == N_CALL) {
-                int pf = nodes[c].child;
-                int bind = pf >= 0 ? nodes[pf].next : -1;
-                if (bind >= 0 && nodes[bind].kind == N_IDENT &&
-                    is_reserved_word(nodes[bind].s, nodes[bind].n))
-                    bad = 1;
+            if (kind == N_ARM && i == 0) {
+                int balt = pat_binder_alt(c);
+                if (balt >= 0) {
+                    int bind = nodes[nodes[balt].child].next;
+                    if (is_reserved_word(nodes[bind].s, nodes[bind].n))
+                        bad = 1;
+                }
+                /* every alternative's binder, not just the first */
+                if (ck == N_ORPAT)
+                    for (int alt = nodes[c].child; alt >= 0 && !bad;
+                         alt = nodes[alt].next) {
+                        int ab = pat_binder_alt(alt);
+                        if (ab >= 0) {
+                            int bind = nodes[nodes[ab].child].next;
+                            if (is_reserved_word(nodes[bind].s,
+                                                 nodes[bind].n))
+                                bad = 1;
+                        }
+                    }
             }
             if (trydot && kind != N_FIELD) bad = 1;
             if (range && !(kind == N_FOR && i == 0)) bad = 1;
@@ -12340,7 +12664,8 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
             if (kind == N_MATCH && i > 0 && !last && ck == N_ARM) {
                 int pat = nodes[c].child;
                 if (pat >= 0 && nodes[pat].kind == N_IDENT &&
-                    nodes[pat].n == 1 && nodes[pat].s[0] == '_')
+                    nodes[pat].n == 1 && nodes[pat].s[0] == '_' &&
+                    nodes[nodes[pat].next].next < 0)
                     bad = 1;
             }
             /* an assignment target is an ident or a field/index
@@ -12434,12 +12759,56 @@ static void pattern_key_cache_free(void) {
     free(pat_cache);
     pat_cache = 0; pat_cache_cap = pat_cache_count = 0;
 }
+static int bstrset_has(BStrSet *set, const char *key, uint64_t hash) {
+    if (!set->cap) return 0;
+    size_t j = hash & (set->cap - 1);
+    while (set->slots[j]) {
+        if (set->slots[j] == key ||
+            (set->hashes[j] == hash && !strcmp(set->slots[j], key)))
+            return 1;
+        j = (j + 1) & (set->cap - 1);
+    }
+    return 0;
+}
+static int loader_subpattern_full(int bind) {
+    if (bind < 0 || nodes[bind].next >= 0)
+        corrupt_ctx("bad match pattern");
+    if (nodes[bind].kind == N_IDENT) {
+        if (!(nodes[bind].n == 1 && nodes[bind].s[0] == '_') &&
+            is_builtin_name(nodes[bind].s, nodes[bind].n))
+            corrupt_ctx("reserved builtin name");
+        return 1;
+    }
+    /* nested literal, or an or of literals: partial cover */
+    int stack[64]; int sp = 0;
+    stack[sp++] = bind;
+    while (sp > 0) {
+        int sub = stack[--sp];
+        if (nodes[sub].kind == N_BIN && nodes[sub].n == 1 &&
+            nodes[sub].s[0] == '|') {
+            if (sp + 2 > 64) corrupt_ctx("bad match pattern");
+            stack[sp++] = nodes[sub].child;
+            stack[sp++] = nodes[nodes[sub].child].next;
+            continue;
+        }
+        int lit = sub;
+        if (nodes[lit].kind == N_UN && nodes[lit].n == 1 &&
+            nodes[lit].s[0] == '-')
+            lit = nodes[lit].child;
+        if (nodes[lit].kind != N_INT && nodes[lit].kind != N_FLOAT &&
+            nodes[lit].kind != N_STRING && nodes[lit].kind != N_BOOL)
+            corrupt_ctx("bad match pattern");
+        if (lit != sub && nodes[lit].kind != N_INT &&
+            nodes[lit].kind != N_FLOAT)
+            corrupt_ctx("bad match pattern");
+    }
+    return 0;
+}
 static void validate_match_arms(int idx) {
-    /* Literal arms duplicate by value, so distinct spellings of
-       one value still meet in the canonical-key set; but the same
-       interned literal seen again is a duplicate by identity,
-       caught before pattern_key copies and hashes its whole text
-       again. Variant arms are exact by identity of both names. */
+    /* Only an unguarded arm covers: a guarded arm may repeat a
+       pattern an earlier guarded arm tried, but no arm may
+       repeat what an unguarded arm covered. A nested literal
+       is partial cover, keyed by variant plus literal. */
     BStrSet seen = {0, 0, 0, 0};
     IdSet seen_variants = {0, 0, 0};
     int narms = 0;
@@ -12447,68 +12816,85 @@ static void validate_match_arms(int idx) {
          arm = nodes[arm].next) {
         narms++;
         int pat = nodes[arm].child;
-        int wild = nodes[pat].kind == N_IDENT && nodes[pat].n == 1 &&
-                   nodes[pat].s[0] == '_';
-        int lit = pat;
-        if (nodes[lit].kind == N_UN && nodes[lit].n == 1 &&
-            nodes[lit].s[0] == '-')
-            lit = nodes[lit].child;
-        if (wild) continue; /* last-arm shape checked while reading */
-        if (nodes[lit].kind == N_INT || nodes[lit].kind == N_FLOAT ||
-            nodes[lit].kind == N_STRING || nodes[lit].kind == N_BOOL) {
-            if (lit != pat && nodes[lit].kind != N_INT &&
-                nodes[lit].kind != N_FLOAT)
+        int body = nodes[pat].next;
+        int guarded = body >= 0 && nodes[body].next >= 0;
+        int alt = nodes[pat].kind == N_ORPAT ? nodes[pat].child : pat;
+        for (; alt >= 0;
+             alt = nodes[pat].kind == N_ORPAT ? nodes[alt].next : -1) {
+            int wild = nodes[alt].kind == N_IDENT && nodes[alt].n == 1 &&
+                       nodes[alt].s[0] == '_';
+            if (wild) {
+                if (nodes[pat].kind == N_ORPAT)
+                    corrupt_ctx("bad match pattern");
+                continue;
+            }
+            int lit = alt;
+            if (nodes[lit].kind == N_UN && nodes[lit].n == 1 &&
+                nodes[lit].s[0] == '-')
+                lit = nodes[lit].child;
+            if (nodes[lit].kind == N_INT || nodes[lit].kind == N_FLOAT ||
+                nodes[lit].kind == N_STRING || nodes[lit].kind == N_BOOL) {
+                if (lit != alt && nodes[lit].kind != N_INT &&
+                    nodes[lit].kind != N_FLOAT)
+                    corrupt_ctx("bad match pattern");
+                uint64_t hash;
+                char *key = pattern_key_cached(alt, lit, &hash);
+                if (guarded) {
+                    if (bstrset_has(&seen, key, hash))
+                        corrupt_ctx("duplicate match arm");
+                } else if (bstrset_add(&seen, key, hash))
+                    corrupt_ctx("duplicate match arm");
+                continue;
+            }
+            if (nodes[alt].kind == N_IDENT &&
+                is_ctor_name(nodes[alt].s, nodes[alt].n, "None")) {
+                if (guarded) {
+                    if (idset_has(&seen_variants, nodes[alt].s, nodes[alt].s))
+                        corrupt_ctx("duplicate match arm");
+                } else if (idset_add(&seen_variants, nodes[alt].s,
+                                     nodes[alt].s))
+                    corrupt_ctx("duplicate match arm");
+                continue;
+            }
+            if (nodes[alt].kind == N_CALL &&
+                nodes[nodes[alt].child].kind == N_IDENT &&
+                (is_ctor_name(nodes[nodes[alt].child].s,
+                              nodes[nodes[alt].child].n, "Some") ||
+                 is_ctor_name(nodes[nodes[alt].child].s,
+                              nodes[nodes[alt].child].n, "Ok") ||
+                 is_ctor_name(nodes[nodes[alt].child].s,
+                              nodes[nodes[alt].child].n, "Err"))) {
+                int bind = nodes[nodes[alt].child].next;
+                int full = loader_subpattern_full(bind);
+                if (full) {
+                    if (guarded) {
+                        if (idset_has(&seen_variants, nodes[nodes[alt].child].s,
+                                      nodes[nodes[alt].child].s))
+                            corrupt_ctx("duplicate match arm");
+                    } else if (idset_add(&seen_variants,
+                                         nodes[nodes[alt].child].s,
+                                         nodes[nodes[alt].child].s))
+                        corrupt_ctx("duplicate match arm");
+                }
+                continue;
+            }
+            int pf = nodes[alt].kind == N_CALL ? nodes[alt].child : alt;
+            if (nodes[pf].kind != N_FIELD ||
+                nodes[nodes[pf].child].kind != N_IDENT)
                 corrupt_ctx("bad match pattern");
-            uint64_t hash;
-            char *key = pattern_key_cached(pat, lit, &hash);
-            if (bstrset_add(&seen, key, hash))
-                corrupt_ctx("duplicate match arm");
-            continue;
+            int full = 1;
+            if (nodes[alt].kind == N_CALL)
+                full = loader_subpattern_full(nodes[pf].next);
+            if (full) {
+                int base = nodes[pf].child;
+                if (guarded) {
+                    if (idset_has(&seen_variants, nodes[base].s, nodes[pf].s))
+                        corrupt_ctx("duplicate match arm");
+                } else if (idset_add(&seen_variants, nodes[base].s,
+                                     nodes[pf].s))
+                    corrupt_ctx("duplicate match arm");
+            }
         }
-        /* A constructor pattern is None or Some/Ok/Err(binder). */
-        if (nodes[pat].kind == N_IDENT &&
-            is_ctor_name(nodes[pat].s, nodes[pat].n, "None")) {
-            if (idset_add(&seen_variants, nodes[pat].s, nodes[pat].s))
-                corrupt_ctx("duplicate match arm");
-            continue;
-        }
-        if (nodes[pat].kind == N_CALL &&
-            nodes[nodes[pat].child].kind == N_IDENT &&
-            (is_ctor_name(nodes[nodes[pat].child].s,
-                          nodes[nodes[pat].child].n, "Some") ||
-             is_ctor_name(nodes[nodes[pat].child].s,
-                          nodes[nodes[pat].child].n, "Ok") ||
-             is_ctor_name(nodes[nodes[pat].child].s,
-                          nodes[nodes[pat].child].n, "Err"))) {
-            int bind = nodes[nodes[pat].child].next;
-            if (bind < 0 || nodes[bind].next >= 0 ||
-                nodes[bind].kind != N_IDENT)
-                corrupt_ctx("bad match pattern");
-            if (!(nodes[bind].n == 1 && nodes[bind].s[0] == '_') &&
-                is_builtin_name(nodes[bind].s, nodes[bind].n))
-                corrupt_ctx("reserved builtin name");
-            if (idset_add(&seen_variants, nodes[nodes[pat].child].s,
-                          nodes[nodes[pat].child].s))
-                corrupt_ctx("duplicate match arm");
-            continue;
-        }
-        /* A variant pattern is E.A or E.A(binder), one binder. */
-        int pf = nodes[pat].kind == N_CALL ? nodes[pat].child : pat;
-        if (nodes[pf].kind != N_FIELD ||
-            nodes[nodes[pf].child].kind != N_IDENT)
-            corrupt_ctx("bad match pattern");
-        if (nodes[pat].kind == N_CALL) {
-            int bind = nodes[pf].next;
-            if (bind < 0 || nodes[bind].next >= 0 ||
-                nodes[bind].kind != N_IDENT)
-                corrupt_ctx("bad match pattern");
-            if (!(nodes[bind].n == 1 && nodes[bind].s[0] == '_') &&
-                is_builtin_name(nodes[bind].s, nodes[bind].n))
-                corrupt_ctx("reserved builtin name");
-        }
-        int base = nodes[pf].child;
-        if (idset_add(&seen_variants, nodes[base].s, nodes[pf].s))
-            corrupt_ctx("duplicate match arm");
     }
     bstrset_free(&seen);
     idset_free(&seen_variants);
@@ -13051,6 +13437,30 @@ static const char *rw_own_lookup(const char *name) {
         if (!strcmp(rw_own_names[i], name)) return rw_own_canon[i];
     return 0;
 }
+static void rw_walk(int node);
+static void rw_pattern(int pat) {
+    if (pat < 0) return;
+    if (nodes[pat].kind == N_ORPAT) {
+        for (int alt = nodes[pat].child; alt >= 0; alt = nodes[alt].next)
+            rw_pattern(alt);
+        return;
+    }
+    if (nodes[pat].kind == N_CALL) {
+        int callee = nodes[pat].child;
+        rw_walk(callee);
+        int b = callee >= 0 ? nodes[callee].next : -1;
+        while (b >= 0) {
+            if (nodes[b].kind == N_IDENT) {
+                char *nm = mod_dupn(nodes[b].s, nodes[b].n);
+                rw_locals = mod_set_add(rw_locals, nm);
+                free(nm);
+            }
+            b = nodes[b].next;
+        }
+    } else if (nodes[pat].kind == N_FIELD) {
+        rw_walk(pat);
+    }
+}
 static void rw_walk(int node) {
     if (node < 0) return;
     int kind = nodes[node].kind;
@@ -13191,23 +13601,10 @@ static void rw_walk(int node) {
             char *saved = rw_locals;
             rw_locals = mod_dup(saved);
             if (pat >= 0) {
-                if (nodes[pat].kind == N_CALL) {
-                    int callee = nodes[pat].child;
-                    rw_walk(callee);
-                    int b = callee >= 0 ? nodes[callee].next : -1;
-                    while (b >= 0) {
-                        if (nodes[b].kind == N_IDENT) {
-                            char *nm = mod_dupn(nodes[b].s,
-                                                nodes[b].n);
-                            rw_locals = mod_set_add(rw_locals, nm);
-                            free(nm);
-                        }
-                        b = nodes[b].next;
-                    }
-                } else if (nodes[pat].kind == N_FIELD) {
-                    rw_walk(pat);
-                }
+                rw_pattern(pat);
                 rw_walk(nodes[pat].next);
+                if (nodes[nodes[pat].next].next >= 0)
+                    rw_walk(nodes[nodes[pat].next].next);
             }
             free(rw_locals); rw_locals = saved;
             arm = nodes[arm].next;

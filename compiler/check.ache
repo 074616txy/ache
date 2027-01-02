@@ -707,19 +707,44 @@ fn parse_primary() -> int {
             let arm = new_node("arm", "")
             nline[arm] = tline[tp]
             ncol[arm] = tcol[tp]
+            let mut pat = -1
             if is_op("-") {
                 tp += 1
-                let pat = new_node("un", "-")
+                pat = new_node("un", "-")
                 add_child(pat, parse_postfix())
-                add_child(arm, pat)
             } else {
-                add_child(arm, parse_postfix())
+                pat = parse_postfix()
+            }
+            if is_op("|") {
+                let orp = new_node_at("orpat", "", nline[pat], ncol[pat])
+                add_child(orp, pat)
+                while is_op("|") {
+                    tp += 1
+                    if is_op("-") {
+                        tp += 1
+                        let alt = new_node("un", "-")
+                        add_child(alt, parse_postfix())
+                        add_child(orp, alt)
+                    } else {
+                        add_child(orp, parse_postfix())
+                    }
+                }
+                pat = orp
+            }
+            add_child(arm, pat)
+            let mut guard = -1
+            if is_kw("if") {
+                tp += 1
+                guard = parse_expr()
             }
             expect_op("=>")
             let saved_depth = bracket_depth
             bracket_depth = 0
             add_child(arm, parse_expr())
             bracket_depth = saved_depth
+            if guard >= 0 {
+                add_child(arm, guard)
+            }
             add_child(node, arm)
             require_comma_sep()
         }
@@ -2995,8 +3020,9 @@ fn expr_aliases_immutable(idx: int, shadow: string) -> bool {
             let pat = nchild[arm]
             let body = nnext[pat]
             let mut sh = shadow
-                        if nkind[pat] == "call" {
-                let pf = nchild[pat]
+            let balt = pat_binder_alt(pat)
+            if balt >= 0 {
+                let pf = nchild[balt]
                 let bind = nnext[pf]
                 if bind >= 0 && nkind[bind] == "ident" &&
                    ntext[bind] != "_" {
@@ -3012,6 +3038,10 @@ fn expr_aliases_immutable(idx: int, shadow: string) -> bool {
                 }
             }
             if expr_aliases_immutable(body, sh) {
+                return true
+            }
+            if nnext[body] >= 0 &&
+               expr_aliases_immutable(nnext[body], sh) {
                 return true
             }
             arm = nnext[arm]
@@ -3414,8 +3444,9 @@ fn infer_compute(idx: int) -> int {
         let pat = nchild[arm]
         let body = nnext[pat]
         let mut bound = false
-        if nkind[pat] == "call" {
-            let pf = nchild[pat]
+        let balt = pat_binder_alt(pat)
+        if balt >= 0 {
+            let pf = nchild[balt]
             let bind = nnext[pf]
             if bind >= 0 && nkind[bind] == "ident" && ntext[bind] != "_" &&
                nkind[pf] == "field" {
@@ -3742,8 +3773,9 @@ fn check_no_tp_shadow(idx: int, decl: int) {
     }
     if kind == "arm" {
         let pat = nchild[idx]
-        if pat >= 0 && nkind[pat] == "call" {
-            let bind = nnext[nchild[pat]]
+        let balt = pat_binder_alt(pat)
+        if balt >= 0 {
+            let bind = nnext[nchild[balt]]
             if bind >= 0 && nkind[bind] == "ident" &&
                tp_index(decl, ntext[bind]) >= 0 {
                 check_node = bind
@@ -5330,8 +5362,9 @@ fn expr_type_name_compute(idx: int) -> string {
             // spells Option[?] and fits any annotation
             let pat = nchild[arm]
             let mut bound = false
-            if nkind[pat] == "call" {
-                let pf = nchild[pat]
+            let balt = pat_binder_alt(pat)
+            if balt >= 0 {
+                let pf = nchild[balt]
                 let bind = nnext[pf]
                 if bind >= 0 && nkind[bind] == "ident" &&
                    ntext[bind] != "_" {
@@ -6099,13 +6132,14 @@ fn scan_lambda_body(idx: int, lam: int) {
         while arm >= 0 {
             let pat = nchild[arm]
             let saved = len(bound_name)
-            if nkind[pat] == "call" {
-                let bind = nnext[nchild[pat]]
-                if bind >= 0 && nkind[bind] == "ident" {
-                    push(bound_name, ntext[bind])
-                }
+            let balt = pat_binder_alt(pat)
+            if balt >= 0 {
+                push(bound_name, ntext[nnext[nchild[balt]]])
             }
             scan_lambda_body(nnext[pat], lam)
+            if nnext[nnext[pat]] >= 0 {
+                scan_lambda_body(nnext[nnext[pat]], lam)
+            }
             truncate(bound_name, saved)
             arm = nnext[arm]
         }
@@ -6855,6 +6889,98 @@ fn check_call(idx: int) {
 // 1.50 and 1.5, and -0 is 0. Floats compare as decimal text, so
 // two spellings that round to the same double but differ as
 // decimals are not caught.
+// Nested pattern inside a constructor: a binder or _ covers the
+// whole payload; a literal (or an or of literals) covers only
+// those values, so the arm is partial like a guarded arm.
+let mut sub_binder_name = ""
+let mut sub_binder_ty = 5
+let mut sub_full = false
+let mut sub_keys = [""]
+
+fn check_subpattern(sub: int, pt: int, owner: string) {
+    sub_binder_name = ""
+    sub_binder_ty = 5
+    sub_full = false
+    sub_keys = [""]
+    if nkind[sub] == "ident" {
+        if ntext[sub] == "_" {
+            sub_full = true
+            return
+        }
+        if is_reserved(ntext[sub]) {
+            check_node = sub
+            check_die("reserved builtin name", ntext[sub])
+        }
+        if is_reserved_word(ntext[sub]) {
+            check_node = sub
+            check_die("reserved name", ntext[sub])
+        }
+        sub_binder_name = ntext[sub]
+        sub_binder_ty = pt
+        sub_full = true
+        return
+    }
+    if nkind[sub] == "bin" && ntext[sub] == "|" {
+        check_subpattern_lit(nchild[sub], pt, owner)
+        check_subpattern_lit(nnext[nchild[sub]], pt, owner)
+        return
+    }
+    check_subpattern_lit(sub, pt, owner)
+}
+
+fn check_subpattern_lit(sub: int, pt: int, owner: string) {
+    if nkind[sub] == "bin" && ntext[sub] == "|" {
+        check_subpattern_lit(nchild[sub], pt, owner)
+        check_subpattern_lit(nnext[nchild[sub]], pt, owner)
+        return
+    }
+    let mut lit = sub
+    if nkind[lit] == "un" && ntext[lit] == "-" {
+        lit = nchild[lit]
+    }
+    if nkind[lit] != "int" && nkind[lit] != "float" &&
+       nkind[lit] != "string" && nkind[lit] != "bool" {
+        check_die("nested pattern must be a literal, a name, or _ in",
+                  owner)
+    }
+    check_expr(sub)
+    if pt != 5 && infer(sub) != pt {
+        check_die("nested pattern type does not match payload in", owner)
+    }
+    let key = pattern_key(sub)
+    let mut i = 1
+    while i < len(sub_keys) {
+        if sub_keys[i] == key {
+            check_die("duplicate nested pattern in", owner)
+        }
+        i += 1
+    }
+    push(sub_keys, key)
+}
+
+// The alternative that binds a name, or -1: or-pattern
+// alternatives bind the same name, so the first one speaks
+// for the arm in walks that only need the binder.
+fn pat_binder_alt(pat: int) -> int {
+    if nkind[pat] == "orpat" {
+        let mut alt = nchild[pat]
+        while alt >= 0 {
+            if pat_binder_alt(alt) >= 0 {
+                return alt
+            }
+            alt = nnext[alt]
+        }
+        return -1
+    }
+    if nkind[pat] == "call" {
+        let bind = nnext[nchild[pat]]
+        if bind >= 0 && nkind[bind] == "ident" && ntext[bind] != "_" {
+            return pat
+        }
+    }
+    return -1
+}
+
 fn pattern_key(pat: int) -> string {
     let mut neg = false
     let mut lit = pat
@@ -7243,6 +7369,7 @@ fn check_expr_inner(idx: int) {
         }
         let mut narms = 0
         let mut has_wild = false
+        let mut ncovered = 0
         let mut arm_ty = 5
         let mut saw_empty = false
         let mut arm_tn = ""
@@ -7252,159 +7379,248 @@ fn check_expr_inner(idx: int) {
             narms += 1
             let pat = nchild[arm]
             let body = nnext[pat]
-            // arm errors point at the pattern, not the match
+            let guard = nnext[body]
             check_node = pat
             let saved = nsyms
-            let wild = nkind[pat] == "ident" && ntext[pat] == "_"
-            if wild {
-                if nnext[arm] >= 0 {
-                    check_die("wildcard arm must be last in", "match")
-                }
-                has_wild = true
-            } else if sty == 10 {
-                let mut pf = pat
-                if nkind[pat] == "call" {
-                    pf = nchild[pat]
-                }
-                check_node = pf
-                if nkind[pf] != "field" || nkind[nchild[pf]] != "ident" ||
-                   !is_enum(ntext[nchild[pf]]) {
-                    check_die("enum match pattern must be a variant:", "match")
-                }
-                let base = nchild[pf]
-                if en != "" && ntext[base] != en {
-                    check_die("pattern is a variant of a different enum:",
-                              ntext[pf])
-                }
-                let vi = var_find(ntext[base], ntext[pf])
-                if vi == 0 {
-                    check_die("unknown variant", ntext[pf])
-                }
-                let tag = var_tag[vi]
-                // hash set, not a scan of previous arms: duplicate
-                // checking must stay near-linear in the arm count
-                if map_has(seen, "v:" + str(tag)) {
-                    check_die("duplicate match arm for variant", ntext[pf])
-                }
-                map_set(seen, "v:" + str(tag), 1)
-                let pt = var_ty[vi]
-                if nkind[pat] != "call" && pt != 4 {
-                    // a bare payload variant would silently drop
-                    // the payload; (_) says so explicitly
-                    check_die("variant takes a payload, match it with parentheses, (_) to ignore it:",
-                              ntext[pf])
-                }
-                if nkind[pat] == "call" {
-                    if pt == 4 {
-                        check_die("variant takes no payload, match it without parentheses:",
+            let mut binder_name = ""
+            let mut binder_ty = 5
+            let mut first_alt = true
+            let mut arm_seen = map_new()
+            let mut arm_full = map_new()
+            let mut arm_full_count = 0
+            let mut alt = pat
+            if nkind[pat] == "orpat" {
+                alt = nchild[pat]
+            }
+            while alt >= 0 {
+                check_node = alt
+                let mut alt_binder = ""
+                let mut alt_binder_ty = 5
+                let mut alt_full = false
+                let mut cover_key = ""
+                let mut dup_msg = "duplicate match arm in"
+                let mut dup_name = "match"
+                let mut keys = [""]
+                let wild = nkind[alt] == "ident" && ntext[alt] == "_"
+                if wild {
+                    if nkind[pat] == "orpat" {
+                        check_die("wildcard cannot be an or-pattern alternative in",
+                                  "match")
+                    }
+                    if guard < 0 {
+                        if nnext[arm] >= 0 {
+                            check_die("wildcard arm must be last in", "match")
+                        }
+                        has_wild = true
+                    }
+                } else if sty == 10 {
+                    let mut pf = alt
+                    if nkind[alt] == "call" {
+                        pf = nchild[alt]
+                    }
+                    if nkind[pf] != "field" || nkind[nchild[pf]] != "ident" ||
+                       !is_enum(ntext[nchild[pf]]) {
+                        check_die("enum match pattern must be a variant:", "match")
+                    }
+                    check_node = pf
+                    let base = nchild[pf]
+                    if en != "" && ntext[base] != en {
+                        check_die("pattern is a variant of a different enum:",
                                   ntext[pf])
                     }
-                    let bind = nnext[pf]
-                    if bind < 0 || nnext[bind] >= 0 ||
-                       nkind[bind] != "ident" {
-                        check_die("variant pattern binds exactly one name:",
+                    let tag = variant_tag(ntext[base], ntext[pf])
+                    if tag < 0 {
+                        check_die("unknown variant", ntext[pf])
+                    }
+                    dup_msg = "duplicate match arm for variant"
+                    dup_name = ntext[pf]
+                    cover_key = "v:" + str(tag)
+                    let pt = variant_payload(ntext[base], ntext[pf])
+                    if nkind[alt] != "call" && pt != 4 {
+                        check_die("variant takes a payload, match it with parentheses, (_) to ignore it:",
                                   ntext[pf])
                     }
-                    if ntext[bind] != "_" {
-                        if is_reserved(ntext[bind]) {
-                            check_node = bind
-                            check_die("reserved builtin name", ntext[bind])
+                    if nkind[alt] == "call" {
+                        if pt == 4 {
+                            check_die("variant takes no payload, match it without parentheses:",
+                                  ntext[pf])
                         }
-                        if is_reserved_word(ntext[bind]) {
-                            check_node = bind
-                            check_die("reserved name", ntext[bind])
+                        let bind = nnext[pf]
+                        if bind < 0 || nnext[bind] >= 0 {
+                            check_die("variant pattern binds exactly one name:",
+                                  ntext[pf])
                         }
-                        sym_add(ntext[bind], pt, "", 0)
-                    }
-                }
-            } else if sty == 14 || sty == 15 {
-                let mut pf = pat
-                if nkind[pat] == "call" {
-                    pf = nchild[pat]
-                }
-                let mut cname = ""
-                if nkind[pf] == "ident" {
-                    cname = ntext[pf]
-                }
-                let is_some = cname == "Some"
-                let is_none = cname == "None"
-                let is_ok = cname == "Ok"
-                let is_err = cname == "Err"
-                if sty == 14 && !is_some && !is_none {
-                    check_die("Option match pattern must be Some or None in",
-                              "match")
-                }
-                if sty == 15 && !is_ok && !is_err {
-                    check_die("Result match pattern must be Ok or Err in",
-                              "match")
-                }
-                if map_has(seen, "c:" + cname) {
-                    check_die("duplicate match arm for constructor", cname)
-                }
-                map_set(seen, "c:" + cname, 1)
-                if is_none {
-                    if nkind[pat] == "call" {
-                        check_die("None takes no payload, match it without parentheses:",
-                                  cname)
-                    }
-                } else {
-                    if nkind[pat] != "call" {
-                        check_die("constructor takes a payload, match it with parentheses, (_) to ignore it:",
-                                  cname)
-                    }
-                    let bind = nnext[pf]
-                    if bind < 0 || nnext[bind] >= 0 ||
-                       nkind[bind] != "ident" {
-                        check_die("constructor pattern binds exactly one name:",
-                                  cname)
-                    }
-                    if ntext[bind] != "_" {
-                        if is_reserved(ntext[bind]) {
-                            check_node = bind
-                            check_die("reserved builtin name", ntext[bind])
+                        check_subpattern(bind, pt, ntext[pf])
+                        alt_binder = sub_binder_name
+                        alt_binder_ty = sub_binder_ty
+                        alt_full = sub_full
+                        if alt_full {
+                            push(keys, cover_key)
+                        } else {
+                            let mut ki = 1
+                            while ki < len(sub_keys) {
+                                push(keys, cover_key + ":" + sub_keys[ki])
+                                ki += 1
+                            }
                         }
-                        if is_reserved_word(ntext[bind]) {
-                            check_node = bind
-                            check_die("reserved name", ntext[bind])
+                    } else {
+                        alt_full = true
+                        push(keys, cover_key)
+                    }
+                } else if sty == 14 || sty == 15 {
+                    let mut pf = alt
+                    if nkind[alt] == "call" {
+                        pf = nchild[alt]
+                    }
+                    let mut cname = ""
+                    if nkind[pf] == "ident" {
+                        cname = ntext[pf]
+                    }
+                    let is_some = cname == "Some"
+                    let is_none = cname == "None"
+                    let is_ok = cname == "Ok"
+                    let is_err = cname == "Err"
+                    if sty == 14 && !is_some && !is_none {
+                        check_die("Option match pattern must be Some or None in",
+                                  "match")
+                    }
+                    if sty == 15 && !is_ok && !is_err {
+                        check_die("Result match pattern must be Ok or Err in",
+                                  "match")
+                    }
+                    dup_msg = "duplicate match arm for constructor"
+                    dup_name = cname
+                    cover_key = "c:" + cname
+                    if is_none {
+                        if nkind[alt] == "call" {
+                            check_die("None takes no payload, match it without parentheses:",
+                                  cname)
+                        }
+                        alt_full = true
+                        push(keys, cover_key)
+                    } else {
+                        if nkind[alt] != "call" {
+                            check_die("constructor takes a payload, match it with parentheses, (_) to ignore it:",
+                                  cname)
+                        }
+                        let bind = nnext[pf]
+                        if bind < 0 || nnext[bind] >= 0 {
+                            check_die("constructor pattern binds exactly one name:",
+                                  cname)
                         }
                         let mut which = 0
                         if is_err {
                             which = 1
                         }
-                        if opt_payload_ty(en, which) == 5 {
+                        let pt = opt_payload_ty(en, which)
+                        check_subpattern(bind, pt, cname)
+                        alt_binder = sub_binder_name
+                        alt_binder_ty = sub_binder_ty
+                        if alt_binder != "" && pt == 5 {
                             check_die("match binder needs a fully known payload type in",
                                       cname)
                         }
-                        sym_add(ntext[bind], opt_payload_ty(en, which),
-                                "", 0)
+                        alt_full = sub_full
+                        if alt_full {
+                            push(keys, cover_key)
+                        } else {
+                            let mut ki = 1
+                            while ki < len(sub_keys) {
+                                push(keys, cover_key + ":" + sub_keys[ki])
+                                ki += 1
+                            }
+                        }
+                    }
+                } else {
+                    if nkind[alt] == "ident" {
+                        check_die("variable patterns are not supported, use _ instead of",
+                                  ntext[alt])
+                    }
+                    let mut lit = alt
+                    if nkind[lit] == "un" && ntext[lit] == "-" {
+                        lit = nchild[lit]
+                    }
+                    if nkind[lit] != "int" && nkind[lit] != "float" &&
+                       nkind[lit] != "string" && nkind[lit] != "bool" {
+                        check_die("match pattern must be a literal or _ in",
+                                  "match")
+                    }
+                    check_expr(alt)
+                    let pt = infer(alt)
+                    if sty != 5 && pt != sty {
+                        check_die("match pattern type does not match subject in",
+                                  "match")
+                    }
+                    push(keys, pattern_key(alt))
+                    if sty == 2 {
+                        alt_full = true
+                        cover_key = keys[1]
                     }
                 }
-            } else {
-                if nkind[pat] == "ident" {
-                    check_die("variable patterns are not supported, use _ instead of",
-                              ntext[pat])
+                // duplicate / coverage registration: only an
+                // unguarded arm covers; a guarded arm may repeat
+                // a pattern an earlier guarded arm tried, but no
+                // arm may repeat what an unguarded arm covered
+                let mut ki = 1
+                while ki < len(keys) {
+                    if map_has(seen, keys[ki]) ||
+                       map_has(arm_seen, keys[ki]) {
+                        check_die(dup_msg, dup_name)
+                    }
+                    map_set(arm_seen, keys[ki], 1)
+                    ki += 1
                 }
-                let mut lit = pat
-                if nkind[lit] == "un" && ntext[lit] == "-" {
-                    lit = nchild[lit]
+                if cover_key != "" {
+                    if map_has(seen, cover_key) ||
+                       map_has(arm_full, cover_key) {
+                        check_die(dup_msg, dup_name)
+                    }
+                    if alt_full {
+                        map_set(arm_full, cover_key, 1)
+                        arm_full_count += 1
+                    }
                 }
-                if nkind[lit] != "int" && nkind[lit] != "float" &&
-                   nkind[lit] != "string" && nkind[lit] != "bool" {
-                    check_die("match pattern must be a literal or _ in",
+                if first_alt {
+                    binder_name = alt_binder
+                    binder_ty = alt_binder_ty
+                    first_alt = false
+                } else if alt_binder != binder_name ||
+                          alt_binder_ty != binder_ty {
+                    check_die("or-pattern alternatives must bind the same name with the same type in",
                               "match")
                 }
-                check_expr(pat)
+                if nkind[pat] == "orpat" {
+                    alt = nnext[alt]
+                } else {
+                    alt = -1
+                }
+            }
+            if guard < 0 {
+                let ks = map_keys(arm_seen)
+                let mut ki = 0
+                while ki < len(ks) {
+                    map_set(seen, ks[ki], 1)
+                    ki += 1
+                }
+                let fs = map_keys(arm_full)
+                ki = 0
+                while ki < len(fs) {
+                    map_set(seen, fs[ki], 1)
+                    ki += 1
+                }
+                ncovered += arm_full_count
+            }
+            if binder_name != "" {
+                sym_add(binder_name, binder_ty, "", 0)
+            }
+            if guard >= 0 {
+                check_node = guard
+                check_expr(guard)
+                let gt = infer(guard)
+                if gt != 2 && gt != 5 {
+                    check_die("match guard must be bool in", "match")
+                }
                 check_node = pat
-                let pt = infer(pat)
-                if sty != 5 && pt != sty {
-                    check_die("match pattern type does not match subject in",
-                              "match")
-                }
-                let key = pattern_key(pat)
-                if map_has(seen, key) {
-                    check_die("duplicate match arm in", "match")
-                }
-                map_set(seen, key, 1)
             }
             check_expr(body)
             check_node = idx
@@ -7457,21 +7673,19 @@ fn check_expr_inner(idx: int) {
                 if si > 0 {
                     total = st_var_count[si]
                 }
-                if narms < total {
+                if ncovered < total {
                     check_die("match is not exhaustive, missing variants of",
                               en)
                 }
-            } else if (sty == 14 || sty == 15) && narms < 2 {
+            } else if (sty == 14 || sty == 15) && ncovered < 2 {
                 let mut missing = en
                 if missing == "" {
                     missing = "match"
                 }
                 check_die("match is not exhaustive, missing constructors of",
                           missing)
-            } else if sty != 5 && !(sty == 2 && narms == 2) &&
+            } else if sty != 5 && !(sty == 2 && ncovered == 2) &&
                       sty != 14 && sty != 15 {
-                // bool has two values; duplicate arms are already
-                // rejected, so two arms cover both
                 check_die("match is not exhaustive, add a _ arm in", "match")
             }
         }
@@ -8566,14 +8780,14 @@ fn init_walk(idx: int) {
         while arm >= 0 {
             let pat = nchild[arm]
             let saved = init_nscope
-            if nkind[pat] == "call" {
-                let bind = nnext[nchild[pat]]
-                if bind >= 0 && nkind[bind] == "ident" &&
-                   ntext[bind] != "_" {
-                    init_scope_push(ntext[bind])
-                }
+            let balt = pat_binder_alt(pat)
+            if balt >= 0 {
+                init_scope_push(ntext[nnext[nchild[balt]]])
             }
             init_walk(nnext[pat])
+            if nnext[nnext[pat]] >= 0 {
+                init_walk(nnext[nnext[pat]])
+            }
             init_scope_truncate(saved)
             arm = nnext[arm]
         }

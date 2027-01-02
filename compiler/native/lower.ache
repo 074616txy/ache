@@ -2944,8 +2944,15 @@ fn native_aliases_immutable(idx: int, shadow: string) -> bool {
         while arm >= 0 {
             let pat = nchild[arm]
             let mut sh = shadow
-                        if nkind[pat] == "call" {
-                let bind = nnext[nchild[pat]]
+            let mut balt = pat
+            if nkind[pat] == "orpat" {
+                balt = nchild[pat]
+                while balt >= 0 && nkind[balt] != "call" {
+                    balt = nnext[balt]
+                }
+            }
+            if balt >= 0 && nkind[balt] == "call" {
+                let bind = nnext[nchild[balt]]
                 if bind >= 0 && nkind[bind] == "ident" &&
                    ntext[bind] != "_" {
                     // The checker tracks array-payload binders;
@@ -2955,6 +2962,10 @@ fn native_aliases_immutable(idx: int, shadow: string) -> bool {
                 }
             }
             if native_aliases_immutable(nnext[pat], sh) {
+                return true
+            }
+            if nnext[nnext[pat]] >= 0 &&
+               native_aliases_immutable(nnext[nnext[pat]], sh) {
                 return true
             }
             arm = nnext[arm]
@@ -4546,6 +4557,9 @@ fn match_native(i: int) -> int {
         let pat = nchild[arm]
         let body = nnext[pat]
         let next = label_new()
+        if nnext[body] >= 0 || nkind[pat] == "orpat" {
+            fail_native("expression match")
+        }
         let saved = live
         let saved_slot = next_slot
         if nkind[pat] == "ident" && ntext[pat] == "_" {
@@ -4573,7 +4587,7 @@ fn match_native(i: int) -> int {
                 let bind = nnext[f]
                 if pk == 0 || bind < 0 || nnext[bind] >= 0 ||
                    nkind[bind] != "ident" {
-                    fail_native("match binding")
+                    fail_native("expression match")
                 }
                 if ntext[bind] != "_" {
                     check_decl_name(ntext[bind])

@@ -866,7 +866,7 @@ for f in examples/arrays.ache examples/enums.ache examples/fib.ache \
          examples/maps.ache \
          examples/match.ache examples/strings.ache examples/structs.ache \
          examples/types.ache examples/lambdas.ache examples/generics.ache \
-         examples/traits.ache \
+         examples/traits.ache examples/patterns.ache \
          compiler/lex.ache compiler/parse.ache; do
     "$SEED" check "$f" > /dev/null
 done
@@ -2529,6 +2529,50 @@ for src in \
 done
 printf 'trait Area { fn area(self: Self) -> int }\nstruct Other { x: int }\nfn show[T: Area](v: T) -> int { return v.area() }\nfn main() {\n    print(show(Other(1)))\n}\n' > "$T/ache-diag-traits.ache"
 diag_golden traits 5:15 "$T/ache-diag-traits.ache"
+
+# match guards, or-patterns, nested patterns: a guarded arm
+# covers nothing for exhaustiveness, alternatives bind the same
+# name with the same type, and a nested literal is partial.
+check_diff examples/patterns.ache
+emit_diff examples/patterns.ache
+"$SEED" parse examples/patterns.ache > "$T/ache-seed.ast"
+"$T/ache-parse" examples/patterns.ache > "$T/ache-self.ast"
+diff "$T/ache-seed.ast" "$T/ache-self.ast"
+"$SEED" pack examples/patterns.ache "$T/ache-patterns.acheb" > /dev/null
+"$SEED" dump "$T/ache-patterns.acheb" > "$T/ache-patterns.dump"
+diff "$T/ache-seed.ast" "$T/ache-patterns.dump"
+grep -qF '(orpat' "$T/ache-patterns.dump" || { echo "FAIL orpat node lost in pack"; exit 1; }
+printf '%s\n' \
+  'let mut log = ""' \
+  'fn mark(s: string, ok: bool) -> bool { log = log + s; return ok }' \
+  'fn main() { print(match Some(2) { Some(v) if mark("A", false) => 1, Some(v) if mark("B", v == 2) => 2, None if mark("C", true) => 3, _ => 4 }); print(log) }' \
+  > "$T/ache-patterns-ok.ache"
+check_diff "$T/ache-patterns-ok.ache"
+emit_diff "$T/ache-patterns-ok.ache"
+"$SEED" emit-c "$T/ache-patterns-ok.ache" > "$T/ache-patterns-ok.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-patterns-ok" "$T/ache-patterns-ok.c"
+[ "$("$T/ache-patterns-ok")" = "$(printf '2\nAB')" ] || { echo "FAIL guard evaluation order"; exit 1; }
+for src in \
+  'enum E { A(int), B } fn main() { print(match E.B { E.A(v) if v > 0 => v, E.B => 0 }) }' \
+  'fn main() { print(match true { true if true => 1, false => 0 }) }' \
+  'fn main() { print(match Some(1) { Some(v) if v => v, Some(v) => v, None => 0 }) }' \
+  'fn main() { print(match 1 { 1 => 1, 1 if true => 2, _ => 3 }) }' \
+  'fn main() { print(match 1 { 1 | 0x1 => 1, _ => 3 }) }' \
+  'enum E { A(int), B(int) } fn main() { print(match E.B(1) { E.A(v) | E.B(w) => v }) }' \
+  'enum E { A(int), B(string) } fn main() { print(match E.B("x") { E.A(v) | E.B(v) => v, _ => 0 }) }' \
+  'fn main() { print(match Some(1) { Some(0) => 0, None => 1 }) }' \
+  'fn main() { print(match Some(1) { Some(_) => 0, Some(0) => 1, None => 2 }) }' \
+  'fn main() { print(match Some(1) { Some("x") => 0, Some(_) => 1, None => 2 }) }' \
+  'fn main() { print(match 1 { 1 | _ => 1, _ => 3 }) }' \
+  'fn main() { print(match 1 { _ if true => 1 }) }' \
+  'fn main() { print(match Some(1) { Some(Some(v)) => v, Some(_) => 1, None => 2 }) }' \
+  'fn main() { print(match Some(1) { Some(1 | 1) => 0, Some(_) => 1, None => 2 }) }'; do
+    printf '%s\n' "$src" > "$T/ache-patterns-bad.ache"
+    expect_fail 1 "bad patterns program accepted: $src" "$SEED" check "$T/ache-patterns-bad.ache" 2>/dev/null
+    check_diff "$T/ache-patterns-bad.ache"
+    emit_diff "$T/ache-patterns-bad.ache"
+done
+
 
 # source modules: use "path.ache" as alias, pub visibility,
 # alias.member access, transitive and diamond imports flattened

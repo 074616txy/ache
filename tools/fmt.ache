@@ -393,6 +393,8 @@ fn space_between(p: int, c: int) -> bool {
         }
     } else if ct == "{" {
         space = true
+    } else if ct == "if" && value_ending(p) {
+        space = true
     } else if trole[c] == "binary" || trole[p] == "binary" {
         space = true
     } else if trole[p] == "unary" {
