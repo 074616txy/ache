@@ -1,7 +1,8 @@
 // url.ache -- URL splitting, building, joining, percent-encoding
 // and query strings in pure Ache, with errors as values.
 //
-// There is no module system yet, so use this file by concatenation:
+// This file is not an importable module (it has no pub
+// exports), so use it by concatenation:
 // put its contents above your own code in one .ache file. It defines
 // no main of its own. The url_ prefix is reserved by this file,
 // along with the UrlParts, UrlResult and UrlQueryValue structs.

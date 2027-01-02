@@ -1,7 +1,8 @@
 // hash.ache -- SHA-256, legacy SHA-1, CRC32, FNV and the hex /
 // base64 codecs in pure Ache.
 //
-// There is no module system yet, so use this file by concatenation:
+// This file is not an importable module (it has no pub
+// exports), so use it by concatenation:
 // put its contents above your own code in one .ache file. It defines
 // no main of its own. The hash_ prefix is reserved by this file.
 // Everything is stateless and reentrant; there are no globals and
