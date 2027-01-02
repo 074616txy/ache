@@ -9749,9 +9749,8 @@ static int read_ast_depth(Reader *r, int depth, uint64_t int_lim, int in_loop,
                     bad = 0; /* placement checked after the loop */
                 else
                     bad = last ? ck != N_BLOCK
-                               : ck != N_PARAM ||
-                                 (arrow && ((uint64_t)(i + 2) != kids ||
-                                            nodes[c].child < 0));
+                               : ck != N_PARAM || nodes[c].child < 0 ||
+                                 (arrow && (uint64_t)(i + 2) != kids);
                 break;
             case N_BLOCK:
                 bad = !(ck == N_LET || ck == N_IF || ck == N_FOR ||
