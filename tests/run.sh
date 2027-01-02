@@ -2981,7 +2981,7 @@ async fn ticker(c: chan[int]) {
 }
 async fn peer() { print("peer") }
 async fn deferred() {
-    defer { sleep_ms(20) print("deferred woke") }
+    defer { sleep_ms(20); print("deferred woke") }
     print("deferred body")
 }
 fn main() {

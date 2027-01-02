@@ -7349,7 +7349,7 @@ grep -q '^native subset: ' "$tmp/err"
 printf '%s\n' 'fn main() -> int { let c = chan[int](1); select { recv(c) => { print(1) } timeout(5) => { print(2) } }; return 0 }' >selto.ache
 "$tmp/seed" check selto.ache >/dev/null
 status=0
-timeout 30 env -i PATH=/none ./N3 selto.ache selto.unsupported \
+timeout 30 env -i PATH=/none ./N3 build selto.ache -o selto.unsupported \
     </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
 [[ $status == 1 && ! -e selto.unsupported && ! -s "$tmp/out" ]]
 grep -q '^native subset: ' "$tmp/err"
