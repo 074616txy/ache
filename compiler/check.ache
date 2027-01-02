@@ -4308,14 +4308,14 @@ fn init_walk_fn(fi: int) {
     let saved = init_nscope
     let saved_base = init_frame_base
     init_frame_base = saved
-    let mut p = nchild[fidx]
+    let mut p = nchild[fn_idx]
     while p >= 0 {
         if nkind[p] == "param" && ntext[p] != "->" {
             init_scope_push(ntext[p])
         }
         p = nnext[p]
     }
-    p = nchild[fidx]
+    p = nchild[fn_idx]
     while p >= 0 {
         if nkind[p] == "block" {
             init_walk(p)
