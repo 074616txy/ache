@@ -8758,7 +8758,9 @@ timeout 30 env -i PATH=/none ./arenastdin.ref \
     <"$tmp/arena.in" >"$tmp/reference.out" 2>"$tmp/reference.err"
 cmp "$tmp/reference.out" "$tmp/actual.out"
 cmp "$tmp/reference.err" "$tmp/actual.err"
-printf 'one\ntwo\nthree\nfour\n' | cmp - "$tmp/actual.out"
+# read_line keeps the trailing newline and print adds another,
+# so each echoed line is followed by a blank line.
+printf 'one\n\ntwo\n\nthree\n\nfour\n\n' | cmp - "$tmp/actual.out"
 echo "PASS native arena reset keeps stdin state"
 # Finish semantics: SIGPIPE/SIGXFSZ are ignored and a failed
 # print/eprint never traps or stops the program; it surfaces
