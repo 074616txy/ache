@@ -6572,6 +6572,8 @@ fn a_temp_name(i: int) -> string {
         return a_temp_tab[i]
     }
     return "_a" + str(i)
+}
+
 // C name for a user function or type. Plain names keep the
 // historical ache_u_ prefix byte for byte. A generic instance
 // spelling like Box[int] cannot be a C identifier and must not
