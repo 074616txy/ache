@@ -2362,6 +2362,18 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-maplongkey" "$T/ache-maplongkey.c"
 2001" ] || { echo "FAIL map long keys"; exit 1; }
 check_diff "$T/ache-maplongkey.ache"
 emit_diff "$T/ache-maplongkey.ache"
+# word-at-a-time map hash: long keys sharing a prefix (hash tail
+# lengths 0..7 past a word boundary all exercised), plus a large
+# sort_strings verified sorted in byte order inside the program
+printf 'fn k(i: int) -> string { return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + chr(97 + i %% 26) + chr(97 + (i / 26) %% 26) + str(i) } fn main() { let mut m = map_new() for i in 0..2000 { map_set(m, k(i), i) } let mut s = 0 for i in 0..2000 { s += map_get(m, k(i)) } print(s) let mut xs = split("", ",") for i in 0..2000 { push(xs, k((i * 7919) %% 2000)) } sort_strings(xs) let mut bad = 0 for i in 1..2000 { let a = xs[i - 1] let b = xs[i] let mut j = 0 let mut gt = 0 while j < len(a) && j < len(b) { if byte_at(a, j) > byte_at(b, j) { gt = 1 } if byte_at(a, j) != byte_at(b, j) { j = len(a) } j += 1 } if gt == 1 { bad += 1 } } print(bad) print(len(map_keys(m))) }\n' > "$T/ache-wordhash.ache"
+"$SEED" emit-c "$T/ache-wordhash.ache" > "$T/ache-wordhash.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-wordhash" "$T/ache-wordhash.c"
+[ "$(ACHE_HASH_SEED=3 "$T/ache-wordhash")" = "1999000
+0
+2000" ] || { echo "FAIL word hash"; "$T/ache-wordhash"; exit 1; }
+grep -q 'memcpy(&w, p, 8)' "$T/ache-wordhash.c" || { echo "FAIL word-at-a-time hash missing"; exit 1; }
+check_diff "$T/ache-wordhash.ache"
+emit_diff "$T/ache-wordhash.ache"
 printf 'fn main() { let mut m = map_new() map_set(m, "alpha", 1) map_set(m, "beta", 2) let mut c = copy(m) print(map_get(c, "alp" + "ha")) print(map_has(c, "be" + "ta")) map_set(c, "alp" + "ha", 10) print(map_get(c, "alpha")) print(map_get(m, "alpha")) for i in 0..2000 { map_set(c, "k" + str(i), i) } let mut sum = 0 for i in 0..2000 { sum = sum + map_get(c, "k" + str(i)) } print(sum) print(map_len(c)) print(len(map_keys(c))) print(map_len(m)) }\n' > "$T/ache-mapcopy.ache"
 "$SEED" emit-c "$T/ache-mapcopy.ache" > "$T/ache-mapcopy.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-mapcopy" "$T/ache-mapcopy.c"
