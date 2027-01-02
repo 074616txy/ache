@@ -7301,14 +7301,14 @@ grep -Fxq 'native subset: async function f' "$tmp/err"
 echo "PASS native async rejection"
 # Channels and select have no native lowering yet either:
 # clean rejection, rc 1, no output file, seed checker accepts.
-printf '%s\n' 'fn main() -> int { let c = chan[int](1); send(c, 1) return 0 }' >chanbad.ache
+printf '%s\n' 'fn main() -> int { let c = chan[int](1); send(c, 1); return 0 }' >chanbad.ache
 "$tmp/seed" check chanbad.ache >/dev/null
 status=0
 timeout 30 env -i PATH=/none ./N3 build chanbad.ache -o chanbad.unsupported \
     </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
 [[ $status == 1 && ! -e chanbad.unsupported && ! -s "$tmp/out" ]]
 grep -q '^native subset: ' "$tmp/err"
-printf '%s\n' 'fn main() -> int { let c = chan[int](1); select { recv(c) => { print(1) } default => { print(2) } } return 0 }' >selbad.ache
+printf '%s\n' 'fn main() -> int { let c = chan[int](1); select { recv(c) => { print(1) } default => { print(2) } }; return 0 }' >selbad.ache
 "$tmp/seed" check selbad.ache >/dev/null
 status=0
 timeout 30 env -i PATH=/none ./N3 build selbad.ache -o selbad.unsupported \
