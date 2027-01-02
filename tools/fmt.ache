@@ -49,7 +49,65 @@ fn emit(kind: string, line: int, text: string) {
     push(trole, "")
 }
 
+let mut fsrc = ""
+
+// End index just past an f-string starting at i (f then quote),
+// or past a hole starting just after its {. The whole f-string
+// is one verbatim token: spacing inside holes is the author's.
+fn scan_hole(start: int) -> int {
+    let mut i = start
+    let n = len(fsrc)
+    let mut depth = 1
+    while i < n && depth > 0 {
+        let c = byte_at(fsrc, i)
+        if c == 34 {
+            i += 1
+            while i < n && byte_at(fsrc, i) != 34 {
+                if byte_at(fsrc, i) == 92 {
+                    i += 1
+                }
+                i += 1
+            }
+            i += 1
+        } else if c == 102 && i + 1 < n && byte_at(fsrc, i + 1) == 34 {
+            i = scan_fstr(i)
+        } else if c == 123 {
+            depth += 1
+            i += 1
+        } else if c == 125 {
+            depth -= 1
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    return i
+}
+
+fn scan_fstr(start: int) -> int {
+    let mut i = start + 2
+    let n = len(fsrc)
+    while i < n {
+        let c = byte_at(fsrc, i)
+        if c == 92 {
+            i += 2
+        } else if c == 34 {
+            return i + 1
+        } else if c == 123 && i + 1 < n && byte_at(fsrc, i + 1) == 123 {
+            i += 2
+        } else if c == 125 && i + 1 < n && byte_at(fsrc, i + 1) == 125 {
+            i += 2
+        } else if c == 123 {
+            i = scan_hole(i + 1)
+        } else {
+            i += 1
+        }
+    }
+    return i
+}
+
 fn lex_all(src: string) {
+    fsrc = src
     let n = len(src)
     let mut i = 0
     let mut line = 1
@@ -99,7 +157,12 @@ fn lex_all(src: string) {
                 col += 1
             }
             let word = slice(src, start, i)
-            if is_keyword(word) {
+            if word == "f" && i < n && byte_at(src, i) == 34 {
+                let end = scan_fstr(start)
+                col += end - i
+                i = end
+                emit("STRING", line, slice(src, start, i))
+            } else if is_keyword(word) {
                 emit("KW", line, word)
             } else {
                 emit("IDENT", line, word)

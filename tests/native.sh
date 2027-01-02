@@ -57,7 +57,7 @@ cp examples/vision/hello.ache "$w/vision-hello.ache"
 # stage0 is the checked-in bootstrap compiler. Its hash is the
 # trust root: tests refuse a different binary, and stage0 must
 # rebuild the compiler sources to a byte-identical generation.
-stage0_hash=38a0b5bb57c4417b60d8f825c61eb1a6c3e9b8a533aac68c6382f07e0c06fd9d
+stage0_hash=dc26399927976479115508dbf7c59bbc8cbe91e6cd2bbb9675a88edb7ecdeb01
 [[ $(sha256sum bootstrap/ache-linux-x86_64 | awk '{print $1}') == "$stage0_hash" ]]
 cp bootstrap/ache-linux-x86_64 "$tmp/seed"
 chmod 755 "$tmp/seed"
@@ -757,7 +757,7 @@ for op in lex parse; do
     for f in lex.ache parse.ache check.ache emit.ache elf.ache native.ache \
              arrays.ache enums.ache fib.ache globals.ache hello.ache \
              io.ache lambdas.ache maps.ache match.ache strings.ache structs.ache types.ache generics.ache \
-             traits.ache patterns.ache vision-hello.ache; do
+             traits.ache patterns.ache interp.ache vision-hello.ache; do
         "$tmp/seed" "$op" "$f" >"$tmp/reference.out"
         timeout 30 env -i PATH=/none "./$op.bin" "$f" >"$tmp/actual.out"
         cmp "$tmp/reference.out" "$tmp/actual.out"
@@ -7202,6 +7202,16 @@ or|fn main() -> int { return match 1 { 1 | 2 => 1, _ => 0 } }
 nested|enum E { A(int), B } fn main() -> int { return match E.A(1) { E.A(0) => 0, E.A(_) => 1, E.B => 2 } }
 EOF
 echo "PASS native patterns rejections"
+# Interpolation has no native lowering yet: an interp node
+# rejects cleanly, rc 1, no output file, seed checker accepts.
+printf '%s\n' 'fn main() -> int { print(f"n={1}"); return 0 }' >interpbad.ache
+"$tmp/seed" check interpbad.ache >/dev/null
+status=0
+timeout 30 env -i PATH=/none ./N3 build interpbad.ache -o interpbad.unsupported \
+    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 && ! -e interpbad.unsupported && ! -s "$tmp/out" ]]
+grep -q "^native subset: expression interp" "$tmp/err"
+echo "PASS native interp rejection"
 cat >intmin.ache <<'EOF'
 fn main() -> int {
     print(-9223372036854775808)

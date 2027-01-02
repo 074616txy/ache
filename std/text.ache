@@ -121,18 +121,24 @@ fn text_seq_len(s: string, i: int) -> int {
 // Largest cut at or before limit bytes into s that does not split
 // a sequence; at least one whole sequence, even past the limit.
 fn text_cut(s: string, limit: int) -> int {
-    let mut i = 0
+    return text_cut_at(s, 0, limit)
+}
+
+// text_cut starting at a byte offset, for walking a long word
+// without slicing off (and copying) the remainder at every cut.
+fn text_cut_at(s: string, start: int, limit: int) -> int {
+    let mut i = start
     while i < len(s) {
         let step = text_seq_len(s, i)
-        if i > 0 && i + step > limit {
-            return i
+        if i > start && i - start + step > limit {
+            return i - start
         }
         i += step
-        if i >= limit {
-            return i
+        if i - start >= limit {
+            return i - start
         }
     }
-    return i
+    return i - start
 }
 
 fn text_wrap(s: string, width: int) -> string {
@@ -144,27 +150,33 @@ fn text_wrap(s: string, width: int) -> string {
     let mut cur = ""
     let mut wi = 0
     while wi < len(words) {
-        let mut word = words[wi]
+        // Walk the word by offset: slicing off the remainder at
+        // every hard cut copies it, which makes wrapping one long
+        // word quadratic in its length.
+        let word = words[wi]
+        let mut off = 0
         while true {
+            let rest = len(word) - off
             if cur == "" {
-                if len(word) <= width {
-                    cur = word
+                if rest <= width {
+                    cur = slice(word, off, len(word))
                     break
                 }
-                let cut = text_cut(word, width)
-                push(rows, slice(word, 0, cut))
-                word = slice(word, cut, len(word))
+                let cut = text_cut_at(word, off, width)
+                push(rows, slice(word, off, off + cut))
+                off += cut
             } else {
-                if len(cur) + 1 + len(word) <= width {
-                    cur = cur + " " + word
+                if len(cur) + 1 + rest <= width {
+                    cur = cur + " " + slice(word, off, len(word))
                     break
                 }
                 let room = width - len(cur) - 1
-                if len(word) > width && room >= 1 {
-                    let cut = text_cut(word, room)
+                if rest > width && room >= 1 {
+                    let cut = text_cut_at(word, off, room)
                     if cut <= room {
-                        push(rows, cur + " " + slice(word, 0, cut))
-                        word = slice(word, cut, len(word))
+                        push(rows, cur + " " +
+                             slice(word, off, off + cut))
+                        off += cut
                         cur = ""
                     } else {
                         push(rows, cur)
