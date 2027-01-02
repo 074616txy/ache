@@ -184,6 +184,18 @@ def log(*a):
     print("ache-lsp:", *a, file=sys.stderr, flush=True)
 
 
+def as_dict(v):
+    return v if isinstance(v, dict) else {}
+
+
+def as_str(v):
+    return v if isinstance(v, str) else ""
+
+
+def as_int(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
 _cache_dir = None
 
 
@@ -277,7 +289,7 @@ class Server:
                 return None
             try:
                 return json.loads(body.decode("utf-8", "replace"))
-            except ValueError:
+            except (ValueError, RecursionError):
                 self.send({"jsonrpc": "2.0", "id": None,
                            "error": {"code": -32700,
                                      "message": "parse error"}})
@@ -348,12 +360,14 @@ class Server:
     def word_at(self, uri, pos):
         text = self.docs.get(uri, "")
         lines = text.split("\n")
-        ln = pos.get("line", 0)
-        if ln >= len(lines):
+        ln = as_int(pos.get("line"))
+        if ln is None or ln < 0 or ln >= len(lines):
             return None, None
         line = lines[ln]
         # LSP character is UTF-16 units; convert to python index
-        col16 = pos.get("character", 0)
+        col16 = as_int(pos.get("character"))
+        if col16 is None or col16 < 0:
+            return None, None
         idx, units = 0, 0
         for ch in line:
             if units >= col16:
@@ -404,11 +418,25 @@ class Server:
         params = msg.get("params") or {}
         if not isinstance(params, dict):
             params = {}
+        if not isinstance(method, str):
+            if mid is not None:
+                self.send({"jsonrpc": "2.0", "id": mid,
+                           "error": {"code": -32600,
+                                     "message": "invalid request"}})
+            return
+        if self.shutdown and method != "exit":
+            # After shutdown only exit is accepted; requests
+            # get an error, notifications are dropped.
+            if mid is not None:
+                self.send({"jsonrpc": "2.0", "id": mid,
+                           "error": {"code": -32600,
+                                     "message": "server shut down"}})
+            return
 
         if method == "initialize":
-            caps = params.get("capabilities") or {}
-            td = caps.get("textDocument") or {}
-            ds = td.get("documentSymbol") or {}
+            caps = as_dict(params.get("capabilities"))
+            td = as_dict(caps.get("textDocument"))
+            ds = as_dict(td.get("documentSymbol"))
             self.hierarchical = bool(
                 ds.get("hierarchicalDocumentSymbolSupport"))
             self.reply(mid, {
@@ -431,28 +459,37 @@ class Server:
             sys.exit(0 if self.shutdown else 1)
         elif method in ("textDocument/didOpen", "textDocument/didChange",
                         "textDocument/didSave"):
-            td = params.get("textDocument") or {}
-            uri = td.get("uri", "")
+            td = as_dict(params.get("textDocument"))
+            uri = as_str(td.get("uri"))
+            # A wrong-typed text must not poison the stored
+            # document: every later hover/symbol request on it
+            # would fail. Ignore the update instead.
             if method == "textDocument/didOpen":
-                self.docs[uri] = td.get("text", "")
-                self.versions[uri] = td.get("version")
+                if isinstance(td.get("text"), str):
+                    self.docs[uri] = td["text"]
+                    self.versions[uri] = as_int(td.get("version"))
             elif method == "textDocument/didChange":
-                changes = params.get("contentChanges") or []
-                if changes:
-                    self.docs[uri] = changes[-1].get("text", "")
-                    self.versions[uri] = td.get("version")
-            elif "text" in params:
+                changes = params.get("contentChanges")
+                if isinstance(changes, list) and changes:
+                    text = as_dict(changes[-1]).get("text")
+                    if isinstance(text, str):
+                        self.docs[uri] = text
+                        self.versions[uri] = as_int(td.get("version"))
+            elif isinstance(params.get("text"), str):
                 self.docs[uri] = params["text"]
-            if uri:
+            if uri and uri in self.docs:
                 self.diagnose(uri)
         elif method == "textDocument/didClose":
-            uri = (params.get("textDocument") or {}).get("uri", "")
+            uri = as_str(as_dict(params.get("textDocument")).get("uri"))
             self.docs.pop(uri, None)
-            self.notify("textDocument/publishDiagnostics",
-                        {"uri": uri, "diagnostics": []})
+            self.versions.pop(uri, None)
+            if uri:
+                self.notify("textDocument/publishDiagnostics",
+                            {"uri": uri, "diagnostics": []})
         elif method == "textDocument/hover":
-            uri = (params.get("textDocument") or {}).get("uri", "")
-            word, span = self.word_at(uri, params.get("position") or {})
+            uri = as_str(as_dict(params.get("textDocument")).get("uri"))
+            word, span = self.word_at(uri,
+                                      as_dict(params.get("position")))
             result = None
             if word:
                 if word in BUILTINS:
@@ -471,7 +508,7 @@ class Server:
                                            "value": value}}
             self.reply(mid, result)
         elif method == "textDocument/documentSymbol":
-            uri = (params.get("textDocument") or {}).get("uri", "")
+            uri = as_str(as_dict(params.get("textDocument")).get("uri"))
             syms = []
             for kind, name, ln, a, b, sig in self.declarations(uri):
                 rng = {"start": {"line": ln, "character": a},
@@ -485,10 +522,10 @@ class Server:
                                  "location": {"uri": uri, "range": rng}})
             self.reply(mid, syms)
         elif method == "textDocument/formatting":
-            uri = (params.get("textDocument") or {}).get("uri", "")
+            uri = as_str(as_dict(params.get("textDocument")).get("uri"))
             text = self.docs.get(uri, "")
             edits = []
-            fmt = self.get_fmt()
+            fmt = self.get_fmt() if uri in self.docs else None
             if fmt:
                 try:
                     with tempfile.NamedTemporaryFile(
