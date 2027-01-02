@@ -36,7 +36,7 @@ RESERVED = {
     "max", "floor", "ceil", "sqrt", "parse_int", "parse_float",
     "str_float", "byte_at", "exit", "arg", "arg_count",
 }
-RESERVED |= {"remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "eprint", "map_remove", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "map_get_or", "to_int", "to_float", "parse_int_or", "parse_float_or", "round", "trunc", "strip_prefix", "strip_suffix", "split_once", "rsplit_once", "trim_chars", "pad_left", "pad_right", "trim_start", "trim_end", "lines", "env_get", "env_has", "env_set", "env_unset", "cwd", "chdir", "pid", "append_file", "read_line", "read_stdin", "write_bytes", "make_executable", "now_ms", "monotonic_ms", "sleep_ms", "gcd", "lcm", "clamp", "signum", "pow_int", "capitalize", "is_alnum", "list_dir", "path_join", "path_dir", "path_base", "path_ext", "path_stem", "to_bytes", "from_bytes", "file_exists", "is_dir", "is_file", "file_size", "file_readable", "mkdir", "mkdir_all", "remove_file", "rename_file", "copy_file", "copy", "map_values", "read_bytes", "random_bytes", "remove_dir", "map", "Option", "Result", "Ok", "Err", "void", "never", "array", "and", "or", "not"}
+RESERVED |= {"remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "eprint", "map_remove", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "map_get_or", "to_int", "to_float", "parse_int_or", "parse_float_or", "round", "trunc", "strip_prefix", "strip_suffix", "split_once", "rsplit_once", "trim_chars", "pad_left", "pad_right", "trim_start", "trim_end", "lines", "env_get", "env_has", "env_set", "env_unset", "cwd", "chdir", "pid", "append_file", "read_line", "read_stdin", "write_bytes", "make_executable", "now_ms", "monotonic_ms", "sleep_ms", "gcd", "lcm", "clamp", "signum", "pow_int", "capitalize", "is_alnum", "list_dir", "path_join", "path_dir", "path_base", "path_ext", "path_stem", "to_bytes", "from_bytes", "file_exists", "is_dir", "is_file", "file_size", "file_readable", "mkdir", "mkdir_all", "remove_file", "rename_file", "copy_file", "copy", "map_values", "read_bytes", "random_bytes", "remove_dir", "arena_mark", "arena_reset", "arena_promote", "map", "Option", "Result", "Ok", "Err", "void", "never", "array", "and", "or", "not"}
 SUPPORTED_IMPORTS = {"fmt", "strings", "strconv", "sort", "math"}
 SCALARS = {"int": "int", "int64": "int", "float64": "float",
            "bool": "bool", "string": "string", "byte": "byte",
@@ -1534,6 +1534,7 @@ class Converter:
         self.structs = {}      # name -> [(field, type)]
         self.funcs = {}        # name -> (params, ret)
         self.methods = {}      # (struct, method) -> (params, ret)
+        self._method_names = {}  # (struct, method) -> Ache fn name
         self.globals = {}      # name -> type
         self.consts = {}
         self.const_exact_global = {}
@@ -1548,6 +1549,7 @@ class Converter:
         self.has_main = False
         self.tmp = 0
         self._hoist = None     # list of lines or None (refuse)
+        self._no_hoist_reason = None
         self._inline_call = False
         self._in_hoist = 0
         self.loop_post = []    # stack of post-stmt emitters
@@ -1592,8 +1594,11 @@ class Converter:
         if self._hoist is None:
             self.diag(src_line, "unsupported",
                       "this construct needs a hoisted "
-                      "statement and cannot appear here "
-                      "(for example in a loop condition)")
+                      "statement and cannot appear here (%s); "
+                      "compute it in a separate statement "
+                      "first" % (self._no_hoist_reason or
+                                 "for example in a loop "
+                                 "condition"))
         if self._inline_call:
             self.diag(src_line, "evaluation-order",
                       "a call before this construct would be "
@@ -1616,6 +1621,7 @@ class Converter:
         p = Parser(toks, self.diags, struct_names)
         try:
             decls = self.parse_file(p)
+            self._prepare_top_level(decls)
         except Refuse:
             return self._fail()
         lines = []
@@ -1931,6 +1937,60 @@ class Converter:
         self.diag(line, "unsupported-type",
                   "type %s is not converted here" % ty)
 
+    def _prepare_top_level(self, decls):
+        """Check package-level name collisions and pick the
+        Ache function name for every method.
+
+        A method S.Get mangles to S_Get, which can collide
+        with a package-level func or variable S_Get, with
+        another method (A_B.C vs A.B_C), or with a local
+        variable that would shadow the emitted function at
+        a call site. Rename the method's emitted name until
+        it is free; the rename is internal and call sites
+        use the same mapping. Duplicate package-level names
+        across kinds (type vs func vs var) are a Go compile
+        error and are refused here instead of emitting two
+        Ache declarations with one name."""
+        seen = {}
+        for d in decls:
+            entries = []
+            if d["kind"] == "structdecl":
+                entries = [(d["name"], d["line"])]
+            elif d["kind"] in ("vardecl", "constdecl"):
+                for decl in d["decls"]:
+                    entries += [(name, decl["line"])
+                                for name in decl["names"]
+                                if name != "_"]
+            elif d["kind"] == "funcdecl" \
+                    and not d["receiver"] \
+                    and not d.get("init_name"):
+                entries = [(d["name"], d["line"])]
+            for name, line in entries:
+                if name in seen:
+                    self.diag(line, "syntax",
+                              "%s redeclared at package level"
+                              % name)
+                seen[name] = line
+        taken = set(seen) | RESERVED | set(HELPERS) \
+            | set(self.inits) | {"main"}
+        # Globals renamed for Ache builtins occupy their
+        # renamed name too.
+        for name in seen:
+            taken.add(self.ache_name(name))
+        for d in decls:
+            if d["kind"] != "funcdecl" or not d["receiver"]:
+                continue
+            rtype = d["receiver"][1]
+            cand = "%s_%s" % (rtype, d["name"])
+            while cand in taken or cand in self.source_names:
+                cand += "_m"
+            self._method_names[(rtype, d["name"])] = cand
+            taken.add(cand)
+
+    def _method_name(self, rtype, name):
+        return self._method_names.get(
+            (rtype, name), "%s_%s" % (rtype, name))
+
     def emit_struct(self, d):
         self.check_name(d["name"], d["line"])
         lines = ["struct %s {" % d["name"]]
@@ -2002,6 +2062,13 @@ class Converter:
                                   "(Ache [] is an int array); "
                                   "initialize it in init or "
                                   "main")
+                    if ty == "map[string]int":
+                        self.diag(decl["line"], "unsupported",
+                                  "a nil map declaration is not "
+                                  "converted (writing to it "
+                                  "panics in Go); initialize "
+                                  "with make(map[string]int) or "
+                                  "a map literal")
                     code = self.zero_code(ty, decl["line"])
                 if ty is None:
                     self.diag(decl["line"], "ambiguous-type",
@@ -2080,7 +2147,7 @@ class Converter:
             if rtype not in self.structs:
                 self.diag(d["line"], "unknown-type",
                           "method on unknown type %s" % rtype)
-            fname = "%s_%s" % (rtype, d["name"])
+            fname = self._method_name(rtype, d["name"])
             params = [(rname, "struct:" + rtype)] + d["params"]
         elif d.get("init_name"):
             fname = d["init_name"]
@@ -3218,6 +3285,17 @@ class Converter:
                                  % (pad, seed))
                     code = seed
                 else:
+                    if ty == "map[string]int":
+                        # A zero-value map is nil in Go: reads
+                        # and len work, but assignment panics.
+                        # map_new() would silently accept the
+                        # write, so refuse instead.
+                        self.diag(decl["line"], "unsupported",
+                                  "a nil map declaration is not "
+                                  "converted (writing to it "
+                                  "panics in Go); initialize "
+                                  "with make(map[string]int) or "
+                                  "a map literal")
                     code = self.zero_code(ty, decl["line"])
             if ty is None:
                 self.diag(decl["line"], "ambiguous-type",
@@ -4518,7 +4596,28 @@ class Converter:
                 self._check_default_const(
                     e["left"], env, e["line"])
         lcode, lty = self.expr(e["left"], env)
-        rcode, rty = self.expr(e["right"], env)
+        if op in ("&&", "||"):
+            # The right operand runs only when the left one
+            # does not decide the result. Hoisted lines run
+            # before the whole statement, so a hoisted
+            # construct on the right (make, a map literal,
+            # ...) would evaluate unconditionally; refuse it
+            # instead of dropping the short circuit. Inline
+            # code stays in place and Ache && / || also
+            # short-circuit, so plain calls still convert.
+            saved_hoist = self._hoist
+            saved_reason = self._no_hoist_reason
+            self._hoist = None
+            self._no_hoist_reason = (
+                "the right operand of %s is evaluated "
+                "conditionally" % op)
+            try:
+                rcode, rty = self.expr(e["right"], env)
+            finally:
+                self._hoist = saved_hoist
+                self._no_hoist_reason = saved_reason
+        else:
+            rcode, rty = self.expr(e["right"], env)
         if op in ("&&", "||"):
             if lty != "bool" or rty != "bool":
                 self.diag(e["line"], "type-mismatch",
@@ -4642,8 +4741,9 @@ class Converter:
                 if self.hoist is None:
                     self.diag(e["line"], "unsupported",
                               "string slice of a computed "
-                              "value in a loop condition is "
-                              "not converted")
+                              "value here is not converted "
+                              "(%s)" % (self._no_hoist_reason or
+                                        "loop condition"))
                 tmp = self.fresh()
                 self.add_hoist("let %s = %s" % (tmp, ccode),
                                e["line"])
@@ -4714,8 +4814,10 @@ class Converter:
                 # later pushes only for int; seed it explicitly.
                 if self.hoist is None:
                     self.diag(e["line"], "unsupported",
-                              "empty slice literal in a loop "
-                              "condition is not converted")
+                              "empty slice literal here is "
+                              "not converted (%s)"
+                              % (self._no_hoist_reason or
+                                 "loop condition"))
                 tmp = self.fresh()
                 seed = '""' if elem == "string" else "0"
                 self.add_hoist("let mut %s = [%s]"
@@ -4854,8 +4956,11 @@ class Converter:
                       % (e["type"], ty))
         if self.hoist is None:
             self.diag(e["line"], "unsupported",
-                      "%s conversion in a loop condition is "
-                      "not converted" % e["type"])
+                      "%s conversion here is not "
+                      "converted (%s)"
+                      % (e["type"],
+                         self._no_hoist_reason or
+                         "loop condition"))
         tmp = self.fresh()
         seed = "0"
         self.add_hoist("let mut %s = [%s]" % (tmp, seed),
@@ -5157,8 +5262,9 @@ class Converter:
             params, ret = sig
             ocode, _ = self.expr(f["expr"], env)
             codes = self.checked_args(e, params, env)
-            return "%s_%s(%s)" % (sname, f["name"],
-                                  ", ".join([ocode] + codes)), ret
+            return "%s(%s)" % (
+                self._method_name(sname, f["name"]),
+                ", ".join([ocode] + codes)), ret
         self.diag(e["line"], "unsupported",
                   "method call on %s is not converted" % oty)
 

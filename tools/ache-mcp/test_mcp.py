@@ -152,6 +152,14 @@ def main():
         "let xs = [];\nxs.push(0);\n"
         "for (let i = 1; i < 4; i++) { xs[xs.length] = i; }\n"
         "console.log(xs.length, xs[3]);\n",
+        # Nested ** must not expand the base text
+        # exponentially; the base evaluates once.
+        "let x = 2;\nconsole.log((x ** 10) ** 2, x ** 3);\n",
+        "let c = 0;\nfunction f() { c += 1; return 3; }\n"
+        "console.log(f() ** 3, c);\n",
+        "let xs = [\"b\", \"a\", \"c\"];\nxs.sort();\n"
+        "console.log(xs[0] + xs[2]);\nxs.reverse();\n"
+        "console.log(xs[0]);\n",
     ]
     for code in js_diff:
         diff = tool("differential_test",
@@ -192,8 +200,10 @@ def main():
          "console.log(n);\n", "unsupported"),
         ("console.log(-2 ** 2);\n", "syntax"),
         ("if (true) let x = 1;\n", "syntax"),
-        ("let c = 0;\nfunction f() { c += 1; return 3; }\n"
-         "console.log(f() ** 3, c);\n", "unsupported"),
+        ("let xs = [\"b\", \"a\"];\n"
+         "let ys = xs.sort();\n", "unsupported"),
+        ("let xs = [\"b\", \"a\"];\n"
+         "console.log(xs.reverse()[0]);\n", "unsupported"),
         # Negative index assignment is a property write in JS.
         ("let xs = [1, 2];\nxs[-1] = 3;\n", "unsupported"),
         # A huge integer literal reports int-range, it must not
@@ -436,6 +446,28 @@ def main():
          "}\n",
          "0.3333333333333333 true 3 true\n-Inf\n-Inf\n"
          "true\ntrue\n"),
+        ("short-circuit-plain",
+         "package main\nimport \"fmt\"\n"
+         "var g int\n"
+         "func inc() bool { g++; return true }\n"
+         "func main() { fmt.Println(false && inc(), "
+         "true || inc(), g) }\n",
+         "false true 0\n"),
+        # Method mangling S.Get -> S_Get must not collide
+        # with a package func S_Get or another method.
+        ("method-name-collision",
+         "package main\nimport \"fmt\"\n"
+         "type S struct { x int }\n"
+         "func (s S) Get() int { return s.x }\n"
+         "func S_Get() int { return 9 }\n"
+         "type A_B struct { x int }\n"
+         "func (a A_B) C() int { return a.x }\n"
+         "type A struct { x int }\n"
+         "func (a A) B_C() int { return a.x + 10 }\n"
+         "func main() { s := S{x: 1}\n"
+         " fmt.Println(s.Get(), S_Get(), A_B{x: 1}.C(), "
+         "A{x: 2}.B_C()) }\n",
+         "1 9 1 12\n"),
         # Simultaneous assignment of containers: the temps
         # must bind mutably in Ache without copy() breaking
         # Go's backing-array/map aliasing.
@@ -558,6 +590,16 @@ def main():
          "func v() int { a = []int{9, 9}; return 2 }\n"
          "func main() { a[0] = v(); fmt.Println(a[0]) }\n",
          "unsupported"),
+        # A nil map write panics in Go; map_new() would
+        # silently accept it.
+        ("package main\nimport \"fmt\"\n"
+         "func main() { var m map[string]int\n"
+         " m[\"x\"] = 1; fmt.Println(m[\"x\"]) }\n",
+         "unsupported"),
+        ("package main\nimport \"fmt\"\n"
+         "var m map[string]int\n"
+         "func main() { fmt.Println(len(m)) }\n",
+         "unsupported"),
         ("package main\nimport \"fmt\"\n"
          "var m = make(map[string]int)\n"
          "func v() int { m = make(map[string]int); return 2 }\n"
@@ -568,6 +610,23 @@ def main():
          "var a = []string{\"x\", \"y\"}\n"
          "func v() string { a = a[:1]; return \"-\" }\n"
          "func main() { fmt.Println(strings.Join(a, v())) }\n",
+         "unsupported"),
+        # A hoisted construct on the right of && / || would
+        # run before the statement, unconditionally, where
+        # Go short-circuits it.
+        ("package main\nimport \"fmt\"\n"
+         "var g int\n"
+         "func inc() int { g++; return g }\n"
+         "func F() bool { return false && "
+         "len(make([]int, inc())) > 0 }\n"
+         "func main() { fmt.Println(F(), g) }\n",
+         "unsupported"),
+        ("package main\nimport \"fmt\"\n"
+         "var g int\n"
+         "func inc() int { g++; return g }\n"
+         "func F() bool { return true || "
+         "len(map[string]int{\"x\": inc()}) > 0 }\n"
+         "func main() { fmt.Println(F(), g) }\n",
          "unsupported"),
     ]
     for code, want_code in go_bad2:
@@ -1268,6 +1327,31 @@ def main():
          "case 1: printf(\"a\"); break; "
          "case 2: ; int x = 2; printf(\"%d\", x); break; } "
          "printf(\"%d\\n\", x); return 0; }\n", "21\n"),
+        # double -> long above 2^53 must be exact (decimal
+        # digit extraction rounded); INT64_MIN converts,
+        # narrow/unsigned truncation edges keep C meaning
+        ("double-to-long-exact",
+         "#include <stdio.h>\n"
+         "long take(long v) { return v; }\n"
+         "long give(double x) { return x; }\n"
+         "int main(void) {\n"
+         "  double x = 1234567890123456789.0;\n"
+         "  long a; a = x;\n"
+         "  printf(\"%ld %ld %ld\\n\", a, give(x), take(x));\n"
+         "  printf(\"%ld %d %u %d\\n\", (long)-x, "
+         "(int)2147483647.9, (unsigned)4294967295.9, "
+         "(signed char)-128.9);\n"
+         "  double m = -9223372036854775808.0;\n"
+         "  printf(\"%ld %ld\\n\", (long)m, "
+         "(long)(m + 2048.0));\n"
+         "  printf(\"%d %d\\n\", (unsigned char)255.9, "
+         "(unsigned)-0.5);\n"
+         "  return 0; }\n",
+         "1234567890123456768 1234567890123456768 "
+         "1234567890123456768\n"
+         "-1234567890123456768 2147483647 4294967295 -128\n"
+         "-9223372036854775808 -9223372036854773760\n"
+         "255 0\n"),
     ]
     for name, src, want_out in c_adv:
         conv = tool("convert_library",
@@ -1281,6 +1365,27 @@ def main():
                     {"language": "c", "code": src})
         assert diff["identical"], (name, diff)
     print("PASS c adversarial differential")
+
+    # Out-of-range double -> int is UB in C; the converted
+    # code traps named instead of saturating or wrapping.
+    for src in (
+            "int main(void) { double x = "
+            "9223372036854775808.0; long v = (long)x; "
+            "return (int)v; }\n",
+            "int main(void) { double x = 0.0 / 0.0; "
+            "long v = (long)x; return (int)v; }\n",
+            "int main(void) { double x = 4294967296.0; "
+            "unsigned v = (unsigned)x; return (int)v; }\n",
+            "int main(void) { double x = -129.0; "
+            "signed char v = (signed char)x; return v; }\n"):
+        conv = tool("convert_library",
+                    {"language": "c", "code": src})
+        assert conv["ok"], conv
+        ran = tool("run_ache", {"code": conv["ache_code"]})
+        assert ran["rc"] == 1 and \
+            "float to int conversion out of range" in \
+            ran["stderr"], ran
+    print("PASS c float-to-int range traps")
 
     # C adversarial refusals: alias staleness, hoist escapes,
     # pointer equality, smuggled unsigned-64/long-double,
@@ -1941,6 +2046,19 @@ def main():
     assert not r["identical"], r
     print("PASS python int overflow")
 
+    # Python float ** raises OverflowError; converted code
+    # must trap, not print inf.
+    r = tool("convert_library", {"language": "python", "code":
+             "def f(x: float) -> float:\n"
+             "    return x ** 8\n"
+             "if __name__ == \"__main__\":\n"
+             "    print(f(f(f(100.0))))\n"})
+    assert r["ok"], r
+    ran = tool("run_ache", {"code": r["ache_code"]})
+    assert ran["rc"] != 0, ran
+    assert "inf" not in ran["stdout"], ran
+    print("PASS python float pow overflow")
+
     hello = 'fn main() {\nprint("hi")\n}\n'
     assert tool("check_ache", {"code": hello})["ok"]
     assert not tool("check_ache",
@@ -1957,7 +2075,7 @@ def main():
                {"message": "error: unknown type 'map'"})
     assert exp["matched"] == "unknown type", exp
     blt = tool("list_builtins", {})
-    assert blt["count"] == 124 and "gcd" in blt["builtins"], blt
+    assert blt["count"] == 127 and "gcd" in blt["builtins"], blt
     ref = tool("language_reference", {"topic": "maps"})
     assert "map_get" in ref["text"], ref
     foot = tool("estimate_footprint", {"code": hello})

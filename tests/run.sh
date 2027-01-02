@@ -538,6 +538,26 @@ printf 'struct P { x: int }\nenum E { A, B(int) }\nfn main() { let mut i = 0; wh
 "$SEED" pack $T/ache-ctxok.ache $T/ache-ctxok.acheb > /dev/null
 "$SEED" info $T/ache-ctxok.acheb > /dev/null
 echo "PASS loader context validation"
+# name text validation is per kind class: a text first seen as a
+# reference (ident Option, ident len) must not vouch for the same
+# text in a declaration position (fn Option, tparam len), and
+# lambda parameters bind like fn parameters (no builtin name, no
+# duplicate)
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\017\265\211\007\222\001\052\343\233\273\043\003\011\015\201\155\170\003\001\141\006\117\160\164\151\157\156\004\155\141\151\156\000\000\001\001\000\003\005\000\001\001\001\001\022\000\001\001\002\000\002\000\001\001\002\001\004\000\001\001\000\000\002\000\001\001\003\001\004\000\001\001\000\000\000\000\000\000\000\000\000\000\007' > $T/ache-cachefn.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\014\360\224\265\315\001\044\151\142\021\357\003\011\233\261\152\017\003\001\141\003\154\145\156\004\155\141\151\156\000\000\001\001\000\002\005\000\001\001\001\001\022\000\001\001\002\000\002\000\001\001\003\002\040\000\001\001\002\000\004\000\001\001\000\000\000\000\000\000\000\000\000\000\006' > $T/ache-cachetparam.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\014\115\356\150\373\001\052\373\167\230\264\003\011\015\201\155\170\003\004\155\141\151\156\001\146\003\154\145\156\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\005\000\001\001\002\001\021\000\001\001\000\002\003\000\001\001\003\000\022\000\001\001\003\000\000\000\000\000\000\000\000\000\007' > $T/ache-lambdalen.acheb
+printf '\211\101\103\110\105\015\012\032\005\000\003\002\012\104\377\244\211\001\060\353\067\324\243\003\011\234\234\322\350\003\004\155\141\151\156\001\146\001\170\000\000\001\001\000\001\002\000\001\001\001\001\004\000\001\001\000\001\005\000\001\001\002\001\021\000\001\001\000\003\003\000\001\001\003\000\003\000\001\001\003\000\022\000\001\001\003\000\000\000\000\000\000\000\000\000\010' > $T/ache-lambdadup.acheb
+for spec in "cachefn bad node text (fn)" "cachetparam bad node text (tparam)" "lambdalen reserved builtin name" "lambdadup duplicate parameter"; do
+    set -- $spec; name=$1; shift
+    for cmd in info dump; do
+        rc=0; "$SEED" $cmd $T/ache-$name.acheb > $T/ache-corrupt.out 2> $T/ache-corrupt.err || rc=$?
+        [ $rc -eq 1 ] && [ ! -s $T/ache-corrupt.out ] && grep -qF "$*" $T/ache-corrupt.err || { echo "FAIL $name $cmd rc=$rc"; exit 1; }
+    done
+done
+printf 'enum len { print }\nstruct P { len: int }\nfn main() { let f = |x: int| x + 1; print(f(P(2).len)) }\n' > $T/ache-nameclassok.ache
+"$SEED" pack $T/ache-nameclassok.ache $T/ache-nameclassok.acheb > /dev/null
+"$SEED" info $T/ache-nameclassok.acheb > /dev/null
+echo "PASS loader name classes"
 # varints must be canonical (shortest form): a section count of 3
 # spelled 0x83 0x00 is corrupt for info and dump alike
 # rebuild with the extra byte inserted after the header
@@ -3764,7 +3784,7 @@ check_diff "$T/ache-reject.ache"
 # every builtin name stays reserved (the seed dispatches on name
 # length; a name dropped from its length group would silently
 # become definable), and near-miss names stay definable
-for bn in clamp signum pow_int capitalize is_alnum map_remove print len push pop remove_at insert clear truncate swap read_file write_file arg arg_count byte_at slice eprint exit map_new map_get map_get_or map_has map_set map_len join split chr str parse_int starts_with contains index_of last_index_of index_of_from count is_digit is_alpha is_space is_upper is_lower is_hex_digit is_nan is_inf is_finite floor ceil sqrt ends_with replace repeat trim trim_chars pad_left pad_right upper lower map_keys parse_float str_float fields to_int to_float parse_int_or parse_float_or trim_start trim_end round trunc lines strip_prefix strip_suffix split_once rsplit_once env_get env_has append_file sort read_line read_stdin write_bytes make_executable now_ms monotonic_ms sleep_ms abs min max gcd lcm sort_strings reverse list_dir path_join path_dir path_base path_ext path_stem to_bytes from_bytes file_exists is_dir is_file file_size file_readable mkdir mkdir_all remove_file rename_file copy_file copy map_values read_bytes remove_dir; do
+for bn in clamp signum pow_int capitalize is_alnum map_remove print len push pop remove_at insert clear truncate swap read_file write_file arg arg_count byte_at slice eprint exit map_new map_get map_get_or map_has map_set map_len join split chr str parse_int starts_with contains index_of last_index_of index_of_from count is_digit is_alpha is_space is_upper is_lower is_hex_digit is_nan is_inf is_finite floor ceil sqrt ends_with replace repeat trim trim_chars pad_left pad_right upper lower map_keys parse_float str_float fields to_int to_float parse_int_or parse_float_or trim_start trim_end round trunc lines strip_prefix strip_suffix split_once rsplit_once env_get env_has append_file sort read_line read_stdin write_bytes make_executable now_ms monotonic_ms sleep_ms abs min max gcd lcm sort_strings reverse list_dir path_join path_dir path_base path_ext path_stem to_bytes from_bytes file_exists is_dir is_file file_size file_readable mkdir mkdir_all remove_file rename_file copy_file copy map_values read_bytes remove_dir arena_mark arena_reset arena_promote; do
     printf 'fn %s() -> int { return 1 }\nfn main() { print(1) }\n' "$bn" > "$T/ache-reserved.ache"
     expect_fail 1 "builtin $bn redefined" "$SEED" check "$T/ache-reserved.ache" 2>/dev/null
 done
@@ -6105,6 +6125,106 @@ reject "repeat string count" 'fn main() { print(repeat("a", "b")) }'
 check_diff "$T/ache-reject.ache"
 reject "repeat redefinition" 'fn repeat(s: string, n: int) -> string { return s } fn main() { }'
 check_diff "$T/ache-reject.ache"
+# Scoped arena: arena_mark/arena_reset reclaim everything
+# allocated since the mark; arena_promote copies a string into
+# permanent storage. The checker is conservative: a mark binds
+# directly with let, resets innermost-first in the same block,
+# and no pointer-like value may escape into an older binding,
+# a global, or an older container (map keys included).
+cat > "$T/ache-arena.ache" <<'EOF'
+fn main() {
+    let mut keep = ""
+    let mut total = 0
+    let mut i = 0
+    while i < 100 {
+        let m = arena_mark()
+        let buf = repeat("x", 4096)
+        total += byte_at(buf, 4095)
+        if i == 42 {
+            keep = arena_promote("kept-" + str(i))
+        }
+        arena_reset(m)
+        i += 1
+    }
+    print(keep)
+    print(total)
+    let outer = arena_mark()
+    let a = repeat("a", 100)
+    let inner = arena_mark()
+    let b = repeat("b", 100)
+    print(len(a) + len(b))
+    arena_reset(inner)
+    print(len(a))
+    arena_reset(outer)
+    let m2 = arena_mark()
+    let mut xs = [1, 2, 3]
+    push(xs, 4)
+    let mut mp = map_new()
+    map_set(mp, "k" + str(7), 9)
+    print(xs[3] + map_get(mp, "k7"))
+    arena_reset(m2)
+    print("done")
+}
+EOF
+"$SEED" emit-c "$T/ache-arena.ache" > "$T/ache-arena.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-arena" "$T/ache-arena.c"
+out=$("$T/ache-arena") || { echo "FAIL arena (rc=$?)"; exit 1; }
+[ "$out" = "kept-42
+12000
+200
+100
+13
+done" ] || { echo "FAIL arena"; exit 1; }
+check_diff "$T/ache-arena.ache"
+emit_diff "$T/ache-arena.ache"
+reject "arena_mark not direct let" 'fn main() { print(arena_mark()) }'
+check_diff "$T/ache-reject.ache"
+reject "arena_mark arity" 'fn main() { let m = arena_mark(1); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena_reset arity" 'fn main() { let m = arena_mark(); arena_reset() }'
+check_diff "$T/ache-reject.ache"
+reject "arena_reset non-innermost" 'fn main() { let m = arena_mark(); let n = arena_mark(); arena_reset(m); arena_reset(n) }'
+check_diff "$T/ache-reject.ache"
+reject "arena mark not reset" 'fn main() { let m = arena_mark(); print(1) }'
+check_diff "$T/ache-reject.ache"
+reject "arena reset in nested block" 'fn main() { let m = arena_mark(); if true { arena_reset(m) } }'
+check_diff "$T/ache-reject.ache"
+reject "arena break while live" 'fn main() { while true { let m = arena_mark(); break } }'
+check_diff "$T/ache-reject.ache"
+reject "arena return while live" 'fn f() -> int { let m = arena_mark(); return 1 } fn main() { print(f()) }'
+check_diff "$T/ache-reject.ache"
+reject "arena lambda while live" 'fn main() { let m = arena_mark(); let f = |x| x + 1; arena_reset(m); print(f(1)) }'
+check_diff "$T/ache-reject.ache"
+reject "arena escape to older binding" 'fn main() { let mut out = ""; let m = arena_mark(); out = repeat("x", 3); arena_reset(m); print(out) }'
+check_diff "$T/ache-reject.ache"
+reject "arena escape to global" 'let mut g = ""
+fn main() { let m = arena_mark(); g = repeat("x", 3); arena_reset(m); print(g) }'
+check_diff "$T/ache-reject.ache"
+reject "arena push into older array" 'fn main() { let mut xs = ["a"]; let m = arena_mark(); push(xs, repeat("x", 2)); arena_reset(m); print(xs[1]) }'
+check_diff "$T/ache-reject.ache"
+reject "arena map key escape" 'fn main() { let mut mp = map_new(); let m = arena_mark(); map_set(mp, repeat("k", 2), 1); arena_reset(m); print(map_len(mp)) }'
+check_diff "$T/ache-reject.ache"
+reject "arena use after reset" 'fn main() { let m = arena_mark(); let s = repeat("x", 3); arena_reset(m); print(s) }'
+check_diff "$T/ache-reject.ache"
+reject "arena float conversion" 'fn main() { let m = arena_mark(); print(parse_float("1.5")); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena env mutation" 'fn main() { let m = arena_mark(); print(env_set("A", "b")); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena eprint float" 'fn main() { let m = arena_mark(); eprint(1.5); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena assign to live mark" 'fn main() { let mut m = arena_mark(); m = 3; arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena_promote type" 'fn main() { print(arena_promote(1)) }'
+check_diff "$T/ache-reject.ache"
+reject "arena_promote arity" 'fn main() { print(arena_promote()) }'
+check_diff "$T/ache-reject.ache"
+reject "arena_mark redefinition" 'fn arena_mark() -> int { return 0 } fn main() { }'
+check_diff "$T/ache-reject.ache"
+reject "let shadows arena_reset" 'fn main() { let arena_reset = 1; print(arena_reset) }'
+check_diff "$T/ache-reject.ache"
+reject "arena_mark in global initializer" 'let g = arena_mark()
+fn main() { print(g) }'
+check_diff "$T/ache-reject.ache"
 # trim_chars: byte cutset from both ends; empty cutset is the
 # identity, an all-cutset string trims to ""
 printf 'fn main() { print(trim_chars("xxhelloxy", "xy")); print(trim_chars("  hi  ", "")); print(len(trim_chars("aaa", "a"))); print(trim_chars("abca", "ac")); print(trim_chars("", "x")) }\n' > "$T/ache-trimchars.ache"
@@ -7380,6 +7500,17 @@ fn main() {
     print(json_stringify(dup))
     print(json_len(json_get(dup, "a")))
     print(json_stringify(moved))
+    let big = json_new_object()
+    let mut bi = 0
+    while bi < 2000 {
+        json_set(big, "k" + str(bi), json_new_int(bi))
+        bi = bi + 1
+    }
+    json_set(big, "k1999", json_new_int(7))
+    print(json_len(big))
+    print(json_int(json_get(big, "k0")))
+    print(json_int(json_get(big, "k1999")))
+    print(json_get(big, "k2000"))
     json_reset()
     let fresh = json_parse("[1]")
     print(json_stringify(fresh))
@@ -7409,6 +7540,10 @@ null
 {"a":[2]}
 1
 null
+2000
+0
+7
+-1
 [1]
 -1
 1
@@ -12752,8 +12887,8 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
             f.write(blocks[i + 1][1])
         manifest.append("%s %s %s" % (tag, src, exp))
         i += 2
-if len(manifest) != 28:
-    print("FAIL docs snippet count %d, want 28" % len(manifest))
+if len(manifest) != 29:
+    print("FAIL docs snippet count %d, want 29" % len(manifest))
     sys.exit(1)
 with open(os.path.join(out, "manifest"), "w") as f:
     f.write("\n".join(manifest) + "\n")
@@ -13281,26 +13416,30 @@ pe = u32(0x3C)
 eq("PE signature", d[pe:pe+4], b"PE\0\0")
 coff = pe + 4
 eq("Machine", u16(coff), 0x8664)
-eq("NumberOfSections", u16(coff + 2), 2)
+eq("NumberOfSections", u16(coff + 2), 4)
 opt = pe + 24
 eq("Magic", u16(opt), 0x20B)
 eq("AddressOfEntryPoint", u32(opt + 16), 0x1000)
 dirs = [(u32(opt + 112 + 8*i), u32(opt + 116 + 8*i))
         for i in range(16)]
 for i in range(16):
-    if i not in (1, 5, 12):
+    if i not in (1, 3, 5, 12):
         eq(f"data directory {i}", dirs[i], (0, 0))
 secs = []
-for i in range(2):
+for i in range(4):
     s = opt + 240 + 40 * i
     name = d[s:s+8].split(b"\0")[0].decode("ascii", "strict")
     secs.append(dict(name=name, vsize=u32(s+8), va=u32(s+12),
                      raw=u32(s+16), ptr=u32(s+20),
                      chars=u32(s+36)))
 eq("section names", [s["name"] for s in secs],
-   [".text", ".data"])
-text, data_sec = secs
+   [".text", ".pdata", ".xdata", ".data"])
+text, pdata, xdata, data_sec = secs
 eq(".text characteristics", text["chars"], 0x60000020)
+eq(".pdata characteristics", pdata["chars"], 0x40000040)
+eq(".xdata characteristics", xdata["chars"], 0x40000040)
+eq("SizeOfHeaders", u32(opt + 60), 0x400)
+eq(".text raw pointer", text["ptr"], 0x400)
 eq(".data characteristics", data_sec["chars"], 0xC0000040)
 eq("SizeOfUninitializedData", u32(opt + 12), 16777216)
 arena_tail = data_sec["vsize"] - data_sec["raw"]
@@ -13308,8 +13447,20 @@ if not 16777216 - 512 < arena_tail <= 16777216:
     fail(f".data zero-fill tail {arena_tail} is not the 16 MiB arena")
 def align_up(v, a):
     return (v + a - 1) // a * a
-eq(".data VA", data_sec["va"],
+eq(".pdata VA", pdata["va"],
    align_up(text["va"] + text["vsize"], 0x1000))
+eq(".pdata raw pointer", pdata["ptr"],
+   text["ptr"] + text["raw"])
+eq(".xdata VA", xdata["va"],
+   align_up(pdata["va"] + pdata["vsize"], 0x1000))
+eq(".xdata raw pointer", xdata["ptr"],
+   pdata["ptr"] + pdata["raw"])
+eq(".data VA", data_sec["va"],
+   align_up(xdata["va"] + xdata["vsize"], 0x1000))
+eq(".data raw pointer", data_sec["ptr"],
+   xdata["ptr"] + xdata["raw"])
+eq("SizeOfInitializedData", u32(opt + 8),
+   pdata["raw"] + xdata["raw"] + data_sec["raw"])
 eq("SizeOfImage", u32(opt + 56),
    data_sec["va"] + align_up(data_sec["vsize"], 0x1000))
 eq("file size (no overlay)", len(d),
@@ -13366,12 +13517,83 @@ if b"hello, windows" in text_bytes:
     fail("greeting leaked into .text")
 if b"three" in text_bytes:
     fail("string literal leaked into .text")
-# Entry stub: sub rsp, 40 then GetStdHandle(-11) through
-# the IAT, and an ExitProcess call through the IAT exists.
-eq("entry sub rsp,40", text_bytes[:4],
-   bytes([0x48, 0x83, 0xEC, 0x28]))
-eq("entry mov ecx,-11", text_bytes[4:9],
+# Entry stub: push rbp; mov rbp, rsp; sub rsp, 48, then
+# GetStdHandle(-11) through the IAT, and an ExitProcess
+# call through the IAT exists.
+eq("entry prolog", text_bytes[:8],
+   bytes([0x55, 0x48, 0x89, 0xE5,
+          0x48, 0x83, 0xEC, 0x30]))
+eq("entry mov ecx,-11", text_bytes[8:13],
    bytes([0xB9, 0xF5, 0xFF, 0xFF, 0xFF]))
+# No frame in this fixture exceeds one page, so the
+# stack-probe sequence must not appear.
+if bytes([0x4C, 0x8D, 0x9C, 0x24]) in text_bytes:
+    fail("stack probe in small-frame fixture")
+# Exception directory: the RUNTIME_FUNCTION table in
+# .pdata, entries sorted and non-overlapping inside
+# .text, each pointing at a version-1 UNWIND_INFO blob
+# in .xdata whose codes decode to known operations in
+# descending prolog-offset order.
+exc_rva, exc_size = dirs[3]
+eq("exception directory RVA", exc_rva, pdata["va"])
+eq("exception directory covers .pdata", exc_size,
+   pdata["vsize"])
+if exc_size == 0 or exc_size % 12 != 0:
+    fail(f"exception directory size {exc_size}")
+entries = []
+for i in range(exc_size // 12):
+    b, e, u = struct.unpack_from(
+        "<III", d, rva_off(exc_rva) + 12 * i)
+    entries.append((b, e, u))
+if len(entries) < 30:
+    fail(f"too few unwind entries: {len(entries)}")
+eq("first unwind entry is the entry stub",
+   entries[0][0], u32(opt + 16))
+prev_end = text["va"]
+for b, e, u in entries:
+    if not text["va"] <= b < e <= \
+            text["va"] + text["vsize"]:
+        fail(f"unwind range {b:#x}..{e:#x} outside .text")
+    if b < prev_end:
+        fail("unwind entries overlap or out of order")
+    prev_end = e
+    if not xdata["va"] <= u < \
+            xdata["va"] + xdata["vsize"]:
+        fail(f"unwind info {u:#x} outside .xdata")
+    uo = rva_off(u)
+    eq("unwind version/flags", d[uo], 1)
+    prolog, count, frame = d[uo + 1], d[uo + 2], d[uo + 3]
+    if prolog == 0 or count == 0:
+        fail("empty unwind prolog or codes")
+    # No frame register, rbp set from rsp (offset 0),
+    # or rbp set to rsp + 240 (offset 15) are the only
+    # shapes the driver emits.
+    if frame not in (0, 5, (15 << 4) | 5):
+        fail(f"bad frame register byte {frame:#x}")
+    codes = [u16(uo + 4 + 2 * j) for j in range(count)]
+    offs = []
+    j = 0
+    while j < count:
+        op = (codes[j] >> 8) & 15
+        if op not in (0, 1, 2, 3):
+            fail(f"unknown unwind op {op}")
+        offs.append(codes[j] & 0xFF)
+        j += 1
+        if op == 1:
+            j += 1 + ((codes[j - 1] >> 12) & 1)
+    if offs != sorted(offs, reverse=True):
+        fail(f"unwind codes not descending: {offs}")
+    if offs[0] > prolog:
+        fail("unwind code past prolog")
+# The entry stub entry: alloc 48, set frame register,
+# push rbp; rbp was set from rsp before the alloc, so
+# the frame offset is 0.
+uo = rva_off(entries[0][2])
+eq("entry unwind prolog", d[uo + 1], 8)
+eq("entry unwind frame byte", d[uo + 3], 5)
+eq("entry unwind codes",
+   [u16(uo + 4 + 2 * j) for j in range(d[uo + 2])],
+   [0x5208, 0x0304, 0x5001])
 calls = []
 for i in range(len(text_bytes) - 6):
     if text_bytes[i] == 0xFF and text_bytes[i+1] == 0x15:
@@ -13383,6 +13605,127 @@ for slot in range(3):
 PYEOF
 else
     echo "SKIP win structural (python3 not found)"
+fi
+# Large frames: 512 locals make a 4096-byte frame (one
+# page, no probe), 514 locals 4112 bytes (probe), and
+# 1536 locals 12288 bytes (probe plus UWOP_ALLOC_LARGE
+# and rbp biased to rsp + 240, the frame-offset cap).
+for n in 512 514 1536; do
+    {
+        echo 'fn big() -> int {'
+        i=0
+        while [ $i -lt $n ]; do
+            echo "    let x$i = $i"
+            i=$((i + 1))
+        done
+        echo "    return x0 + x$((n - 1))"
+        echo '}'
+        echo 'fn main() { print(big()) }'
+    } > "$T/ache-win-big$n.ache"
+    $TO "$T/ache-win" "$T/ache-win-big$n.ache" \
+        "$T/ache-win-big$n.exe"
+done
+$TO "$T/ache-win" "$T/ache-win-big1536.ache" \
+    "$T/ache-win-big1536b.exe"
+cmp "$T/ache-win-big1536.exe" "$T/ache-win-big1536b.exe"
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-win-big512.exe" \
+    "$T/ache-win-big514.exe" "$T/ache-win-big1536.exe" \
+    <<'PYEOF' || { echo "FAIL win large frame"; exit 1; }
+import struct, sys
+def load(path):
+    d = open(path, "rb").read()
+    def u16(o): return struct.unpack_from("<H", d, o)[0]
+    def u32(o): return struct.unpack_from("<I", d, o)[0]
+    pe = u32(0x3C); opt = pe + 24
+    secs = []
+    for i in range(u16(pe + 6)):
+        s = opt + 240 + 40 * i
+        secs.append(dict(
+            name=d[s:s+8].split(b"\0")[0].decode(),
+            vsize=u32(s + 8), va=u32(s + 12),
+            raw=u32(s + 16), ptr=u32(s + 20)))
+    dirs = [(u32(opt + 112 + 8*i), u32(opt + 116 + 8*i))
+            for i in range(16)]
+    return d, u16, u32, secs, dirs
+def fail(m):
+    print("win large frame:", m, file=sys.stderr)
+    sys.exit(1)
+# Probe sequence prefix: lea r11, [rsp - frame];
+# mov rax, rsp; sub rax, 4096; cmp rax, r11; jbe +8;
+# cmp byte [rax], 0; jmp back; cmp byte [r11], 0.
+def probe_sig(frame):
+    return (bytes([0x4C, 0x8D, 0x9C, 0x24]) +
+        struct.pack("<i", -frame) +
+        bytes([0x48, 0x89, 0xE0,
+               0x48, 0x81, 0xE8, 0x00, 0x10, 0x00, 0x00,
+               0x4C, 0x39, 0xD8, 0x0F, 0x86, 0x08, 0x00,
+               0x00, 0x00, 0x80, 0x38, 0x00,
+               0xE9, 0xE8, 0xFF, 0xFF, 0xFF,
+               0x41, 0x80, 0x3B, 0x00]))
+for path, frame, want_probe in [
+        (sys.argv[1], 4096, False),
+        (sys.argv[2], 4112, True),
+        (sys.argv[3], 12288, True)]:
+    d, u16, u32, secs, dirs = load(path)
+    text = secs[0]
+    tb = d[text["ptr"]:text["ptr"] + text["vsize"]]
+    at = tb.find(probe_sig(frame))
+    if want_probe and at < 0:
+        fail(f"{path}: no probe for frame {frame}")
+    if not want_probe and \
+            bytes([0x4C, 0x8D, 0x9C, 0x24]) in tb:
+        fail(f"{path}: probe for one-page frame")
+    if want_probe:
+        # push rbp precedes the probe; sub rsp, frame
+        # and lea rbp, [rsp + 240] follow it.
+        if tb[at - 1] != 0x55:
+            fail(f"{path}: probe not after push rbp")
+        tail = tb[at + 39:at + 39 + 15]
+        want = (bytes([0x48, 0x81, 0xEC]) +
+            struct.pack("<i", frame) +
+            bytes([0x48, 0x8D, 0xAC, 0x24]) +
+            struct.pack("<i", 240))
+        if tail != want:
+            fail(f"{path}: prolog tail {tail.hex()}")
+    # The big function's unwind entry is the one with
+    # the longest prolog; check its allocation code and
+    # frame byte against the frame size.
+    def rva_off(rva):
+        for s in secs:
+            if s["va"] <= rva < s["va"] + max(
+                    s["vsize"], s["raw"]):
+                return s["ptr"] + (rva - s["va"])
+        fail(f"RVA {rva:#x} not in any section")
+    exc_rva, exc_size = dirs[3]
+    best = None
+    for i in range(exc_size // 12):
+        b, e, u = struct.unpack_from(
+            "<III", d, rva_off(exc_rva) + 12 * i)
+        uo = rva_off(u)
+        if best is None or d[uo + 1] > best[0]:
+            best = (d[uo + 1], uo)
+    prolog, uo = best
+    codes = [u16(uo + 4 + 2 * j)
+             for j in range(d[uo + 2])]
+    if frame > 240:
+        if d[uo + 3] != (15 << 4) | 5:
+            fail(f"{path}: frame byte {d[uo+3]:#x}")
+        # Codes in descending prolog offset order:
+        # UWOP_SET_FPREG at prolog end (the lea runs
+        # last), UWOP_ALLOC_LARGE info 0 with size / 8
+        # in the next slot, UWOP_PUSH_NONVOL rbp at
+        # offset 1.
+        want_codes = [prolog | (3 << 8),
+                      ((prolog - 8) | (1 << 8)),
+                      frame // 8, 0x5001]
+        if codes != want_codes:
+            fail(f"{path}: codes {[hex(c) for c in codes]}")
+    if want_probe and prolog != 55:
+        fail(f"{path}: prolog {prolog}, want 55")
+PYEOF
+else
+    echo "SKIP win large frame (python3 not found)"
 fi
 if command -v objdump > /dev/null 2>&1; then
     objdump -f "$T/ache-win-fib.exe" > "$T/ache-win.objdump"
@@ -13396,7 +13739,7 @@ if command -v objdump > /dev/null 2>&1; then
     objdump -d -M intel --no-show-raw-insn \
         --start-address=0x140001000 --stop-address=0x140001045 \
         "$T/ache-win-fib.exe" > "$T/ache-win.objdump-d"
-    grep -Eq 'sub[[:space:]]+rsp,0x28' "$T/ache-win.objdump-d" || { echo "FAIL win objdump entry sub"; exit 1; }
+    grep -Eq 'sub[[:space:]]+rsp,0x30' "$T/ache-win.objdump-d" || { echo "FAIL win objdump entry sub"; exit 1; }
     grep -Eq 'mov[[:space:]]+ecx,0xfffffff5' "$T/ache-win.objdump-d" || { echo "FAIL win objdump std handle"; exit 1; }
     if grep -q '(bad)' "$T/ache-win.objdump-d"; then
         echo "FAIL win objdump bad instruction"; exit 1
@@ -14328,6 +14671,17 @@ if 0xD4000001 not in words:
     fail("no svc #0 in text segment")
 if 0xD4001001 in words:
     fail("BSD svc #0x80 leaked into linux image")
+# Entry stub ignores SIGPIPE (13) and SIGXFSZ (25)
+# via rt_sigaction (134) before anything runs, as the
+# seed does: exact prefix, so the sequence is reachable
+# and ordered, not dead code with wrong immediates.
+# Kernel acceptance is only proven under qemu/hardware.
+eq("entry sigaction prefix", words[:15],
+   [0xD10083FF, 0xD2800020, 0xF90003E0, 0xF90007FF,
+    0xF9000BFF, 0xF9000FFF, 0xD28001A0, 0x910003E1,
+    0xD2800002, 0xD2800103, 0xD28010C8, 0xD4000001,
+    0xD2800320, 0xD4000001, 0x910083FF])
+eq("rt_sigaction count", words.count(0xD28010C8), 1)
 bls = [w for w in words if w & 0xFC000000 == 0x94000000]
 if len(bls) < 5:
     fail(f"too few bl instructions: {len(bls)}")
@@ -14438,6 +14792,14 @@ EOF
         [ $rc -eq 1 ] || { echo "FAIL linux trap [$src] rc=$rc"; cat "$T/ache-linux.err"; exit 1; }
         [ "$(cat "$T/ache-linux.err")" = "$want" ] || { echo "FAIL linux trap [$src] message"; cat "$T/ache-linux.err"; exit 1; }
     done
+    printf 'fn main() { let mut i = 0 while i < 100000 { print(i) i += 1 } }\n' \
+        > "$T/ache-linux-spam.ache"
+    $TO "$T/ache-linux" build --target linux-arm64 \
+        "$T/ache-linux-spam.ache" -o "$T/ache-linux-spam" --force
+    rc=0; $TO "$QEMU_ARM64" "$T/ache-linux-spam" \
+        2> "$T/ache-linux.err" | head -c 10 > /dev/null || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL linux qemu closed pipe rc=$rc"; cat "$T/ache-linux.err"; exit 1; }
+    [ "$(cat "$T/ache-linux.err")" = "stdout: write failed" ] || { echo "FAIL linux qemu closed pipe message"; cat "$T/ache-linux.err"; exit 1; }
     echo "PASS linux qemu execution"
 else
     echo "SKIP linux qemu execution (qemu-aarch64 not found)"
@@ -15649,6 +16011,17 @@ if 0xD4000001 not in words:
     fail("no svc #0 in text segment")
 if 0xD4001001 in words:
     fail("BSD svc #0x80 leaked into android image")
+# Entry stub ignores SIGPIPE (13) and SIGXFSZ (25)
+# via rt_sigaction (134) before anything runs, as the
+# seed does: exact prefix, so the sequence is reachable
+# and ordered, not dead code with wrong immediates.
+# Kernel acceptance is only proven under qemu/hardware.
+eq("entry sigaction prefix", words[:15],
+   [0xD10083FF, 0xD2800020, 0xF90003E0, 0xF90007FF,
+    0xF9000BFF, 0xF9000FFF, 0xD28001A0, 0x910003E1,
+    0xD2800002, 0xD2800103, 0xD28010C8, 0xD4000001,
+    0xD2800320, 0xD4000001, 0x910083FF])
+eq("rt_sigaction count", words.count(0xD28010C8), 1)
 bls = [w for w in words if w & 0xFC000000 == 0x94000000]
 if len(bls) < 5:
     fail(f"too few bl instructions: {len(bls)}")
@@ -16641,9 +17014,17 @@ if printf 'int main(void){return 0;}\n' > $T/ache-san-probe.c && \
     done
     # leak gate on seed success paths (check/emit exercise the
     # duplicate sets, pack the section buffers, info/dump the
-    # loader validation sets and pattern-key cache)
+    # loader validation sets and pattern-key cache). The
+    # Option/Result program exercises the interned type
+    # spellings a match merge allocates.
+    printf '%s\n' \
+        'fn f(o: Option[int]) -> Option[int] { return match o { Some(v) => Some(v), None => None } }' \
+        'fn g(r: Result[int,string]) -> Result[int,string] { return match r { Ok(v) => Ok(v), Err(e) => Err(e) } }' \
+        'fn main() { print(0) }' > $T/ache-san-option.ache
     for spec in "check examples/match.ache" "check compiler/emit.ache" \
                 "emit-c compiler/emit.ache" \
+                "check $T/ache-san-option.ache" \
+                "emit-c $T/ache-san-option.ache" \
                 "pack compiler/emit.ache $T/ache-san-emit.acheb" \
                 "info $T/ache-san-emit.acheb" \
                 "dump $T/ache-san-emit.acheb"; do

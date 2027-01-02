@@ -212,6 +212,50 @@ fn main() -> int {
 }
 EOF
 
+# Probe 6: the aggregate half of the documented
+# macos-arm64 subset -- struct, enum, match, float and
+# a full six-argument call. The generic probes above
+# stay inside the smallest target subset, so without
+# this a macOS claim covering aggregates would rest on
+# structural validation alone.
+cat > "$T/probe-agg.ache" <<'EOF'
+struct P {
+    x: int,
+    y: int
+}
+enum E {
+    A(int),
+    B
+}
+fn sum6(a: int, b: int, c: int, d: int, e: int, f: int) -> int {
+    return a + b + c + d + e + f
+}
+struct Q {
+    x: int
+}
+let mut g = Q(match E.A(41) { E.A(v) => v + 1, E.B => 0 })
+fn main() -> int {
+    let p = P(3, 4)
+    let e = E.A(41)
+    let r = match e {
+        E.A(v) => v + 1,
+        E.B => 0
+    }
+    print(sum6(1, 2, 3, 4, 5, 6))
+    print(p.x * p.y + r)
+    print(1.5 + 2.25)
+    print(g.x)
+    let mut i = 0
+    let mut s = 0.0
+    while i < 200000 {
+        s += 1.5
+        i += 1
+    }
+    print(s)
+    return 3
+}
+EOF
+
 check_run() {
     # $1 label, $2 binary, $3 want rc, $4 want stdout file,
     # $5 want stderr file
@@ -232,6 +276,7 @@ printf 'to stderr\n' > "$T/want-io.err"
 printf '5000\n' > "$T/want-deep.out"
 printf 'before\n' > "$T/want-trap.out"
 printf 'index out of bounds: 5 (len 3)\n' > "$T/want-trap.err"
+printf '21\n54\n3.75\n42\n300000.0\n' > "$T/want-agg.out"
 
 for t in $will_run; do
     ext=""
@@ -262,11 +307,13 @@ for t in $will_run; do
     echo "PASS $t execution (trap keeps stdout, exits 1)"
 
     # Closed pipe: the reader takes one line and leaves.
-    # The producer must not hang, and must end as a clean
-    # finish, a write-failure exit (2), or SIGPIPE death
-    # (141) -- anything else is a runtime bug. The exact
-    # outcome is platform semantics, so it is reported,
-    # not pinned to one value.
+    # The producer must not hang and must not finish
+    # cleanly: 100000 lines cannot fit the pipe buffer,
+    # so rc 0 means EPIPE handling never engaged. The
+    # two coherent outcomes are SIGPIPE death (141,
+    # empty stderr) or, when the launcher inherited an
+    # ignored SIGPIPE, write-failure exit 2 with its
+    # message.
     $TO "$ACHE" build --target "$t" "$T/probe-pipe.ache" \
         -o "$T/probe-pipe$ext"
     # PIPESTATUS must be read from the pipeline itself,
@@ -280,13 +327,78 @@ for t in $will_run; do
     first=$(cat "$T/first.txt")
     [ "$first" = "0" ] || {
         echo "FAIL $t closed pipe first line [$first]"; exit 1; }
-    case "$pipe_rc" in
-        0|2|141) ;;
+    case "$t/$pipe_rc" in
+        windows-x86_64/0|windows-x86_64/2|windows-x86_64/141)
+            # Windows outcome not yet pinned on hardware.
+            ;;
+        */141)
+            [ ! -s "$T/pipe.err" ] || {
+                echo "FAIL $t closed pipe stderr not empty"
+                exit 1; } ;;
+        */2)
+            printf 'stdout: write failed\n' > "$T/want-pipe.err"
+            cmp "$T/want-pipe.err" "$T/pipe.err" || {
+                echo "FAIL $t closed pipe stderr differs"
+                exit 1; } ;;
         *) echo "FAIL $t closed pipe rc=$pipe_rc"; exit 1 ;;
     esac
     echo "PASS $t execution (closed pipe, producer rc=$pipe_rc)"
 
     if [ "$t" = "macos-arm64" ]; then
+        $TO "$ACHE" build --target "$t" "$T/probe-agg.ache" \
+            -o "$T/probe-agg"
+        check_run "$t probe-agg" "$T/probe-agg" 3 \
+            "$T/want-agg.out" "$T/want.err"
+        echo "PASS $t execution (struct, enum, match, float, six args, global match, float loop)"
+
+        # Arena exhaustion: one byte past the fixed
+        # 16 MiB arena traps out of memory, keeps prior
+        # stdout, exits 1 -- not a crash.
+        cat > "$T/probe-oom.ache" <<'EOF'
+fn main() -> int {
+    print("before")
+    let s = repeat("x", 16777216)
+    print(len(s))
+    return 0
+}
+EOF
+        $TO "$ACHE" build --target "$t" "$T/probe-oom.ache" \
+            -o "$T/probe-oom"
+        printf 'before\n' > "$T/want-oom.out"
+        printf 'out of memory\n' > "$T/want-oom.err"
+        check_run "$t probe-oom" "$T/probe-oom" 1 \
+            "$T/want-oom.out" "$T/want-oom.err"
+        echo "PASS $t execution (arena exhaustion traps)"
+
+        # A frame far larger than one page whose first
+        # touch is at the frame bottom (same shape as
+        # the Windows probe below). arm64 macOS must
+        # grow the stack across every page it spans.
+        {
+            echo 'fn wide(n: int) -> int {'
+            echo '    if n == 999999 {'
+            i=0
+            while [ "$i" -lt 2048 ]; do
+                echo "        let a$i = 0"
+                i=$((i + 1))
+            done
+            echo '    }'
+            echo '    let marker = 12345'
+            echo '    print(marker)'
+            echo '    return 7'
+            echo '}'
+            echo 'fn main() -> int {'
+            echo '    print(wide(0))'
+            echo '    return 7'
+            echo '}'
+        } > "$T/probe-wide.ache"
+        $TO "$ACHE" build --target "$t" \
+            "$T/probe-wide.ache" -o "$T/probe-wide"
+        printf '12345\n7\n' > "$T/want-wide.out"
+        check_run "$t probe-wide" "$T/probe-wide" 7 \
+            "$T/want-wide.out" "$T/want.err"
+        echo "PASS $t execution (large stack frame)"
+
         # The compiler ad-hoc signs its own output; the
         # signature must verify on the real machine.
         # Gatekeeper acceptance of a downloaded,
