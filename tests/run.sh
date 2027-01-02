@@ -1602,7 +1602,26 @@ $TO "$T/ache-diff-fuzz" --selftest
 echo "PASS differential fuzz"
 printf 'struct A { b: B }\nstruct B { a: A }\nfn main() {}\n' > "$T/ache-diag-cyclic.ache"
 rc=0; "$SEED" check "$T/ache-diag-cyclic.ache" 2> "$T/ache-diag-cyclic.err" || rc=$?
-[ $rc -eq 1 ] && grep -qF "error: cyclic type definition" "$T/ache-diag-cyclic.err" || { echo "FAIL diag cyclic"; exit 1; }
+[ $rc -eq 1 ] && grep -qF "error 1:8: cyclic type definition" "$T/ache-diag-cyclic.err" || { echo "FAIL diag cyclic"; exit 1; }
+# Diagnostics raised in an imported file name that file, on every
+# path: duplicate members, cyclic types, lex errors and f-string
+# parse errors used to report a bare line:col (or, for a plain
+# cyclic type, no position at all), pointing into the entry file.
+mkdir -p "$T/ache-diag-mod"
+printf 'pub struct S {\n    x: int,\n    x: int\n}\n' > "$T/ache-diag-mod/lib.ache"
+printf 'use "lib.ache" as lib\nfn main() { print(1) }\n' > "$T/ache-diag-mod/main.ache"
+rc=0; "$SEED" check "$T/ache-diag-mod/main.ache" 2> "$T/ache-diag-mod.err" || rc=$?
+[ $rc -eq 1 ] && grep -qF "/lib.ache:3:5: duplicate field 'x' in 'lib.S'" "$T/ache-diag-mod.err" || { echo "FAIL diag imported duplicate"; cat "$T/ache-diag-mod.err"; exit 1; }
+printf 'pub struct A { b: B }\npub struct B { a: A }\n' > "$T/ache-diag-mod/lib.ache"
+rc=0; "$SEED" check "$T/ache-diag-mod/main.ache" 2> "$T/ache-diag-mod.err" || rc=$?
+[ $rc -eq 1 ] && grep -qF "/lib.ache:1:12: cyclic type definition" "$T/ache-diag-mod.err" || { echo "FAIL diag imported cyclic"; cat "$T/ache-diag-mod.err"; exit 1; }
+printf 'pub fn f() -> int { let s = f"{}"\n    return 1 }\n' > "$T/ache-diag-mod/lib.ache"
+printf 'use "lib.ache" as lib\nfn main() { print(lib.f()) }\n' > "$T/ache-diag-mod/main.ache"
+rc=0; "$SEED" check "$T/ache-diag-mod/main.ache" 2> "$T/ache-diag-mod.err" || rc=$?
+[ $rc -eq 1 ] && grep -qF "/lib.ache:1:31 empty f-string hole" "$T/ache-diag-mod.err" || { echo "FAIL diag imported f-string"; cat "$T/ache-diag-mod.err"; exit 1; }
+printf 'pub fn f() -> int { let s = "a\\qb"\n    return 1 }\n' > "$T/ache-diag-mod/lib.ache"
+rc=0; "$SEED" check "$T/ache-diag-mod/main.ache" 2> "$T/ache-diag-mod.err" || rc=$?
+[ $rc -eq 1 ] && grep -qF "/lib.ache:1:31 invalid escape sequence" "$T/ache-diag-mod.err" || { echo "FAIL diag imported lex"; cat "$T/ache-diag-mod.err"; exit 1; }
 printf '' > "$T/ache-diag-nomain.ache"
 rc=0; "$SEED" check "$T/ache-diag-nomain.ache" 2> "$T/ache-diag-nomain.err" || rc=$?
 [ $rc -eq 1 ] && grep -qF "error: program needs exactly one main" "$T/ache-diag-nomain.err" || { echo "FAIL diag nomain"; exit 1; }
