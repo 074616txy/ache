@@ -40,6 +40,12 @@
 // reserved word, let annotation, array parameter,
 // ?-defer and option result groups); the fixed-point
 // group also remains in
+// trap groups, and the late long-number/split/
+// arena-RSS, read_file, source-budget, path-
+// escaping, differential-fuzz, resource, arena-
+// stdin, finish, for-range, proc_run, umask_set,
+// symlink/fifo, field-chain and compiler-sources
+// groups); the fixed-point group also remains in
 // shell as scaffolding. Building this file needs a
 // current compiler (proc_run postdates the stage0
 // seed): native.sh builds it with the just-proven N3
@@ -8664,6 +8670,451 @@ fn check_late_finish_groups() {
     pass("PASS native for-range past scan budget keeps slot limit (proc_run)")
 }
 
+fn check_late_proc_groups() {
+    // proc_run: native-only (the seed does not know the
+    // builtin), so no seed reference; the probe prints
+    // every result and the transcript is compared whole.
+    // Children are /bin/sh and friends spelled
+    // absolutely, plus one PATH search through the child
+    // environment.
+    let dir = make_probe_dir("late-proc")
+    if!mkdir_all(dir + "/proc-sub") {
+        fail("FAIL cannot create scratch late-proc/proc-sub")
+    }
+    build_native_probe("proc-run",
+        "fn run(argv: [string]) -> int {\n"
+        + "    return proc_run(argv, \"\", \"\", \"\", \"\", [], 0, 0)\n"
+        + "}\n"
+        + "fn main() {\n"
+        + "    print(run([\"/bin/true\"]))\n"
+        + "    print(run([\"/bin/false\"]))\n"
+        + "    print(run([\"/bin/sh\", \"-c\", \"exit 127\"]))\n"
+        + "    print(run([\"/no/such/program\"]))\n"
+        + "    print(run([\"definitely-not-a-program-xyz\"]))\n"
+        + "    print(run([]))\n"
+        + "    print(proc_run([\"/bin/sh\", \"-c\", \"echo out; echo err >&2\"],\n"
+        + "                   \"\", \"both.txt\", \"both.txt\", \"\", [], 0, 0))\n"
+        + "    print(trim(read_file(\"both.txt\")) == \"out\\nerr\")\n"
+        + "    print(proc_run([\"/bin/sh\", \"-c\", \"echo O; echo E >&2\"],\n"
+        + "                   \"\", \"o.txt\", \"e.txt\", \"\", [], 0, 0))\n"
+        + "    print(trim(read_file(\"o.txt\")) == \"O\")\n"
+        + "    print(trim(read_file(\"e.txt\")) == \"E\")\n"
+        + "    print(write_file(\"in.txt\", \"hello-stdin\"))\n"
+        + "    print(proc_run([\"/bin/cat\"], \"in.txt\", \"cat.txt\", \"\", \"\",\n"
+        + "                   [], 0, 0))\n"
+        + "    print(read_file(\"cat.txt\") == \"hello-stdin\")\n"
+        + "    print(proc_run([\"/bin/true\"], \"missing-in.txt\", \"\", \"\", \"\",\n"
+        + "                   [], 0, 0))\n"
+        + "    print(env_set(\"ACHE_PROC_T\", \"outer\"))\n"
+        + "    print(proc_run([\"/bin/sh\", \"-c\",\n"
+        + "                    \"echo $ACHE_PROC_T-$ACHE_PROC_U\"],\n"
+        + "                   \"\", \"env.txt\", \"\", \"\",\n"
+        + "                   [\"ACHE_PROC_T=inner\", \"ACHE_PROC_U=up\"], 0, 0))\n"
+        + "    print(trim(read_file(\"env.txt\")) == \"inner-up\")\n"
+        + "    print(proc_run([\"/bin/sh\", \"-c\", \"echo [$ACHE_PROC_T]\"],\n"
+        + "                   \"\", \"env2.txt\", \"\", \"\", [\"ACHE_PROC_T\"], 0, 0))\n"
+        + "    print(trim(read_file(\"env2.txt\")) == \"[]\")\n"
+        + "    print(proc_run([\"/usr/bin/env\"], \"\", \"env3.txt\", \"\", \"\",\n"
+        + "                   [\"ACHE_ONLY=1\"], 0, 1))\n"
+        + "    print(trim(read_file(\"env3.txt\")) == \"ACHE_ONLY=1\")\n"
+        + "    print(proc_run([\"/usr/bin/env\"], \"\", \"env5.txt\", \"\", \"\",\n"
+        + "                   [\"A\" + chr(1) + \"B=v\"], 0, 1))\n"
+        + "    print(trim(read_file(\"env5.txt\")) == \"A\" + chr(1) + \"B=v\")\n"
+        + "    print(env_unset(\"ACHE_PROC_OUTER\"))\n"
+        + "    print(proc_run([\"/bin/sh\", \"-c\", \"echo [$ACHE_PROC_OUTER]\"],\n"
+        + "                   \"\", \"env4.txt\", \"\", \"\", [], 0, 0))\n"
+        + "    print(trim(read_file(\"env4.txt\")) == \"[]\")\n"
+        + "    print(proc_run([\"/bin/pwd\"], \"\", \"pwd.txt\", \"\", \"proc-sub\",\n"
+        + "                   [], 0, 0))\n"
+        + "    print(ends_with(trim(read_file(\"pwd.txt\")), \"/proc-sub\"))\n"
+        + "    print(file_exists(\"proc-sub/pwd.txt\"))\n"
+        + "    print(proc_run([\"/bin/true\"], \"\", \"\", \"\", \"no-such-dir-xyz\",\n"
+        + "                   [], 0, 0))\n"
+        + "    print(proc_run([\"sh\", \"-c\", \"echo via-path\"], \"\", \"path.txt\",\n"
+        + "                   \"\", \"\", [\"PATH=/nonexistent:/bin\"], 0, 0))\n"
+        + "    print(trim(read_file(\"path.txt\")) == \"via-path\")\n"
+        + "    print(proc_run([\"sh\", \"-c\", \"echo nope\"], \"\", \"path2.txt\",\n"
+        + "                   \"\", \"\", [\"PATH=/nonexistent\"], 0, 0))\n"
+        + "    print(proc_run([\"sh\", \"-c\", \"echo nope\"], \"\", \"path3.txt\",\n"
+        + "                   \"\", \"\", [\"PATH=::\"], 0, 0))\n"
+        + "    print(proc_run([\"/bin/echo\", \"a;rm -rf / $(whoami) `id` *\"],\n"
+        + "                   \"\", \"meta.txt\", \"\", \"\", [], 0, 0))\n"
+        + "    print(trim(read_file(\"meta.txt\")) ==\n"
+        + "          \"a;rm -rf / $(whoami) `id` *\")\n"
+        + "    print(proc_run([\"/bin/sleep\", \"5\"], \"\", \"\", \"\", \"\", [],\n"
+        + "                   150, 0))\n"
+        + "    print(proc_run([\"/bin/sh\", \"-c\", \"kill -TERM $$\"], \"\", \"\",\n"
+        + "                   \"\", \"\", [], 0, 0))\n"
+        + "    print(proc_run([\"/bin/echo\", \"gone\"], \"\", \"/dev/null\", \"\",\n"
+        + "                   \"\", [], 0, 0))\n"
+        + "    print(proc_run([\"/bin/echo\", \"first\"], \"\", \"app.txt\", \"\",\n"
+        + "                   \"\", [], 0, 0))\n"
+        + "    print(proc_run([\"/bin/echo\", \"second\"], \"\", \"app.txt\", \"\",\n"
+        + "                   \"\", [], 0, 2))\n"
+        + "    print(trim(read_file(\"app.txt\")) == \"first\\nsecond\")\n"
+        + "    print(write_file(\"noexec.sh\", \"echo hi\\n\"))\n"
+        + "    print(proc_run([\"./noexec.sh\"], \"\", \"\", \"\", \"\", [], 0, 0))\n"
+        + "    print(proc_run([\"noexec.sh\"], \"\", \"\", \"\", \"\",\n"
+        + "                   [\"PATH=.\"], 0, 0))\n"
+        + "    let mut big = [\"/bin/true\"]\n"
+        + "    let mut i = 0\n"
+        + "    while i < 1100 { push(big, \"x\"); i += 1 }\n"
+        + "    print(proc_run(big, \"\", \"\", \"\", \"\", [], 0, 0))\n"
+        + "    print(proc_run([\"/bin/true\"], \"\", \"\", \"\", \"\", [\"=bad\"],\n"
+        + "                   0, 0))\n"
+        + "    print(proc_run([\"/bin/true\"], \"\", \"\", \"\", \"\", [], -5, 0))\n"
+        + "}\n")
+    if!copy_file(scratch + "/proc-run.bin", dir + "/prog") {
+        fail("FAIL cannot copy proc-run probe")
+    }
+    if!make_executable(dir + "/prog") {
+        fail("FAIL cannot chmod proc-run probe")
+    }
+    let out = scratch + "/proc-run.out"
+    let rc = proc_run([dir + "/prog"], "/dev/null", out,
+        out + ".err", dir, ["ACHE_PROC_OUTER=fromenv"],
+        60000, 0)
+    expect_rc("native proc_run probe", 0, rc)
+    expect_empty("native proc_run probe stderr",
+        out + ".err")
+    let want = "0\n1\n127\n127\n127\n127\n0\n1\n0\n1\n1\n" +
+        "1\n0\n1\n127\n1\n0\n1\n0\n1\n0\n1\n0\n1\n1\n0\n" +
+        "1\n0\n1\n0\n127\n0\n1\n127\n127\n0\n1\n124\n143\n" +
+        "0\n0\n0\n1\n1\n126\n126\n-1\n-1\n-1\n"
+    if read_file(out) != want {
+        fail("FAIL native proc_run transcript ["
+            + read_file(out) + "]")
+    }
+    let proc_rejects = [
+        "fn main() { print(proc_run([\"/bin/true\"])) }\n",
+        "fn main() { print(proc_run(\"/bin/true\", \"\", \"\", \"\", \"\", [], 0, 0)) }\n",
+        "fn proc_run(a: [string]) -> int { return 0 } fn main() { print(1) }\n",
+        "fn main() { let m = arena_mark(); print(proc_run([\"/bin/true\"], \"\", \"\", \"\", \"\", [], 0, 0)); arena_reset(m) }\n"]
+    if len(proc_rejects) != 4 {
+        fail("FAIL native proc_run reject list truncated")
+    }
+    let mut pi = 0
+    while pi < len(proc_rejects) {
+        late_reject("proc-reject-" + str(pi),
+            proc_rejects[pi], "")
+        pi += 1
+    }
+    pass("PASS native proc_run (proc_run)")
+    // umask_set: native-only, no seed reference; the
+    // probe pins the mask itself first, then prints
+    // every previous mask and the resulting file and
+    // directory modes. file_mode in the transcript is
+    // the same quantity the shell stat checked
+    // (384=0600, 438=0666, 493=0755).
+    let udir = make_probe_dir("late-umask")
+    build_native_probe("umask-probe",
+        "fn main() {\n"
+        + "    print(umask_set(18) >= 0)\n"
+        + "    print(umask_set(63))\n"
+        + "    print(write_file(\"a.txt\", \"x\"))\n"
+        + "    print(file_mode(\"a.txt\"))\n"
+        + "    print(umask_set(0))\n"
+        + "    print(write_file(\"b.txt\", \"x\"))\n"
+        + "    print(file_mode(\"b.txt\"))\n"
+        + "    print(umask_set(18))\n"
+        + "    print(mkdir(\"d\"))\n"
+        + "    print(file_mode(\"d\"))\n"
+        + "    print(umask_set(511))\n"
+        + "    print(umask_set(18))\n"
+        + "}\n")
+    if!copy_file(scratch + "/umask-probe.bin",
+        udir + "/prog") {
+        fail("FAIL cannot copy umask probe")
+    }
+    if!make_executable(udir + "/prog") {
+        fail("FAIL cannot chmod umask probe")
+    }
+    let uout = scratch + "/umask-probe.out"
+    let urc = run_child([udir + "/prog"], uout,
+        uout + ".err", udir, ["PATH=/none"], 1)
+    expect_rc("native umask probe", 0, urc)
+    expect_empty("native umask probe stderr",
+        uout + ".err")
+    if read_file(uout)
+        != "1\n18\n1\n384\n63\n1\n438\n0\n1\n493\n18\n511\n" {
+        fail("FAIL native umask transcript ["
+            + read_file(uout) + "]")
+    }
+    if file_mode(udir + "/a.txt") != 384
+        || file_mode(udir + "/b.txt") != 438
+        || file_mode(udir + "/d") != 493 {
+        fail("FAIL native umask modes on disk")
+    }
+    pass("PASS native umask_set file mode (proc_run)")
+    // A mask outside 0..511 traps with exit 1 and the
+    // exact message, before the syscall; arity,
+    // argument type and the reserved name reject in the
+    // checker.
+    let bad_masks = ["umask_set(512)", "umask_set(-1)"]
+    let mut mi = 0
+    while mi < len(bad_masks) {
+        native_probe("umask-bad-" + str(mi),
+            "fn main() { print(" + bad_masks[mi]
+            + ") }\n", 1)
+        probe_out("umask-bad-" + str(mi), "")
+        probe_err("umask-bad-" + str(mi),
+            "umask_set: mask out of range\n")
+        mi += 1
+    }
+    let umask_rejects = [
+        "fn main() { print(umask_set()) }\n",
+        "fn main() { print(umask_set(1, 2)) }\n",
+        "fn main() { print(umask_set(\"x\")) }\n",
+        "fn umask_set(x: int) -> int { return x } fn main() { print(1) }\n"]
+    if len(umask_rejects) != 4 {
+        fail("FAIL native umask reject list truncated")
+    }
+    let mut ui = 0
+    while ui < len(umask_rejects) {
+        late_reject("umask-reject-" + str(ui),
+            umask_rejects[ui], "umask_set")
+        ui += 1
+    }
+    pass("PASS native umask_set trap and rejections (proc_run)")
+    // symlink_create/fifo_create: native-only, no seed
+    // reference; the probe pins the dangling-target
+    // success and every no-silent-success failure. The
+    // link targets and the fifo type have no builtin
+    // reader (no readlink/is_fifo), so those two exact
+    // checks run readlink/stat through proc_run, as the
+    // shell ran them directly.
+    let ldir = make_probe_dir("late-link")
+    build_native_probe("link-probe",
+        "fn main() {\n"
+        + "    print(write_file(\"a.txt\", \"hi\\n\"))\n"
+        + "    print(symlink_create(\"a.txt\", \"link_file\"))\n"
+        + "    print(symlink_create(\"nope\", \"broken\"))\n"
+        + "    print(symlink_create(\"a.txt\", \"link_file\"))\n"
+        + "    print(symlink_create(\"\", \"empty_target\"))\n"
+        + "    print(symlink_create(\"a.txt\", \"\"))\n"
+        + "    print(symlink_create(\"a.txt\", \"no/dir/link\"))\n"
+        + "    print(is_symlink(\"link_file\"))\n"
+        + "    print(is_symlink(\"broken\"))\n"
+        + "    print(file_exists(\"broken\"))\n"
+        + "    print(read_file(\"link_file\"))\n"
+        + "    print(fifo_create(\"pipe\"))\n"
+        + "    print(fifo_create(\"pipe\"))\n"
+        + "    print(fifo_create(\"\"))\n"
+        + "    print(fifo_create(\"no/dir/pipe\"))\n"
+        + "    print(is_file(\"pipe\"))\n"
+        + "    print(file_exists(\"pipe\"))\n"
+        + "    print(symlink_create(\"x\", \"pipe\"))\n"
+        + "    print(fifo_create(\"link_file\"))\n"
+        + "    print(fifo_create(\"a.txt\"))\n"
+        + "}\n")
+    if!copy_file(scratch + "/link-probe.bin",
+        ldir + "/prog") {
+        fail("FAIL cannot copy link probe")
+    }
+    if!make_executable(ldir + "/prog") {
+        fail("FAIL cannot chmod link probe")
+    }
+    let lout = scratch + "/link-probe.out"
+    let lrc = run_child([ldir + "/prog"], lout,
+        lout + ".err", ldir, ["PATH=/none"], 1)
+    expect_rc("native link probe", 0, lrc)
+    expect_empty("native link probe stderr",
+        lout + ".err")
+    if read_file(lout) != "1\n1\n1\n0\n0\n0\n0\n1\n1\n0\n" +
+        "hi\n\n1\n0\n0\n0\n0\n1\n0\n0\n0\n" {
+        fail("FAIL native link transcript ["
+            + read_file(lout) + "]")
+    }
+    if !is_symlink(ldir + "/link_file")
+        || !is_symlink(ldir + "/broken") {
+        fail("FAIL native link symlinks on disk")
+    }
+    expect_absent("native link empty target",
+        ldir + "/empty_target")
+    let host_env = ["PATH=/usr/bin:/bin"]
+    let rl_out = scratch + "/readlink.out"
+    expect_rc("native readlink link_file", 0,
+        run_child(["readlink", "link_file"], rl_out,
+            rl_out + ".err", ldir, host_env, 1))
+    if read_file(rl_out) != "a.txt\n" {
+        fail("FAIL native readlink link_file ["
+            + read_file(rl_out) + "]")
+    }
+    expect_rc("native readlink broken", 0,
+        run_child(["readlink", "broken"], rl_out,
+            rl_out + ".err", ldir, host_env, 1))
+    if read_file(rl_out) != "nope\n" {
+        fail("FAIL native readlink broken ["
+            + read_file(rl_out) + "]")
+    }
+    expect_rc("native stat pipe", 0,
+        run_child(["stat", "-c", "%F", "pipe"], rl_out,
+            rl_out + ".err", ldir, host_env, 1))
+    if read_file(rl_out) != "fifo\n" {
+        fail("FAIL native stat pipe ["
+            + read_file(rl_out) + "]")
+    }
+    let link_rejects = [
+        "fn main() { print(symlink_create(\"a\")) }\n",
+        "fn main() { print(symlink_create(\"a\", 1)) }\n",
+        "fn main() { print(fifo_create()) }\n",
+        "fn main() { print(fifo_create(1)) }\n",
+        "fn symlink_create(a: string, b: string) -> bool { return true } fn main() { print(1) }\n",
+        "fn fifo_create(a: string) -> bool { return true } fn main() { print(1) }\n"]
+    if len(link_rejects) != 6 {
+        fail("FAIL native link reject list truncated")
+    }
+    let mut li = 0
+    while li < len(link_rejects) {
+        late_reject("link-reject-" + str(li),
+            link_rejects[li], "")
+        li += 1
+    }
+    pass("PASS native symlink_create/fifo_create (proc_run)")
+    // Mutating builtins and index assignment through a
+    // field chain, including the capture case: the
+    // header is taken before the right side runs, so a
+    // right side that replaces the field keeps its
+    // replacement and the store lands in the detached
+    // header.
+    native_probe("field-mut",
+        "struct Bag { xs: [int], ss: [string], m: map[string,int] }\n"
+        + "struct Outer { bag: Bag }\n"
+        + "let mut g = Bag([3, 1], [\"b\"], map_new())\n"
+        + "fn swap_in() -> int {\n"
+        + "    g.xs = [7, 7]\n"
+        + "    return 9\n"
+        + "}\n"
+        + "fn main() {\n"
+        + "    let mut p = Outer(Bag([3, 1, 2], [\"b\", \"a\"], map_new()))\n"
+        + "    p.bag.xs[0] = 9\n"
+        + "    print(p.bag.xs[0])\n"
+        + "    p.bag.xs[1] += 10\n"
+        + "    print(p.bag.xs[1])\n"
+        + "    sort(p.bag.xs)\n"
+        + "    print(p.bag.xs[0])\n"
+        + "    print(p.bag.xs[2])\n"
+        + "    sort_strings(p.bag.ss)\n"
+        + "    print(p.bag.ss[0])\n"
+        + "    reverse(p.bag.xs)\n"
+        + "    print(p.bag.xs[0])\n"
+        + "    print(pop(p.bag.xs))\n"
+        + "    insert(p.bag.xs, 0, 7)\n"
+        + "    print(p.bag.xs[0])\n"
+        + "    print(remove_at(p.bag.xs, 0))\n"
+        + "    swap(p.bag.xs, 0, 1)\n"
+        + "    print(p.bag.xs[0])\n"
+        + "    truncate(p.bag.xs, 1)\n"
+        + "    print(len(p.bag.xs))\n"
+        + "    clear(p.bag.xs)\n"
+        + "    print(len(p.bag.xs))\n"
+        + "    map_set(p.bag.m, \"k\", 5)\n"
+        + "    print(map_remove(p.bag.m, \"k\"))\n"
+        + "    print(map_len(p.bag.m))\n"
+        + "    g.xs[0] = 8\n"
+        + "    sort(g.xs)\n"
+        + "    print(g.xs[0])\n"
+        + "    print(g.xs[1])\n"
+        + "    g.xs[0] = swap_in()\n"
+        + "    print(g.xs[0])\n"
+        + "    print(g.xs[1])\n"
+        + "}\n", 0)
+    probe_out("field-mut",
+        "9\n11\n2\n11\na\n11\n2\n7\n7\n9\n1\n0\n1\n0\n1\n8\n7\n7\n")
+    probe_err("field-mut", "")
+    pass("PASS native field-chain mutation (proc_run)")
+}
+
+fn check_late_compiler_sources() {
+    // Full compiler sources: each standalone tool
+    // builds natively and matches the seed on stdout,
+    // stderr and exit status over the compiler sources
+    // themselves. lower/cli/module/driver are not
+    // complete programs and stay rejected.
+    let dir = make_probe_dir("late-tools")
+    let staged = ["lex", "parse", "check", "emit",
+        "elf"]
+    for tool in staged {
+        write_or_fail(dir + "/" + tool + ".ache",
+            read_file(join_path("compiler/" + tool
+                + ".ache")))
+    }
+    write_or_fail(dir + "/lower.ache", read_file(
+        join_path("compiler/native/lower.ache")))
+    write_or_fail(dir + "/cli.ache", read_file(
+        join_path("compiler/native/cli.ache")))
+    write_or_fail(dir + "/module.ache",
+        read_file(join_path("compiler/module.ache")))
+    write_or_fail(dir + "/driver.ache",
+        read_file(join_path("compiler/driver.ache")))
+    write_or_fail(dir + "/hello.ache",
+        read_file(join_path("examples/hello.ache")))
+    write_or_fail(dir + "/native.ache",
+        read_file(fp + "/native.ache"))
+    for tool in staged {
+        let rc = run_child([under_test, "build",
+            tool + ".ache", "-o", tool + ".native.bin"],
+            dir + "/build.log", dir + "/build.err", dir,
+            ["PATH=/none"], 1)
+        expect_rc("native tool build " + tool, 0, rc)
+        let rc2 = run_child([seed, "build",
+            tool + ".ache", "-o", tool + ".seed.bin"],
+            dir + "/build.log", dir + "/build.err", dir,
+            ["PATH=/none"], 1)
+        expect_rc("native tool seed build " + tool, 0, rc2)
+    }
+    let srcs = ["lex.ache", "parse.ache", "check.ache",
+        "emit.ache", "elf.ache", "native.ache",
+        "hello.ache"]
+    let runners = ["lex", "parse", "check", "emit"]
+    for src in srcs {
+        for tool in runners {
+            let out = dir + "/tool.out"
+            let rc = run_child([dir + "/" + tool
+                + ".native.bin", src], out, out + ".err",
+                dir, ["PATH=/none"], 1)
+            let ref = dir + "/tool.ref.out"
+            let rrc = run_child([dir + "/" + tool
+                + ".seed.bin", src], ref, ref + ".err",
+                dir, ["PATH=/none"], 1)
+            if rc != rrc
+                || read_file(out) != read_file(ref)
+                || read_file(out + ".err")
+                    != read_file(ref + ".err") {
+                fail("FAIL native tool " + tool + " on "
+                    + src + " rc=" + str(rc) + " ref="
+                    + str(rrc))
+            }
+        }
+    }
+    let erc = run_child([dir + "/elf.native.bin",
+        "elf-native.demo"], dir + "/elf.log",
+        dir + "/elf.log.err", dir, ["PATH=/none"], 1)
+    expect_rc("native elf demo", 0, erc)
+    let erc2 = run_child([dir + "/elf.seed.bin",
+        "elf-seed.demo"], dir + "/elf.log",
+        dir + "/elf.log.err", dir, ["PATH=/none"], 1)
+    expect_rc("native elf seed demo", 0, erc2)
+    if !bytes_equal(dir + "/elf-native.demo",
+        dir + "/elf-seed.demo") {
+        fail("FAIL native elf demo differs from seed")
+    }
+    let frags = ["lower", "cli", "module", "driver"]
+    for frag in frags {
+        remove_file(dir + "/" + frag + ".ache.bin")
+        let out = dir + "/frag.out"
+        let rc = run_child([under_test, "build",
+            frag + ".ache", "-o", frag + ".ache.bin"],
+            out, out + ".err", dir, ["PATH=/none"], 1)
+        expect_rc("native fragment " + frag, 1, rc)
+        expect_empty("native fragment " + frag
+            + " stdout", out)
+        expect_absent("native fragment " + frag
+            + " output", dir + "/" + frag + ".ache.bin")
+    }
+    pass("PASS native compiler sources match seed (proc_run)")
+}
+
 fn main() {
     if arg_count() > 4 {
         eprint("usage: native [repo-root] [seed] [scratch]")
@@ -8747,6 +9198,8 @@ fn main() {
     check_late_quadratic_groups()
     check_late_fuzz_resource_groups()
     check_late_finish_groups()
+    check_late_proc_groups()
+    check_late_compiler_sources()
     // Exact size, so a dropped case or group fails
     // here instead of shrinking the corpus. Bump when
     // adding cases.
@@ -8764,7 +9217,7 @@ fn main() {
     if pass_count != 115 {
     if pass_count != 121 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 121")
+            + " want 127")
     }
     print("PASS tests/native.ache shadow checks")
 }

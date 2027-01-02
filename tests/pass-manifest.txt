@@ -140,13 +140,13 @@ pass	tests/native.ache	PASS native arena reset keeps stdin state (proc_run)
 pass	tests/native.ache	PASS native finish semantics on /dev/full and closed fds (proc_run)
 pass	tests/native.ache	PASS native finish semantics on size limit (proc_run)
 pass	tests/native.ache	PASS native for-range past scan budget keeps slot limit (proc_run)
-pass	tests/native.sh	PASS native proc_run
-pass	tests/native.sh	PASS native umask_set file mode
-pass	tests/native.sh	PASS native umask_set trap and rejections
-pass	tests/native.sh	PASS native symlink_create/fifo_create
-pass	tests/native.sh	PASS native compiler sources match seed
+pass	tests/native.ache	PASS native proc_run (proc_run)
+pass	tests/native.ache	PASS native umask_set file mode (proc_run)
+pass	tests/native.ache	PASS native umask_set trap and rejections (proc_run)
+pass	tests/native.ache	PASS native symlink_create/fifo_create (proc_run)
+pass	tests/native.ache	PASS native compiler sources match seed (proc_run)
 pass	tests/native.sh	ALL NATIVE TESTS PASS
-pass	tests/native.sh	PASS native field-chain mutation
+pass	tests/native.ache	PASS native field-chain mutation (proc_run)
 pass	tests/run.ache	PASS builtin names sync
 pass	tests/run.ache	PASS reserved words sync
 pass	tests/run.ache	PASS reserved type names sync
@@ -342,6 +342,8 @@ count	tests/native.ache	151	^[[:space:]]*probe_out\(
 count	tests/native.ache	150	^[[:space:]]*probe_err\(
 count	tests/native.ache	154	^[[:space:]]*probe_out\(
 count	tests/native.ache	152	^[[:space:]]*probe_err\(
+count	tests/native.ache	156	^[[:space:]]*probe_out\(
+count	tests/native.ache	154	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
