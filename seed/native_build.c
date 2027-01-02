@@ -2457,6 +2457,7 @@ int64_t ache_v_arena_depth;
 AcheArray* ache_v_arena_poison;
 AcheArray* ache_v_arena_safe;
 int64_t ache_v_loop_depth;
+int64_t ache_v_in_defer;
 int64_t ache_v_range_ok;
 int64_t ache_v_cur_ret_ty;
 const char* ache_v_cur_ret_name;
@@ -2653,6 +2654,11 @@ int64_t ache_v_snap_traps;
 bool ache_v_snap_runtime;
 int64_t ache_v_snap_simd;
 AcheArray* ache_v_rt_used_snap;
+AcheArray* ache_v_defer_node;
+AcheArray* ache_v_defer_live;
+int64_t ache_v_ndefers;
+int64_t ache_v_loop_defer_base;
+int64_t ache_v_defer_expand_depth;
 AcheArray* ache_v_ache_native_cc_pool;
 int64_t ache_v_ache_native_cc_sp;
 int64_t ache_v_ache_native_cc_out_exp;
@@ -3141,6 +3147,8 @@ int64_t ache_u_simd_try(int64_t);
 void ache_u_loop_native(int64_t);
 bool ache_u_expr_empty_array_native(int64_t);
 int64_t ache_u_check_annotation_native(int64_t, int64_t);
+void ache_u_expand_defer_native(int64_t, int64_t);
+void ache_u_expand_defers_native(int64_t);
 void ache_u_stmt_native(int64_t);
 void ache_u_native_time();
 void ache_u_emit_sift_down_int();
@@ -3298,7 +3306,12 @@ return "true";
 }
 else if ((ache_v_word_len == 5LL)) {
 int64_t ache_v_a = ache_v_first; (void)ache_v_a;
-if ((ache_v_a == 119LL)) {
+if ((ache_v_a == 100LL)) {
+if (((((ache_byte_at(ache_v_src, ((int64_t)((uint64_t)(ache_v_start) + (uint64_t)(1LL)))) == 101LL) && (ache_byte_at(ache_v_src, ((int64_t)((uint64_t)(ache_v_start) + (uint64_t)(2LL)))) == 102LL)) && (ache_byte_at(ache_v_src, ((int64_t)((uint64_t)(ache_v_start) + (uint64_t)(3LL)))) == 101LL)) && (ache_byte_at(ache_v_src, ((int64_t)((uint64_t)(ache_v_start) + (uint64_t)(4LL)))) == 114LL))) {
+return "defer";
+}
+}
+else if ((ache_v_a == 119LL)) {
 if (((((ache_byte_at(ache_v_src, ((int64_t)((uint64_t)(ache_v_start) + (uint64_t)(1LL)))) == 104LL) && (ache_byte_at(ache_v_src, ((int64_t)((uint64_t)(ache_v_start) + (uint64_t)(2LL)))) == 105LL)) && (ache_byte_at(ache_v_src, ((int64_t)((uint64_t)(ache_v_start) + (uint64_t)(3LL)))) == 108LL)) && (ache_byte_at(ache_v_src, ((int64_t)((uint64_t)(ache_v_start) + (uint64_t)(4LL)))) == 101LL))) {
 return "while";
 }
@@ -4695,6 +4708,20 @@ return ache_u_new_node("break", "");
 if (ache_u_is_kw("continue")) {
 (void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
 return ache_u_new_node("continue", "");
+}
+if (ache_u_is_kw("defer")) {
+(void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
+int64_t ache_v_node = ache_u_new_node("defer", ""); (void)ache_v_node;
+if (ache_u_is_op("{")) {
+(void)(({ int64_t _a0 = ache_v_node; int64_t _a1 = ache_u_parse_block(); ache_u_add_child(_a0, _a1); }));
+}
+else {
+(void)(({ int64_t _a0 = ache_v_node; int64_t _a1 = ache_u_parse_expr(); ache_u_add_child(_a0, _a1); }));
+}
+if (ache_u_is_op(";")) {
+(void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
+}
+return ache_v_node;
 }
 if (ache_u_is_kw("return")) {
 int64_t ache_v_ret_line = ache_arr_get(ache_v_tline, ache_v_tp); (void)ache_v_ret_line;
@@ -8499,7 +8526,23 @@ int64_t ache_v_saved = ache_v_nsyms; (void)ache_v_saved;
 (void)(({ int64_t _v = ache_v_loop_depth; _v = (int64_t)((uint64_t)(_v) - (uint64_t)(1LL)); ache_v_loop_depth = _v; _v; }));
 (void)(ache_u_locals_truncate(ache_v_saved));
 }
+else if ((strcmp(ache_v_kind, "defer") == 0)) {
+int64_t ache_v_saved_loop = ache_v_loop_depth; (void)ache_v_saved_loop;
+(void)(({ int64_t _v = 0LL; ache_v_loop_depth = _v; _v; }));
+(void)(({ int64_t _v = ache_v_in_defer; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_in_defer = _v; _v; }));
+if ((strcmp(((const char*)(uintptr_t)({ AcheArray* _a0 = ache_v_nkind; int64_t _a1 = ache_arr_get(ache_v_nchild, ache_v_idx); ache_arr_get(_a0, _a1); })), "block") == 0)) {
+(void)(ache_u_check_block(ache_arr_get(ache_v_nchild, ache_v_idx)));
+}
+else {
+(void)(ache_u_check_expr(ache_arr_get(ache_v_nchild, ache_v_idx)));
+}
+(void)(({ int64_t _v = ache_v_in_defer; _v = (int64_t)((uint64_t)(_v) - (uint64_t)(1LL)); ache_v_in_defer = _v; _v; }));
+(void)(({ int64_t _v = ache_v_saved_loop; ache_v_loop_depth = _v; _v; }));
+}
 else if ((strcmp(ache_v_kind, "return") == 0)) {
+if ((ache_v_in_defer > 0LL)) {
+(void)(ache_u_check_die("return inside defer:", "return"));
+}
 if ((ache_v_arena_depth > 0LL)) {
 (void)(({ int64_t _v = ache_v_idx; ache_v_check_node = _v; _v; }));
 (void)(ache_u_check_die("return while an arena mark is live in", "return"));
@@ -8524,6 +8567,9 @@ if ((ache_arr_get(ache_v_nchild, ache_v_idx) >= 0LL)) {
 }
 }
 else if (((strcmp(ache_v_kind, "break") == 0) || (strcmp(ache_v_kind, "continue") == 0))) {
+if (((ache_v_loop_depth == 0LL) && (ache_v_in_defer > 0LL))) {
+(void)(ache_u_check_die(ache_strcat(ache_v_kind, " inside defer:"), ache_v_kind));
+}
 if ((ache_v_loop_depth == 0LL)) {
 (void)(ache_u_check_die("break/continue outside loop:", ache_v_kind));
 }
@@ -9011,6 +9057,7 @@ if (({ const char* _a0 = ((const char*)(uintptr_t)ache_arr_get(ache_v_sym_name, 
 int64_t ache_v_saved_ret = ache_v_cur_ret_ty; (void)ache_v_saved_ret;
 const char* ache_v_saved_rn = ache_v_cur_ret_name; (void)ache_v_saved_rn;
 int64_t ache_v_saved_loop = ache_v_loop_depth; (void)ache_v_saved_loop;
+int64_t ache_v_saved_defer = ache_v_in_defer; (void)ache_v_saved_defer;
 (void)(({ int64_t _v = ache_u_lambda_ret_ty(ache_v_idx); ache_v_cur_ret_ty = _v; _v; }));
 int64_t ache_v_r = ache_u_lambda_ret_node(ache_v_idx); (void)ache_v_r;
 if ((ache_v_r >= 0LL)) {
@@ -9020,6 +9067,7 @@ else {
 (void)(({ const char* _v = ""; ache_v_cur_ret_name = _v; _v; }));
 }
 (void)(({ int64_t _v = 0LL; ache_v_loop_depth = _v; _v; }));
+(void)(({ int64_t _v = 0LL; ache_v_in_defer = _v; _v; }));
 if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_body)), "block") == 0)) {
 (void)(ache_u_check_block(ache_v_body));
 if ((((ache_v_cur_ret_ty != 4LL) && (ache_v_cur_ret_ty != 5LL)) && (!ache_u_block_returns(ache_v_body)))) {
@@ -9041,6 +9089,7 @@ if (((ache_v_cur_ret_ty == 16LL) && (ache_v_r >= 0LL))) {
 (void)(({ int64_t _v = ache_v_saved_ret; ache_v_cur_ret_ty = _v; _v; }));
 (void)(({ const char* _v = ache_v_saved_rn; ache_v_cur_ret_name = _v; _v; }));
 (void)(({ int64_t _v = ache_v_saved_loop; ache_v_loop_depth = _v; _v; }));
+(void)(({ int64_t _v = ache_v_saved_defer; ache_v_in_defer = _v; _v; }));
 (void)(ache_u_locals_truncate(ache_v_saved));
 }
 void ache_u_check_call(__attribute__((unused)) int64_t ache_v_idx) {
@@ -9980,6 +10029,9 @@ return;
 if ((strcmp(ache_v_kind, "try") == 0)) {
 (void)(ache_u_check_expr(ache_arr_get(ache_v_nchild, ache_v_idx)));
 (void)(({ int64_t _v = ache_v_idx; ache_v_check_node = _v; _v; }));
+if (((ache_v_in_defer > 0LL) && (strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_idx)), "?") == 0))) {
+(void)(ache_u_check_die("? inside defer:", "?"));
+}
 if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_idx)), "?") != 0)) {
 (void)(ache_u_check_die("operator not supported yet:", ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_idx))));
 }
@@ -10536,7 +10588,7 @@ return false;
 if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_idx)), "break") == 0)) {
 return true;
 }
-if ((((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_idx)), "while") == 0) || (strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_idx)), "for") == 0)) || (strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_idx)), "lambda") == 0))) {
+if (((((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_idx)), "while") == 0) || (strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_idx)), "for") == 0)) || (strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_idx)), "lambda") == 0)) || (strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_idx)), "defer") == 0))) {
 return false;
 }
 if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_idx)), "if") == 0)) {
@@ -20326,7 +20378,10 @@ else {
 (void)(({ const char* _a0 = ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_i)); int64_t _a1 = ache_v_kind; int64_t _a2 = 0LL; ache_u_bind_local(_a0, _a1, _a2); }));
 }
 }
+int64_t ache_v_saved_base = ache_v_loop_defer_base; (void)ache_v_saved_base;
+(void)(({ int64_t _v = ache_v_ndefers; ache_v_loop_defer_base = _v; _v; }));
 (void)(ache_u_stmt_native(ache_arr_get(ache_v_nnext, ache_v_a)));
+(void)(({ int64_t _v = ache_v_saved_base; ache_v_loop_defer_base = _v; _v; }));
 (void)(ache_u_label_define(ache_v_loop_next));
 if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_i)), "for") == 0)) {
 (void)(ache_u_lo_step_sr(ache_v_sr_saved));
@@ -20426,17 +20481,67 @@ if ((ache_v_init_kind != ache_v_want)) {
 return ache_v_want;
 fflush(stdout); fprintf(stderr, "function finished without returning a value\n"); ache_exit(1);
 }
+void ache_u_expand_defer_native(__attribute__((unused)) int64_t ache_v_node, __attribute__((unused)) int64_t ache_v_snap) {
+AcheArray* ache_v_save_name = ache_arr_of(1, (int64_t)(uintptr_t)("")); (void)ache_v_save_name;
+AcheArray* ache_v_save_k = ache_arr_of(1, (int64_t)(uintptr_t)(0LL)); (void)ache_v_save_k;
+AcheArray* ache_v_save_slot = ache_arr_of(1, (int64_t)(uintptr_t)(0LL)); (void)ache_v_save_slot;
+AcheArray* ache_v_save_mut = ache_arr_of(1, (int64_t)(uintptr_t)(0LL)); (void)ache_v_save_mut;
+int64_t ache_v_i = ((int64_t)((uint64_t)(ache_v_snap) + (uint64_t)(1LL))); (void)ache_v_i;
+while ((ache_v_i <= ache_v_live)) {
+(void)(({ AcheArray* _a0 = ache_v_save_name; const char* _a1 = ((const char*)(uintptr_t)ache_arr_get(ache_v_local_names, ache_v_i)); ache_arr_push(_a0, (int64_t)(uintptr_t)(_a1)); }));
+(void)(({ AcheArray* _a0 = ache_v_save_k; int64_t _a1 = ache_arr_get(ache_v_local_k, ache_v_i); ache_arr_push(_a0, (int64_t)(uintptr_t)(_a1)); }));
+(void)(({ AcheArray* _a0 = ache_v_save_slot; int64_t _a1 = ache_arr_get(ache_v_local_slots, ache_v_i); ache_arr_push(_a0, (int64_t)(uintptr_t)(_a1)); }));
+(void)(({ AcheArray* _a0 = ache_v_save_mut; int64_t _a1 = ache_arr_get(ache_v_local_mut, ache_v_i); ache_arr_push(_a0, (int64_t)(uintptr_t)(_a1)); }));
+(void)(({ int64_t _v = ache_v_i; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_i = _v; _v; }));
+}
+(void)(({ int64_t _v = ache_v_snap; ache_v_live = _v; _v; }));
+int64_t ache_v_end_saved = ache_v_loop_end; (void)ache_v_end_saved;
+int64_t ache_v_next_saved = ache_v_loop_next; (void)ache_v_next_saved;
+(void)(({ int64_t _v = -1LL; ache_v_loop_end = _v; _v; }));
+(void)(({ int64_t _v = -1LL; ache_v_loop_next = _v; _v; }));
+(void)(({ int64_t _v = ache_v_defer_expand_depth; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_defer_expand_depth = _v; _v; }));
+int64_t ache_v_child = ache_arr_get(ache_v_nchild, ache_v_node); (void)ache_v_child;
+if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_child)), "block") == 0)) {
+(void)(ache_u_stmt_native(ache_v_child));
+}
+else {
+(void)(({ int64_t _v = 1LL; ache_v_void_ok = _v; _v; }));
+(void)(ache_u_expr_native(ache_v_child));
+(void)(({ int64_t _v = 0LL; ache_v_void_ok = _v; _v; }));
+}
+(void)(({ int64_t _v = ache_v_defer_expand_depth; _v = (int64_t)((uint64_t)(_v) - (uint64_t)(1LL)); ache_v_defer_expand_depth = _v; _v; }));
+(void)(({ int64_t _v = ache_v_end_saved; ache_v_loop_end = _v; _v; }));
+(void)(({ int64_t _v = ache_v_next_saved; ache_v_loop_next = _v; _v; }));
+(void)(({ int64_t _v = ache_v_snap; ache_v_live = _v; _v; }));
+(void)(({ int64_t _v = 1LL; ache_v_i = _v; _v; }));
+while (({ int64_t _a0 = ache_v_i; int64_t _a1 = (ache_v_save_name)->len; (_a0 < _a1); })) {
+(void)(({ const char* _a0 = ((const char*)(uintptr_t)ache_arr_get(ache_v_save_name, ache_v_i)); int64_t _a1 = ache_arr_get(ache_v_save_k, ache_v_i); int64_t _a2 = ache_arr_get(ache_v_save_slot, ache_v_i); int64_t _a3 = ache_arr_get(ache_v_save_mut, ache_v_i); ache_u_native_local(_a0, _a1, _a2, _a3); }));
+(void)(({ int64_t _v = ache_v_i; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_i = _v; _v; }));
+}
+}
+void ache_u_expand_defers_native(__attribute__((unused)) int64_t ache_v_base) {
+int64_t ache_v_top = ache_v_ndefers; (void)ache_v_top;
+int64_t ache_v_i = ((int64_t)((uint64_t)(ache_v_top) - (uint64_t)(1LL))); (void)ache_v_i;
+while ((ache_v_i >= ache_v_base)) {
+(void)(({ int64_t _a0 = ache_arr_get(ache_v_defer_node, ache_v_i); int64_t _a1 = ache_arr_get(ache_v_defer_live, ache_v_i); ache_u_expand_defer_native(_a0, _a1); }));
+(void)(({ int64_t _v = ache_v_i; _v = (int64_t)((uint64_t)(_v) - (uint64_t)(1LL)); ache_v_i = _v; _v; }));
+}
+}
 void ache_u_stmt_native(__attribute__((unused)) int64_t ache_v_i) {
 const char* ache_v_k = ((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_i)); (void)ache_v_k;
 int64_t ache_v_a = ache_arr_get(ache_v_nchild, ache_v_i); (void)ache_v_a;
 if ((strcmp(ache_v_k, "block") == 0)) {
 int64_t ache_v_saved = ache_v_live; (void)ache_v_saved;
 int64_t ache_v_saved_slot = ache_v_next_slot; (void)ache_v_saved_slot;
+int64_t ache_v_saved_defer = ache_v_ndefers; (void)ache_v_saved_defer;
 int64_t ache_v_c = ache_v_a; (void)ache_v_c;
 while ((ache_v_c >= 0LL)) {
 (void)(ache_u_stmt_native(ache_v_c));
 (void)(({ int64_t _v = ache_arr_get(ache_v_nnext, ache_v_c); ache_v_c = _v; _v; }));
 }
+(void)(ache_u_expand_defers_native(ache_v_saved_defer));
+(void)(({ int64_t _v = ache_v_saved_defer; ache_v_ndefers = _v; _v; }));
+(void)(({ int64_t _v = ache_v_saved; ache_v_live = _v; _v; }));
 (void)(ache_u_locals_truncate_native(ache_v_saved));
 (void)(({ int64_t _v = ache_v_saved_slot; ache_v_next_slot = _v; _v; }));
 }
@@ -20459,7 +20564,21 @@ else if ((strcmp(ache_v_k, "expr") == 0)) {
 (void)(ache_u_expr_native(ache_v_a));
 (void)(({ int64_t _v = 0LL; ache_v_void_ok = _v; _v; }));
 }
+else if ((strcmp(ache_v_k, "defer") == 0)) {
+if (({ int64_t _a0 = ache_v_ndefers; int64_t _a1 = (ache_v_defer_node)->len; (_a0 == _a1); })) {
+(void)(ache_arr_push(ache_v_defer_node, (int64_t)(uintptr_t)(ache_v_i)));
+(void)(ache_arr_push(ache_v_defer_live, (int64_t)(uintptr_t)(ache_v_live)));
+}
+else {
+(void)(({ AcheArray* _a = ache_v_defer_node; int64_t _i = ache_v_ndefers; int64_t _v = (int64_t)(uintptr_t)(ache_v_i); ache_arr_set(_a, _i, _v); _v; }));
+(void)(({ AcheArray* _a = ache_v_defer_live; int64_t _i = ache_v_ndefers; int64_t _v = (int64_t)(uintptr_t)(ache_v_live); ache_arr_set(_a, _i, _v); _v; }));
+}
+(void)(({ int64_t _v = ache_v_ndefers; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_ndefers = _v; _v; }));
+}
 else if ((strcmp(ache_v_k, "return") == 0)) {
+if ((ache_v_defer_expand_depth > 0LL)) {
+(void)(ache_u_fail_native("return in defer"));
+}
 if ((ache_v_a >= 0LL)) {
 if ((ache_v_cur_ret == 7LL)) {
 (void)(({ int64_t _v = 1LL; ache_v_void_ok = _v; _v; }));
@@ -20476,8 +20595,16 @@ if ((ache_v_tail_done == 1LL)) {
 return;
 }
 (void)(ache_u_emit_copy_value(ache_v_cur_ret));
+if ((ache_v_ndefers > 0LL)) {
+int64_t ache_v_home = ache_u_save_result(); (void)ache_v_home;
+(void)(ache_u_expand_defers_native(0LL));
+(void)(ache_u_emit_mov_load_rbp(ache_v_rax, ache_v_home));
+}
 }
 else {
+if ((ache_v_ndefers > 0LL)) {
+(void)(ache_u_expand_defers_native(0LL));
+}
 if ((ache_v_cur_ret != 7LL)) {
 (void)(ache_u_fail_native("return type"));
 }
@@ -20501,9 +20628,11 @@ else if (((strcmp(ache_v_k, "while") == 0) || (strcmp(ache_v_k, "for") == 0))) {
 (void)(ache_u_loop_native(ache_v_i));
 }
 else if (((strcmp(ache_v_k, "break") == 0) && (ache_v_loop_end >= 0LL))) {
+(void)(ache_u_expand_defers_native(ache_v_loop_defer_base));
 (void)(ache_u_emit_jmp(ache_v_loop_end));
 }
 else if (((strcmp(ache_v_k, "continue") == 0) && (ache_v_loop_next >= 0LL))) {
+(void)(ache_u_expand_defers_native(ache_v_loop_defer_base));
 (void)(ache_u_emit_jmp(ache_v_loop_next));
 }
 else {
@@ -25495,6 +25624,9 @@ int64_t ache_u_reserve_frame() {
 (void)(({ int64_t _v = 0LL; ache_v_frame_slots = _v; _v; }));
 (void)(({ int64_t _v = 0LL; ache_v_ret_count = _v; _v; }));
 (void)(ache_u_locals_truncate_native(0LL));
+(void)(({ int64_t _v = 0LL; ache_v_ndefers = _v; _v; }));
+(void)(({ int64_t _v = 0LL; ache_v_loop_defer_base = _v; _v; }));
+(void)(({ int64_t _v = 0LL; ache_v_defer_expand_depth = _v; _v; }));
 (void)(ache_u_emit_prologue(1LL));
 int64_t ache_v_pos = ((int64_t)((uint64_t)((ache_v_code)->len) - (uint64_t)(4LL))); (void)ache_v_pos;
 (void)(({ int64_t _v = ache_v_cur_hot; ache_v_frame_hot = _v; _v; }));
@@ -26329,6 +26461,7 @@ ache_v_arena_depth = 0LL;
 ache_v_arena_poison = ache_arr_of(1, (int64_t)(uintptr_t)(0LL));
 ache_v_arena_safe = ache_arr_of(1, (int64_t)(uintptr_t)(0LL));
 ache_v_loop_depth = 0LL;
+ache_v_in_defer = 0LL;
 ache_v_range_ok = 0LL;
 ache_v_cur_ret_ty = 5LL;
 ache_v_cur_ret_name = "";
@@ -26525,6 +26658,11 @@ ache_v_snap_traps = 0LL;
 ache_v_snap_runtime = false;
 ache_v_snap_simd = 0LL;
 ache_v_rt_used_snap = ache_arr_of(0);
+ache_v_defer_node = ache_arr_of(1, (int64_t)(uintptr_t)(0LL));
+ache_v_defer_live = ache_arr_of(1, (int64_t)(uintptr_t)(0LL));
+ache_v_ndefers = 0LL;
+ache_v_loop_defer_base = 0LL;
+ache_v_defer_expand_depth = 0LL;
 ache_v_ache_native_cc_pool = ache_arr_of(1, (int64_t)(uintptr_t)(0LL));
 ache_v_ache_native_cc_sp = 0LL;
 ache_v_ache_native_cc_out_exp = 0LL;

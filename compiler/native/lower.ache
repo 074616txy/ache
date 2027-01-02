@@ -6210,7 +6210,9 @@ fn expand_defer_native(node: int, snap: int) {
     if nkind[child] == "block" {
         stmt_native(child)
     } else {
+        void_ok = 1
         expr_native(child)
+        void_ok = 0
     }
     defer_expand_depth -= 1
     loop_end = end_saved
@@ -6218,8 +6220,7 @@ fn expand_defer_native(node: int, snap: int) {
     live = snap
     i = 1
     while i < len(save_name) {
-        native_local(save_name[i], save_k[i], save_slot[i])
-        local_mut[live] = save_mut[i]
+        native_local(save_name[i], save_k[i], save_slot[i], save_mut[i])
         i += 1
     }
 }
@@ -6266,7 +6267,7 @@ fn stmt_native(i: int) {
         void_ok = 1
         expr_native(a)
         void_ok = 0
-    else if k == "defer" {
+    } else if k == "defer" {
         if ndefers == len(defer_node) {
             push(defer_node, i)
             push(defer_live, live)
