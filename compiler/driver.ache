@@ -317,7 +317,7 @@ fn cli_build(input: string, output: string) {
     let src_len = len(src)
     src_name = input
     lex_all(src)
-    let prog = expand_imports(parse_program(), input)
+    let prog = expand_imports(parse_program(), input, len(src))
     register_structs(prog)
     check_program(prog)
     lower_program(prog)
@@ -377,7 +377,7 @@ fn cli_pack(input: string, output: string) {
     }
     src_name = input
     lex_all(src)
-    let prog = expand_imports(parse_program(), input)
+    let prog = expand_imports(parse_program(), input, len(src))
     // Checking instantiates generics by appending instance
     // clones to the program; the module stores the source
     // tree, so restore the original child list and node
@@ -458,7 +458,7 @@ fn main() {
             dump(parsed, 0)
             return
         }
-        let prog = expand_imports(parsed, arg(2))
+        let prog = expand_imports(parsed, arg(2), len(src))
         register_structs(prog)
         check_program(prog)
         print("ok")

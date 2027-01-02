@@ -14739,8 +14739,9 @@ fn lower_program(prog: int) {
 // are IO errors (exit 2, like the usage error and
 // read_file), not subset rejections (exit 1).
 fn compile_to(input: string, output: string) {
-    lex_all(read_file(input))
-    let prog = expand_imports(parse_program(), input)
+    let src = read_file(input)
+    lex_all(src)
+    let prog = expand_imports(parse_program(), input, len(src))
     register_structs(prog)
     check_program(prog)
     lower_program(prog)

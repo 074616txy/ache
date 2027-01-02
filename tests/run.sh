@@ -17837,6 +17837,29 @@ ACHE_MAX_SOURCE_BYTES=" +0001024 " $TO $T/ache-check $T/ache-budget-1024.ache > 
 # a mirror reading an endless source hits the runtime cap first:
 # bounded and exit 2, with the runtime wording
 budget_reject "mirror /dev/zero" "read_file: input too large (limit 67108864 bytes): /dev/zero" $T/ache-check /dev/zero
+# the aggregate cap counts the entry bytes the caller read, so
+# a fifo entry counts like a regular file: 934 entry bytes plus
+# a 914-byte import pass a 4096 cap and fail a 1024 cap
+mkdir $T/ache-budget-fifo
+{ printf '//'; head -c 880 /dev/zero | tr '\0' x; printf '\npub fn f() -> int { return 1 }\n'; } > $T/ache-budget-fifo/lib.ache
+{ printf '//'; head -c 880 /dev/zero | tr '\0' x; printf '\nuse "lib.ache" as lib\nfn main() { print(lib.f()) }\n'; } > $T/ache-budget-fifo/entry.ache
+ACHE_MAX_SOURCE_BYTES=4096 $TO $T/ache-check $T/ache-budget-fifo/entry.ache > /dev/null || { echo "FAIL budget fifo fixture under cap"; exit 1; }
+mkfifo $T/ache-budget-fifo/pipe
+cat $T/ache-budget-fifo/entry.ache > $T/ache-budget-fifo/pipe &
+budget_reject "fifo entry aggregate" "$T/ache-budget-fifo/lib.ache: source too large (aggregate limit 1024 bytes)" env ACHE_MAX_SOURCE_BYTES=1024 $T/ache-check $T/ache-budget-fifo/pipe
+# a directory name containing a newline must not fragment the
+# seen-module set: importing a nonexistent absolute path from
+# such a directory is an error, not a silent reuse of b.ache
+mkdir "$T/ache-nl
+"
+printf 'pub fn f() -> int { return 111 }\n' > "$T/ache-nl
+/a.ache"
+printf 'pub fn f() -> int { return 222 }\n' > "$T/ache-nl
+/b.ache"
+printf 'use "a.ache" as a\nuse "b.ache" as b\nuse "/a.ache" as v\nfn main() { print(a.f()); print(b.f()); print(v.f()) }\n' > "$T/ache-nl
+/main.ache"
+budget_reject "newline dir import" "/a.ache: not a regular file" "$SEED" check "$T/ache-nl
+/main.ache"
 # module size is judged before magic; exactly at the cap the
 # existing bad-magic error takes over
 dd if=/dev/zero of=$T/ache-budget-mod.acheb bs=1 seek=16777216 count=1 2>/dev/null

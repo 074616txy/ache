@@ -16421,7 +16421,7 @@ fn arg_hash(s: string) -> int {
 // (use http, json) is left in place for the checker to
 // reject as an unknown module, as before.
 
-let mut mod_seen_paths = "\n"
+let mut mod_seen_paths = [""]
 let mut mod_prefixes = [""]
 let mut mod_exports = [""]
 let mut mod_privates = [""]
@@ -16939,7 +16939,14 @@ fn expand_module(prog: int, path: string, prefix: string,
                 mod_die(c, "import depth exceeded", resolved)
             }
             push(aliases, alias)
-            let seen_id = mod_index(mod_seen_paths, resolved)
+            let mut seen_id = -1
+            let mut seen_i = 1
+            while seen_i < len(mod_seen_paths) {
+                if mod_seen_paths[seen_i] == resolved {
+                    seen_id = seen_i
+                }
+                seen_i += 1
+            }
             if seen_id > 0 {
                 let id = seen_id
                 push(prefixes, mod_prefixes[id])
@@ -17020,7 +17027,7 @@ fn expand_module(prog: int, path: string, prefix: string,
                     i2 += 1
                 }
                 mod_stack = kept
-                mod_seen_paths += resolved + "\n"
+                push(mod_seen_paths, resolved)
                 push(mod_prefixes, myprefix)
                 // Exports of the submodule were stashed by the
                 // recursive call in the rw globals; recompute
@@ -17131,9 +17138,12 @@ fn expand_module(prog: int, path: string, prefix: string,
     return prog
 }
 
-fn expand_imports(prog: int, entry_path: string) -> int {
-    mod_total_bytes = 0
-    if is_file(entry_path) { mod_total_bytes = file_size(entry_path) }
+fn expand_imports(prog: int, entry_path: string,
+                  entry_bytes: int) -> int {
+    // The caller read the entry source; count what it read,
+    // not the file size, so a fifo or pipe entry counts
+    // toward the aggregate cap exactly like a regular file.
+    mod_total_bytes = entry_bytes
     mod_stack = ["", mod_normalize(entry_path)]
     return expand_module(prog, entry_path, "", true)
 }
@@ -17188,7 +17198,7 @@ fn main() {
         exit(2)
     }
     lex_all(src)
-    let prog = expand_imports(parse_program(), arg(1))
+    let prog = expand_imports(parse_program(), arg(1), len(src))
     register_structs(prog)
     check_program(prog)
     gen_program(prog)

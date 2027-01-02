@@ -6788,8 +6788,9 @@ fn sanitize(s: string) -> string {
 // the real output, and any chmod. The unified build
 // dispatcher calls this same entry per target.
 fn compile_to(input: string, tmp: string) -> int {
-    lex_all(read_file(input))
-    let prog = expand_imports(parse_program(), input)
+    let src = read_file(input)
+    lex_all(src)
+    let prog = expand_imports(parse_program(), input, len(src))
     dump_check(prog, 0)
     lower_program_mac(prog)
     if !build() {
