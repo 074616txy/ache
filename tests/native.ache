@@ -4,8 +4,9 @@
 // authoritative for the groups whose shell originals
 // were deleted (seed native backend, size and cold
 // self-compile, CLI contract, check, plain builds,
-// default naming, selective sizes, search/string and
-// string/path/env groups); the fixed-point and
+// default naming, selective sizes, search/string,
+// string/path/env and arity/string-kind/sleep-void
+// rejection groups); the fixed-point and
 // seed-output groups also remain in shell as
 // scaffolding, and the umask and cc-shim/strace groups
 // stay shell-only. Building this file needs a current
@@ -1914,6 +1915,178 @@ fn check_string_path_env_groups() {
     print("PASS native string path env groups (proc_run)")
 }
 
+// seed_reject mirrors the shell helper of the same
+// name: a program the seed checker rejects must come
+// back from the native compiler build with the same
+// stdout, stderr and exit status (both rc 1), and
+// leave no output file or temp file behind. The
+// source keeps its shell file name (statbad.ache,
+// arity.ache, kind.ache, voidsleep.ache) and both
+// invocations run in the scratch directory, so the
+// file name in diagnostics matches the shell form.
+fn seed_reject(label: string, file: string,
+    source: string) {
+    if!write_file(scratch + "/" + file, source) {
+        fail("FAIL native rejection write " + label)
+    }
+    remove_file(scratch + "/rejected.bin")
+    remove_file(scratch + "/rejected.bin.ache-tmp")
+    let want = cli_run(seed, ["check", file],
+        "reject-seed.log")
+    let got = bin_run(["build", file, "-o",
+        "rejected.bin"], "reject.log")
+    if want != 1 || got != 1 {
+        fail("FAIL native rejection of " + label
+            + ": status " + str(got) + ", seed "
+            + str(want))
+    }
+    expect_absent("native rejection " + label
+        + " output", scratch + "/rejected.bin")
+    expect_absent("native rejection " + label
+        + " tmp", scratch + "/rejected.bin.ache-tmp")
+    if read_file(scratch + "/reject-seed.log")
+        != read_file(scratch + "/reject.log") {
+        fail("FAIL native rejection of " + label
+            + " stdout differs from seed")
+    }
+    if read_file(scratch + "/reject-seed.log.err")
+        != read_file(scratch + "/reject.log.err") {
+        fail("FAIL native rejection of " + label
+            + " stderr differs from seed: "
+            + read_file(scratch + "/reject.log.err"))
+    }
+}
+
+fn check_seed_reject_groups() {
+    // First seed_reject batch moved from native.sh:
+    // the stat probe arity/kind cases, the wrong-arity
+    // group, the wrong-kind string argument group and
+    // the sleep_ms void case. The shell seed_reject
+    // helper stays for the groups not yet moved.
+    seed_reject("statbad-1", "statbad.ache", "fn main() -> int { print(file_exists()); return 0 }\n")
+    seed_reject("statbad-2", "statbad.ache", "fn main() -> int { print(is_file(\"a\", \"b\")); return 0 }\n")
+    seed_reject("statbad-3", "statbad.ache", "fn main() -> int { print(file_size(3)); return 0 }\n")
+    print("PASS native stat probe rejections (proc_run)")
+    // Wrong-arity calls reject cleanly (rc 1, no
+    // output), as the checker rejects them, instead
+    // of reading unset registers.
+    seed_reject("arity-01-len", "arity.ache", "fn main() -> int { print(len()); return 0 }\n")
+    seed_reject("arity-02-len", "arity.ache", "fn main() -> int { print(len(\"a\", \"b\")); return 0 }\n")
+    seed_reject("arity-03-push", "arity.ache", "fn main() -> int { let mut a = [1]; push(a); return 0 }\n")
+    seed_reject("arity-04-index_of", "arity.ache", "fn main() -> int { print(index_of(\"a\")); return 0 }\n")
+    seed_reject("arity-05-last_index_of", "arity.ache", "fn main() -> int { print(last_index_of(\"a\")); return 0 }\n")
+    seed_reject("arity-06-count", "arity.ache", "fn main() -> int { print(count(\"a\", \"b\", \"c\")); return 0 }\n")
+    seed_reject("arity-07-replace", "arity.ache", "fn main() -> int { print(replace(\"a\", \"b\")); return 0 }\n")
+    seed_reject("arity-08-lower", "arity.ache", "fn main() -> int { print(lower(\"a\", \"b\")); return 0 }\n")
+    seed_reject("arity-09-upper", "arity.ache", "fn main() -> int { print(upper(\"a\", \"b\")); return 0 }\n")
+    seed_reject("arity-10-upper", "arity.ache", "fn main() -> int { print(upper()); return 0 }\n")
+    seed_reject("arity-11-trim", "arity.ache", "fn main() -> int { print(trim()); return 0 }\n")
+    seed_reject("arity-12-trim", "arity.ache", "fn main() -> int { print(trim(\"a\", \"b\")); return 0 }\n")
+    seed_reject("arity-13-trim_chars", "arity.ache", "fn main() -> int { print(trim_chars(\"a\")); return 0 }\n")
+    seed_reject("arity-14-trim_chars", "arity.ache", "fn main() -> int { print(trim_chars(\"a\", \"b\", \"c\")); return 0 }\n")
+    seed_reject("arity-15-is_alpha", "arity.ache", "fn main() -> int { print(is_alpha()); return 0 }\n")
+    seed_reject("arity-16-is_alpha", "arity.ache", "fn main() -> int { print(is_alpha(65, 66)); return 0 }\n")
+    seed_reject("arity-17-is_space", "arity.ache", "fn main() -> int { print(is_space()); return 0 }\n")
+    seed_reject("arity-18-is_space", "arity.ache", "fn main() -> int { print(is_space(32, 9)); return 0 }\n")
+    seed_reject("arity-19-path_join", "arity.ache", "fn main() -> int { print(path_join(\"a\")); return 0 }\n")
+    seed_reject("arity-20-path_join", "arity.ache", "fn main() -> int { print(path_join(\"a\", \"b\", \"c\")); return 0 }\n")
+    seed_reject("arity-21-path_dir", "arity.ache", "fn main() -> int { print(path_dir()); return 0 }\n")
+    seed_reject("arity-22-path_dir", "arity.ache", "fn main() -> int { print(path_dir(\"a\", \"b\")); return 0 }\n")
+    seed_reject("arity-23-path_base", "arity.ache", "fn main() -> int { print(path_base()); return 0 }\n")
+    seed_reject("arity-24-path_base", "arity.ache", "fn main() -> int { print(path_base(\"a\", \"b\")); return 0 }\n")
+    seed_reject("arity-25-path_ext", "arity.ache", "fn main() -> int { print(path_ext()); return 0 }\n")
+    seed_reject("arity-26-path_ext", "arity.ache", "fn main() -> int { print(path_ext(\"a\", \"b\")); return 0 }\n")
+    seed_reject("arity-27-path_stem", "arity.ache", "fn main() -> int { print(path_stem()); return 0 }\n")
+    seed_reject("arity-28-path_stem", "arity.ache", "fn main() -> int { print(path_stem(\"a\", \"b\")); return 0 }\n")
+    seed_reject("arity-29-env_get", "arity.ache", "fn main() -> int { print(env_get()); return 0 }\n")
+    seed_reject("arity-30-env_get", "arity.ache", "fn main() -> int { print(env_get(\"a\", \"b\")); return 0 }\n")
+    seed_reject("arity-31-env_has", "arity.ache", "fn main() -> int { print(env_has()); return 0 }\n")
+    seed_reject("arity-32-env_has", "arity.ache", "fn main() -> int { print(env_has(\"a\", \"b\")); return 0 }\n")
+    seed_reject("arity-33-now_ms", "arity.ache", "fn main() -> int { print(now_ms(1)); return 0 }\n")
+    seed_reject("arity-34-monotonic_ms", "arity.ache", "fn main() -> int { print(monotonic_ms(1)); return 0 }\n")
+    seed_reject("arity-35-sleep_ms", "arity.ache", "fn main() -> int { sleep_ms(); return 0 }\n")
+    seed_reject("arity-36-sleep_ms", "arity.ache", "fn main() -> int { sleep_ms(1, 2); return 0 }\n")
+    seed_reject("arity-37-split", "arity.ache", "fn main() -> int { print(len(split(\"\"))); return 0 }\n")
+    seed_reject("arity-38-arg_count", "arity.ache", "fn main() -> int { print(arg_count(1)); return 0 }\n")
+    seed_reject("arity-39-print", "arity.ache", "fn main() -> int { print(); return 0 }\n")
+    seed_reject("arity-40-exit", "arity.ache", "fn main() -> int { exit(); return 0 }\n")
+    seed_reject("arity-41-slice", "arity.ache", "fn main() -> int { print(slice(\"abc\", 1)); return 0 }\n")
+    seed_reject("arity-42-byte_at", "arity.ache", "fn main() -> int { print(byte_at(\"a\")); return 0 }\n")
+    seed_reject("arity-43-contains", "arity.ache", "fn main() -> int { print(contains(\"a\")); return 0 }\n")
+    seed_reject("arity-44-starts_with", "arity.ache", "fn main() -> int { print(starts_with(\"a\")); return 0 }\n")
+    seed_reject("arity-45-ends_with", "arity.ache", "fn main() -> int { print(ends_with(\"a\", \"b\", \"c\")); return 0 }\n")
+    seed_reject("arity-46-index_of_from", "arity.ache", "fn main() -> int { print(index_of_from(\"a\", \"b\")); return 0 }\n")
+    seed_reject("arity-47-repeat", "arity.ache", "fn main() -> int { print(repeat(\"a\")); return 0 }\n")
+    seed_reject("arity-48-pad_left", "arity.ache", "fn main() -> int { print(pad_left(\"a\", 5)); return 0 }\n")
+    seed_reject("arity-49-pad_right", "arity.ache", "fn main() -> int { print(pad_right(\"a\", 5, \"0\", \"x\")); return 0 }\n")
+    seed_reject("arity-50-parse_int", "arity.ache", "fn main() -> int { print(parse_int()); return 0 }\n")
+    seed_reject("arity-51-parse_int", "arity.ache", "fn main() -> int { print(parse_int(\"1\", \"2\")); return 0 }\n")
+    seed_reject("arity-52-str", "arity.ache", "fn main() -> int { print(str()); return 0 }\n")
+    seed_reject("arity-53-chr", "arity.ache", "fn main() -> int { print(chr(65, 66)); return 0 }\n")
+    seed_reject("arity-54-is_digit", "arity.ache", "fn main() -> int { print(is_digit()); return 0 }\n")
+    seed_reject("arity-55-arg", "arity.ache", "fn main() -> int { print(arg()); return 0 }\n")
+    seed_reject("arity-56-read_file", "arity.ache", "fn main() -> int { print(read_file()); return 0 }\n")
+    seed_reject("arity-57-write_bytes", "arity.ache", "fn main() -> int { print(write_bytes(\"x\")); return 0 }\n")
+    seed_reject("arity-58-make_executable", "arity.ache", "fn main() -> int { print(make_executable()); return 0 }\n")
+    seed_reject("arity-59-join", "arity.ache", "fn main() -> int { print(join(split(\"\", \",\"))); return 0 }\n")
+    seed_reject("arity-60-parse_float", "arity.ache", "fn main() -> int { print(parse_float()); return 0 }\n")
+    seed_reject("arity-61-str_float", "arity.ache", "fn main() -> int { print(str_float(1.0, 2.0)); return 0 }\n")
+    seed_reject("arity-62-eprint", "arity.ache", "fn main() -> int { eprint(); return 0 }\n")
+    seed_reject("arity-63-f", "arity.ache", "fn f(x: int) -> int { return x } fn main() -> int { print(f()); return 0 }\n")
+    print("PASS native arity rejections (proc_run)")
+    // Wrong-kind string arguments reject cleanly
+    // too, in every position, instead of reaching
+    // the runtime as raw pointers.
+    seed_reject("kind-01-index_of", "kind.ache", "fn main() -> int { print(index_of(\"hello\", 65)); return 0 }\n")
+    seed_reject("kind-02-index_of", "kind.ache", "fn main() -> int { print(index_of(\"hello\", true)); return 0 }\n")
+    seed_reject("kind-03-contains", "kind.ache", "fn main() -> int { print(contains(\"hello\", 65)); return 0 }\n")
+    seed_reject("kind-04-contains", "kind.ache", "fn main() -> int { print(contains([1, 2], \"a\")); return 0 }\n")
+    seed_reject("kind-05-index_of", "kind.ache", "fn main() -> int { print(index_of([\"a\"], 65)); return 0 }\n")
+    seed_reject("kind-06-last_index_of", "kind.ache", "fn main() -> int { print(last_index_of(65, \"a\")); return 0 }\n")
+    seed_reject("kind-07-count", "kind.ache", "fn main() -> int { print(count([1, 2], true)); return 0 }\n")
+    seed_reject("kind-08-replace", "kind.ache", "fn main() -> int { print(replace(\"aaa\", 65, \"b\")); return 0 }\n")
+    seed_reject("kind-09-replace", "kind.ache", "fn main() -> int { print(replace(\"aaa\", \"a\", 66)); return 0 }\n")
+    seed_reject("kind-10-upper", "kind.ache", "fn main() -> int { print(upper(65)); return 0 }\n")
+    seed_reject("kind-11-upper", "kind.ache", "fn main() -> int { print(upper(true)); return 0 }\n")
+    seed_reject("kind-12-trim", "kind.ache", "fn main() -> int { print(trim(65)); return 0 }\n")
+    seed_reject("kind-13-trim_chars", "kind.ache", "fn main() -> int { print(trim_chars(65, \"a\")); return 0 }\n")
+    seed_reject("kind-14-trim_chars", "kind.ache", "fn main() -> int { print(trim_chars(\"aaa\", 65)); return 0 }\n")
+    seed_reject("kind-15-is_alpha", "kind.ache", "fn main() -> int { print(is_alpha(\"a\")); return 0 }\n")
+    seed_reject("kind-16-is_alpha", "kind.ache", "fn main() -> int { print(is_alpha(true)); return 0 }\n")
+    seed_reject("kind-17-is_space", "kind.ache", "fn main() -> int { print(is_space(\" \")); return 0 }\n")
+    seed_reject("kind-18-is_space", "kind.ache", "fn main() -> int { print(is_space(1.5)); return 0 }\n")
+    seed_reject("kind-19-starts_with", "kind.ache", "fn main() -> int { print(starts_with(65, \"a\")); return 0 }\n")
+    seed_reject("kind-20-starts_with", "kind.ache", "fn main() -> int { print(starts_with(\"a\", true)); return 0 }\n")
+    seed_reject("kind-21-ends_with", "kind.ache", "fn main() -> int { print(ends_with(\"a\", 65)); return 0 }\n")
+    seed_reject("kind-22-index_of_from", "kind.ache", "fn main() -> int { print(index_of_from(65, \"b\", 0)); return 0 }\n")
+    seed_reject("kind-23-index_of_from", "kind.ache", "fn main() -> int { print(index_of_from(\"a\", \"b\", \"0\")); return 0 }\n")
+    seed_reject("kind-24-repeat", "kind.ache", "fn main() -> int { print(repeat(65, 2)); return 0 }\n")
+    seed_reject("kind-25-repeat", "kind.ache", "fn main() -> int { print(repeat(\"a\", \"b\")); return 0 }\n")
+    seed_reject("kind-26-pad_left", "kind.ache", "fn main() -> int { print(pad_left(\"a\", \"5\", \"0\")); return 0 }\n")
+    seed_reject("kind-27-pad_left", "kind.ache", "fn main() -> int { print(pad_left(\"a\", 5, 65)); return 0 }\n")
+    seed_reject("kind-28-pad_right", "kind.ache", "fn main() -> int { print(pad_right(65, 5, \"0\")); return 0 }\n")
+    seed_reject("kind-29-parse_int", "kind.ache", "fn main() -> int { print(parse_int(65)); return 0 }\n")
+    seed_reject("kind-30-parse_int", "kind.ache", "fn main() -> int { print(parse_int(true)); return 0 }\n")
+    seed_reject("kind-31-path_join", "kind.ache", "fn main() -> int { print(path_join(65, \"b\")); return 0 }\n")
+    seed_reject("kind-32-path_join", "kind.ache", "fn main() -> int { print(path_join(\"a\", 65)); return 0 }\n")
+    seed_reject("kind-33-path_join", "kind.ache", "fn main() -> int { print(path_join(true, \"b\")); return 0 }\n")
+    seed_reject("kind-34-path_dir", "kind.ache", "fn main() -> int { print(path_dir(65)); return 0 }\n")
+    seed_reject("kind-35-path_base", "kind.ache", "fn main() -> int { print(path_base(65)); return 0 }\n")
+    seed_reject("kind-36-path_ext", "kind.ache", "fn main() -> int { print(path_ext(true)); return 0 }\n")
+    seed_reject("kind-37-path_stem", "kind.ache", "fn main() -> int { print(path_stem(1.5)); return 0 }\n")
+    seed_reject("kind-38-env_get", "kind.ache", "fn main() -> int { print(env_get(65)); return 0 }\n")
+    seed_reject("kind-39-env_get", "kind.ache", "fn main() -> int { print(env_get(true)); return 0 }\n")
+    seed_reject("kind-40-env_has", "kind.ache", "fn main() -> int { print(env_has(65)); return 0 }\n")
+    seed_reject("kind-41-sleep_ms", "kind.ache", "fn main() -> int { sleep_ms(\"x\"); return 0 }\n")
+    seed_reject("kind-42-sleep_ms", "kind.ache", "fn main() -> int { sleep_ms(1.5); return 0 }\n")
+    print("PASS native string kind rejections (proc_run)")
+    // sleep_ms returns void, so using its value
+    // rejects cleanly instead of reading whatever
+    // the runtime left in rax.
+    seed_reject("voidsleep", "voidsleep.ache", "fn main() -> int { print(sleep_ms(0)); return 0 }\n")
+    print("PASS native sleep_ms void rejection (proc_run)")
+}
+
 fn main() {
     if arg_count() > 4 {
         eprint("usage: native [repo-root] [seed] [scratch]")
@@ -1976,5 +2149,6 @@ fn main() {
     check_closure_probes()
     check_search_and_string_groups()
     check_string_path_env_groups()
+    check_seed_reject_groups()
     print("PASS tests/native.ache shadow checks")
 }
