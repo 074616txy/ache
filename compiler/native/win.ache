@@ -4386,8 +4386,8 @@ fn lower_fn(node: int, id: int) {
     let slots = fn_nparam[id] + count_lets(body)
     cur_frame = ((8 * slots + 15) / 16) * 16
     // rbp is the frame register. UNWIND_INFO expresses
-    // its offset from the final rsp in 16-byte units
-    // capped at 15, so for frames over 240 bytes rbp
+    // its offset from rsp in 16-byte units capped at
+    // 15, so for frames over 240 bytes rbp
     // is set to rsp + 240 after the allocation and
     // cur_bias shifts every slot displacement; smaller
     // frames keep the classic push/mov/sub shape. The
@@ -4449,7 +4449,9 @@ fn lower_fn(node: int, id: int) {
         uw_cur_alloc_off = prolog - 8
         uw_cur_fpreg_off = prolog
     } else {
-        uw_cur_frame_off = cur_frame / 16
+        // mov rbp, rsp ran before the allocation, so
+        // the frame register offset from rsp is 0.
+        uw_cur_frame_off = 0
         uw_cur_alloc_off = prolog
         uw_cur_fpreg_off = 4
     }
@@ -4909,7 +4911,7 @@ fn lower_program_win(prog: int) {
     emit_call_iat(iat_label, 16)
     emit_u8(0xCC)
     uw_cur_fpreg = rbp
-    uw_cur_frame_off = 3
+    uw_cur_frame_off = 0
     uw_cur_alloc_off = 8
     uw_cur_fpreg_off = 4
     uw_record(0, len(code), 8, 48, rbp, 1)

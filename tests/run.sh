@@ -13110,7 +13110,7 @@ pe = u32(0x3C)
 eq("PE signature", d[pe:pe+4], b"PE\0\0")
 coff = pe + 4
 eq("Machine", u16(coff), 0x8664)
-eq("NumberOfSections", u16(coff + 2), 3)
+eq("NumberOfSections", u16(coff + 2), 4)
 opt = pe + 24
 eq("Magic", u16(opt), 0x20B)
 eq("AddressOfEntryPoint", u32(opt + 16), 0x1000)
@@ -13120,17 +13120,20 @@ for i in range(16):
     if i not in (1, 3, 5, 12):
         eq(f"data directory {i}", dirs[i], (0, 0))
 secs = []
-for i in range(3):
+for i in range(4):
     s = opt + 240 + 40 * i
     name = d[s:s+8].split(b"\0")[0].decode("ascii", "strict")
     secs.append(dict(name=name, vsize=u32(s+8), va=u32(s+12),
                      raw=u32(s+16), ptr=u32(s+20),
                      chars=u32(s+36)))
 eq("section names", [s["name"] for s in secs],
-   [".text", ".pdata", ".data"])
-text, pdata, data_sec = secs
+   [".text", ".pdata", ".xdata", ".data"])
+text, pdata, xdata, data_sec = secs
 eq(".text characteristics", text["chars"], 0x60000020)
 eq(".pdata characteristics", pdata["chars"], 0x40000040)
+eq(".xdata characteristics", xdata["chars"], 0x40000040)
+eq("SizeOfHeaders", u32(opt + 60), 0x400)
+eq(".text raw pointer", text["ptr"], 0x400)
 eq(".data characteristics", data_sec["chars"], 0xC0000040)
 eq("SizeOfUninitializedData", u32(opt + 12), 16777216)
 arena_tail = data_sec["vsize"] - data_sec["raw"]
@@ -13142,12 +13145,16 @@ eq(".pdata VA", pdata["va"],
    align_up(text["va"] + text["vsize"], 0x1000))
 eq(".pdata raw pointer", pdata["ptr"],
    text["ptr"] + text["raw"])
-eq(".data VA", data_sec["va"],
+eq(".xdata VA", xdata["va"],
    align_up(pdata["va"] + pdata["vsize"], 0x1000))
-eq(".data raw pointer", data_sec["ptr"],
+eq(".xdata raw pointer", xdata["ptr"],
    pdata["ptr"] + pdata["raw"])
+eq(".data VA", data_sec["va"],
+   align_up(xdata["va"] + xdata["vsize"], 0x1000))
+eq(".data raw pointer", data_sec["ptr"],
+   xdata["ptr"] + xdata["raw"])
 eq("SizeOfInitializedData", u32(opt + 8),
-   pdata["raw"] + data_sec["raw"])
+   pdata["raw"] + xdata["raw"] + data_sec["raw"])
 eq("SizeOfImage", u32(opt + 56),
    data_sec["va"] + align_up(data_sec["vsize"], 0x1000))
 eq("file size (no overlay)", len(d),
@@ -13219,10 +13226,12 @@ if bytes([0x4C, 0x8D, 0x9C, 0x24]) in text_bytes:
 # Exception directory: the RUNTIME_FUNCTION table in
 # .pdata, entries sorted and non-overlapping inside
 # .text, each pointing at a version-1 UNWIND_INFO blob
-# in .pdata whose codes decode to known operations in
+# in .xdata whose codes decode to known operations in
 # descending prolog-offset order.
 exc_rva, exc_size = dirs[3]
 eq("exception directory RVA", exc_rva, pdata["va"])
+eq("exception directory covers .pdata", exc_size,
+   pdata["vsize"])
 if exc_size == 0 or exc_size % 12 != 0:
     fail(f"exception directory size {exc_size}")
 entries = []
@@ -13242,15 +13251,18 @@ for b, e, u in entries:
     if b < prev_end:
         fail("unwind entries overlap or out of order")
     prev_end = e
-    if not pdata["va"] + exc_size <= u < \
-            pdata["va"] + pdata["vsize"]:
-        fail(f"unwind info {u:#x} outside .pdata blobs")
+    if not xdata["va"] <= u < \
+            xdata["va"] + xdata["vsize"]:
+        fail(f"unwind info {u:#x} outside .xdata")
     uo = rva_off(u)
     eq("unwind version/flags", d[uo], 1)
     prolog, count, frame = d[uo + 1], d[uo + 2], d[uo + 3]
     if prolog == 0 or count == 0:
         fail("empty unwind prolog or codes")
-    if (frame & 15) not in (0, 5) or frame >> 4 > 15:
+    # No frame register, rbp set from rsp (offset 0),
+    # or rbp set to rsp + 240 (offset 15) are the only
+    # shapes the driver emits.
+    if frame not in (0, 5, (15 << 4) | 5):
         fail(f"bad frame register byte {frame:#x}")
     codes = [u16(uo + 4 + 2 * j) for j in range(count)]
     offs = []
@@ -13268,10 +13280,11 @@ for b, e, u in entries:
     if offs[0] > prolog:
         fail("unwind code past prolog")
 # The entry stub entry: alloc 48, set frame register,
-# push rbp; frame offset 48 / 16 = 3.
+# push rbp; rbp was set from rsp before the alloc, so
+# the frame offset is 0.
 uo = rva_off(entries[0][2])
 eq("entry unwind prolog", d[uo + 1], 8)
-eq("entry unwind frame byte", d[uo + 3], (3 << 4) | 5)
+eq("entry unwind frame byte", d[uo + 3], 5)
 eq("entry unwind codes",
    [u16(uo + 4 + 2 * j) for j in range(d[uo + 2])],
    [0x5208, 0x0304, 0x5001])
@@ -13392,12 +13405,14 @@ for path, frame, want_probe in [
     if frame > 240:
         if d[uo + 3] != (15 << 4) | 5:
             fail(f"{path}: frame byte {d[uo+3]:#x}")
-        # UWOP_ALLOC_LARGE info 0, size / 8 in next slot;
-        # UWOP_SET_FPREG at prolog end; UWOP_PUSH_NONVOL
-        # rbp at offset 1.
-        want_codes = [((prolog - 8) | (1 << 8)),
-                      frame // 8,
-                      prolog | (3 << 8), 0x5001]
+        # Codes in descending prolog offset order:
+        # UWOP_SET_FPREG at prolog end (the lea runs
+        # last), UWOP_ALLOC_LARGE info 0 with size / 8
+        # in the next slot, UWOP_PUSH_NONVOL rbp at
+        # offset 1.
+        want_codes = [prolog | (3 << 8),
+                      ((prolog - 8) | (1 << 8)),
+                      frame // 8, 0x5001]
         if codes != want_codes:
             fail(f"{path}: codes {[hex(c) for c in codes]}")
     if want_probe and prolog != 55:
