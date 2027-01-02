@@ -169,7 +169,7 @@ fn is_reserved(name: string) -> bool {
         "gcd", "is_alnum", "is_hex_digit", "is_lower",
         "is_upper", "lcm", "lines", "map_get_or",
         "map_remove", "map_values", "mkdir_all", "parse_float_or",
-        "parse_int_or", "pid", "pow_int", "read_bytes",
+        "parse_int_or", "pid", "pow_int", "random_bytes", "read_bytes",
         "remove_dir", "round", "rsplit_once", "signum",
         "split_once", "strip_prefix", "strip_suffix", "to_float",
         "to_int", "trim_end", "trim_start", "trunc",

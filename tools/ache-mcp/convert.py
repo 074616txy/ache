@@ -42,7 +42,7 @@ BUILTINS = {
     "from_bytes", "file_exists", "is_dir", "is_file", "file_size",
     "mkdir", "remove_file", "rename_file",
 }
-BUILTINS |= {"map_remove", "is_upper", "is_lower", "is_hex_digit", "map_get_or", "to_int", "to_float", "parse_int_or", "parse_float_or", "round", "trunc", "strip_prefix", "strip_suffix", "split_once", "rsplit_once", "trim_start", "trim_end", "lines", "env_set", "env_unset", "cwd", "chdir", "pid", "gcd", "lcm", "clamp", "signum", "pow_int", "capitalize", "is_alnum", "file_readable", "mkdir_all", "copy_file", "copy", "map_values", "read_bytes", "remove_dir"}
+BUILTINS |= {"map_remove", "is_upper", "is_lower", "is_hex_digit", "map_get_or", "to_int", "to_float", "parse_int_or", "parse_float_or", "round", "trunc", "strip_prefix", "strip_suffix", "split_once", "rsplit_once", "trim_start", "trim_end", "lines", "env_set", "env_unset", "cwd", "chdir", "pid", "gcd", "lcm", "clamp", "signum", "pow_int", "capitalize", "is_alnum", "file_readable", "mkdir_all", "copy_file", "copy", "map_values", "read_bytes", "random_bytes", "remove_dir"}
 RESERVED = BUILTINS | {
     "fn", "let", "mut", "if", "else", "while", "for", "in", "return",
     "break", "continue", "struct", "enum", "match", "true", "false",

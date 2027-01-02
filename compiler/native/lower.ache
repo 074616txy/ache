@@ -27,7 +27,7 @@
 // return, global initializer, match binding -- deep-copies it
 // first, so no two bindings ever alias the same object.
 let mut rt = []
-let mut rt_count = 152
+let mut rt_count = 153
 let mut rt_used = []
 let mut globals_native = [""]
 let mut global_k = [0]
@@ -1551,6 +1551,8 @@ fn close_rt() {
         rt_dep(149, 7) rt_dep(149, 27)
         rt_dep(150, 2) rt_dep(150, 3) rt_dep(150, 4)
         rt_dep(151, 5)
+        rt_dep(152, 2) rt_dep(152, 5) rt_dep(152, 18)
+        rt_dep(152, 19)
         pass += 1
     }
 }
@@ -1982,7 +1984,7 @@ fn native_aliases_immutable(idx: int, shadow: string) -> bool {
             let fresh = ["copy", "split", "split_once",
                          "rsplit_once", "map_keys", "map_values",
                          "fields", "lines", "list_dir", "to_bytes",
-                         "read_bytes", "slice", "map_new"]
+                         "read_bytes", "random_bytes", "slice", "map_new"]
             for name in fresh {
                 if ntext[f] == name {
                     return false
@@ -2111,6 +2113,7 @@ fn native_arity(name: string) -> int {
        name == "to_float" || name == "trim_start" ||
        name == "trim_end" || name == "lines" ||
        name == "map_values" || name == "read_bytes" ||
+       name == "random_bytes" ||
        name == "remove_dir" || name == "round" ||
        name == "trunc" || name == "capitalize" ||
        name == "is_alnum" || name == "signum" { return 1 }
@@ -3188,6 +3191,10 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("read_bytes type") }
         call_rt(140) return 3
+    } else if name == "random_bytes" {
+        check_arity(name, nargs, 1)
+        if k != 1 { fail_native("random_bytes type") }
+        call_rt(152) return 3
     } else if name == "remove_dir" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("remove_dir type") }
@@ -7388,6 +7395,86 @@ fn native_env() {
     emit_mov_imm32(rax, 39)
     emit_syscall()
     emit_ret()
+    }
+
+    // random_bytes(n) -> [int]: getrandom(2) into a fresh
+    // array, fail-closed like the C backend. Slots: -8 n,
+    // -16 array, -24 buffer, -32 filled, -40 chunk, -48 index.
+    if rt_used[152] == 1 {
+    label_define(rt[152])
+    emit_prologue(6)
+    emit_spill_args(1)
+    let rnd_bad_len = label_new()
+    let rnd_failed = label_new()
+    emit_mov_load_rbp(rax, -8)
+    emit_test_rr(rax, rax)
+    emit_jcc(12, rnd_bad_len)
+    emit_mov_imm32(rcx, 1048576)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(15, rnd_bad_len)
+    emit_call(rt[18])
+    emit_mov_store_rbp(-16, rax)
+    emit_mov_imm32(rdi, 4096)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-24, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-32, rax)
+    let rnd_fill = label_new()
+    let rnd_done = label_new()
+    label_define(rnd_fill)
+    emit_mov_load_rbp(rax, -32)
+    emit_mov_load_rbp(rcx, -8)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, rnd_done)
+    emit_mov_load_rbp(rdi, -24)
+    emit_mov_load_rbp(rsi, -8)
+    emit_sub_rr(rsi, rax)
+    emit_mov_imm32(rcx, 4096)
+    emit_cmp_rr(rsi, rcx)
+    let rnd_want = label_new()
+    emit_jcc(14, rnd_want)
+    emit_mov_imm32(rsi, 4096)
+    label_define(rnd_want)
+    emit_xor_rr(rdx, rdx)
+    emit_mov_imm32(rax, 318)
+    emit_syscall()
+    emit_cmp_imm8(rax, -4)
+    emit_jcc(4, rnd_fill)
+    emit_test_rr(rax, rax)
+    emit_jcc(14, rnd_failed)
+    emit_mov_store_rbp(-40, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rbp(-48, rax)
+    let rnd_push = label_new()
+    let rnd_pushed = label_new()
+    label_define(rnd_push)
+    emit_mov_load_rbp(rax, -48)
+    emit_mov_load_rbp(rcx, -40)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(13, rnd_pushed)
+    emit_mov_load_rbp(rcx, -24)
+    emit_movzx_byte_indexed(rsi, rcx, rax, 0, 0)
+    emit_mov_load_rbp(rdi, -16)
+    emit_call(rt[19])
+    emit_mov_load_rbp(rax, -48)
+    emit_inc_rr(rax)
+    emit_mov_store_rbp(-48, rax)
+    emit_jmp(rnd_push)
+    label_define(rnd_pushed)
+    emit_mov_load_rbp(rax, -32)
+    emit_mov_load_rbp(rcx, -40)
+    emit_add_rr(rax, rcx)
+    emit_mov_store_rbp(-32, rax)
+    emit_jmp(rnd_fill)
+    label_define(rnd_done)
+    emit_mov_load_rbp(rax, -16)
+    emit_epilogue()
+    label_define(rnd_bad_len)
+    emit_err_text("random_bytes: length out of range\n")
+    emit_exit(1)
+    label_define(rnd_failed)
+    emit_err_text("random_bytes: cannot read randomness\n")
+    emit_exit(2)
     }
 
     // write_file truncates like C's fopen "wb" (unlike the
