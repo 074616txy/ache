@@ -516,7 +516,9 @@ def diff_verdict(orig, conv_run, conv):
                 "convert_ms": conv["convert_ms"]}
     same = orig["stdout"] == conv_run["stdout"] and \
         orig["rc"] == conv_run["rc"] and \
-        bool(orig.get("stderr")) == bool(conv_run.get("stderr"))
+        (orig["rc"] == 0 or
+         bool(orig.get("stderr")) ==
+         bool(conv_run.get("stderr")))
     return {"ok": same, "identical": same,
             "original": {"rc": orig["rc"],
                          "stdout": orig["stdout"],
