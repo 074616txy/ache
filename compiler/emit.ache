@@ -92,7 +92,12 @@ fn keyword_text(src: string, start: int, word_len: int, first: int) -> string {
         }
     } else if word_len == 5 {
         let a = first
-        if a == 119 {
+        if a == 100 {
+            if byte_at(src, start + 1) == 101 &&
+               byte_at(src, start + 2) == 102 &&
+               byte_at(src, start + 3) == 101 &&
+               byte_at(src, start + 4) == 114 { return "defer" }
+        } else if a == 119 {
             if byte_at(src, start + 1) == 104 &&
                byte_at(src, start + 2) == 105 &&
                byte_at(src, start + 3) == 108 &&
@@ -1122,7 +1127,25 @@ fn parse_postfix() -> int {
     return e
 }
 
+fn is_ctx(w: string) -> bool {
+    return cur_kind() == "IDENT" && cur_text() == w
+}
+
 fn parse_unary() -> int {
+    if is_ctx("await") {
+        parse_depth += 1
+        if parse_depth > 256 {
+            eprint("error: nesting too deep")
+            exit(1)
+        }
+        let aline = tline[tp]
+        let acol = tcol[tp]
+        tp += 1
+        let node = new_node_at("await", "", aline, acol)
+        add_child(node, parse_unary())
+        parse_depth -= 1
+        return node
+    }
     if is_op("-") || is_op("!") || is_op("~") {
         depth_enter()
         let op = cur_text()
@@ -1443,6 +1466,31 @@ fn parse_stmt() -> int {
         tp += 1
         return new_node("continue", "")
     }
+    if is_ctx("spawn") {
+        let sline = tline[tp]
+        let scol = tcol[tp]
+        tp += 1
+        let node = new_node_at("spawn", "", sline, scol)
+        add_child(node, parse_expr())
+        return node
+    }
+    if is_ctx("yield") {
+        let yline = tline[tp]
+        let ycol = tcol[tp]
+        tp += 1
+        let node = new_node_at("yield", "", yline, ycol)
+        return node
+    }
+    if is_kw("defer") {
+        tp += 1
+        let node = new_node("defer", "")
+        if is_op("{") {
+            add_child(node, parse_block())
+        } else {
+            add_child(node, parse_expr())
+        }
+        return node
+    }
     if is_kw("return") {
         let ret_line = tline[tp]
         tp += 1
@@ -1532,6 +1580,11 @@ fn parse_program() -> int {
             pub_flag = 2
             tp += 1
         }
+        let mut async_flag = 0
+        if is_ctx("async") {
+            async_flag = 1
+            tp += 1
+        }
         if is_kw("use") {
             tp += 1
             let node = new_node("use", "")
@@ -1555,7 +1608,7 @@ fn parse_program() -> int {
             tp += 1
             let name = expect_ident()
             let node = new_node("fn", name)
-            nflag[node] = pub_flag
+            nflag[node] = pub_flag + async_flag
             parse_type_params(node)
             expect_op("(")
             if !is_op(")") {
@@ -1967,8 +2020,27 @@ let mut arena_depth = 0
 let mut arena_poison = [0]
 let mut arena_safe = [0]
 let mut loop_depth = 0
+let mut in_defer = 0
 let mut range_ok = 0
 let mut cur_ret_ty = 5
+let mut cur_async = 0
+let mut allow_async_call = 0
+
+fn fn_is_async(name: string) -> bool {
+    let fi = fn_find(name)
+    if fi > 0 && nflag[fn_node[fi]] % 2 == 1 {
+        return true
+    }
+    return false
+}
+
+fn async_call_target(idx: int) -> bool {
+    if nkind[idx] != "call" {
+        return false
+    }
+    let f = nchild[idx]
+    return nkind[f] == "ident" && fn_is_async(ntext[f])
+}
 let mut cur_ret_name = ""
 let mut check_depth = 0
 
@@ -2895,6 +2967,9 @@ fn infer_compute(idx: int) -> int {
     }
     if kind == "lambda" {
         return 16
+    }
+    if kind == "await" {
+        return infer(nchild[idx])
     }
     if kind == "try" {
         if ntext[idx] != "?" {
@@ -4734,7 +4809,8 @@ fn is_reserved(name: string) -> bool {
 // field/function checks until the types exist.
 fn is_reserved_word(name: string) -> bool {
     let names = ["map", "Option", "Result", "Ok", "Err", "Some",
-                 "None", "void", "never", "array"]
+                 "None", "void", "never", "array", "async", "await",
+                 "spawn", "yield"]
     for n in names {
         if n == name {
             return true
@@ -4779,6 +4855,9 @@ fn expr_type_name(idx: int) -> string {
 
 fn expr_type_name_compute(idx: int) -> string {
     let kind = nkind[idx]
+    if kind == "await" {
+        return expr_type_name(nchild[idx])
+    }
     if kind == "ident" {
         if ntext[idx] == "None" {
             return "Option[?]"
@@ -5170,7 +5249,47 @@ fn check_stmt(idx: int) {
         check_block(child_at(idx, 1))
         loop_depth -= 1
         locals_truncate(saved)
+    } else if kind == "spawn" {
+        if in_defer > 0 {
+            check_die("spawn inside defer:", "spawn")
+        }
+        if cur_async == 0 {
+            check_die("spawn outside async function:", "spawn")
+        }
+        if !async_call_target(nchild[idx]) {
+            check_die("spawn needs a call to an async function:", "spawn")
+        }
+        allow_async_call += 1
+        check_expr(nchild[idx])
+        allow_async_call -= 1
+    } else if kind == "yield" {
+        if in_defer > 0 {
+            check_die("yield inside defer:", "yield")
+        }
+        if cur_async != 1 {
+            check_die("yield outside async function:", "yield")
+        }
+    } else if kind == "defer" {
+        // The body is checked where it is written, with the
+        // scope at the defer statement; it runs at block exit.
+        // Control flow that would escape the body is rejected:
+        // return and ? would skip the remaining defers, and
+        // break/continue may only target a loop inside the
+        // body, so the loop depth resets here.
+        let saved_loop = loop_depth
+        loop_depth = 0
+        in_defer += 1
+        if nkind[nchild[idx]] == "block" {
+            check_block(nchild[idx])
+        } else {
+            check_expr(nchild[idx])
+        }
+        in_defer -= 1
+        loop_depth = saved_loop
     } else if kind == "return" {
+        if in_defer > 0 {
+            check_die("return inside defer:", "return")
+        }
         if arena_depth > 0 {
             check_node = idx
             check_die("return while an arena mark is live in",
@@ -5194,6 +5313,9 @@ fn check_stmt(idx: int) {
             check_expr(nchild[idx])
         }
     } else if kind == "break" || kind == "continue" {
+        if loop_depth == 0 && in_defer > 0 {
+            check_die(kind + " inside defer:", kind)
+        }
         if loop_depth == 0 {
             check_die("break/continue outside loop:", kind)
         }
@@ -5770,6 +5892,9 @@ fn check_lambda(idx: int) {
     let saved_ret = cur_ret_ty
     let saved_rn = cur_ret_name
     let saved_loop = loop_depth
+    let saved_defer = in_defer
+    let saved_async = cur_async
+    cur_async = 0
     cur_ret_ty = lambda_ret_ty(idx)
     let r = lambda_ret_node(idx)
     if r >= 0 {
@@ -5778,6 +5903,7 @@ fn check_lambda(idx: int) {
         cur_ret_name = ""
     }
     loop_depth = 0
+    in_defer = 0
     if nkind[body] == "block" {
         check_block(body)
         if cur_ret_ty != 4 && cur_ret_ty != 5 && !block_returns(body) {
@@ -5800,6 +5926,8 @@ fn check_lambda(idx: int) {
     cur_ret_ty = saved_ret
     cur_ret_name = saved_rn
     loop_depth = saved_loop
+    in_defer = saved_defer
+    cur_async = saved_async
     locals_truncate(saved)
 }
 
@@ -5962,6 +6090,9 @@ fn check_call(idx: int) {
     }
     if lookup_mutable(ntext[f]) >= 0 && !is_reserved(ntext[f]) {
         check_die("variable shadows the function or type", ntext[f])
+    }
+    if allow_async_call == 0 && fn_is_async(name) {
+        check_die("async function must be awaited or spawned:", name)
     }
     let inst = resolve_generic_call(idx, f, nargs)
     if inst != "" {
@@ -6829,6 +6960,21 @@ fn check_expr_inner(idx: int) {
         }
         return
     }
+    if kind == "await" {
+        if in_defer > 0 {
+            check_die("await inside defer:", "await")
+        }
+        if cur_async == 0 {
+            check_die("await outside async function:", "await")
+        }
+        if !async_call_target(nchild[idx]) {
+            check_die("await needs a call to an async function:", "await")
+        }
+        allow_async_call += 1
+        check_expr(nchild[idx])
+        allow_async_call -= 1
+        return
+    }
     if kind == "try" {
         // ? unwraps Some/Ok and returns None/Err from the
         // enclosing function. Only the error channel is
@@ -6838,6 +6984,9 @@ fn check_expr_inner(idx: int) {
         // first so errors inside it win.
         check_expr(nchild[idx])
         check_node = idx
+        if in_defer > 0 && ntext[idx] == "?" {
+            check_die("? inside defer:", "?")
+        }
         if ntext[idx] != "?" {
             check_die("operator not supported yet:", ntext[idx])
         }
@@ -7438,7 +7587,7 @@ fn has_own_break(idx: int) -> bool {
     if nkind[idx] == "break" {
         return true
     }
-    if nkind[idx] == "while" || nkind[idx] == "for" || nkind[idx] == "lambda" {
+    if nkind[idx] == "while" || nkind[idx] == "for" || nkind[idx] == "lambda" || nkind[idx] == "defer" {
         return false
     }
     if nkind[idx] == "if" {
@@ -8484,6 +8633,18 @@ fn check_program(prog: int) {
         }
         c = nnext[c]
     }
+    c = nchild[prog]
+    while c >= 0 {
+        if nkind[c] == "fn" && nflag[c] % 2 == 1 && has_tparams(c) {
+            check_node = c
+            check_die("async generic function is not supported:", ntext[c])
+        }
+        if nkind[c] == "fn" && nflag[c] % 2 == 1 && ntext[c] == "main" {
+            check_node = c
+            check_die("main cannot be async:", ntext[c])
+        }
+        c = nnext[c]
+    }
     let mut mains = 0
     c = nchild[prog]
     while c >= 0 {
@@ -8576,6 +8737,7 @@ fn check_program(prog: int) {
     infer_gen_bump()
     cur_ret_ty = 5
     cur_ret_name = ""
+    cur_async = 0
     // Global initializers run in source order at the top of main, so
     // each may reference earlier globals but not later ones.
     let mut gi = 1
@@ -8641,6 +8803,13 @@ fn check_program(prog: int) {
         if nkind[c] == "fn" && !has_tparams(c) {
             locals_truncate(0)
             globals_visible = len(g_name) - 1
+            if nflag[c] % 2 == 1 {
+                cur_async = 1
+            } else if ntext[c] == "main" {
+                cur_async = 2
+            } else {
+                cur_async = 0
+            }
             infer_gen_bump()
             cur_ret_ty = 5
             cur_ret_name = ""
@@ -8699,6 +8868,18 @@ let mut gen_snap_depth = 0
 // trap, so falling off the end can never return garbage even
 // if the definite-return analysis and codegen drift apart.
 let mut gen_trap_end = 0
+let mut gen_has_async = 0
+// Block-scoped defer, expanded inline at compile time: a defer
+// statement registers {node, nsyms at registration} on this stack
+// and emits nothing; block fallthrough, break, continue, return
+// and ? propagation emit the relevant slice LIFO before the exit.
+// The nsyms snapshot pins name resolution to the defer point, so
+// a later shadowing let cannot hijack the body. No runtime cost,
+// and defer-free programs emit byte-identical C.
+let mut defer_node = [0]
+let mut defer_nsyms = [0]
+let mut ndefers = 0
+let mut loop_defer_base = 0
 
 // Piece writers: w2..w5 push each piece separately so call sites
 // never build a concatenated intermediate string; all pieces are
@@ -8913,7 +9094,7 @@ fn expr_has_effect(idx: int) -> bool {
 
 fn expr_has_effect_compute(idx: int) -> bool {
     let kind = nkind[idx]
-    if kind == "call" || kind == "index" {
+    if kind == "call" || kind == "index" || kind == "await" {
         return true
     }
     // a ? may return from the function: which side of a neighbour
@@ -9051,6 +9232,40 @@ fn c_name(name: string) -> string {
         return "ache_u_" + name
     }
     let mut out = "ache_g_"
+    let mut i = 0
+    while i < len(name) {
+        let ch = byte_at(name, i)
+        if ch == 95 {
+            out += "__"
+        } else if ch == 91 {
+            out += "_l"
+        } else if ch == 93 {
+            out += "_r"
+        } else if ch == 44 {
+            out += "_c"
+        } else if ch == 46 {
+            out += "_d"
+        } else if ch == 126 {
+            out += "_t"
+        } else if ch == 35 {
+            out += "_h"
+        } else if ch == 64 {
+            out += "_a"
+        } else {
+            out += chr(ch)
+        }
+        i += 1
+    }
+    return out
+}
+
+fn prefixed_name(prefix: string, name: string) -> string {
+    if !contains(name, "[") && !contains(name, ".") &&
+       !contains(name, "~") && !contains(name, "#") &&
+       !contains(name, "@") {
+        return prefix + name
+    }
+    let mut out = prefix + "g_"
     let mut i = 0
     while i < len(name) {
         let ch = byte_at(name, i)
@@ -9734,6 +9949,18 @@ fn gen_expr(idx: int) {
         gen_call(idx)
         return
     }
+    if kind == "await" {
+        let call = nchild[idx]
+        let f = nchild[call]
+        let seq = gen_arg_temps(nnext[f])
+        w(prefixed_name("ache_await_", ntext[f]) + "(")
+        gen_arg_refs(nnext[f], seq)
+        w(")")
+        if seq {
+            w("; })")
+        }
+        return
+    }
     if kind == "lambda" {
         let mut ncaps = 0
         let mut start = -1
@@ -9854,7 +10081,13 @@ fn gen_expr(idx: int) {
         }
         w("({ AcheOpt _q = ")
         gen_expr(nchild[idx])
-        w("; if (_q.tag == 0) return _q; ")
+        if ndefers > 0 {
+            w("; if (_q.tag == 0) { ")
+            gen_expand_defers(0)
+            w("return _q; } ")
+        } else {
+            w("; if (_q.tag == 0) return _q; ")
+        }
         let pt = infer(idx)
         if pt == 1 {
             w("ache_i2f(_q.v); })")
@@ -11136,15 +11369,85 @@ fn gen_stmt(idx: int) {
         w(");\n")
         return
     }
+    if kind == "spawn" {
+        let call = nchild[idx]
+        let f = nchild[call]
+        let seq = gen_arg_temps(nnext[f])
+        w(prefixed_name("ache_spawn_", ntext[f]) + "(")
+        gen_arg_refs(nnext[f], seq)
+        w(");\n")
+        if seq {
+            w("}\n")
+        }
+        return
+    }
+    if kind == "yield" {
+        w("ache_yield();\n")
+        return
+    }
+    if kind == "defer" {
+        if ndefers == len(defer_node) {
+            push(defer_node, idx)
+            push(defer_nsyms, nsyms)
+        } else {
+            defer_node[ndefers] = idx
+            defer_nsyms[ndefers] = nsyms
+        }
+        ndefers += 1
+        return
+    }
     if kind == "break" {
+        gen_expand_defers(loop_defer_base)
         w("break;\n")
         return
     }
     if kind == "continue" {
+        gen_expand_defers(loop_defer_base)
         w("continue;\n")
         return
     }
     if kind == "return" {
+        if ndefers > 0 {
+            // The return value is evaluated and saved first;
+            // defers then run innermost-first and cannot change
+            // it. In main they run before the finish check.
+            if nchild[idx] >= 0 && infer(nchild[idx]) == 4 {
+                gen_expr(nchild[idx])
+                w(";\n")
+                gen_expand_defers(0)
+                if gen_in_main != 0 {
+                    if gen_has_async != 0 {
+                        w("ache_sched_drain();\n")
+                    }
+                    w("return ache_finish();\n")
+                } else {
+                    w("return;\n")
+                }
+            } else if nchild[idx] < 0 {
+                gen_expand_defers(0)
+                if gen_in_main != 0 {
+                    if gen_has_async != 0 {
+                        w("ache_sched_drain();\n")
+                    }
+                    w("return ache_finish();\n")
+                } else {
+                    w("return;\n")
+                }
+            } else {
+                w("{ ")
+                gen_temp_decl(nchild[idx], "_ache_ret")
+                gen_expand_defers(0)
+                if gen_in_main != 0 {
+                    if gen_has_async != 0 {
+                        w("ache_sched_drain(); ")
+                    }
+                    w("return ache_finish_code(_ache_ret); }\n")
+                } else {
+                    w("return _ache_ret; }\n")
+                }
+            }
+            return
+        }
         // A void return value (return print(1)) is a statement, not a
         // C return value: printf returns int in C. Bare return in
         // main must still return an int exit code.
@@ -11152,7 +11455,18 @@ fn gen_stmt(idx: int) {
             gen_expr(nchild[idx])
             w("; ")
             gen_free_snaps()
+            if gen_in_main != 0 && gen_has_async != 0 {
+                w("\nache_sched_drain();\nreturn ache_finish();\n")
+            } else if gen_in_main != 0 {
+                w("return ache_finish();\n")
+            } else {
+                w("return;\n")
+            }
+        } else if nchild[idx] < 0 {
             if gen_in_main != 0 {
+                if gen_has_async != 0 {
+                    w("ache_sched_drain();\n")
+                }
                 w("return ache_finish();\n")
             } else {
                 w("return;\n")
@@ -11180,9 +11494,15 @@ fn gen_stmt(idx: int) {
             // A valued return from main is an exit code like
             // any other: 0 (or 256, which the OS also reports
             // as 0) must not skip the output-delivery check.
-            w("return ache_finish_code(")
-            gen_expr(nchild[idx])
-            w(");\n")
+            if gen_has_async != 0 {
+                w("{ int64_t _ache_ret = (")
+                gen_expr(nchild[idx])
+                w("); ache_sched_drain(); return ache_finish_code(_ache_ret); }\n")
+            } else {
+                w("return ache_finish_code(")
+                gen_expr(nchild[idx])
+                w(");\n")
+            }
         } else {
             w("return ")
             gen_expr(nchild[idx])
@@ -11250,7 +11570,10 @@ fn gen_stmt(idx: int) {
         w("while (")
         gen_expr(child_at(idx, 0))
         w(") ")
+        let saved_base = loop_defer_base
+        loop_defer_base = ndefers
         gen_block(child_at(idx, 1))
+        loop_defer_base = saved_base
         return
     }
     if kind == "for" {
@@ -11306,11 +11629,17 @@ fn gen_for(idx: int) {
         w(";\n")
         let blk = child_at(idx, 1)
         let saved2 = nsyms
+        let saved_base = loop_defer_base
+        let saved_defer = ndefers
+        loop_defer_base = ndefers
         let mut c = nchild[blk]
         while c >= 0 {
             gen_stmt(c)
             c = nnext[c]
         }
+        gen_expand_defers(saved_defer)
+        ndefers = saved_defer
+        loop_defer_base = saved_base
         locals_truncate(saved2)
         gen_snap_depth -= 1
         w5("} free(_a", str(snap), "->data); free(_a", str(snap), "); }\n")
@@ -11336,7 +11665,10 @@ fn gen_for(idx: int) {
     w(" < _end; ")
     w(mangled)
     w("++) ")
+    let saved_base = loop_defer_base
+    loop_defer_base = ndefers
     gen_block(child_at(idx, 1))
+    loop_defer_base = saved_base
     w("}\n")
     locals_truncate(saved)
 }
@@ -11547,17 +11879,66 @@ fn gen_block(idx: int) {
     let saved = nsyms
     let trap_end = gen_trap_end
     gen_trap_end = 0
+    let saved_defer = ndefers
     w("{\n")
     let mut c = nchild[idx]
     while c >= 0 {
         gen_stmt(c)
         c = nnext[c]
     }
+    gen_expand_defers(saved_defer)
+    ndefers = saved_defer
     if trap_end != 0 {
         w("fflush(stdout); fprintf(stderr, \"function finished without returning a value\\n\"); ache_exit(1);\n")
     }
     w("}\n")
     locals_truncate(saved)
+}
+
+// Emit one deferred body with name resolution pinned to its
+// registration point: locals declared after the defer (which may
+// shadow names the body uses) are hidden during emission and
+// restored after, entry for entry.
+fn gen_expand_defer(node: int, snap: int) {
+    let mut save_name = [""]
+    let mut save_ty = [0]
+    let mut save_tname = [""]
+    let mut save_mut = [0]
+    let mut save_id = [0]
+    let mut i = snap + 1
+    while i <= nsyms {
+        push(save_name, sym_name[i])
+        push(save_ty, sym_ty[i])
+        push(save_tname, sym_tname[i])
+        push(save_mut, sym_mut[i])
+        push(save_id, sym_id[i])
+        i += 1
+    }
+    locals_truncate(snap)
+    let child = nchild[node]
+    if nkind[child] == "block" {
+        gen_block(child)
+    } else {
+        w("(void)(")
+        gen_expr(child)
+        w(");\n")
+    }
+    locals_truncate(snap)
+    i = 1
+    while i < len(save_name) {
+        sym_add(save_name[i], save_ty[i], save_tname[i], save_mut[i])
+        sym_id[nsyms] = save_id[i]
+        i += 1
+    }
+}
+
+fn gen_expand_defers(base: int) {
+    let top = ndefers
+    let mut i = top - 1
+    while i >= base {
+        gen_expand_defer(defer_node[i], defer_nsyms[i])
+        i -= 1
+    }
 }
 
 fn w_fn_header(c: int) {
@@ -11581,6 +11962,200 @@ fn param_ty(p: int) -> int {
     return 0
 }
 
+
+fn emit_async_runtime(prog: int) {
+    w("/* Cooperative scheduler: single-threaded, FIFO ready queue.\n")
+    w("   A task runs until it yields, awaits an unfinished task, or\n")
+    w("   completes; spawn and wake only enqueue, never run inline,\n")
+    w("   so interleaving is deterministic. Traps and exit() stay\n")
+    w("   process-fatal and skip defers, as everywhere else. */\n")
+    w("typedef struct AcheTask {\n")
+    w("  ucontext_t ctx; char* stack; int done; int started;\n")
+    w("  void (*start)(void*); void* arg; int detached;\n")
+    w("  struct AcheTask* next; struct AcheTask* waiters;\n")
+    w("} AcheTask;\n")
+    w("static AcheTask* ache_ready_head; static AcheTask* ache_ready_tail;\n")
+    w("static AcheTask* ache_current; static ucontext_t ache_sched_ctx;\n")
+    w("static int64_t ache_live_tasks;\n")
+    w("static void ache_enqueue(AcheTask* t) {\n")
+    w("  t->next = 0;\n")
+    w("  if (ache_ready_tail) ache_ready_tail->next = t; else ache_ready_head = t;\n")
+    w("  ache_ready_tail = t;\n")
+    w("}\n")
+    w("static AcheTask* ache_dequeue(void) {\n")
+    w("  AcheTask* t = ache_ready_head;\n")
+    w("  if (t) { ache_ready_head = t->next; if (!ache_ready_head) ache_ready_tail = 0; t->next = 0; }\n")
+    w("  return t;\n")
+    w("}\n")
+    w("static void ache_task_trampoline(void) {\n")
+    w("  AcheTask* t = ache_current;\n")
+    w("  t->start(t->arg);\n")
+    w("  t->done = 1; ache_live_tasks--;\n")
+    w("  AcheTask* w = t->waiters; t->waiters = 0;\n")
+    w("  while (w) { AcheTask* nx = w->next; ache_enqueue(w); w = nx; }\n")
+    w("  swapcontext(&t->ctx, &ache_sched_ctx);\n")
+    w("}\n")
+    w("static AcheTask* ache_task_new(void (*start)(void*), void* arg, int detached) {\n")
+    w("  if (ache_live_tasks >= 65536) { fprintf(stderr, \"too many tasks\\n\"); exit(1); }\n")
+    w("  AcheTask* t = calloc(1, sizeof(AcheTask));\n")
+    w("  t->stack = malloc(1048576); t->start = start; t->arg = arg; t->detached = detached;\n")
+    w("  getcontext(&t->ctx);\n")
+    w("  t->ctx.uc_stack.ss_sp = t->stack;\n")
+    w("  t->ctx.uc_stack.ss_size = 1048576;\n")
+    w("  t->ctx.uc_link = 0;\n")
+    w("  makecontext(&t->ctx, ache_task_trampoline, 0);\n")
+    w("  ache_live_tasks++; ache_enqueue(t); return t;\n")
+    w("}\n")
+    w("static void ache_sched_drive(AcheTask* target) {\n")
+    w("  while (!target->done) {\n")
+    w("    AcheTask* t = ache_dequeue();\n")
+    w("    if (!t) { fprintf(stderr, \"deadlock: tasks blocked\\n\"); exit(1); }\n")
+    w("    ache_current = t;\n")
+    w("    swapcontext(&ache_sched_ctx, &t->ctx);\n")
+    w("    ache_current = 0;\n")
+    w("    if (t->done && t->detached) { free(t->stack); free(t); }\n")
+    w("  }\n")
+    w("}\n")
+    w("static __attribute__((unused)) void ache_sched_drain(void) {\n")
+    w("  while (ache_live_tasks > 0) {\n")
+    w("    AcheTask* t = ache_dequeue();\n")
+    w("    if (!t) { fprintf(stderr, \"deadlock: tasks blocked\\n\"); exit(1); }\n")
+    w("    ache_current = t;\n")
+    w("    swapcontext(&ache_sched_ctx, &t->ctx);\n")
+    w("    ache_current = 0;\n")
+    w("    if (t->done && t->detached) { free(t->stack); free(t); }\n")
+    w("  }\n")
+    w("}\n")
+    w("static void ache_task_wait(AcheTask* target) {\n")
+    w("  if (target->done) return;\n")
+    w("  if (!ache_current) { ache_sched_drive(target); return; }\n")
+    w("  AcheTask* self = ache_current;\n")
+    w("  self->next = target->waiters; target->waiters = self;\n")
+    w("  swapcontext(&self->ctx, &ache_sched_ctx);\n")
+    w("}\n")
+    w("static __attribute__((unused)) void ache_yield(void) {\n")
+    w("  AcheTask* self = ache_current;\n")
+    w("  if (!self) return;\n")
+    w("  ache_enqueue(self);\n")
+    w("  swapcontext(&self->ctx, &ache_sched_ctx);\n")
+    w("}\n")
+    let mut c = nchild[prog]
+    while c >= 0 {
+        if nkind[c] == "fn" && nflag[c] % 2 == 1 {
+            let ret = fn_ret_ty(ntext[c])
+            w("typedef struct {")
+            let mut pi = 0
+            let mut q = nchild[c]
+            while q >= 0 {
+                if nkind[q] == "param" && ntext[q] != "->" {
+                    let ty = param_ty(q)
+                    w(" ")
+                    if ty == 7 || ty == 10 {
+                        w(c_name(type_node_name(nchild[q])))
+                    } else {
+                        w(c_type(ty))
+                    }
+                    w(" a" + str(pi) + ";")
+                    pi += 1
+                }
+                q = nnext[q]
+            }
+            w(" ")
+            if ret == 7 || ret == 10 {
+                w(c_name(fn_ret_tname(ntext[c])))
+            } else if ret == 4 {
+                w("int64_t")
+            } else {
+                w(c_type(ret))
+            }
+            w(" result; int detached; } " +
+              prefixed_name("ache_taskarg_", ntext[c]) + ";\n")
+            w("static void " + prefixed_name("ache_taskstart_", ntext[c]) +
+              "(void* p) { " + prefixed_name("ache_taskarg_", ntext[c]) +
+              "* a = p; ")
+            if ret != 4 {
+                w("a->result = ")
+            }
+            w(c_name(ntext[c]) + "(")
+            let mut i = 0
+            while i < pi {
+                if i > 0 {
+                    w(", ")
+                }
+                w("a->a" + str(i))
+                i += 1
+            }
+            w("); if (a->detached) free(a); }\n")
+            let mut wrap = 0
+            while wrap < 2 {
+                w("static __attribute__((unused)) ")
+                if wrap == 1 || ret == 4 {
+                    w("void ")
+                } else if ret == 7 || ret == 10 {
+                    w(c_name(fn_ret_tname(ntext[c])) + " ")
+                } else {
+                    w(c_type(ret) + " ")
+                }
+                if wrap == 1 {
+                    w(prefixed_name("ache_spawn_", ntext[c]) + "(")
+                } else {
+                    w(prefixed_name("ache_await_", ntext[c]) + "(")
+                }
+                let mut qi = 0
+                q = nchild[c]
+                while q >= 0 {
+                    if nkind[q] == "param" && ntext[q] != "->" {
+                        let ty = param_ty(q)
+                        if qi > 0 {
+                            w(", ")
+                        }
+                        if ty == 7 || ty == 10 {
+                            w(c_name(type_node_name(nchild[q])))
+                        } else {
+                            w(c_type(ty))
+                        }
+                        w(" a" + str(qi))
+                        qi += 1
+                    }
+                    q = nnext[q]
+                }
+                if qi == 0 {
+                    w("void")
+                }
+                w(") { " + prefixed_name("ache_taskarg_", ntext[c]) +
+                  "* a = malloc(sizeof *a); ")
+                i = 0
+                while i < pi {
+                    w("a->a" + str(i) + " = a" + str(i) + "; ")
+                    i += 1
+                }
+                w("a->detached = " + str(wrap) + "; ")
+                if wrap == 1 {
+                    w("ache_task_new(" +
+                      prefixed_name("ache_taskstart_", ntext[c]) +
+                      ", a, 1); }\n")
+                } else {
+                    w("AcheTask* t = ache_task_new(" +
+                      prefixed_name("ache_taskstart_", ntext[c]) +
+                      ", a, 0); ache_task_wait(t); free(t->stack); free(t); ")
+                    if ret != 4 {
+                        if ret == 7 || ret == 10 {
+                            w(c_name(fn_ret_tname(ntext[c])))
+                        } else {
+                            w(c_type(ret))
+                        }
+                        w(" r = a->result; free(a); return r; }\n")
+                    } else {
+                        w("free(a); }\n")
+                    }
+                }
+                wrap += 1
+            }
+        }
+        c = nnext[c]
+    }
+}
+
 fn gen_program(prog: int) {
     gen_skip = [0]
     let mut sc = nchild[prog]
@@ -11590,6 +12165,14 @@ fn gen_program(prog: int) {
             mark_skip_subtree(sc)
         }
         sc = nnext[sc]
+    }
+    gen_has_async = 0
+    let mut ac = nchild[prog]
+    while ac >= 0 {
+        if nkind[ac] == "fn" && nflag[ac] % 2 == 1 {
+            gen_has_async = 1
+        }
+        ac = nnext[ac]
     }
     emit_prelude()
     gen_typedefs(prog)
@@ -11676,6 +12259,9 @@ fn gen_program(prog: int) {
         c = nnext[c]
     }
 
+    if gen_has_async != 0 {
+        emit_async_runtime(prog)
+    }
     // Lambda lifted definitions, node order.
     li2 = 0
     while li2 < len(nkind) {
@@ -11716,6 +12302,8 @@ fn gen_program(prog: int) {
                 w("(void)_env0;\n")
             }
             let body = lambda_body_node(li2)
+            ndefers = 0
+            loop_defer_base = 0
             if nkind[body] == "block" {
                 gen_block(body)
             } else if lambda_ret_ty(li2) == 4 {
@@ -11796,10 +12384,15 @@ fn gen_program(prog: int) {
         if ntext[c] != "main" && fn_ret_ty(ntext[c]) != 4 {
             gen_trap_end = 1
         }
+        ndefers = 0
+        loop_defer_base = 0
         gen_block(block)
         gen_trap_end = 0
         gen_in_main = 0
         if ntext[c] == "main" {
+            if gen_has_async != 0 {
+                w("ache_sched_drain(); ")
+            }
             w("return ache_finish(); }\n")
         }
         c = nnext[c]
@@ -11818,6 +12411,9 @@ fn emit_prelude() {
     w("#if defined(__linux__) && !defined(_GNU_SOURCE)\n")
     w("#define _GNU_SOURCE\n")
     w("#endif\n")
+    if gen_has_async != 0 {
+        w("#include <ucontext.h>\n")
+    }
     w("#include <stdio.h>\n")
     w("#include <stdint.h>\n")
     w("#include <stdbool.h>\n")
@@ -14140,9 +14736,12 @@ fn emit_prelude() {
     w("  return r;\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_strcat(const char* a, const char* b) {\n")
-    w("  size_t la = strlen(a), lb = strlen(b);\n")
-    w("  if (!la) return b;\n")
-    w("  if (!lb) return a;\n")
+    w("  /* Empty first: sharing beats copying, and measuring \"\"\n")
+    w("     through the cache lets the C compiler inline the\n")
+    w("     lookup and misprove the memcpy bounds below. */\n")
+    w("  if (!a[0]) return b;\n")
+    w("  if (!b[0]) return a;\n")
+    w("  size_t la = (size_t)ache_str_len(a), lb = (size_t)ache_str_len(b);\n")
     w("  if (lb >= SIZE_MAX - la) { fflush(stdout); fprintf(stderr, \"strcat: result too large\\n\"); exit(1); }\n")
     w("  char* r = malloc(la + lb + 1);\n")
     w("  memcpy(r, a, la); memcpy(r + la, b, lb + 1);\n")
@@ -14160,7 +14759,7 @@ fn emit_prelude() {
     w("  if (n > 16) lens = malloc(sizeof(size_t) * (size_t)n);\n")
     w("  size_t total = 0;\n")
     w("  for (int i = 0; i < n; i++) {\n")
-    w("    lens[i] = strlen(parts[i]);\n")
+    w("    lens[i] = (size_t)ache_str_len(parts[i]);\n")
     w("    if (lens[i] >= SIZE_MAX - total) { fprintf(stderr, \"strcat: result too large\\n\"); exit(1); }\n")
     w("    total += lens[i];\n")
     w("  }\n")

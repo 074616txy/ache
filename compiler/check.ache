@@ -92,7 +92,12 @@ fn keyword_text(src: string, start: int, word_len: int, first: int) -> string {
         }
     } else if word_len == 5 {
         let a = first
-        if a == 119 {
+        if a == 100 {
+            if byte_at(src, start + 1) == 101 &&
+               byte_at(src, start + 2) == 102 &&
+               byte_at(src, start + 3) == 101 &&
+               byte_at(src, start + 4) == 114 { return "defer" }
+        } else if a == 119 {
             if byte_at(src, start + 1) == 104 &&
                byte_at(src, start + 2) == 105 &&
                byte_at(src, start + 3) == 108 &&
@@ -1122,7 +1127,25 @@ fn parse_postfix() -> int {
     return e
 }
 
+fn is_ctx(w: string) -> bool {
+    return cur_kind() == "IDENT" && cur_text() == w
+}
+
 fn parse_unary() -> int {
+    if is_ctx("await") {
+        parse_depth += 1
+        if parse_depth > 256 {
+            eprint("error: nesting too deep")
+            exit(1)
+        }
+        let aline = tline[tp]
+        let acol = tcol[tp]
+        tp += 1
+        let node = new_node_at("await", "", aline, acol)
+        add_child(node, parse_unary())
+        parse_depth -= 1
+        return node
+    }
     if is_op("-") || is_op("!") || is_op("~") {
         depth_enter()
         let op = cur_text()
@@ -1497,6 +1520,31 @@ fn parse_stmt() -> int {
         tp += 1
         return new_node("continue", "")
     }
+    if is_ctx("spawn") {
+        let sline = tline[tp]
+        let scol = tcol[tp]
+        tp += 1
+        let node = new_node_at("spawn", "", sline, scol)
+        add_child(node, parse_expr())
+        return node
+    }
+    if is_ctx("yield") {
+        let yline = tline[tp]
+        let ycol = tcol[tp]
+        tp += 1
+        let node = new_node_at("yield", "", yline, ycol)
+        return node
+    }
+    if is_kw("defer") {
+        tp += 1
+        let node = new_node("defer", "")
+        if is_op("{") {
+            add_child(node, parse_block())
+        } else {
+            add_child(node, parse_expr())
+        }
+        return node
+    }
     if is_kw("return") {
         let ret_line = tline[tp]
         tp += 1
@@ -1586,6 +1634,11 @@ fn parse_program() -> int {
             pub_flag = 2
             tp += 1
         }
+        let mut async_flag = 0
+        if is_ctx("async") {
+            async_flag = 1
+            tp += 1
+        }
         if is_kw("use") {
             tp += 1
             let node = new_node("use", "")
@@ -1609,7 +1662,7 @@ fn parse_program() -> int {
             tp += 1
             let name = expect_ident()
             let node = new_node("fn", name)
-            nflag[node] = pub_flag
+            nflag[node] = pub_flag + async_flag
             parse_type_params(node)
             expect_op("(")
             if !is_op(")") {
@@ -2685,8 +2738,27 @@ let mut arena_depth = 0
 let mut arena_poison = [0]
 let mut arena_safe = [0]
 let mut loop_depth = 0
+let mut in_defer = 0
 let mut range_ok = 0
 let mut cur_ret_ty = 5
+let mut cur_async = 0
+let mut allow_async_call = 0
+
+fn fn_is_async(name: string) -> bool {
+    let fi = fn_find(name)
+    if fi > 0 && nflag[fn_node[fi]] % 2 == 1 {
+        return true
+    }
+    return false
+}
+
+fn async_call_target(idx: int) -> bool {
+    if nkind[idx] != "call" {
+        return false
+    }
+    let f = nchild[idx]
+    return nkind[f] == "ident" && fn_is_async(ntext[f])
+}
 let mut cur_ret_name = ""
 let mut check_depth = 0
 
@@ -3605,6 +3677,9 @@ fn infer_compute(idx: int) -> int {
     }
     if kind == "lambda" {
         return 16
+    }
+    if kind == "await" {
+        return infer(nchild[idx])
     }
     if kind == "try" {
         if ntext[idx] != "?" {
@@ -5447,7 +5522,8 @@ fn is_reserved(name: string) -> bool {
 // field/function checks until the types exist.
 fn is_reserved_word(name: string) -> bool {
     let names = ["map", "Option", "Result", "Ok", "Err", "Some",
-                 "None", "void", "never", "array"]
+                 "None", "void", "never", "array", "async", "await",
+                 "spawn", "yield"]
     for n in names {
         if n == name {
             return true
@@ -5492,6 +5568,9 @@ fn expr_type_name(idx: int) -> string {
 
 fn expr_type_name_compute(idx: int) -> string {
     let kind = nkind[idx]
+    if kind == "await" {
+        return expr_type_name(nchild[idx])
+    }
     if kind == "ident" {
         if ntext[idx] == "None" {
             return "Option[?]"
@@ -5883,7 +5962,47 @@ fn check_stmt(idx: int) {
         check_block(child_at(idx, 1))
         loop_depth -= 1
         locals_truncate(saved)
+    } else if kind == "spawn" {
+        if in_defer > 0 {
+            check_die("spawn inside defer:", "spawn")
+        }
+        if cur_async == 0 {
+            check_die("spawn outside async function:", "spawn")
+        }
+        if !async_call_target(nchild[idx]) {
+            check_die("spawn needs a call to an async function:", "spawn")
+        }
+        allow_async_call += 1
+        check_expr(nchild[idx])
+        allow_async_call -= 1
+    } else if kind == "yield" {
+        if in_defer > 0 {
+            check_die("yield inside defer:", "yield")
+        }
+        if cur_async != 1 {
+            check_die("yield outside async function:", "yield")
+        }
+    } else if kind == "defer" {
+        // The body is checked where it is written, with the
+        // scope at the defer statement; it runs at block exit.
+        // Control flow that would escape the body is rejected:
+        // return and ? would skip the remaining defers, and
+        // break/continue may only target a loop inside the
+        // body, so the loop depth resets here.
+        let saved_loop = loop_depth
+        loop_depth = 0
+        in_defer += 1
+        if nkind[nchild[idx]] == "block" {
+            check_block(nchild[idx])
+        } else {
+            check_expr(nchild[idx])
+        }
+        in_defer -= 1
+        loop_depth = saved_loop
     } else if kind == "return" {
+        if in_defer > 0 {
+            check_die("return inside defer:", "return")
+        }
         if arena_depth > 0 {
             check_node = idx
             check_die("return while an arena mark is live in",
@@ -5907,6 +6026,9 @@ fn check_stmt(idx: int) {
             check_expr(nchild[idx])
         }
     } else if kind == "break" || kind == "continue" {
+        if loop_depth == 0 && in_defer > 0 {
+            check_die(kind + " inside defer:", kind)
+        }
         if loop_depth == 0 {
             check_die("break/continue outside loop:", kind)
         }
@@ -6483,6 +6605,9 @@ fn check_lambda(idx: int) {
     let saved_ret = cur_ret_ty
     let saved_rn = cur_ret_name
     let saved_loop = loop_depth
+    let saved_defer = in_defer
+    let saved_async = cur_async
+    cur_async = 0
     cur_ret_ty = lambda_ret_ty(idx)
     let r = lambda_ret_node(idx)
     if r >= 0 {
@@ -6491,6 +6616,7 @@ fn check_lambda(idx: int) {
         cur_ret_name = ""
     }
     loop_depth = 0
+    in_defer = 0
     if nkind[body] == "block" {
         check_block(body)
         if cur_ret_ty != 4 && cur_ret_ty != 5 && !block_returns(body) {
@@ -6513,6 +6639,8 @@ fn check_lambda(idx: int) {
     cur_ret_ty = saved_ret
     cur_ret_name = saved_rn
     loop_depth = saved_loop
+    in_defer = saved_defer
+    cur_async = saved_async
     locals_truncate(saved)
 }
 
@@ -6675,6 +6803,9 @@ fn check_call(idx: int) {
     }
     if lookup_mutable(ntext[f]) >= 0 && !is_reserved(ntext[f]) {
         check_die("variable shadows the function or type", ntext[f])
+    }
+    if allow_async_call == 0 && fn_is_async(name) {
+        check_die("async function must be awaited or spawned:", name)
     }
     let inst = resolve_generic_call(idx, f, nargs)
     if inst != "" {
@@ -7538,6 +7669,21 @@ fn check_expr_inner(idx: int) {
         }
         return
     }
+    if kind == "await" {
+        if in_defer > 0 {
+            check_die("await inside defer:", "await")
+        }
+        if cur_async == 0 {
+            check_die("await outside async function:", "await")
+        }
+        if !async_call_target(nchild[idx]) {
+            check_die("await needs a call to an async function:", "await")
+        }
+        allow_async_call += 1
+        check_expr(nchild[idx])
+        allow_async_call -= 1
+        return
+    }
     if kind == "try" {
         // ? unwraps Some/Ok and returns None/Err from the
         // enclosing function. Only the error channel is
@@ -7547,6 +7693,9 @@ fn check_expr_inner(idx: int) {
         // first so errors inside it win.
         check_expr(nchild[idx])
         check_node = idx
+        if in_defer > 0 && ntext[idx] == "?" {
+            check_die("? inside defer:", "?")
+        }
         if ntext[idx] != "?" {
             check_die("operator not supported yet:", ntext[idx])
         }
@@ -8147,7 +8296,7 @@ fn has_own_break(idx: int) -> bool {
     if nkind[idx] == "break" {
         return true
     }
-    if nkind[idx] == "while" || nkind[idx] == "for" || nkind[idx] == "lambda" {
+    if nkind[idx] == "while" || nkind[idx] == "for" || nkind[idx] == "lambda" || nkind[idx] == "defer" {
         return false
     }
     if nkind[idx] == "if" {
@@ -9195,6 +9344,18 @@ fn check_program(prog: int) {
         }
         c = nnext[c]
     }
+    c = nchild[prog]
+    while c >= 0 {
+        if nkind[c] == "fn" && nflag[c] % 2 == 1 && has_tparams(c) {
+            check_node = c
+            check_die("async generic function is not supported:", ntext[c])
+        }
+        if nkind[c] == "fn" && nflag[c] % 2 == 1 && ntext[c] == "main" {
+            check_node = c
+            check_die("main cannot be async:", ntext[c])
+        }
+        c = nnext[c]
+    }
     let mut mains = 0
     c = nchild[prog]
     while c >= 0 {
@@ -9289,6 +9450,7 @@ fn check_program(prog: int) {
     cur_ret_ty = 5
     cur_ret_name = ""
     init_gen_bump() // registration complete: summaries may compute
+    cur_async = 0
     // Global initializers run in source order at the top of main, so
     // each may reference earlier globals but not later ones.
     let mut gi = 1
@@ -9351,6 +9513,13 @@ fn check_program(prog: int) {
         if nkind[c] == "fn" && !has_tparams(c) {
             locals_truncate(0)
             globals_visible = len(g_name) - 1
+            if nflag[c] % 2 == 1 {
+                cur_async = 1
+            } else if ntext[c] == "main" {
+                cur_async = 2
+            } else {
+                cur_async = 0
+            }
             infer_gen_bump()
             cur_ret_ty = 5
             cur_ret_name = ""

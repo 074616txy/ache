@@ -1,0 +1,48 @@
+// Block-scoped defer: `defer expr` and `defer { ... }` register
+// cleanup against the enclosing block. The body runs exactly
+// once, last-registered first, on every exit from that block:
+// fallthrough, return, break, continue, and ? propagation.
+// Names resolve where the defer is written; values are read
+// when it runs. return, break, continue and ? may not escape
+// a defer body, and traps and exit() do not run defers.
+fn work(n: int) -> int {
+    defer print("work done")
+    defer {
+        print("cleanup")
+    }
+    if n > 0 {
+        defer print("inner")
+        return n * 2
+    }
+    return 0
+}
+
+fn shadow() -> int {
+    let x = 1
+    defer print(x)
+    let x = 2
+    print(x)
+    return x
+}
+
+fn main() {
+    print(work(21))
+    print(work(0))
+    print(shadow())
+    let mut total = 0
+    for i in 0..5 {
+        defer print(i)
+        if i == 2 {
+            continue
+        }
+        if i == 3 {
+            break
+        }
+        total += i
+        print(total)
+    }
+    let mut x = 1
+    defer print(x)
+    x = 2
+    print("main done")
+}

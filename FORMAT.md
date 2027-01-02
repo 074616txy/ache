@@ -196,7 +196,21 @@ of literals). The `interp` kind was appended the same way: an
 f-string is stored as a left-folded `+` chain of string chunks
 and `interp` nodes, each `interp` holding exactly one child,
 the hole expression; a hole-free f-string wraps its single
-chunk in `interp`.
+chunk in `interp`. The `defer` kind was appended the same way:
+a `defer` node appears only as a block child, carries no text,
+and holds exactly one child, a block body or a deferred
+expression; it is anchored at the `defer` keyword. The `await`,
+`spawn` and `yield` kinds were appended the same way, after
+`defer`. An `async fn` is an ordinary `fn` node with flag
+bit 0 set (`pub async fn` carries flag 3: bit 1 is `pub`);
+the loader accepts flag 0..3 on `fn` nodes. `await` appears
+only as an expression, carries no text, and holds exactly
+one child, the call it awaits; it is anchored at the
+`await` keyword. `spawn` appears only as a block child,
+carries no text, and holds exactly one child, the call it
+spawns; it is anchored at the `spawn` keyword. `yield`
+appears only as a block child, carries no text, and holds
+no children; it is anchored at the `yield` keyword.
 
 
 | value | kind | text | children |
@@ -239,10 +253,14 @@ chunk in `interp`.
 | 35 | impl | trait name | `ident` target, `fn` method children |
 | 36 | orpat | - | 2+ alternative patterns |
 | 37 | interp | - | hole expression |
+| 38 | defer | - | block or expression body |
+| 39 | await | - | call expression |
+| 40 | spawn | - | call expression |
+| 41 | yield | - | - |
 
 Expression kinds are `call`, `field`, `index`, `bin`, `un`,
 `try`, `lambda`, `ident`, `int`, `float`, `string`, `bool`,
-`nil`, `array`, `match`, and `interp`. Kind values above 37 are corrupt.
+`nil`, `array`, `match`, and `interp`. Kind values above 41 are corrupt.
 The `"->"` param of a `fn` or `lambda` sits immediately
 before the body and always carries its return type node;
 fn parameters and struct fields always carry a type node,

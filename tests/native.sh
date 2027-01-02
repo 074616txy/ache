@@ -757,7 +757,7 @@ for op in lex parse; do
     for f in lex.ache parse.ache check.ache emit.ache elf.ache native.ache \
              arrays.ache enums.ache fib.ache globals.ache hello.ache \
              io.ache lambdas.ache maps.ache match.ache strings.ache structs.ache types.ache generics.ache \
-             traits.ache patterns.ache interp.ache vision-hello.ache; do
+             traits.ache patterns.ache interp.ache defer.ache async.ache vision-hello.ache; do
         "$tmp/seed" "$op" "$f" >"$tmp/reference.out"
         timeout 30 env -i PATH=/none "./$op.bin" "$f" >"$tmp/actual.out"
         cmp "$tmp/reference.out" "$tmp/actual.out"
@@ -7212,6 +7212,32 @@ timeout 30 env -i PATH=/none ./N3 build interpbad.ache -o interpbad.unsupported 
 [[ $status == 1 && ! -e interpbad.unsupported && ! -s "$tmp/out" ]]
 grep -q "^native subset: expression interp" "$tmp/err"
 echo "PASS native interp rejection"
+# Defer lowers natively with the same block-scope LIFO semantics
+# as the C backend; the example output must match byte for byte.
+timeout 30 env -i PATH=/none ./N3 build defer.ache -o defer.bin
+chmod 700 defer.bin
+timeout 30 env -i PATH=/none ./defer.bin >"$tmp/actual.out"
+cmp "$root/tests/defer.expected" "$tmp/actual.out"
+echo "PASS native defer"
+# A return escaping a defer body rejects in lower too, even
+# though the checker already bans it (unchecked-source guard).
+printf '%s\n' 'fn main() -> int { defer { return 1 } return 0 }' >deferbad.ache
+status=0
+timeout 30 env -i PATH=/none ./N3 build deferbad.ache -o deferbad.unsupported \
+    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 && ! -e deferbad.unsupported && ! -s "$tmp/out" ]]
+grep -Eq "return inside defer|native subset: return in defer" "$tmp/err"
+echo "PASS native defer rejection"
+# Async has no native lowering yet: the async fn itself is
+# named, rc 1, no output file, seed checker accepts.
+printf '%s\n' 'async fn f() -> int { yield; return 1 }; fn main() -> int { return await f() }' >asyncbad.ache
+"$tmp/seed" check asyncbad.ache >/dev/null
+status=0
+timeout 30 env -i PATH=/none ./N3 build asyncbad.ache -o asyncbad.unsupported \
+    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 && ! -e asyncbad.unsupported && ! -s "$tmp/out" ]]
+grep -Fxq 'native subset: async function f' "$tmp/err"
+echo "PASS native async rejection"
 cat >intmin.ache <<'EOF'
 fn main() -> int {
     print(-9223372036854775808)
