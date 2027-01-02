@@ -13795,55 +13795,6 @@ for f in examples/*.ache examples/vision/hello.ache compiler/*.ache \
     esac
 done
 echo "PASS fmt corpus idempotence and AST preservation"
-printf 'fn   main( ) {\nlet x=1+2*3\nprint( x - -1 )\nlet xs=[1,2,3]\nprint(xs[ 0 ])\nfor i in 0..10 { print(i) }\n\n\n\n// note\nlet s="a{b}//c"\nprint(s)\n}\n' > "$T/ache-fmt-messy.ache"
-printf 'fn main() {\n    let x = 1 + 2 * 3\n    print(x - -1)\n    let xs = [1, 2, 3]\n    print(xs[0])\n    for i in 0..10 { print(i) }\n\n    // note\n    let s = "a{b}//c"\n    print(s)\n}\n' > "$T/ache-fmt-messy.expected"
-"$T/ache-fmt" "$T/ache-fmt-messy.ache" | diff - "$T/ache-fmt-messy.expected" \
-    || { echo "FAIL fmt messy fixture"; exit 1; }
-"$T/ache-fmt" --check "$T/ache-fmt-messy.expected" \
-    || { echo "FAIL fmt --check on formatted file"; exit 1; }
-expect_fail 1 "fmt --check on messy file" "$T/ache-fmt" --check "$T/ache-fmt-messy.ache" 2>/dev/null
-printf 'fn main() {\n    print(1 // nope\n    )\n}\n' > "$T/ache-fmt-badcomment.ache"
-expect_fail 1 "fmt comment inside parens" "$T/ache-fmt" "$T/ache-fmt-badcomment.ache" > "$T/ache-fmt-bad.out" 2>/dev/null
-[ ! -s "$T/ache-fmt-bad.out" ] || { echo "FAIL fmt refusal wrote stdout"; exit 1; }
-printf 'fn main() {\n    print(1)\n' > "$T/ache-fmt-unbalanced.ache"
-expect_fail 1 "fmt unbalanced delimiters" "$T/ache-fmt" "$T/ache-fmt-unbalanced.ache" > /dev/null 2>&1
-printf 'let x = "unterminated\n' > "$T/ache-fmt-badstr.ache"
-expect_fail 1 "fmt unterminated string" "$T/ache-fmt" "$T/ache-fmt-badstr.ache" > /dev/null 2>&1
-# Invalid f-strings are lex errors, so fmt must refuse them
-# (exit 1, no stdout) instead of formatting them verbatim:
-# unterminated literal/hole, a single } in the literal text,
-# invalid escapes in the literal and in a hole string, a
-# newline inside the literal, and a comment inside a hole.
-for spec in 'let s = f"abc' 'let s = f"{1' \
-        'fn main() { print(f"a}b") }' \
-        'fn main() { print(f"a\qb") }' \
-        'fn main() { print(f"{"a\qb"}") }' \
-        'fn main() { print(f"{1 // x}") }'; do
-    printf '%s\n' "$spec" > "$T/ache-fmt-badfstr.ache"
-    expect_fail 1 "fmt invalid f-string: $spec" "$T/ache-fmt" "$T/ache-fmt-badfstr.ache" > "$T/ache-fmt-badfstr.out" 2>/dev/null
-    [ ! -s "$T/ache-fmt-badfstr.out" ] || { echo "FAIL fmt invalid f-string wrote stdout: $spec"; exit 1; }
-done
-printf 'fn main() { print(f"abc\ndef") }\n' > "$T/ache-fmt-badfstr.ache"
-printf 'fn main() { print(f"{1\r}") }\n' > "$T/ache-fmt-badfstr.ache"
-expect_fail 1 "fmt CR in f-string hole" "$T/ache-fmt" "$T/ache-fmt-badfstr.ache" > "$T/ache-fmt-badfstr.out" 2>/dev/null
-[ ! -s "$T/ache-fmt-badfstr.out" ] || { echo "FAIL fmt CR in f-string hole wrote stdout"; exit 1; }
-expect_fail 1 "fmt newline in f-string" "$T/ache-fmt" "$T/ache-fmt-badfstr.ache" > "$T/ache-fmt-badfstr.out" 2>/dev/null
-[ ! -s "$T/ache-fmt-badfstr.out" ] || { echo "FAIL fmt newline in f-string wrote stdout"; exit 1; }
-printf 'fn main() {\n    let x = 1\n    print(f"a{{b}} {x + 1} {f"inner {x}"} {"}"}")\n}\n' > "$T/ache-fmt-goodfstr.ache"
-"$T/ache-fmt" --check "$T/ache-fmt-goodfstr.ache" \
-    || { echo "FAIL fmt --check on valid f-string"; exit 1; }
-expect_fail 2 "fmt usage" "$T/ache-fmt" 2>/dev/null
-printf 'fn main() {\n    let mut x = 1\n    x <<= 2\n    x &= 3\n    x |= 4\n    x ^= 5\n    x >>= 1\n    print(x)\n}\n' > "$T/ache-fmt-ops.ache"
-"$T/ache-fmt" "$T/ache-fmt-ops.ache" | diff - "$T/ache-fmt-ops.ache" \
-    || { echo "FAIL fmt compound bitwise assignment"; exit 1; }
-printf '   \n\n' > "$T/ache-fmt-empty.ache"
-printf '\n' | cmp - <("$T/ache-fmt" "$T/ache-fmt-empty.ache") \
-    || { echo "FAIL fmt empty file final newline"; exit 1; }
-expect_fail 1 "fmt --check empty file" "$T/ache-fmt" --check "$T/ache-fmt-empty.ache" 2>/dev/null
-printf '\n' > "$T/ache-fmt-newline.ache"
-"$T/ache-fmt" --check "$T/ache-fmt-newline.ache" \
-    || { echo "FAIL fmt --check single newline"; exit 1; }
-echo "PASS fmt fixtures"
 # LSP server: real Content-Length framing against tools/ache-lsp,
 # diagnostics from the seed checker, hover, symbols, formatting
 # through the fmt binary built above. The driver is Ache

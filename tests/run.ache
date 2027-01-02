@@ -823,6 +823,107 @@ fn check_fixtures() {
     pass("PASS lex/parse fixtures (proc_run)")
 }
 
+// Formatter fixtures, migrated from tests/run.sh: the
+// messy-to-canonical rewrite, --check verdicts, and every
+// refusal shape (comment inside parens, unbalanced
+// delimiters, unterminated string, invalid f-strings,
+// usage). A refusal must write nothing to stdout. The
+// corpus-wide idempotence sweep stays in run.sh for now;
+// it also builds the fmt binary the LSP driver uses.
+fn check_fmt_fixtures() {
+    let fmt = scratch_path("ache-fmt")
+    expect_seed("build tools/fmt.ache",
+        ["build", "tools/fmt.ache", "-o", fmt],
+        "fmt-build.log", 0)
+    let messy = write_scratch("fmt-messy.ache",
+        "fn   main( ) {\nlet x=1+2*3\nprint( x - -1 )\n" +
+            "let xs=[1,2,3]\nprint(xs[ 0 ])\n" +
+            "for i in 0..10 { print(i) }\n\n\n\n// note\n" +
+            "let s=\"a{b}//c\"\nprint(s)\n}\n")
+    let want = "fn main() {\n    let x = 1 + 2 * 3\n" +
+        "    print(x - -1)\n    let xs = [1, 2, 3]\n" +
+        "    print(xs[0])\n" +
+        "    for i in 0..10 { print(i) }\n\n" +
+        "    // note\n    let s = \"a{b}//c\"\n" + "    print(s)\n}\n"
+    let out = scratch_path("fmt-messy.out")
+    expect_child("fmt messy fixture", [fmt, messy],
+        out, root, 0)
+    expect_text_eq("fmt messy fixture",
+        read_file(out), want)
+    let expected = write_scratch("fmt-messy.expected",
+        want)
+    expect_child("fmt --check on formatted file",
+        [fmt, "--check", expected],
+        scratch_path("fmt-check-ok.out"), root, 0)
+    expect_child("fmt --check on messy file",
+        [fmt, "--check", messy],
+        scratch_path("fmt-check-messy.out"), root, 1)
+    // Refusals: exact exit code, empty stdout.
+    let refusals = [
+        "fn main() {\n    print(1 // nope\n    )\n}\n",
+        "fn main() {\n    print(1)\n",
+        "let x = \"unterminated\n",
+        // Invalid f-strings are lex errors, so fmt must
+        // refuse them instead of formatting verbatim:
+        // unterminated literal/hole, a single } in the
+        // literal text, invalid escapes in the literal
+        // and in a hole string, a comment in a hole, a
+        // CR in a hole, a newline in the literal.
+        "let s = f\"abc\n",
+        "let s = f\"{1\n",
+        "fn main() { print(f\"a}b\") }\n",
+        "fn main() { print(f\"a\\qb\") }\n",
+        "fn main() { print(f\"{\"a\\qb\"}\") }\n",
+        "fn main() { print(f\"{1 // x}\") }\n",
+        "fn main() { print(f\"{1\r}\") }\n",
+        "fn main() { print(f\"abc\ndef\") }\n"]
+    let mut i = 0
+    for src in refusals {
+        let bad = write_scratch(
+            "fmt-bad-" + str(i) + ".ache", src)
+        let bad_out = scratch_path(
+            "fmt-bad-" + str(i) + ".out")
+        expect_child("fmt refusal " + str(i),
+            [fmt, bad], bad_out, root, 1)
+        expect_empty("fmt refusal " + str(i) + " stdout",
+            bad_out)
+        i += 1
+    }
+    let good = write_scratch("fmt-goodfstr.ache",
+        "fn main() {\n    let x = 1\n" + "    print(f\"a{{b}} {x + 1} " +
+            "{f\"inner {x}\"} {\"}\"}\")\n}\n")
+    expect_child("fmt --check on valid f-string",
+        [fmt, "--check", good],
+        scratch_path("fmt-goodfstr.out"), root, 0)
+    expect_child("fmt usage", [fmt],
+        scratch_path("fmt-usage.out"), root, 2)
+    let ops = "fn main() {\n    let mut x = 1\n" +
+        "    x <<= 2\n    x &= 3\n    x |= 4\n" +
+        "    x ^= 5\n    x >>= 1\n    print(x)\n}\n"
+    let ops_path = write_scratch("fmt-ops.ache", ops)
+    let ops_out = scratch_path("fmt-ops.out")
+    expect_child("fmt compound bitwise assignment",
+        [fmt, ops_path], ops_out, root, 0)
+    expect_text_eq("fmt compound bitwise assignment",
+        read_file(ops_out), ops)
+    let empty = write_scratch("fmt-empty.ache",
+        "   \n\n")
+    let empty_out = scratch_path("fmt-empty.out")
+    expect_child("fmt empty file", [fmt, empty],
+        empty_out, root, 0)
+    expect_text_eq("fmt empty file final newline",
+        read_file(empty_out), "\n")
+    expect_child("fmt --check empty file",
+        [fmt, "--check", empty],
+        scratch_path("fmt-empty-check.out"), root, 1)
+    let newline = write_scratch("fmt-newline.ache",
+        "\n")
+    expect_child("fmt --check single newline",
+        [fmt, "--check", newline],
+        scratch_path("fmt-newline.out"), root, 0)
+    pass("PASS fmt fixtures")
+}
+
 fn check_pack_roundtrip() {
     let pack = scratch_path("fib.acheb")
     expect_seed("pack examples/fib",
@@ -6458,6 +6559,7 @@ fn check_proc_corpus() {
     }
     check_examples()
     check_fixtures()
+    check_fmt_fixtures()
     check_pack_roundtrip()
     check_reject_corpus()
     check_accept_corpus()
@@ -6516,9 +6618,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 53 {
+    if pass_count != 54 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 53")
+            + " want 54")
     }
     print("PASS tests/run.ache shadow checks")
 }
