@@ -4384,6 +4384,57 @@ fn check_early_probe_groups() {
     probe_out("regcmp", "4999950000\n1\n2\n3\n4\n6\n7\n5\n")
     probe_err("regcmp", "")
     pass("PASS native register compare (proc_run)")
+    // Two-address compound assignment, commutative
+    // memory-operand folds and identifier compares from
+    // any storage, pinned exactly: a call right side
+    // updates a register destination in place, a right
+    // side that assigns the destination keeps the
+    // snapshot semantics, spilled left operands fold
+    // into rax for + * & | ^ with evaluation order
+    // intact, and slot/global identifiers compare
+    // without a staging slot.
+    native_probe("twoaddr", "let mut g = 7\n" +
+        "fn mix(a: int, b: int) -> int {\n" +
+        "    if a > b { return a - b }\n" +
+        "    if a == b { return 100 }\n" +
+        "    return b - a\n" +
+        "}\n" +
+        "fn side(v: int) -> int { print(v); return v }\n" +
+        "fn main() {\n" +
+        "    let mut total = 0\n" +
+        "    let mut i = 0\n" +
+        "    while i < 1000 {\n" +
+        "        total += mix(i, 37)\n" +
+        "        total ^= i & 15\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(total)\n" +
+        "    let mut x = 10\n" +
+        "    x += (x = 3)\n" +
+        "    print(x)\n" +
+        "    let mut y = 20\n" +
+        "    y -= side(5)\n" +
+        "    print(y)\n" +
+        "    y *= side(2) + 1\n" +
+        "    print(y)\n" +
+        "    print(side(6) + side(7))\n" +
+        "    print(side(6) * side(7))\n" +
+        "    print(side(12) & side(10))\n" +
+        "    print(side(12) | side(3))\n" +
+        "    print(side(12) ^ side(10))\n" +
+        "    print(mix(5, 5))\n" +
+        "    print(mix(9, 4))\n" +
+        "    if g > x { print(1) } else { print(2) }\n" +
+        "    if x < g { print(3) } else { print(4) }\n" +
+        "    g = 100\n" +
+        "    if g >= x { print(5) }\n" +
+        "    if g == g { print(6) }\n" +
+        "}\n", 0)
+    probe_out("twoaddr", "461458\n13\n5\n15\n2\n45\n" +
+        "6\n7\n13\n6\n7\n42\n12\n10\n8\n12\n3\n15\n" +
+        "12\n10\n6\n100\n5\n2\n4\n5\n6\n")
+    probe_err("twoaddr", "")
+    pass("PASS native two-address compound and folds (proc_run)")
 }
 
 // Mirror of the shell arity_reject: the native build
@@ -11441,9 +11492,9 @@ fn main() {
         fail("FAIL subset_reject corpus size "
             + str(subset_reject_count) + " want 25")
     }
-    if pass_count != 177 {
+    if pass_count != 178 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 177")
+            + " want 178")
     }
     print("PASS tests/native.ache shadow checks")
 }
