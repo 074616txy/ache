@@ -1,7 +1,8 @@
 // regex.ache -- regular expressions in pure Ache, compiled to a
 // Thompson NFA and run with a Pike VM.
 //
-// There is no module system yet, so use this file by concatenation:
+// This file is not an importable module (it has no pub
+// exports), so use it by concatenation:
 // put its contents above your own code in one .ache file. It defines
 // no main of its own. The regex_ prefix is reserved by this file.
 //

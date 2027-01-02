@@ -1,7 +1,8 @@
 // path.ache -- lexical path normalization and relativizing in
 // pure Ache.
 //
-// There is no module system yet, so use this file by concatenation:
+// This file is not an importable module (it has no pub
+// exports), so use it by concatenation:
 // put its contents above your own code in one .ache file. It defines
 // no main of its own. The path_ prefix is shared with the builtins
 // below; this file reserves the names it defines.

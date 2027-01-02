@@ -1,6 +1,7 @@
 // testing -- a small suite written with std/test.ache.
 //
-// There is no module system yet, so build by concatenation --
+// The std file is not an importable module (no pub
+// exports), so build by concatenation --
 // std/test.ache first, then this file:
 //
 //   cat std/test.ache examples/testing.ache > testing-full.ache
