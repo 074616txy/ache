@@ -265,13 +265,13 @@ static __attribute__((unused)) int64_t ache_pid(void) {
    cache is sound; the s[n] check keeps it honest
    even if an address were ever reused. Without it, a
    byte_at loop over one string is quadratic (strlen per
-   call) -- the self-hosted lexer hit exactly that. 64
+   call) -- the self-hosted lexer hit exactly that. 1024
    direct-mapped slots, because one entry thrashes as
    soon as two long strings alternate (len(slice(...))
    in a scan, byte_at over two buffers). */
-static const char* ache_len_cs[64]; static int64_t ache_len_cn[64];
+static const char* ache_len_cs[1024]; static int64_t ache_len_cn[1024];
 static size_t ache_len_slot(const char* s) {
-  return (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 58);
+  return (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 54);
 }
 /* Producers that already know the length they just built
    record it here, so the next len/byte_at/strcat on the
@@ -387,15 +387,15 @@ static uint64_t ache_hash_seed(void) {
    loop, and map_has immediately followed by map_get
    with the same string. Strings are immutable
    and never freed, so a pointer-keyed cache is sound
-   for the same reason the length cache above is: 64
+   for the same reason the length cache above is: 1024
    direct-mapped slots, because a few hot keys alternate.
    Each map also stores its keys' hashes, so growing
    never rehashes a key and a probe only strcmp's a
    slot whose hash matches (or the identical string
    object, which needs no comparison at all). */
 static uint64_t ache_hash(const char* s) {
-  static const char* cs[64]; static uint64_t ch[64];
-  size_t slot = (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 58);
+  static const char* cs[1024]; static uint64_t ch[1024];
+  size_t slot = (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 54);
   if (s == cs[slot]) return ch[slot];
   size_t n = strlen(s);
   uint64_t h = (14695981039346656037ULL ^ ache_hash_seed()) ^ (uint64_t)n * 0x9e3779b97f4a7c15ULL;

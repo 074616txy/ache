@@ -4858,10 +4858,11 @@ fn args_need_seq(first: int) -> bool {
     while a >= 0 {
         // a trapping literal expression like 1 / 0 reads nothing,
         // but which trap fires first is still observable
-        if expr_observable(a) || expr_has_effect(a) {
+        let eff = expr_has_effect(a)
+        if expr_observable(a) || eff {
             observable += 1
         }
-        if expr_has_effect(a) {
+        if eff {
             effect = true
         }
         a = nnext[a]
@@ -7398,13 +7399,13 @@ fn emit_prelude() {
     w("   cache is sound; the s[n] check keeps it honest\n")
     w("   even if an address were ever reused. Without it, a\n")
     w("   byte_at loop over one string is quadratic (strlen per\n")
-    w("   call) -- the self-hosted lexer hit exactly that. 64\n")
+    w("   call) -- the self-hosted lexer hit exactly that. 1024\n")
     w("   direct-mapped slots, because one entry thrashes as\n")
     w("   soon as two long strings alternate (len(slice(...))\n")
     w("   in a scan, byte_at over two buffers). */\n")
-    w("static const char* ache_len_cs[64]; static int64_t ache_len_cn[64];\n")
+    w("static const char* ache_len_cs[1024]; static int64_t ache_len_cn[1024];\n")
     w("static size_t ache_len_slot(const char* s) {\n")
-    w("  return (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 58);\n")
+    w("  return (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 54);\n")
     w("}\n")
     w("/* Producers that already know the length they just built\n")
     w("   record it here, so the next len/byte_at/strcat on the\n")
@@ -7520,15 +7521,15 @@ fn emit_prelude() {
     w("   loop, and map_has immediately followed by map_get\n")
     w("   with the same string. Strings are immutable\n")
     w("   and never freed, so a pointer-keyed cache is sound\n")
-    w("   for the same reason the length cache above is: 64\n")
+    w("   for the same reason the length cache above is: 1024\n")
     w("   direct-mapped slots, because a few hot keys alternate.\n")
     w("   Each map also stores its keys' hashes, so growing\n")
     w("   never rehashes a key and a probe only strcmp's a\n")
     w("   slot whose hash matches (or the identical string\n")
     w("   object, which needs no comparison at all). */\n")
     w("static uint64_t ache_hash(const char* s) {\n")
-    w("  static const char* cs[64]; static uint64_t ch[64];\n")
-    w("  size_t slot = (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 58);\n")
+    w("  static const char* cs[1024]; static uint64_t ch[1024];\n")
+    w("  size_t slot = (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 54);\n")
     w("  if (s == cs[slot]) return ch[slot];\n")
     w("  size_t n = strlen(s);\n")
     w("  uint64_t h = (14695981039346656037ULL ^ ache_hash_seed()) ^ (uint64_t)n * 0x9e3779b97f4a7c15ULL;\n")
