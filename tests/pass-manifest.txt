@@ -274,6 +274,16 @@ pass	tests/native.ache	PASS native scoped arena (proc_run)
 pass	tests/native.ache	PASS native arena reuse after reset (proc_run)
 pass	tests/native.ache	PASS native simd dot short-array trap (proc_run)
 pass	tests/native.ache	PASS native simd dead function and huge start (proc_run)
+pass	tests/native.ache	PASS seed build output mode under umask (proc_run)
+pass	tests/native.ache	PASS native CLI output mode under umask (proc_run)
+pass	tests/native.ache	PASS native rlimit_get/rlimit_set (proc_run)
+pass	tests/native.ache	PASS native stack overflow guard against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native trap-only runtime paths (proc_run)
+pass	tests/native.ache	PASS native maps example (proc_run)
+pass	tests/native.ache	PASS native map probes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native map_get miss (proc_run)
+pass	tests/native.ache	PASS native structs example (proc_run)
+pass	tests/native.ache	PASS native globals example (proc_run)
 pass	tests/native.ache	PASS tests/native.ache shadow checks
 pass	tests/platform-real.ache	PASS platform-real probe builds
 conditional	tests/platform-real.ache	PASS platform-real execution (recursion, array, map, exit code)	SKIP macos-arm64 execution|SKIP windows-x86_64 execution|SKIP linux-arm64 execution|SKIP platform-real: no requested target
@@ -299,8 +309,8 @@ count	tests/run.ache	22	^[[:space:]]*expect_seed\(
 count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
 count	tests/run.ache	4	^[[:space:]]*check_emit_one\(
 count	tests/native.ache	295	^[[:space:]]*seed_reject\(
-count	tests/native.ache	59	^[[:space:]]*probe_out\(
-count	tests/native.ache	59	^[[:space:]]*probe_err\(
+count	tests/native.ache	71	^[[:space:]]*probe_out\(
+count	tests/native.ache	71	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	336	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]

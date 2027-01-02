@@ -19,10 +19,11 @@
 // evaluation-order, builtin-arity, crypto,
 // env-marker, scoped-arena, arena-reuse and SIMD
 // probe groups, the no-toolchain cc-shim/strace
-// group and the closed-pipe finish group); the
-// fixed-point group also remains in shell
-// as scaffolding, and the umask and
-// trap-only groups stay shell-only. Building this file
+// group, the closed-pipe finish group, and the
+// early umask output-mode, rlimit, stack-overflow,
+// trap-only, maps/structs/globals example and map
+// probe groups); the fixed-point group also remains
+// in shell as scaffolding. Building this file
 // needs a current compiler (proc_run postdates the
 // stage0 seed): native.sh builds it with the
 // just-proven N3 binary.
@@ -4627,6 +4628,455 @@ fn check_late_probe_groups() {
     pass("PASS native simd dead function and huge start (proc_run)")
 }
 
+// ---- early native groups ----
+// The first shell groups after the fixed point, moved
+// here: output mode under a pinned umask (the runner
+// sets its own mask with umask_set, the child build
+// inherits it, and the mask is restored before any
+// check can fail), rlimit, the stack overflow guard,
+// trap-only paths, and the maps/structs/globals
+// examples with the map probes. Differential probes
+// keep the seed comparison through diff_probe.
+
+fn check_umask_output_modes() {
+    write_or_fail(scratch + "/umask-hello.ache",
+        "fn main() {\n    print(\"hello\")\n}\n")
+    let saved = umask_set(18)
+    if saved < 0 {
+        fail("FAIL native umask_set saved mask")
+    }
+    let rc = cli_run(seed, ["build", "umask-hello.ache",
+        "-o", "seed-mode022.bin"], "seed-mode022.log")
+    let back = umask_set(0)
+    let rc2 = cli_run(seed, ["build", "umask-hello.ache",
+        "-o", "seed-mode000.bin"], "seed-mode000.log")
+    let restored = umask_set(saved)
+    if back != 18 || restored != 0 {
+        fail("FAIL native umask_set restore")
+    }
+    expect_rc("native seed build umask 022", 0, rc)
+    expect_empty("native seed build umask 022 stdout",
+        scratch + "/seed-mode022.log")
+    expect_empty("native seed build umask 022 stderr",
+        scratch + "/seed-mode022.log.err")
+    if file_mode(scratch + "/seed-mode022.bin") != 457 {
+        fail("FAIL native seed build mode umask 022")
+    }
+    expect_rc("native seed build umask 000", 0, rc2)
+    expect_empty("native seed build umask 000 stdout",
+        scratch + "/seed-mode000.log")
+    expect_empty("native seed build umask 000 stderr",
+        scratch + "/seed-mode000.log.err")
+    if file_mode(scratch + "/seed-mode000.bin") != 457 {
+        fail("FAIL native seed build mode umask 000")
+    }
+    pass("PASS seed build output mode under umask (proc_run)")
+    let saved2 = umask_set(18)
+    if saved2 < 0 {
+        fail("FAIL native umask_set saved mask cli")
+    }
+    let rc3 = bin_run(["build", "umask-hello.ache",
+        "-o", "cli-mode.bin"], "cli-mode.log")
+    let restored2 = umask_set(saved2)
+    if restored2 != 18 {
+        fail("FAIL native umask_set restore cli")
+    }
+    expect_rc("native cli build umask 022", 0, rc3)
+    expect_empty("native cli build umask stdout",
+        scratch + "/cli-mode.log")
+    expect_empty("native cli build umask stderr",
+        scratch + "/cli-mode.log.err")
+    if file_mode(scratch + "/cli-mode.bin") != 457 {
+        fail("FAIL native cli build mode umask 022")
+    }
+    pass("PASS native CLI output mode under umask (proc_run)")
+}
+
+fn check_rlimit_group() {
+    // rlimit_get/rlimit_set postdate the stage0 seed,
+    // so this probe is native-only (no seed reference).
+    // It pins the allowlist (cpu/fsize/nofile/as only),
+    // the -1 unlimited spelling, a soft-limit
+    // lower-and-restore round trip, and that a value
+    // past the hard limit either lands exactly (hard
+    // limit unlimited) or is refused with the soft
+    // limit unchanged -- the hard limit itself is never
+    // raised. Inherited limits vary by host, so the
+    // probe prints invariants, not the limits
+    // themselves, and it restores the nofile soft limit
+    // it found.
+    native_probe("rlimitprobe", "fn main() {\n" +
+        "    print(rlimit_get(\"stack\"))\n" +
+        "    print(rlimit_get(\"nope\"))\n" +
+        "    print(rlimit_get(\"\"))\n" +
+        "    print(rlimit_get(\"cpux\"))\n" +
+        "    print(rlimit_set(\"stack\", 1))\n" +
+        "    print(rlimit_set(\"cpu\", -2))\n" +
+        "    print(rlimit_set(\"nope\", 1))\n" +
+        "    let cpu = rlimit_get(\"cpu\")\n" +
+        "    print(rlimit_set(\"cpu\", cpu))\n" +
+        "    print(rlimit_get(\"cpu\") == cpu)\n" +
+        "    let fsize = rlimit_get(\"fsize\")\n" +
+        "    print(rlimit_set(\"fsize\", fsize))\n" +
+        "    print(rlimit_get(\"fsize\") == fsize)\n" +
+        "    let as = rlimit_get(\"as\")\n" +
+        "    print(rlimit_set(\"as\", as))\n" +
+        "    print(rlimit_get(\"as\") == as)\n" +
+        "    let cur = rlimit_get(\"nofile\")\n" +
+        "    let mut target = cur\n" +
+        "    if cur == -1 || cur > 4096 {\n" +
+        "        target = 4096\n" +
+        "    }\n" +
+        "    print(rlimit_set(\"nofile\", target))\n" +
+        "    print(rlimit_get(\"nofile\") == target)\n" +
+        "    print(rlimit_set(\"nofile\", cur))\n" +
+        "    print(rlimit_get(\"nofile\") == cur)\n" +
+        "    let huge = 9223372036854775807\n" +
+        "    let ok = rlimit_set(\"nofile\", huge)\n" +
+        "    print(ok == (rlimit_get(\"nofile\") == huge))\n" +
+        "    print(rlimit_set(\"nofile\", cur))\n" +
+        "    print(rlimit_get(\"nofile\") == cur)\n" +
+        "}\n", 0)
+    probe_out("rlimitprobe",
+        "-1\n-1\n-1\n-1\n0\n0\n0\n1\n1\n1\n"
+        + "1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n")
+    probe_err("rlimitprobe", "")
+    let rejects = ["fn main() { print(rlimit_get()) }\n",
+        "fn main() { print(rlimit_get(1)) }\n",
+        "fn main() { print(rlimit_get(\"cpu\", 1)) }\n",
+        "fn main() { print(rlimit_set(\"cpu\")) }\n",
+        "fn main() { print(rlimit_set(\"cpu\", \"x\")) }\n",
+        "fn main() { print(rlimit_set(1, 2)) }\n",
+        "fn rlimit_get() { print(1) } fn main() { print(1) }\n",
+        "fn main() { let rlimit_set = 1 print(rlimit_set) }\n"]
+    if len(rejects) != 8 {
+        fail("FAIL native rlimit reject list truncated")
+    }
+    for src in rejects {
+        write_or_fail(scratch + "/rlimit-reject.ache", src)
+        remove_file(scratch + "/rlimit-reject.bin")
+        remove_file(scratch + "/rlimit-reject.bin.ache-tmp")
+        let rc = bin_run(["build", "rlimit-reject.ache",
+            "-o", "rlimit-reject.bin"], "rlimit-reject.log")
+        expect_rc("native rlimit rejection", 1, rc)
+        expect_empty("native rlimit rejection stdout",
+            scratch + "/rlimit-reject.log")
+        if len(read_file(scratch
+            + "/rlimit-reject.log.err")) == 0 {
+            fail("FAIL native rlimit rejection stderr empty")
+        }
+        expect_absent("native rlimit rejection output",
+            scratch + "/rlimit-reject.bin")
+        expect_absent("native rlimit rejection tmp",
+            scratch + "/rlimit-reject.bin.ache-tmp")
+    }
+    pass("PASS native rlimit_get/rlimit_set (proc_run)")
+}
+
+fn check_stack_overflow_group() {
+    // Deep recursion fails with a diagnostic, not a bare
+    // SIGSEGV: infinite self- and mutual recursion print
+    // exactly "stack overflow" to stderr and exit 1,
+    // byte-identical to the stage0 reference. The probes
+    // print nothing before recursing: C stdout is
+    // buffered and lost on the handler exit when
+    // redirected, while native print is an unbuffered
+    // write and would be delivered, so stdout before the
+    // overflow is a known divergence and only stderr and
+    // the exit status are the contract here. Finite
+    // recursion 50000 deep still returns normally in
+    // both: the guard is not a depth limit.
+    diff_probe("sginf", "fn f(n: int) -> int { return f(n + 1) + 1 }\n" +
+        "fn main() { print(f(0)) }\n", 1, ["PATH=/none"])
+    probe_out("sginf", "")
+    probe_err("sginf", "stack overflow\n")
+    diff_probe("sgmutual", "fn a(n: int) -> int { return b(n + 1) + 1 }\n" +
+        "fn b(n: int) -> int { return a(n + 1) + 1 }\n" +
+        "fn main() { print(a(0)) }\n", 1, ["PATH=/none"])
+    probe_out("sgmutual", "")
+    probe_err("sgmutual", "stack overflow\n")
+    diff_probe("sgnested", "fn g(n: int) -> int { return f(n + 1) + 1 }\n" +
+        "fn f(n: int) -> int { return g(n + 1) + f(n + 1) }\n" +
+        "fn main() { print(f(0)) }\n", 1, ["PATH=/none"])
+    probe_out("sgnested", "")
+    probe_err("sgnested", "stack overflow\n")
+    diff_probe("sgdeep", "fn f(n: int) -> int { if n == 0 { return 0 } return f(n - 1) + 1 }\n" +
+        "fn main() { print(f(50000)) }\n", 0, ["PATH=/none"])
+    probe_out("sgdeep", "50000\n")
+    probe_err("sgdeep", "")
+    pass("PASS native stack overflow guard against stage0 reference (proc_run)")
+}
+
+fn check_trap_only_group() {
+    // Trap-only paths, print-free: each trap carries its
+    // own message, as in the C backend.
+    native_probe("trapindex",
+        "fn main() -> int { let a = [1]; return a[5]; return 0 }\n", 1)
+    probe_out("trapindex", "")
+    probe_err("trapindex", "index out of bounds: 5 (len 1)\n")
+    native_probe("traparg",
+        "fn main() -> int { let s = arg(9); return 0; return 0 }\n", 1)
+    probe_out("traparg", "")
+    probe_err("traparg", "arg index out of bounds\n")
+    native_probe("trapdiv",
+        "fn main() -> int { return 1 / 0; return 0 }\n", 1)
+    probe_out("trapdiv", "")
+    probe_err("trapdiv", "division by zero\n")
+    pass("PASS native trap-only runtime paths (proc_run)")
+}
+
+fn check_map_struct_example_groups() {
+    // Maps: the example must match its expected output,
+    // and each probe below must match the seed C backend
+    // byte for byte (stdout, stderr and exit status).
+    // len(map) is not in the language -- the checker
+    // rejects it -- so map_len is the only length probe.
+    // Maps have no type annotation either, so passing or
+    // returning one is likewise a rejection case (in the
+    // seed_reject groups above).
+    diff_probe("mapsexample",
+        read_file(join_path("examples/maps.ache")), 0,
+        ["PATH=/none"])
+    probe_out("mapsexample",
+        read_file(join_path("tests/maps.expected")))
+    probe_err("mapsexample", "")
+    pass("PASS native maps example (proc_run)")
+    // Insert, overwrite, get, has hit/miss, map_len, two
+    // independent maps, a let mut alias sharing its map,
+    // and a global map mutated in a function.
+    diff_probe("mapbasic", "let mut g = map_new()\n" +
+        "fn bump(key: string) {\n" +
+        "    if map_has(g, key) { map_set(g, key, map_get(g, key) + 1) } else { map_set(g, key, 1) }\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    print(map_len(m))\n" +
+        "    print(map_has(m, \"a\"))\n" +
+        "    map_set(m, \"a\", 1)\n" +
+        "    map_set(m, \"b\", 2)\n" +
+        "    map_set(m, \"a\", 10)\n" +
+        "    print(map_get(m, \"a\"))\n" +
+        "    print(map_get(m, \"b\"))\n" +
+        "    print(map_has(m, \"a\"))\n" +
+        "    print(map_has(m, \"c\"))\n" +
+        "    print(map_len(m))\n" +
+        "    map_set(m, \"b\", 2)\n" +
+        "    print(map_len(m))\n" +
+        "    map_set(m, \"c\", map_get(m, \"a\") + map_get(m, \"b\"))\n" +
+        "    map_set(m, \"c\", map_get(m, \"c\") + 1)\n" +
+        "    print(map_get(m, \"c\"))\n" +
+        "    let mut other = map_new()\n" +
+        "    map_set(other, \"a\", 100)\n" +
+        "    print(map_get(m, \"a\") + map_get(other, \"a\"))\n" +
+        "    let mut alias = m\n" +
+        "    map_set(alias, \"d\", 4)\n" +
+        "    print(map_get(m, \"d\"))\n" +
+        "    print(map_len(m))\n" +
+        "    map_set(m, \"e\", 5)\n" +
+        "    print(map_get(alias, \"e\"))\n" +
+        "    print(map_len(alias))\n" +
+        "    bump(\"x\")\n" +
+        "    bump(\"x\")\n" +
+        "    bump(\"y\")\n" +
+        "    print(map_get(g, \"x\"))\n" +
+        "    print(map_get(g, \"y\"))\n" +
+        "    print(map_len(g))\n" +
+        "    m = map_new()\n" +
+        "    print(map_len(m))\n" +
+        "    print(map_has(m, \"a\"))\n" +
+        "    print(map_get(alias, \"d\"))\n" +
+        "    print(map_len(alias))\n" +
+        "}\n", 0, ["PATH=/none"])
+    // map_keys is sorted by unsigned byte, so chr(128)
+    // and chr(255) come after "z"; also covers an empty
+    // map and the empty-string key.
+    diff_probe("mapkeys", "fn main() {\n" +
+        "    let mut empty = map_new()\n" +
+        "    let none = map_keys(empty)\n" +
+        "    print(len(none))\n" +
+        "    let mut m = map_new()\n" +
+        "    map_set(m, \"banana\", 3)\n" +
+        "    map_set(m, \"Apple\", 1)\n" +
+        "    map_set(m, \"apple\", 2)\n" +
+        "    map_set(m, \"10\", 10)\n" +
+        "    map_set(m, \"2\", 20)\n" +
+        "    map_set(m, \"\", 0)\n" +
+        "    map_set(m, \"a\", 4)\n" +
+        "    map_set(m, \"aa\", 5)\n" +
+        "    map_set(m, \"aA\", 6)\n" +
+        "    map_set(m, \"_x\", 7)\n" +
+        "    map_set(m, \"Z\", 8)\n" +
+        "    map_set(m, \"z\", 26)\n" +
+        "    map_set(m, chr(127), 127)\n" +
+        "    map_set(m, chr(128), 128)\n" +
+        "    map_set(m, chr(255), 255)\n" +
+        "    map_set(m, \"banana\", 30)\n" +
+        "    let ks = map_keys(m)\n" +
+        "    print(len(ks))\n" +
+        "    print(map_len(m))\n" +
+        "    for i in 0..len(ks) {\n" +
+        "        print(ks[i])\n" +
+        "        print(map_get(m, ks[i]))\n" +
+        "    }\n" +
+        "    print(byte_at(ks[len(ks) - 4], 0))\n" +
+        "    print(byte_at(ks[len(ks) - 3], 0))\n" +
+        "    print(byte_at(ks[len(ks) - 2], 0))\n" +
+        "    print(byte_at(ks[len(ks) - 1], 0))\n" +
+        "}\n", 0, ["PATH=/none"])
+    // Hash seeds may differ between runs; sorted output
+    // must not.
+    let krc = run_child([scratch + "/mapkeys.bin"],
+        scratch + "/mapkeys-again.out",
+        scratch + "/mapkeys-again.out.err", scratch,
+        ["PATH=/none"], 1)
+    expect_rc("native mapkeys rerun", 0, krc)
+    if read_file(scratch + "/mapkeys-again.out")
+        != read_file(scratch + "/mapkeys.out") {
+        fail("FAIL native mapkeys rerun output differs")
+    }
+    expect_empty("native mapkeys rerun stderr",
+        scratch + "/mapkeys-again.out.err")
+    // Growth thresholds at 12, 23 and 45 distinct keys
+    // (checked just before, at and just after each, with
+    // every key read back), then growth and rehashing at
+    // 10000 keys, overwrite after growth, and collision
+    // stress: shared prefixes, shared suffixes, long
+    // keys.
+    diff_probe("mapgrow", "fn main() {\n" +
+        "    let mut b = map_new()\n" +
+        "    let mut i = 0\n" +
+        "    let mut sum = 0\n" +
+        "    let mut j = 0\n" +
+        "    while i < 46 {\n" +
+        "        map_set(b, \"b\" + str(i), i * 7)\n" +
+        "        i += 1\n" +
+        "        if i == 11 || i == 12 || i == 13 || i == 22 || i == 23 ||\n" +
+        "           i == 24 || i == 44 || i == 45 || i == 46 {\n" +
+        "            map_set(b, \"b0\", 0)\n" +
+        "            print(map_len(b))\n" +
+        "            sum = 0\n" +
+        "            j = 0\n" +
+        "            while j < i {\n" +
+        "                sum += map_get(b, \"b\" + str(j))\n" +
+        "                j += 1\n" +
+        "            }\n" +
+        "            print(sum)\n" +
+        "            print(map_has(b, \"b\" + str(i)))\n" +
+        "        }\n" +
+        "    }\n" +
+        "    map_set(b, \"b11\", -11)\n" +
+        "    map_set(b, \"b22\", -22)\n" +
+        "    map_set(b, \"b44\", -44)\n" +
+        "    print(map_len(b))\n" +
+        "    print(map_get(b, \"b11\"))\n" +
+        "    print(map_get(b, \"b22\"))\n" +
+        "    print(map_get(b, \"b44\"))\n" +
+        "    print(map_get(b, \"b45\"))\n" +
+        "    let mut m = map_new()\n" +
+        "    i = 0\n" +
+        "    while i < 10000 {\n" +
+        "        map_set(m, \"k\" + str(i), i)\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(map_len(m))\n" +
+        "    sum = 0\n" +
+        "    i = 0\n" +
+        "    while i < 10000 {\n" +
+        "        sum += map_get(m, \"k\" + str(i))\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(sum)\n" +
+        "    i = 0\n" +
+        "    while i < 10000 {\n" +
+        "        map_set(m, \"k\" + str(i), -i)\n" +
+        "        i += 1000\n" +
+        "    }\n" +
+        "    print(map_len(m))\n" +
+        "    print(map_get(m, \"k0\"))\n" +
+        "    print(map_get(m, \"k9000\"))\n" +
+        "    print(map_get(m, \"k9999\"))\n" +
+        "    print(map_has(m, \"k10000\"))\n" +
+        "    let mut c = map_new()\n" +
+        "    i = 0\n" +
+        "    while i < 2000 {\n" +
+        "        map_set(c, \"shared-prefix-\" + str(i) + \"-shared-suffix\", i)\n" +
+        "        map_set(c, str(i) + \"-shared-suffix\", 1000000 + i)\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    let mut big = \"\"\n" +
+        "    i = 0\n" +
+        "    while i < 50 {\n" +
+        "        big += \"abcdefghij\"\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    map_set(c, big, 1)\n" +
+        "    map_set(c, big + \"x\", 2)\n" +
+        "    map_set(c, \"x\" + big, 3)\n" +
+        "    print(map_len(c))\n" +
+        "    sum = 0\n" +
+        "    i = 0\n" +
+        "    while i < 2000 {\n" +
+        "        sum += map_get(c, \"shared-prefix-\" + str(i) + \"-shared-suffix\")\n" +
+        "        sum += map_get(c, str(i) + \"-shared-suffix\")\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(sum)\n" +
+        "    print(len(big))\n" +
+        "    print(map_get(c, big))\n" +
+        "    print(map_get(c, big + \"x\"))\n" +
+        "    print(map_get(c, \"x\" + big))\n" +
+        "    print(map_has(c, big + \"y\"))\n" +
+        "}\n", 0, ["PATH=/none"])
+    // Empty-string key and the full int64 value range.
+    diff_probe("mapvalues", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    map_set(m, \"\", 0)\n" +
+        "    map_set(m, \"neg\", -42)\n" +
+        "    map_set(m, \"max\", 9223372036854775807)\n" +
+        "    map_set(m, \"min\", -9223372036854775807 - 1)\n" +
+        "    print(map_get(m, \"\"))\n" +
+        "    print(map_get(m, \"neg\"))\n" +
+        "    print(map_get(m, \"max\"))\n" +
+        "    print(map_get(m, \"min\"))\n" +
+        "    print(map_has(m, \"\"))\n" +
+        "    print(map_len(m))\n" +
+        "    map_set(m, \"\", -1)\n" +
+        "    print(map_get(m, \"\"))\n" +
+        "    print(map_len(m))\n" +
+        "}\n", 0, ["PATH=/none"])
+    pass("PASS native map probes against stage0 reference (proc_run)")
+    // A map_get miss exits 1 with exactly this stderr,
+    // and stdout written before the miss is preserved.
+    diff_probe("mapmiss", "fn main() {\n" +
+        "    let mut m = map_new()\n" +
+        "    map_set(m, \"here\", 1)\n" +
+        "    print(map_get(m, \"here\"))\n" +
+        "    print(\"before\")\n" +
+        "    print(map_get(m, \"nope\"))\n" +
+        "    print(\"after\")\n" +
+        "}\n", 1, ["PATH=/none"])
+    probe_out("mapmiss", "1\nbefore\n")
+    probe_err("mapmiss", "key not found: nope\n")
+    pass("PASS native map_get miss (proc_run)")
+    // Structs and globals: the examples must match their
+    // expected output byte for byte.
+    diff_probe("structsexample",
+        read_file(join_path("examples/structs.ache")), 0,
+        ["PATH=/none"])
+    probe_out("structsexample",
+        read_file(join_path("tests/structs.expected")))
+    probe_err("structsexample", "")
+    pass("PASS native structs example (proc_run)")
+    // Globals mixing a struct value with maps and arrays.
+    diff_probe("globalsexample",
+        read_file(join_path("examples/globals.ache")), 0,
+        ["PATH=/none"])
+    probe_out("globalsexample",
+        read_file(join_path("tests/globals.expected")))
+    probe_err("globalsexample", "")
+    pass("PASS native globals example (proc_run)")
+}
+
 fn main() {
     if arg_count() > 4 {
         eprint("usage: native [repo-root] [seed] [scratch]")
@@ -4697,6 +5147,11 @@ fn main() {
     check_closed_pipe()
     check_early_probe_groups()
     check_late_probe_groups()
+    check_umask_output_modes()
+    check_rlimit_group()
+    check_stack_overflow_group()
+    check_trap_only_group()
+    check_map_struct_example_groups()
     // Exact size, so a dropped case or group fails
     // here instead of shrinking the corpus. Bump when
     // adding cases.
@@ -4704,9 +5159,9 @@ fn main() {
         fail("FAIL seed_reject corpus size "
             + str(seed_reject_count) + " want 295")
     }
-    if pass_count != 67 {
+    if pass_count != 77 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 67")
+            + " want 77")
     }
     print("PASS tests/native.ache shadow checks")
 }
