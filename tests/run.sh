@@ -95,8 +95,9 @@ $TO "$T/assemble-build" > "$T/ache-build.ache" \
     -o "$T/ache-test-runner" \
     || { echo "FAIL tests/run.ache build"; exit 1; }
 mkdir -p "$T/run-proc"
-# The runner owns every named-fixture emit_diff site now, so
-# it gets the long timeout; the shell work it replaced is gone.
+# The runner owns every emit_diff site now, the
+# examples/compiler tree glob included, so it gets the
+# long timeout; the shell work it replaced is gone.
 $TO_LONG "$T/ache-test-runner" . "$SEED" "$T/run-proc" \
     > "$T/ache-test-runner.out" \
     || { cat "$T/ache-test-runner.out"; echo "FAIL tests/run.ache shadow checks"; exit 1; }
@@ -684,21 +685,6 @@ done
 "$SEED" build compiler/lex.ache -o "$T/ache-lex"
 "$SEED" build compiler/parse.ache -o "$T/ache-parse"
 "$SEED" build compiler/emit.ache -o "$T/ache-emit"
-emit_diff() {
-    # The C backend is gone. The self-hosted emitter still has to
-    # accept what check accepts and reject what check rejects,
-    # with empty stdout on rejection.
-    se=0; $TO "$SEED" check "$1" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || se=$?
-    ee=0; $TO "$T/ache-emit" "$1" > "$T/ache-self.c" 2> "$T/ache-self.err" || ee=$?
-    if [ $se -ne $ee ]; then echo "FAIL emit exit differs: $1"; exit 1; fi
-    [ $se -le 1 ] || { echo "FAIL emit exit not clean: $1 (rc=$se)"; exit 1; }
-    diff "$T/ache-seed.err" "$T/ache-self.err"
-    if [ $se -eq 0 ]; then
-        [ -s "$T/ache-self.c" ] || { echo "FAIL emit wrote nothing: $1"; exit 1; }
-    else
-        [ ! -s "$T/ache-self.c" ] || { echo "FAIL emit wrote partial output: $1"; exit 1; }
-    fi
-}
 for f in examples/*.ache examples/vision/hello.ache compiler/*.ache; do
     "$SEED" lex "$f" > "$T/ache-seed.tokens"
     "$T/ache-lex" "$f" > "$T/ache-self.tokens"
@@ -1449,8 +1435,6 @@ printf 'enum E { A(int), B } fn main() { let E = 100; print(E); print(match E.A(
 printf 'enum E { A(int), B } fn main() { let E = 5; let v = E.B; print(E) }\n' > $T/ache-shadowbare.ache
 "$SEED" check $T/ache-shadowbare.ache 2> $T/ache-seed.err || true
 printf "error 1:55: variant hidden by the local variable named 'E'\n" | diff - $T/ache-seed.err
-for f in examples/*.ache examples/vision/hello.ache compiler/*.ache; do emit_diff "$f"; done
-for f in examples/*.ache compiler/*.ache; do emit_diff "$f"; done
 # Separator discipline: between statements and top-level items a
 # line break or one ';' is required, unless the previous item ends
 # in '}', which delimits itself; match arms, struct fields and enum

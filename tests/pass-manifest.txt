@@ -199,6 +199,7 @@ pass	tests/run.ache	PASS check_diff/emit_diff fs/sort corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff field/string corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff arena/literal corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff std driver corpus (proc_run)
+pass	tests/run.ache	PASS emit_diff examples/compiler (proc_run)
 pass	tests/run.ache	PASS tests/run.ache shadow checks
 pass	tests/native.ache	PASS native fixed point: three identical generations (proc_run)
 pass	tests/native.ache	PASS seed build uses native backend with no C toolchain (proc_run)

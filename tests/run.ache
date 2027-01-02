@@ -101,8 +101,9 @@
 //     fs/sort, field/string and arena/literal stretches
 //     and the std driver concatenations. Exit code and
 //     stderr must match exactly, output non-empty exactly
-//     on accept, verdicts pinned. Only the
-//     examples/compiler emit glob stays in run.sh.
+//     on accept, verdicts pinned, and the
+//     examples/compiler emit glob (every tree source
+//     once; the shell ran it twice).
 //
 // Extraction follows the shell originals: the function body
 // runs from the line holding the marker to the first line
@@ -5181,10 +5182,11 @@ fn check_diff_alias_drivers() {
 // Fixture sources are verbatim from run.sh, in shell
 // order, with the accept/reject verdict pinned where
 // run.sh pins it by building, running or rejecting the
-// fixture. The examples/compiler emit glob stays in
-// run.sh: emitting every compiler source would add
-// several seconds to a runner that already runs under
-// the suite timeout. The named-fixture, CR, separator
+// fixture. The examples/compiler emit glob closes
+// the emit corpus below: one pass over the tree
+// (the shell ran it twice) costs a few seconds,
+// less than the two shell loops it replaces. The
+// named-fixture, CR, separator
 // and greediness emit_diff shell lines are deleted;
 // this corpus is authoritative for them. The tail and
 // named corpora below likewise own every other
@@ -6177,6 +6179,51 @@ fn check_emit_named_drivers() {
     pass("PASS emit_diff std driver corpus (proc_run)")
 }
 
+// The examples/compiler emit glob of run.sh: the
+// self-hosted emitter against seed check on every
+// examples/*.ache, the vision fixture and
+// compiler/*.ache, enumerated with list_dir exactly
+// as the check_diff tree corpus does. run.sh ran the
+// glob twice (the second loop was the first minus
+// the vision fixture); one pass here keeps every
+// file covered once, and the accept/reject split is
+// pinned to the same 25/6 as the check_diff tree, so
+// a verdict flip on either side fails. The shell
+// loops and the shell emit_diff helper are deleted;
+// this corpus owns the glob now.
+fn check_emit_tree_files() {
+    let mut accepts = 0
+    let mut rejects = 0
+    for name in ache_files_in("examples") {
+        if emit_diff("examples/" + name,
+            "examples/" + name) == 0 {
+            accepts += 1
+        } else {
+            rejects += 1
+        }
+    }
+    if emit_diff("examples/vision/hello.ache",
+        "examples/vision/hello.ache") == 0 {
+        accepts += 1
+    } else {
+        rejects += 1
+    }
+    for name in ache_files_in("compiler") {
+        if emit_diff("compiler/" + name,
+            "compiler/" + name) == 0 {
+            accepts += 1
+        } else {
+            rejects += 1
+        }
+    }
+    if accepts != 25 || rejects != 6 {
+        fail("FAIL emit_diff tree verdicts accepts="
+            + str(accepts) + " rejects=" + str(rejects)
+            + " want 25/6")
+    }
+    pass("PASS emit_diff examples/compiler (proc_run)")
+}
+
 fn check_emit_corpus() {
     // check_check_diff_tail, run just before this, built
     // the self-hosted checker at this path.
@@ -6192,6 +6239,7 @@ fn check_emit_corpus() {
     check_emit_named_types2()
     check_emit_named_arena()
     check_emit_named_drivers()
+    check_emit_tree_files()
 }
 
 fn check_proc_corpus() {
@@ -6225,10 +6273,10 @@ fn check_proc_corpus() {
     check_cli_contract()
     check_check_diff_corpus()
     if check_diff_count != 833
-    || emit_diff_count != 674 {
+    || emit_diff_count != 705 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 833/674")
+            + str(emit_diff_count) + " want 833/705")
     }
 }
 
@@ -6272,9 +6320,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 51 {
+    if pass_count != 52 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 51")
+            + " want 52")
     }
     print("PASS tests/run.ache shadow checks")
 }
