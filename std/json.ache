@@ -283,7 +283,7 @@ fn json_overwrite(dst: int, src: int) {
     json_arena_first[dst] = json_arena_first[src]
     json_arena_last[dst] = json_arena_last[src]
     json_arena_count[dst] = json_arena_count[src]
-    json_arena_parent[src] = dst
+    json_arena_parent[src] = -1
     let mut cur = json_arena_first[dst]
     while cur != -1 {
         json_arena_parent[cur] = dst
