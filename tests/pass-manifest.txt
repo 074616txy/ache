@@ -108,7 +108,7 @@ pass	tests/native.ache	PASS native bool and void shapes (proc_run)
 pass	tests/native.ache	PASS native NUL byte rejections (proc_run)
 pass	tests/native.ache	PASS native float differential (proc_run)
 pass	tests/native.ache	PASS native check/emit compile and match seed (proc_run)
-pass	tests/native.ache	PASS native rejections match seed: 
+pass	tests/native.ache	PASS native rejections match seed:
 pass	tests/native.ache	PASS native reserved word rejections (proc_run)
 pass	tests/native.ache	PASS native let annotation validation (proc_run)
 pass	tests/native.ache	PASS native array parameters and returns (proc_run)
@@ -138,7 +138,7 @@ pass	tests/native.ache	PASS native path escaping (proc_run)
 pass	tests/native.ache	PASS native peak_rss_bytes and cpu_time_ms (proc_run)
 pass	tests/native.ache	PASS native arena reset keeps stdin state (proc_run)
 pass	tests/native.ache	PASS native finish semantics on /dev/full and closed fds (proc_run)
-conditional	tests/native.sh	PASS native finish semantics on size limit	SKIP native finish semantics on size limit
+pass	tests/native.ache	PASS native finish semantics on size limit (proc_run)
 pass	tests/native.ache	PASS native for-range past scan budget keeps slot limit (proc_run)
 pass	tests/native.ache	PASS native proc_run (proc_run)
 pass	tests/native.ache	PASS native umask_set file mode (proc_run)
