@@ -103,32 +103,31 @@ grep -Fxq 'PASS tests/run.ache shadow checks' "$T/ache-test-runner.out" \
     || { echo "FAIL tests/run.ache (no PASS line)"; exit 1; }
 pass_manifest_runtime . tests/run.ache "$T/ache-test-runner.out" \
     || exit 1
-# Shadow platform-real suite: tests/platform-real.ache
-# reimplements host detection, target selection, probe
-# cross-builds and, on a matching host, probe execution
-# from tests/platform-real.sh: the four generic probes
-# plus the macOS aggregate/arena/large-frame and
-# Windows aggregate/large-frame/deep/arg-trap probes.
+# Platform-real suite: tests/platform-real.ache is
+# authoritative for host detection, target selection,
+# probe cross-builds and, on a matching host, probe
+# execution: the generic probes including closed
+# pipe, the macOS aggregate/arena/large-frame/
+# proc_run/codesign checks and the Windows aggregate/
+# large-frame/deep/arg-trap/proc_run/arg checks.
+# tests/platform-real.sh is only a thin launcher that
+# builds and runs it on a real Mac or Windows host.
 # On this Linux host no target matches, so execution
-# reports SKIP and only the cross-builds run; on macOS
-# arm64 the shadow builds for the Mac and executes the
-# macos-arm64 probes there, and it now cross-builds
-# for windows-x86_64 too (env/file/arg builtins are
-# dispatched there; pid/mkdir_all/clear and array
-# parameters are not, and the shadow avoids them).
-# The shell script remains authoritative for the
-# closed-pipe, proc_run and arg round-trip corpora,
-# codesign, and Linux arm64 host execution; delete
-# nothing yet.
+# reports SKIP and only the cross-builds run. The
+# suite also cross-builds for macos-arm64 and
+# windows-x86_64 below; it cannot build for
+# linux-arm64, whose driver dispatches none of the
+# host builtins, so real Linux arm64 execution stays
+# uncovered and the launcher fails loudly there.
 "$T/ache-unified" build --target linux-x86_64 \
     tests/platform-real.ache -o "$T/platform-real-runner" \
     || { echo "FAIL tests/platform-real.ache build"; exit 1; }
 mkdir -p "$T/platform-real-proc"
 $TO "$T/platform-real-runner" "$T/ache-unified" \
     "$T/platform-real-proc" > "$T/platform-real.out" \
-    || { cat "$T/platform-real.out"; echo "FAIL tests/platform-real.ache shadow checks"; exit 1; }
+    || { cat "$T/platform-real.out"; echo "FAIL tests/platform-real.ache checks"; exit 1; }
 cat "$T/platform-real.out"
-grep -Fxq 'PASS tests/platform-real.ache shadow checks' \
+grep -Fxq 'PASS tests/platform-real.ache checks' \
     "$T/platform-real.out" \
     || { echo "FAIL tests/platform-real.ache (no PASS line)"; exit 1; }
 pass_manifest_runtime . tests/platform-real.ache \
@@ -13409,7 +13408,7 @@ grep -aq 'PATH' "$T/ache-mac-proc" || {
 # env_get, pid, clear, read_file/write_file,
 # is_file/file_size, mkdir_all and array parameters --
 # everything tests/platform-real.ache uses, so the
-# shadow builds for a real Mac and executes its probes
+# suite builds for a real Mac and executes its probes
 # there. Here it only cross-builds (deterministically);
 # the trap and stream-name strings prove the runtime
 # was emitted. Real execution is platform-real's job.
@@ -13448,14 +13447,14 @@ grep -aq 'arg index out of bounds' "$T/ache-mac-host" || {
     echo "FAIL mac host runtime not emitted"; exit 1; }
 grep -aq '/dev/stdout' "$T/ache-mac-host" || {
     echo "FAIL mac host std names not emitted"; exit 1; }
-# The platform-real shadow itself cross-builds for
+# The platform-real suite itself cross-builds for
 # macos-arm64 with the unified compiler.
 $TO "$T/ache-unified" build --target macos-arm64 \
     tests/platform-real.ache -o "$T/platform-real-mac" \
     || { echo "FAIL platform-real.ache macos build"; exit 1; }
 # And for windows-x86_64: env_get, arg/arg_count,
 # read_file/write_file, is_file/file_size and proc_run
-# are dispatched there now, and the shadow avoids the
+# are dispatched there now, and the suite avoids the
 # host builtins that are not (pid, mkdir_all, clear,
 # array parameters). Structural only here; execution
 # on real Windows hardware is platform-real's job.

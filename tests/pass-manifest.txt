@@ -283,7 +283,7 @@ conditional	tests/platform-real.ache	PASS platform-real execution (proc_run PATH
 conditional	tests/platform-real.ache	PASS macos-arm64 ad-hoc signature verifies
 conditional	tests/platform-real.ache	PASS platform-real execution (proc_run PATH, exit, env, redirect, timeout)
 conditional	tests/platform-real.ache	PASS platform-real execution (arg/arg_count via proc_run round trip)
-pass	tests/platform-real.ache	PASS tests/platform-real.ache shadow checks
+pass	tests/platform-real.ache	PASS tests/platform-real.ache checks
 count	tests/run.ache	395	add_reject\(
 count	tests/run.ache	34	check_diff_source\(
 count	tests/run.ache	21	expect_seed\(

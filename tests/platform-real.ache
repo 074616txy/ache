@@ -1,46 +1,63 @@
-// Shadow platform-real suite, written in Ache: host
-// detection, target selection, probe generation and
-// probe execution from tests/platform-real.sh,
-// reimplemented so the shell script can eventually be
-// deleted. For now run.sh builds and runs this in
-// addition to the shell original, which remains
-// authoritative for the closed-pipe check, the
-// proc_run corpora, the Windows arg round trip,
-// codesign, and execution on a Linux arm64 host;
-// nothing here replaces it yet.
+// Platform-real suite, written in Ache and
+// authoritative: host detection, target selection,
+// probe generation and probe execution.
+// tests/platform-real.sh is only a thin launcher that
+// builds this file for the host and runs it; every
+// check lives here. Structural validation in run.sh
+// cannot prove loader acceptance: a PE the Windows
+// loader rejects, a Mach-O dyld refuses, or an ELF
+// whose syscalls differ on real arm64 hardware all
+// pass format parsing. This suite closes that gap on
+// a machine that actually is the target: run it on a
+// Mac (Darwin arm64) or on Windows (MSYS2/Git Bash,
+// x86_64) and it builds probe programs with the
+// unified compiler, runs the produced binaries, and
+// checks stdout, stderr and exit codes exactly.
 //
-// Covered here: the four generic probes (recursion,
-// stderr/non-ASCII, deep recursion, trap), the macOS
-// aggregate, arena-exhaustion and large-frame probes,
-// and the Windows aggregate, large-frame,
-// deep-recursion and arg-trap probes. On any host with
-// a unified compiler every probe cross-builds for its
-// target; on a host matching a requested target the
-// probes also execute through proc_run with stdout,
-// stderr and the exit code checked exactly.
+// Covered: the generic probes (recursion,
+// stderr/non-ASCII, deep recursion, trap, closed
+// pipe), the macOS aggregate, arena-exhaustion,
+// large-frame, proc_run and codesign checks, and the
+// Windows aggregate, large-frame, deep-recursion,
+// arg-trap, proc_run and arg round-trip checks. On
+// any host with a unified compiler every probe also
+// cross-builds for its target, matching or not; on a
+// host matching a requested target the probes execute
+// through proc_run. With no target every known target
+// is considered and non-matching hosts report SKIP,
+// never PASS; naming a target explicitly makes a
+// host mismatch exit 1, so CI on a real machine cannot
+// silently skip the check it was asked to run. When
+// no requested target matches and no usable compiler
+// is present the suite reports SKIP and exits 0
+// without a PASS line, as the shell original did.
 //
-// That execution path is live on macOS arm64. The
-// Windows driver now dispatches env_get, arg/arg_count,
-// read_file/write_file, is_file/file_size and proc_run,
-// and this file avoids the host builtins it still
-// lacks (pid, mkdir_all, clear, array parameters), so
-// it also builds for windows-x86_64; running it on
-// real Windows hardware is still unproven. It cannot
-// build for linux-arm64, whose driver dispatches none
-// of the host builtins, so a Linux arm64 host still
-// needs the shell script. On any other host (Linux
-// x86-64 in run.sh) it proves the selection semantics
-// (SKIP never PASS, explicit mismatch fails) and the
-// cross-builds.
+// Residuals, stated plainly: this file cannot build
+// for linux-arm64, whose driver dispatches none of
+// the host builtins (read_file is the first failure),
+// so real Linux arm64 execution is not covered until
+// that dispatch lands; the launcher fails loudly on
+// such a host instead of skipping. The Windows driver
+// dispatches env_get, arg/arg_count,
+// read_file/write_file, is_file/file_size and
+// proc_run, and this file avoids the host builtins it
+// still lacks (pid, mkdir_all, clear, array
+// parameters), so it builds for windows-x86_64, but
+// execution on real Windows hardware must be proven
+// on such a machine, not inferred from cross-builds.
+// The closed-pipe pipeline runs under bash, the one
+// place a shell still participates, because proc_run
+// redirects are files and cannot close a pipe early.
 //
 // Usage: platform-real [compiler] [scratch] [target ...]
 //   compiler is a unified ache build --target binary
 //   (or $ACHE_BUILD_BIN); scratch defaults to a fixed
 //   directory under $TMPDIR, $TEMP or /tmp, created
-//   with mkdir -p through proc_run. With no target
-//   every known target is considered and non-matching
-//   hosts report SKIP. Naming a target explicitly
-//   makes a host mismatch exit 1.
+//   with mkdir -p through proc_run, and must be a
+//   POSIX path on Windows. The pinned stage0 is a
+//   Linux x86-64 binary and cannot run on the hosts
+//   this suite targets, so build the compiler
+//   elsewhere, copy it over, and set ACHE_BUILD_BIN.
 
 let mut compiler = ""
 let mut scratch = ""
@@ -362,9 +379,13 @@ fn write_wide_probe(name: string, before: bool) {
 fn build_one(target: string, probe: string) {
     let bin = scratch + "/" + probe + "-" + target +
         ext_for(target)
+    // --force keeps a reused scratch dir (the fixed
+    // default) rerunnable instead of failing on the
+    // previous run's probe binaries.
     let rc = proc_run([compiler, "build", "--target",
         target, scratch + "/" + probe + ".ache", "-o",
-        bin], "/dev/null", scratch + "/build.log",
+        bin, "--force"], "/dev/null",
+        scratch + "/build.log",
         scratch + "/build.log.err", "", [], 60000, 0)
     if rc != 0 {
         print(read_file(scratch + "/build.log.err"))
@@ -684,6 +705,22 @@ fn main() {
         }
         scratch = base + "/ache-platform-real-proc"
     }
+    if len(split(scratch, "\\")) > 1 {
+        fail("FAIL scratch is not a POSIX path: " +
+            scratch)
+    }
+    // Pin a relative scratch against the caller's cwd:
+    // probes run with scratch as their cwd and name
+    // binaries under it, so a relative path would
+    // resolve twice. A drive-letter path contains a
+    // colon and is already absolute.
+    if !starts_with(scratch, "/") &&
+        len(split(scratch, ":")) == 1 {
+        let pwd = env_get("PWD")
+        if pwd != "" {
+            scratch = pwd + "/" + scratch
+        }
+    }
     // No mkdir builtin is dispatched on every subset
     // this file builds for; mkdir -p through proc_run
     // works on the Mac, MSYS/Git Bash and Linux hosts
@@ -715,20 +752,36 @@ fn main() {
     // Probe cross-builds run for every requested
     // target on any host with a unified compiler; a
     // target matching this host then executes its
-    // probes through proc_run. A missing compiler is a
-    // failure here, not a skip: run.sh always passes
-    // one. The usage line proves it is a unified
-    // build --target binary, not the seed.
-    if compiler == "" || !is_file(compiler) {
-        fail("FAIL set ACHE_BUILD_BIN to a unified " +
-            "ache binary for this host")
+    // probes through proc_run. The usage line proves
+    // the compiler is a unified build --target binary,
+    // not the seed. When nothing will execute and no
+    // usable compiler is present, report SKIP and exit
+    // 0 with no PASS line, as the shell original did;
+    // a matching target with no compiler is a failure,
+    // never a skip.
+    let mut compiler_ok = compiler != "" &&
+        is_file(compiler)
+    if compiler_ok {
+        let help_out = scratch + "/compiler-help.out"
+        let help_rc = proc_run([compiler, "build",
+            "--help"], "/dev/null", help_out,
+            help_out + ".err", "", [], 60000, 0)
+        if help_rc != 0 ||
+            !starts_with(read_file(help_out),
+            "usage: ache build --target <target>") {
+            compiler_ok = false
+        }
     }
-    let help_out = scratch + "/compiler-help.out"
-    let help_rc = proc_run([compiler, "build",
-        "--help"], "/dev/null", help_out,
-        help_out + ".err", "", [], 60000, 0)
-    if help_rc != 0 || !starts_with(read_file(help_out),
-        "usage: ache build --target <target>") {
+    if !compiler_ok {
+        if len(will_run) == 0 {
+            print("SKIP platform-real: no requested " +
+                "target matches this host")
+            return
+        }
+        if compiler == "" || !is_file(compiler) {
+            fail("FAIL set ACHE_BUILD_BIN to a unified " +
+                "ache binary for this host")
+        }
         fail("FAIL " + compiler + " is not a unified " +
             "ache build --target binary")
     }
@@ -743,5 +796,5 @@ fn main() {
         print("SKIP platform-real: no requested target" +
             " matches this host")
     }
-    print("PASS tests/platform-real.ache shadow checks")
+    print("PASS tests/platform-real.ache checks")
 }
