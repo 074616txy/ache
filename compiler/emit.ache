@@ -7063,7 +7063,12 @@ fn check_call(idx: int) {
         if t == 6 {
             want = 0
         }
-        if (t != 3 && t != 6 && t != 9 && t != 5) ||
+        if t == 13 {
+            want = 2
+        }
+        // [float] stays out for now: search equality for NaN and
+        // -0.0 is undecided, unlike bool where it is exact.
+        if (t != 3 && t != 6 && t != 9 && t != 13 && t != 5) ||
            (vt != 5 && vt != want) {
             check_die("argument type mismatch in call to", name)
         }
@@ -11986,7 +11991,8 @@ fn gen_call(idx: int) {
                                ntext[f] == "index_of" ||
                                ntext[f] == "last_index_of" ||
                                ntext[f] == "count") &&
-       (infer(nnext[f]) == 6 || infer(nnext[f]) == 9) {
+       (infer(nnext[f]) == 6 || infer(nnext[f]) == 9 ||
+        infer(nnext[f]) == 13) {
         let a = nnext[f]
         let seq = gen_arg_temps(a)
         w3("ache_arr_", ntext[f], "(")

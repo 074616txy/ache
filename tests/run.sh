@@ -17552,6 +17552,29 @@ reject "count int haystack" 'fn main() { print(count(1, 2)) }'
 check_diff "$T/ache-reject.ache"
 reject "last_index_of array arity" 'fn main() { let xs = [1]; print(last_index_of(xs)) }'
 check_diff "$T/ache-reject.ache"
+# [bool] arrays search like [int]/[string]: bool equality is
+# exact, so all four names take them. The stage0 seed still
+# rejects these, so this runs the self-hosted checker/emitter
+# directly instead of check_diff/emit_diff. [float] stays out
+# until search equality for NaN/-0.0 is decided.
+printf 'fn main() { let bs: [bool] = [true, false, true, false]; print(contains(bs, true)); let ts: [bool] = [true, true]; print(contains(ts, false)); print(index_of(bs, false)); print(last_index_of(bs, true)); print(count(bs, true)); print(count(bs, false)); let es: [bool] = []; print(contains(es, true)); print(index_of(es, true)); print(last_index_of(es, false)); print(count(es, true)) }\n' > "$T/ache-boolsearch.ache"
+"$T/ache-check" "$T/ache-boolsearch.ache" > /dev/null
+"$T/ache-emit" "$T/ache-boolsearch.ache" > "$T/ache-boolsearch.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-boolsearch" "$T/ache-boolsearch.c"
+[ "$("$T/ache-boolsearch")" = "1
+0
+1
+2
+2
+2
+0
+-1
+-1
+0" ] || { echo "FAIL bool array search"; "$T/ache-boolsearch"; exit 1; }
+printf 'fn main() { let bs: [bool] = [true]; print(contains(bs, 1)) }\n' > "$T/ache-boolsearch-bad.ache"
+expect_fail 1 "contains bool array int value" "$T/ache-check" "$T/ache-boolsearch-bad.ache" 2>/dev/null
+printf 'fn main() { let xs: [float] = [1.5]; print(contains(xs, 1.5)) }\n' > "$T/ache-floatsearch.ache"
+expect_fail 1 "contains float array still rejected" "$T/ache-check" "$T/ache-floatsearch.ache" 2>/dev/null
 # --- stdlib-str-math regression block (rebased onto 1bd0201) ---
 # clamp/signum are polymorphic like abs/min/max: clamp is
 # min(max(x, lo), hi) (NaN propagates, signed zeros follow min/max)
