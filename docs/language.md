@@ -212,7 +212,8 @@ visible through the other. Mutating builtins (`push`, `pop`,
 ## Maps
 
 A map is a string-to-`int` dictionary. That is the only map
-type today.
+type today. In type position it is written `map[string,int]`;
+bare `map` is not a type.
 
 ```ache
 fn main() {
@@ -365,7 +366,8 @@ ache
 There are 134 builtin functions. Their names are reserved: you
 cannot declare a function, variable, field, or variant with one
 of these names. Signatures below use `[int]` and `[string]` for
-the two array types and `map` for the string-to-int map.
+the two array types and `map[string,int]` for the string-to-int
+map.
 
 Output, input, and process:
 
@@ -416,14 +418,14 @@ Arrays (mutating ones need a mutable binding):
 - `insert(xs, i: int, v)`, `remove_at(xs, i: int)`
 - `clear(xs)`, `truncate(xs, n: int)`, `swap(xs, i: int, j: int)`
 - `sort(xs)` -- int arrays, `sort_strings(xs)`, `reverse(xs)`
-- `copy(x)` -- an independent copy of an array, map, struct,
-  or enum value. A struct or enum copy is a fresh aggregate,
+- `copy(x)` -- an independent copy of an array, map, string,
+  struct, or enum value. A struct or enum copy is a fresh aggregate,
   like assignment: field writes on the copy do not touch the
   original, but arrays and maps nested inside stay shared
 
 Maps:
 
-- `map_new() -> map`, `map_set(m, key, v: int)`,
+- `map_new() -> map[string,int]`, `map_set(m, key, v: int)`,
   `map_get(m, key) -> int`,
   `map_get_or(m, key, fallback: int) -> int`,
   `map_has(m, key) -> bool`, `map_remove(m, key) -> bool`,
