@@ -212,7 +212,7 @@ fn time_civil_from_days(days: int) -> TimeCivil {
 // Monday is 0, Sunday is 6, like Python's weekday(). Day 0 was a
 // Thursday, which is 3; the floor form keeps pre-epoch days right.
 fn time_weekday_from_days(days: int) -> int {
-    let r = (days + 3) % 7
+    let r = (days % 7 + 3) % 7
     if r < 0 {
         return r + 7
     }

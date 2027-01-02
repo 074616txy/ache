@@ -49,6 +49,7 @@ let mut json_arena_first = [-1]
 let mut json_arena_last = [-1]
 let mut json_arena_next = [-1]
 let mut json_arena_count = [0]
+let mut json_arena_parent = [-1]
 
 // Parser state.
 let mut json_src = ""
@@ -68,6 +69,7 @@ fn json_reset() {
     clear(json_arena_last)
     clear(json_arena_next)
     clear(json_arena_count)
+    clear(json_arena_parent)
     push(json_arena_kind, 0)
     push(json_arena_int, 0)
     push(json_arena_text, "")
@@ -76,6 +78,7 @@ fn json_reset() {
     push(json_arena_last, -1)
     push(json_arena_next, -1)
     push(json_arena_count, 0)
+    push(json_arena_parent, -1)
 }
 
 fn json_node(kind: int) -> int {
@@ -87,6 +90,7 @@ fn json_node(kind: int) -> int {
     push(json_arena_last, -1)
     push(json_arena_next, -1)
     push(json_arena_count, 0)
+    push(json_arena_parent, -1)
     return len(json_arena_kind) - 1
 }
 
@@ -133,7 +137,32 @@ fn json_new_object() -> int {
     return json_node(6)
 }
 
+fn json_valid(node: int) -> bool {
+    return node > 0 && node < len(json_arena_kind)
+}
+
+fn json_attachable(parent: int, child: int) -> bool {
+    // A node has exactly one parent. Re-attaching a node would
+    // truncate its old sibling chain, and attaching an ancestor
+    // under its own descendant would make a cycle.
+    if !json_valid(parent) || !json_valid(child) {
+        return false
+    }
+    if json_arena_parent[child] != -1 {
+        return false
+    }
+    let mut cur = parent
+    while cur != -1 {
+        if cur == child {
+            return false
+        }
+        cur = json_arena_parent[cur]
+    }
+    return true
+}
+
 fn json_append(parent: int, child: int) {
+    json_arena_parent[child] = parent
     json_arena_next[child] = -1
     if json_arena_first[parent] == -1 {
         json_arena_first[parent] = child
@@ -145,7 +174,8 @@ fn json_append(parent: int, child: int) {
 }
 
 fn json_push(arr: int, child: int) -> bool {
-    if json_arena_kind[arr] != 5 {
+    if !json_attachable(arr, child) ||
+            json_arena_kind[arr] != 5 {
         return false
     }
     json_arena_key[child] = ""
@@ -162,10 +192,17 @@ fn json_overwrite(dst: int, src: int) {
     json_arena_first[dst] = json_arena_first[src]
     json_arena_last[dst] = json_arena_last[src]
     json_arena_count[dst] = json_arena_count[src]
+    json_arena_parent[src] = dst
+    let mut cur = json_arena_first[dst]
+    while cur != -1 {
+        json_arena_parent[cur] = dst
+        cur = json_arena_next[cur]
+    }
 }
 
 fn json_set(obj: int, key: string, child: int) -> bool {
-    if json_arena_kind[obj] != 6 {
+    if !json_attachable(obj, child) ||
+            json_arena_kind[obj] != 6 {
         return false
     }
     let mut cur = json_arena_first[obj]

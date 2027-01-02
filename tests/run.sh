@@ -4528,6 +4528,79 @@ match_chain_leg 1.5 "ache emit" "$T/ache-match-chain-self.c" "$T/ache-emit" "$T/
 [ "$(cat "$T/ache-match-chain-seed-check.out")" = "ok" ] || { echo "FAIL match chain seed check output"; exit 1; }
 [ "$(cat "$T/ache-match-chain-self-check.out")" = "ok" ] || { echo "FAIL match chain ache check output"; exit 1; }
 diff "$T/ache-match-chain-seed.c" "$T/ache-match-chain-self.c" || { echo "FAIL match chain emit differs"; exit 1; }
+# field/variant lookup must not build an owner + "." + name key per
+# access: a 400-char owner makes that concat (plus hashing the key
+# twice, map_has then map_get) dominate, while the access sites
+# themselves stay short (v.f). Budgets are user CPU (TIMEFORMAT=%U),
+# load-immune; measured base/new CPU: seed check 0.15/0.15s, ache
+# check 0.55/0.37s, seed emit-c 0.21/0.21s, ache emit 0.72/0.45s --
+# the self-hosted legs fail on the concat version. The seed legs are
+# controls: the seed always hashed owner+name in place.
+awk 'BEGIN { pad = ""; for (k = 0; k < 400; k++) pad = pad "x";
+             printf "struct S%s { f: int, g: int }\n", pad;
+             printf "enum E%s { A(int), B }\n", pad;
+             printf "fn main() { let mut v = S%s(1, 2)\n", pad;
+             for (a = 0; a < 10000; a++) print "v.f += v.g";
+             for (a = 0; a < 5000; a++)
+                 printf "print(match E%s.A(v.f) { E%s.A(w) => w, E%s.B => 0 })\n", pad, pad, pad;
+             print "}" }' > "$T/ache-field-key.ache"
+field_key_leg() {
+    budget=$1; label=$2; out=$3; shift 3
+    rc=0
+    ( export LC_ALL=C; TIMEFORMAT=%U
+      { time $TO "$@" > "$out" 2> "$out.err"; } 2> "$T/ache-field-key.time" ) || rc=$?
+    cpu=$(cat "$T/ache-field-key.time")
+    [ $rc -eq 0 ] || { echo "FAIL field key $label rc=$rc (user CPU ${cpu}s)"; exit 1; }
+    [ ! -s "$out.err" ] || { echo "FAIL field key $label wrote stderr"; cat "$out.err"; exit 1; }
+    awk -v cpu="$cpu" -v budget="$budget" 'BEGIN { exit !(cpu < budget) }' \
+        || { echo "FAIL field key $label took ${cpu}s user CPU, budget ${budget}s"; exit 1; }
+    echo "field key $label: ${cpu}s user CPU (budget ${budget}s)"
+}
+field_key_leg 0.3 "seed check" "$T/ache-field-key-seed-check.out" "$SEED" check "$T/ache-field-key.ache"
+field_key_leg 0.4 "seed emit-c" "$T/ache-field-key-seed.c" "$SEED" emit-c "$T/ache-field-key.ache"
+field_key_leg 0.9 "ache check" "$T/ache-field-key-self-check.out" "$T/ache-check" "$T/ache-field-key.ache"
+field_key_leg 1.1 "ache emit" "$T/ache-field-key-self.c" "$T/ache-emit" "$T/ache-field-key.ache"
+[ "$(cat "$T/ache-field-key-seed-check.out")" = "ok" ] || { echo "FAIL field key seed check output"; exit 1; }
+[ "$(cat "$T/ache-field-key-self-check.out")" = "ok" ] || { echo "FAIL field key ache check output"; exit 1; }
+diff "$T/ache-field-key-seed.c" "$T/ache-field-key-self.c" || { echo "FAIL field key emit differs"; exit 1; }
+[ "$(grep -c 'ache_print_int((int64_t)' "$T/ache-field-key-seed.c")" -eq 5000 ] || { echo "FAIL field key print count"; exit 1; }
+# same field/variant name, different types per owner: a name-only or
+# owner-only key would resolve through the wrong owner
+printf 'struct P { x: int, v: int }\nstruct Q { x: string, v: string }\nfn main() { let p = P(1, 2) let q = Q("a", "b") print(p.x + p.v) print(q.x + q.v) }\n' > "$T/ache-field-same.ache"
+check_diff "$T/ache-field-same.ache"
+emit_diff "$T/ache-field-same.ache"
+"$SEED" emit-c "$T/ache-field-same.ache" > "$T/ache-field-same.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-field-same" "$T/ache-field-same.c"
+[ "$("$T/ache-field-same")" = "3
+ab" ] || { echo "FAIL same field name across structs"; exit 1; }
+printf 'enum A { X(int), Y }\nenum B { X(string), Y }\nfn main() { print(match A.X(3) { A.X(v) => v, A.Y => 0 }) print(match B.X("s") { B.X(v) => v, B.Y => "z" }) }\n' > "$T/ache-variant-same.ache"
+check_diff "$T/ache-variant-same.ache"
+emit_diff "$T/ache-variant-same.ache"
+"$SEED" emit-c "$T/ache-variant-same.ache" > "$T/ache-variant-same.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-variant-same" "$T/ache-variant-same.c"
+[ "$("$T/ache-variant-same")" = "3
+s" ] || { echo "FAIL same variant name across enums"; exit 1; }
+# unknown field/variant that another owner has: still rejected with
+# the exact diagnostic, not resolved through the other owner
+printf 'struct P { x: int }\nstruct Q { zzz: int }\nfn main() { let p = P(1) print(p.zzz) }\n' > "$T/ache-field-unknown.ache"
+check_diff "$T/ache-field-unknown.ache"
+emit_diff "$T/ache-field-unknown.ache"
+printf 'enum A { X(int) }\nenum B { Z }\nfn main() { let b = B.X(1) }\n' > "$T/ache-variant-unknown.ache"
+check_diff "$T/ache-variant-unknown.ache"
+emit_diff "$T/ache-variant-unknown.ache"
+# wide owners take the same-name chain path: 60 fields/variants,
+# accesses to the last members resolve to their own owner
+awk 'BEGIN { printf "struct W {"; for (j = 0; j < 60; j++) printf " f%d: int%s", j, (j < 59 ? "," : ""); print " }";
+             printf "enum V {"; for (j = 0; j < 60; j++) printf " V%d(int)%s", j, (j < 59 ? "," : ""); print " }";
+             printf "fn main() { let w = W("; for (j = 0; j < 60; j++) printf "%d%s", j, (j < 59 ? ", " : ""); print ")";
+             print "print(w.f59 + w.f0)";
+             printf "print(match V.V59(7) {"; for (j = 0; j < 60; j++) printf " V.V%d(x) => x + %d%s", j, j, (j < 59 ? "," : ""); print " }) }" }' > "$T/ache-field-wide.ache"
+check_diff "$T/ache-field-wide.ache"
+emit_diff "$T/ache-field-wide.ache"
+"$SEED" emit-c "$T/ache-field-wide.ache" > "$T/ache-field-wide.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-field-wide" "$T/ache-field-wide.c"
+[ "$("$T/ache-field-wide")" = "59
+66" ] || { echo "FAIL wide struct/enum member lookup"; exit 1; }
 # expr_type_name is memoized per node, not re-walked per enclosing
 # field access: 80 chains of 500 ".a" hops (just under the 512
 # check_expr nesting limit; the parser's 256 budget does not bound a

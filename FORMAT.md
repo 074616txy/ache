@@ -39,8 +39,7 @@ Section types:
   arm is last, an enum variant payload type is `int`,
   `float`, `bool` or `string`, and a `break` or `continue`
   only ever appears inside a `for` or `while` body. 
-  Declaration names (function, type, field, variant,
-a `let` has one child (its initializer) or two, the
+  A `let` has one child (its initializer) or two, the
   second being its type annotation -- an ident naming `int`,
   `float`, `bool` or `string`, an array node holding one
   ident naming one of those for `[int]` / `[string]` /

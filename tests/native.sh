@@ -808,8 +808,9 @@ echo "PASS native recursion, arrays and hello"
 # Before selective emission recur's RX segment was about
 # 21.5 KB and hello's about 21.2 KB (the full 114-helper
 # runtime); the bounds below sit far under those and above
-# the selective sizes (recur about 1.6 KB, hello about
-# 1.2 KB) with margin on both sides.
+# the selective sizes (recur about 3.7 KB, hello about
+# 3.3 KB, print carrying the finish check and the stdio
+# buffer model) with margin on both sides.
 rx_size() {
     local phoff
     phoff=$(od -An -tu8 -j 32 -N 8 "$1" | tr -d ' ')
@@ -821,15 +822,15 @@ EOF
 timeout 30 env -i PATH=/none ./N3 build hello-small.ache -o hello-small.bin
 timeout 30 env -i PATH=/none ./hello-small.bin >"$tmp/actual.out"
 printf 'hi\n' | cmp - "$tmp/actual.out"
-[[ $(rx_size recur.bin) -lt 3000 ]]
-[[ $(rx_size hello-small.bin) -lt 2000 ]]
-# File size only moves at page crossings: a 1500-byte literal
+[[ $(rx_size recur.bin) -lt 4500 ]]
+[[ $(rx_size hello-small.bin) -lt 4000 ]]
+# File size only moves at page crossings: a 500-byte literal
 # plus the full runtime spills past one page; with only print
 # retained it fits one page again.
-awk 'BEGIN { printf "fn main() -> int { print(\""; for (i = 0; i < 1500; i++) printf "a"; print "\") return 0 }" }' >biglit.ache
+awk 'BEGIN { printf "fn main() -> int { print(\""; for (i = 0; i < 500; i++) printf "a"; print "\") return 0 }" }' >biglit.ache
 timeout 30 env -i PATH=/none ./N3 build biglit.ache -o biglit.bin
 timeout 30 env -i PATH=/none ./biglit.bin >"$tmp/actual.out"
-[[ $(wc -c <"$tmp/actual.out") == 1501 ]]
+[[ $(wc -c <"$tmp/actual.out") == 501 ]]
 [[ $(wc -c <biglit.bin) == 4104 ]]
 echo "PASS native selective runtime sizes"
 # Closure probes: each program reaches a helper only through
@@ -6255,6 +6256,154 @@ for src in 'fn main() { print(capitalize(1)) }' \
     seed_reject nb123-reject.ache
 done
 echo "PASS native last-six builtin probes"
+# The last call argument travels in its register, except copy
+# and clamp, whose dispatch reloads the snapshot slots after
+# calls; a six-argument call, a copied array and float clamp
+# bounds all have to survive that split.
+cat >lastarg.ache <<'EOF'
+struct Point {
+    x: int,
+    y: int
+}
+fn six(a: int, b: int, c: int, d: int, e: int, f: int) -> int {
+    return a * 100000 + b * 10000 + c * 1000 + d * 100 + e * 10 + f
+}
+fn take(p: Point) -> int { return p.x * 10 + p.y }
+fn main() {
+    print(six(1, 2, 3, 4, 5, 6))
+    print(six(six(0, 0, 0, 0, 0, 1), 2, 3, 4, 5,
+              six(0, 0, 0, 0, 0, 7)))
+    let mut a = [10, 20, 30, 40]
+    let b = copy(a)
+    a[0] = 99
+    print(b[0] + b[1] + b[2] + b[3])
+    print(len(copy(a)))
+    print(clamp(50, 1, 10))
+    print(str_float(clamp(2.5, 1.0, 2.0)))
+    print(str_float(clamp(parse_float("nan"), 1.0, 2.0)))
+    print(str_float(clamp(1.5, parse_float("nan"), 2.0)))
+    let p = Point(3, 4)
+    print(take(p))
+    print(take(Point(5, 6)))
+    print(p.x)
+}
+EOF
+run_probe lastarg
+echo "PASS native last argument register probes"
+# A function that allocates no frame slot skips its frame
+# setup; every return, the fallthrough and calls made from
+# such a function still have to work.
+cat >frameless.ache <<'EOF'
+fn answer() -> int { return 42 }
+fn greet() { print("hi") }
+fn pick() -> int {
+    if true { return 1 }
+    return 2
+}
+fn nested() -> int { return answer() + pick() }
+fn with_local() -> int {
+    let x = 5
+    return x + answer()
+}
+fn main() {
+    greet()
+    print(answer())
+    print(pick())
+    print(nested())
+    print(with_local())
+}
+EOF
+run_probe frameless
+echo "PASS native frameless function probes"
+# Identifier load/store shortcuts: a plain identifier operand
+# loads straight into the combine registers and an identifier
+# destination stores directly, with a compound assignment's old
+# value loaded after a pure right side instead of spilled before
+# it. The probe pins the semantics those shortcuts must not
+# move: a call or assignment on the right still sees the old
+# value snapshot, a right identifier still reads after the left
+# side ran, strings, globals, float promotion, bool equality
+# and the bitwise/shift compounds behave, and struct/enum
+# copies still copy.
+cat >locals.ache <<'EOF'
+let mut g = 10
+let mut gs = "g"
+fn bump() -> int { g += 5 return g }
+fn side() -> string { gs += "!" return "s" }
+struct P { x: int, y: int }
+enum E { A(int), B }
+let mut ge = E.A(1)
+fn swap_e() -> E { ge = E.A(2) return E.A(2) }
+fn main() {
+    let mut x = 1
+    x += bump()
+    print(x)
+    print(g)
+    print(g + bump())
+    print(g)
+    g = g + 1
+    g += g
+    print(g)
+    print(bump() + g)
+    let mut a = 3
+    print(a + (a = 10))
+    a += (a = 100)
+    print(a)
+    print(a * a)
+    a += a * 2 + 1
+    print(a)
+    let mut s = "a"
+    s += "b" + s
+    print(s)
+    s = s + side()
+    print(s)
+    print(gs)
+    print(s == s)
+    gs += side()
+    print(gs)
+    let mut p = P(1, 2)
+    let mut q = p
+    q.x = 99
+    print(p.x)
+    p = p
+    p.y = 7
+    print(p.y)
+    print(ge == swap_e())
+    print(ge == ge)
+    let mut total = 0
+    let mut i = 1
+    while i <= 100 { total += i i += 1 }
+    print(total)
+    let mut f = 1.5
+    let two = 2
+    print(f + two)
+    print(two * f)
+    f += 1
+    f *= two
+    print(f)
+    let mut flag = true
+    let other = false
+    print(flag == other)
+    print(flag != flag)
+    flag = other
+    print(flag)
+    let mut bits = 12
+    bits &= 10
+    bits |= 3
+    bits ^= 5
+    bits <<= 2
+    bits >>= 1
+    print(bits)
+    print(bits & bits)
+    print(bits << 1)
+    let mut n = 7
+    n %= 4
+    n /= 2
+    print(n)
+}
+EOF
+run_probe locals
+echo "PASS native identifier load/store shortcuts"
 # Float compound assignment promotes an int right side, as the
 # checker rules it, on locals and struct fields alike.
 cat >floatcompound.ache <<'EOF'
@@ -7201,6 +7350,252 @@ fn main() -> int {
 EOF
 run_probe envproc 0
 echo "PASS native env_set/env_unset/cwd/chdir/pid"
+# Finish semantics: SIGPIPE/SIGXFSZ are ignored and a failed
+# print/eprint never traps or stops the program; it surfaces
+# only when main or exit() ends with a low byte of 0, as exit 2
+# plus "stdout: write failed: <strerror>" for stdout (silent
+# for stderr), while a nonzero low byte is kept as-is with no
+# message. Each probe runs differentially against the seed C
+# backend with stdout or stderr on /dev/full, closed, a pipe
+# with no reader, and a file under a 1024-byte size limit.
+# The errno named depends on the seed's stdio buffering: still
+# buffered at finish names the real errno (Broken pipe, No
+# space left on device, File too large), a failure met
+# mid-print or at an eprint flush falls back to Input/output
+# error. The boundary probes pin the buffer size (4096 on a
+# pipe and /dev/full, 8192 when stdout is closed and fstat
+# fails): 4095 chars plus the newline still names the real
+# errno on a pipe, 4096 does not.
+fin_build() {
+    timeout 30 env -i PATH=/none ./N3 build "$1.ache" -o "$1.bin"
+    "$tmp/seed" emit-c "$1.ache" >"$1.c"
+    cc -O1 "$1.c" -o "$1.ref"
+}
+cat >fin-small.ache <<'EOF'
+fn main() { print("hello") }
+EOF
+cat >fin-big.ache <<'EOF'
+fn main() {
+    let mut s = "0123456789"
+    while len(s) < 80000 { s += s }
+    print(s)
+}
+EOF
+cat >fin-many.ache <<'EOF'
+fn main() {
+    let mut s = "0123456789"
+    while len(s) < 1000 { s += s }
+    let mut i = 0
+    while i < 60 { print(s) i += 1 }
+}
+EOF
+cat >fin-boundary-in.ache <<'EOF'
+fn main() {
+    let mut s = "x"
+    while len(s) < 4095 { s += s }
+    print(slice(s, 0, 4095))
+}
+EOF
+cat >fin-boundary-over.ache <<'EOF'
+fn main() {
+    let mut s = "x"
+    while len(s) < 4096 { s += s }
+    print(slice(s, 0, 4096))
+}
+EOF
+cat >fin-both.ache <<'EOF'
+fn main() { print("hello") eprint("oops") }
+EOF
+cat >fin-pep.ache <<'EOF'
+fn main() { print("hello") eprint("oops") print("again") }
+EOF
+cat >fin-cont.ache <<'EOF'
+fn main() {
+    print("hello")
+    let ok = write_file("fin-marker.txt", "ran")
+    print(ok)
+}
+EOF
+cat >fin-econt.ache <<'EOF'
+fn main() {
+    eprint("oops")
+    let ok = write_file("fin-marker.txt", "ran")
+}
+EOF
+cat >fin-esmall.ache <<'EOF'
+fn main() { eprint("oops") }
+EOF
+cat >fin-noprint.ache <<'EOF'
+fn main() { }
+EOF
+cat >fin-exit0.ache <<'EOF'
+fn main() { print("hello") exit(0) }
+EOF
+cat >fin-exit256.ache <<'EOF'
+fn main() { print("hello") exit(256) }
+EOF
+cat >fin-exit3.ache <<'EOF'
+fn main() { print("hello") exit(3) }
+EOF
+cat >fin-ret256.ache <<'EOF'
+fn main() -> int { print("hello") return 256 }
+EOF
+cat >fin-ret3.ache <<'EOF'
+fn main() -> int { print("hello") return 3 }
+EOF
+cat >fin-readline.ache <<'EOF'
+fn main() { print("prompt") let s = read_line() }
+EOF
+for name in fin-small fin-big fin-many fin-boundary-in \
+            fin-boundary-over fin-both fin-pep fin-cont \
+            fin-econt fin-esmall fin-noprint fin-exit0 \
+            fin-exit256 fin-exit3 fin-ret256 fin-ret3 \
+            fin-readline; do
+    fin_build "$name"
+done
+# fin_run <binary> <mode>: stdout/stderr land in
+# $tmp/fin.out/$tmp/fin.err (the /dev/full or limited stream
+# itself is discarded or kept in $tmp/fin.limited), the exit
+# status in fin_status, marker presence in fin_marker.
+fin_run() {
+    local bin=$1
+    local mode=$2
+    rm -f fin-marker.txt
+    fin_status=0
+    case $mode in
+    full)
+        timeout 30 env -i PATH=/none "$bin" </dev/null \
+            >/dev/full 2>"$tmp/fin.err" || fin_status=$?
+        : >"$tmp/fin.out"
+        ;;
+    efull)
+        timeout 30 env -i PATH=/none "$bin" </dev/null \
+            >"$tmp/fin.out" 2>/dev/full || fin_status=$?
+        : >"$tmp/fin.err"
+        ;;
+    closedout)
+        timeout 30 env -i PATH=/none "$bin" </dev/null \
+            1>&- 2>"$tmp/fin.err" || fin_status=$?
+        : >"$tmp/fin.out"
+        ;;
+    closederr)
+        timeout 30 env -i PATH=/none "$bin" </dev/null \
+            >"$tmp/fin.out" 2>&- || fin_status=$?
+        : >"$tmp/fin.err"
+        ;;
+    pipe|epipe|fsize)
+        timeout 30 env -i PATH=/none "$fin_python" \
+            "$tmp/fin-drive.py" "$bin" "$mode" \
+            "$tmp/fin.out" "$tmp/fin.err" "$tmp/fin.limited" \
+            || fin_status=$?
+        ;;
+    esac
+    fin_marker=0
+    if [[ -e fin-marker.txt ]]; then fin_marker=1; fi
+}
+fin_case() {
+    local name=$1
+    local mode=$2
+    fin_run "./$name.ref" "$mode"
+    local ref_status=$fin_status
+    local ref_marker=$fin_marker
+    cp "$tmp/fin.out" "$tmp/fin-ref.out"
+    cp "$tmp/fin.err" "$tmp/fin-ref.err"
+    if [[ $mode == fsize ]]; then
+        cp "$tmp/fin.limited" "$tmp/fin-ref.limited"
+    fi
+    fin_run "./$name.bin" "$mode"
+    [[ $fin_status == "$ref_status" && $fin_marker == "$ref_marker" ]]
+    cmp "$tmp/fin-ref.out" "$tmp/fin.out"
+    cmp "$tmp/fin-ref.err" "$tmp/fin.err"
+    if [[ $mode == fsize ]]; then
+        cmp "$tmp/fin-ref.limited" "$tmp/fin.limited"
+    fi
+}
+for name in fin-small fin-big fin-many fin-boundary-in \
+            fin-boundary-over fin-both fin-pep fin-cont \
+            fin-exit0 fin-exit256 fin-exit3 fin-ret256 \
+            fin-ret3 fin-noprint fin-readline; do
+    fin_case "$name" full
+    fin_case "$name" closedout
+done
+for name in fin-esmall fin-econt fin-both fin-pep fin-noprint; do
+    fin_case "$name" efull
+    fin_case "$name" closederr
+done
+# Pin the exact messages, not just agreement with the reference.
+fin_run ./fin-small.bin full
+[[ $fin_status == 2 ]]
+printf 'stdout: write failed: No space left on device\n' \
+    | cmp - "$tmp/fin.err"
+fin_run ./fin-big.bin full
+[[ $fin_status == 2 ]]
+printf 'stdout: write failed: Input/output error\n' \
+    | cmp - "$tmp/fin.err"
+fin_run ./fin-small.bin closedout
+[[ $fin_status == 2 ]]
+printf 'stdout: write failed: Bad file descriptor\n' \
+    | cmp - "$tmp/fin.err"
+fin_run ./fin-exit3.bin full
+[[ $fin_status == 3 && ! -s "$tmp/fin.err" ]]
+fin_run ./fin-cont.bin full
+[[ $fin_status == 2 && $fin_marker == 1 ]]
+echo "PASS native finish semantics on /dev/full and closed fds"
+if command -v python3 >/dev/null; then
+    fin_python=$(command -v python3)
+    cat >"$tmp/fin-drive.py" <<'PYEOF'
+import os, resource, subprocess, sys
+prog, mode, out_path, err_path, limited_path = sys.argv[1:6]
+if mode == "fsize":
+    def limit():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (1024, 1024))
+    with open(limited_path, "wb") as sink, \
+            open(err_path, "wb") as err:
+        p = subprocess.run([prog], stdin=subprocess.DEVNULL,
+                           stdout=sink, stderr=err,
+                           preexec_fn=limit)
+    open(out_path, "wb").close()
+else:
+    stream = "stdout" if mode == "pipe" else "stderr"
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    kw = {stream: write_end,
+          "stdin": subprocess.DEVNULL}
+    kw["stderr" if stream == "stdout" else "stdout"] = \
+        subprocess.PIPE
+    p = subprocess.run([prog], **kw)
+    os.close(write_end)
+    captured = p.stderr if stream == "stdout" else p.stdout
+    with open(err_path if stream == "stdout" else out_path,
+              "wb") as f:
+        f.write(captured or b"")
+    open(out_path if stream == "stdout" else err_path,
+         "wb").close()
+sys.exit(128 - p.returncode if p.returncode < 0
+         else p.returncode)
+PYEOF
+    for name in fin-small fin-big fin-many fin-boundary-in \
+                fin-boundary-over fin-both fin-pep fin-cont \
+                fin-exit0 fin-exit256 fin-exit3 fin-ret256 \
+                fin-ret3 fin-noprint; do
+        fin_case "$name" pipe
+    done
+    for name in fin-esmall fin-econt fin-both fin-pep; do
+        fin_case "$name" epipe
+    done
+    for name in fin-small fin-big fin-many fin-cont; do
+        fin_case "$name" fsize
+    done
+    fin_run ./fin-small.bin pipe
+    [[ $fin_status == 2 ]]
+    printf 'stdout: write failed: Broken pipe\n' \
+        | cmp - "$tmp/fin.err"
+    fin_run ./fin-big.bin pipe
+    [[ $fin_status == 2 ]]
+    printf 'stdout: write failed: Input/output error\n' \
+        | cmp - "$tmp/fin.err"
+    echo "PASS native finish semantics on closed pipes and size limit"
+fi
 # A name containing the overlay's \x01 unset marker byte must
 # not unset (or hide) its prefix variable.
 cat >envmarker.ache <<'PROBE_EOF'
