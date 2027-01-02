@@ -8794,6 +8794,10 @@ for p, s in [
     ("|", "abc"), ("a|", "b"), ("|a", "b"),
     (r"[\]]+", "]]a"), (r"[\-]", "-"), (r"[\^]", "^"),
     ("a{,}", "a{,}"), ("a{x}", "a{x}"),
+    # {} has neither digits nor a comma, so it is literal text,
+    # not a {0,} repeat (and no multiple-repeat error after *).
+    ("a{}", "a{}"), ("a*{}", "a{}"), ("a{}b", "a{}b"),
+    ("{}", "x{}y"),
     # Catastrophic for a backtracker, linear here: the NFA must
     # answer no-match quickly instead of hanging.
     ("(a+)+$", "a" * 30 + "b"), ("(a|aa)+$", "a" * 30 + "b"),
