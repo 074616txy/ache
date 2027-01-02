@@ -94,11 +94,41 @@ def _valid_goroot(goroot, exe):
     return root
 
 
+def _work_mounts(cwd, marker_name, writable_work):
+    """Bubblewrap mounts for the temp cwd, plus the chdir
+    and HOME inside the sandbox.
+
+    The cwd holds the program being run, so it is bound
+    read-only at /work and the process runs in a size-
+    capped tmpfs scratch dir: RLIMIT_FSIZE caps each
+    file at 16 MiB, but with a writable host bind a
+    program could write file after file (or inode after
+    inode) until the host disk filled, for the whole
+    timeout. The launch marker is the one writable host
+    file, bound over its read-only twin so the host can
+    still tell whether the program launched.
+
+    writable_work keeps the old writable bind for the
+    one caller that must hand a file back to the host:
+    the Go compile step, whose output binary and build
+    cache live in the cwd."""
+    if writable_work:
+        return ["--bind", cwd, "/work"], "/work", "/work"
+    return (["--ro-bind", cwd, "/work",
+             "--bind", os.path.join(cwd, marker_name),
+             "/work/" + marker_name,
+             "--size", str(64 << 20),
+             "--tmpfs", "/work/.scratch"],
+            "/work/.scratch", "/work/.scratch")
+
+
 def run_limited(argv, stdin="", timeout=10, cwd=None,
-                as_limit=1 << 30, isolate=False):
+                as_limit=1 << 30, isolate=False,
+                writable_work=False):
     """Run with rlimits and capped output. isolate=True runs the
     command under bubblewrap: read-only system dirs, the temp cwd
-    bound at /work, no network, no host filesystem. Without
+    read-only at /work with a capped tmpfs scratch cwd (see
+    _work_mounts), no network, no host filesystem. Without
     bubblewrap an isolated run fails closed rather than running
     untrusted code on the host."""
     def limits():
@@ -148,23 +178,33 @@ def run_limited(argv, stdin="", timeout=10, cwd=None,
             if root not in ("/", os.path.expanduser("~")):
                 extra = ["--ro-bind", root, root]
                 inner[0] = exe
-        # Launcher/program distinction: a tiny wrapper writes a
-        # marker in /work, then execs the real program. If the
-        # marker never appears, bubblewrap/the exec failed and
-        # the program never ran -- that must not be compared as
-        # a program exit. A program that does run may exit with
-        # any status and still be compared.
+        # Launcher/program distinction: a tiny wrapper writes
+        # the (pre-created, empty) marker in /work, then execs
+        # the real program. If the marker stays empty,
+        # bubblewrap/the exec failed and the program never
+        # ran -- that must not be compared as a program exit.
+        # A program that does run may exit with any status
+        # and still be compared.
         fd, launch_marker = tempfile.mkstemp(
             prefix=".ache-launch-", dir=cwd)
         os.close(fd)
-        os.unlink(launch_marker)
         marker_name = os.path.basename(launch_marker)
+        if not writable_work:
+            # Mount point for the scratch tmpfs; it must
+            # exist inside the read-only /work bind.
+            os.makedirs(os.path.join(cwd, ".scratch"),
+                        exist_ok=True)
+        mounts, work_chdir, work_home = _work_mounts(
+            cwd, marker_name, writable_work)
         wrapper = (
             "import os,sys;"
             "m='/work/'+sys.argv[1];"
-            "open(m,'w').close();"
+            "f=open(m,'w');f.write('1');f.close();"
             "\ntry:\n os.execvpe(sys.argv[2],sys.argv[2:],os.environ)"
-            "\nexcept OSError:\n os.unlink(m);sys.exit(127)")
+            "\nexcept OSError:"
+            "\n try: os.unlink(m)"
+            "\n except OSError: pass"
+            "\n sys.exit(127)")
         inner = ["/usr/bin/python3", "-c", wrapper,
                  marker_name] + inner
         argv = [bwrap, "--ro-bind", "/usr", "/usr",
@@ -173,12 +213,12 @@ def run_limited(argv, stdin="", timeout=10, cwd=None,
                 "--size", str(64 << 20), "--tmpfs", "/tmp",
                 "--dev", "/dev"] + (["--proc", "/proc"]
                 if _bwrap_proc_ok(bwrap)
-                else ["--tmpfs", "/proc"]) + [
-                "--bind", cwd, "/work", "--chdir", "/work",
+                else ["--tmpfs", "/proc"]) + mounts + [
+                "--chdir", work_chdir,
                 "--unshare-all", "--die-with-parent"] + extra + inner
-        env["HOME"] = "/work"
-        env["GOCACHE"] = "/work/.gocache"
-        env["GOPATH"] = "/work/.gopath"
+        env["HOME"] = work_home
+        env["GOCACHE"] = work_home + "/.gocache"
+        env["GOPATH"] = work_home + "/.gopath"
         env["GOTOOLCHAIN"] = "local"
         # A trimmed host go finds its tree through GOROOT or
         # /proc/self/exe. Ask the host toolchain, and bind that
@@ -236,10 +276,11 @@ def run_limited(argv, stdin="", timeout=10, cwd=None,
         r["launch_failed"] = True
         r["stderr"] = launch_error
     if launch_marker is not None:
-        launched = os.path.exists(launch_marker)
-        if launched:
+        launched = os.path.exists(launch_marker) and \
+            os.path.getsize(launch_marker) > 0
+        if os.path.exists(launch_marker):
             os.unlink(launch_marker)
-        elif not timed_out:
+        if not launched and not timed_out:
             r["launch_failed"] = True
     if timed_out:
         r["stderr"] = "timeout after %ss" % timeout
@@ -752,7 +793,8 @@ def tool_differential_test(a):
             f.write(code)
         if lang in ("go", "golang"):
             comp = run_limited(argv, timeout=60, cwd=d,
-                               isolate=True, as_limit=8 << 30)
+                               isolate=True, as_limit=8 << 30,
+                               writable_work=True)
             if comp["rc"] != 0:
                 return {"ok": False, "stage": "runtime",
                         "diagnostics": [{
