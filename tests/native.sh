@@ -1118,6 +1118,9 @@ fn main() -> int {
     push(parts, "x")
     print(len(parts))
     print(join(parts, ""))
+    let long = split("a", "aaaa")
+    print(len(long))
+    print(long[0])
     return 0
 }
 EOF
@@ -1128,7 +1131,7 @@ timeout 30 env -i PATH=/none ./split.bin >"$tmp/actual.out"
 cc -O1 "$tmp/split.c" -o "$tmp/split.ref"
 "$tmp/split.ref" >"$tmp/reference.out"
 cmp "$tmp/reference.out" "$tmp/actual.out"
-printf '0\n1\nx\n' | cmp - "$tmp/actual.out"
+printf '0\n1\nx\n1\na\n' | cmp - "$tmp/actual.out"
 echo "PASS native split empty string differential"
 # index_of, lower and replace match the C backend, including
 # empty-needle and overlap cases the checker relies on.

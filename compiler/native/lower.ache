@@ -6711,8 +6711,13 @@ fn native_split() {
     emit_mov_load_rbp(rax, -40)
     emit_test_rr(rax, rax)
     let split_scan = label_new()
+    let split_one = label_new()
     emit_jcc(5, split_scan)
-    // Empty separator: one piece, a fresh copy of s.
+    // Empty separator: one piece, a fresh copy of s. A
+    // separator longer than the string lands here too: it
+    // cannot hit, so skip the prefix table entirely instead
+    // of allocating one qword per separator byte.
+    label_define(split_one)
     emit_call(rt[18])
     emit_mov_store_rbp(-24, rax)
     emit_mov_load_rbp(rax, -8)
@@ -6726,6 +6731,10 @@ fn native_split() {
     emit_call(rt[18])
     emit_epilogue()
     label_define(split_scan)
+    emit_mov_load_rbp(rax, -40)
+    emit_mov_load_rbp(rcx, -48)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(15, split_one)
     // Prefix table: one qword per separator byte, pi[0] = 0.
     // j (-80) is the length of the longest separator prefix
     // that is a suffix of sep[..i]; on a mismatch it falls
