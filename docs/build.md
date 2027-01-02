@@ -199,6 +199,11 @@ See the bootstrap contract below.)
   format and runtime closure probes. The
   builtin-by-builtin native corpus is still shell
   only.
+  builds, default output naming, building with no C
+  toolchain on `PATH`, the output path guard, and the
+  selective-runtime ELF format and runtime closure
+  probes. The builtin-by-builtin native corpus is
+  still shell only.
 - `tests/platform-real.ache` shadows
   `tests/platform-real.sh`'s host detection, target
   selection, probe generation, and probe execution:

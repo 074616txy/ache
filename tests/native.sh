@@ -92,6 +92,11 @@ echo "PASS native fixed point: three identical generations"
 # no-toolchain group below, in Ache. It runs in addition
 # to the shell originals, which stay authoritative until
 # the shadow has proven itself; delete nothing yet.
+# contract, check, plain builds, default naming,
+# no-toolchain and output-path-guard groups below, in
+# Ache. It runs in addition to the shell originals,
+# which stay authoritative until the shadow has
+# proven itself; delete nothing yet.
 # proc_run postdates the stage0 seed, so the shadow is
 # built with the just-proven N3 binary. The timeout
 # covers its six extra compiler builds.
