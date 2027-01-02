@@ -422,6 +422,20 @@ fn check_init_depth() {
     pass("PASS init_depth limit sync")
 }
 
+// The LSP hover table is a fourth copy of the builtin name
+// set; pin it to the same list so a new builtin cannot land
+// without hover text (send/recv/close were missing). The
+// extraction keeps only quoted identifiers, which in that
+// table are exactly the keys: signatures and descriptions
+// all contain spaces or punctuation.
+fn check_lsp_builtins(builtins: [string]) {
+    let names = extract_names("tools/ache-lsp",
+        "BUILTINS = {", true)
+    check_same("builtin names drift", "check", builtins,
+        "ache-lsp", names)
+    pass("PASS lsp builtins sync")
+}
+
 fn check_documented(builtins: [string]) {
     let docs = read_rel("docs/language.md")
     for name in builtins {
@@ -6444,12 +6458,13 @@ fn main() {
     check_reserved_type_names()
     check_init_depth()
     check_documented(builtins)
+    check_lsp_builtins(builtins)
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 52 {
+    if pass_count != 53 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 52")
+            + " want 53")
     }
     print("PASS tests/run.ache shadow checks")
 }
