@@ -268,30 +268,32 @@ fn text_is_letter(b: int) -> bool {
 }
 
 fn text_title(s: string) -> string {
+    // Byte by byte: slicing each word out of the source
+    // rescans the whole string per word, which made long
+    // prose quadratic. The first letter of a run is
+    // uppercased, the rest lowercased, and any non-letter
+    // resets the run (the apostrophe quirk included).
+    // Non-ASCII bytes count as letters and pass through.
     let mut parts = split("", ",")
+    let n = len(s)
     let mut i = 0
     let mut prev_letter = false
-    while i < len(s) {
-        let b = byte_at(s, i)
+    while i < n {
+        let mut b = byte_at(s, i)
         if text_is_letter(b) {
-            let mut j = i
-            while j < len(s) && text_is_letter(byte_at(s, j)) {
-                j += 1
-            }
-            let word = slice(s, i, j)
             if prev_letter {
-                push(parts, lower(word))
-            } else {
-                push(parts, upper(slice(word, 0, 1)) +
-                    lower(slice(word, 1, len(word))))
+                if b >= 65 && b <= 90 {
+                    b += 32
+                }
+            } else if b >= 97 && b <= 122 {
+                b -= 32
             }
             prev_letter = true
-            i = j
         } else {
-            push(parts, slice(s, i, i + 1))
             prev_letter = false
-            i += 1
         }
+        push(parts, chr(b))
+        i += 1
     }
     return join(parts, "")
 }
