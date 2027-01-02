@@ -64,6 +64,19 @@ skips (exit 0) off Linux x86-64, so check for its
 alone. If your change touches native code, this suite must pass;
 otherwise say so in the pull request.
 
+### Bootstrap tests
+
+`./tests/bootstrap.sh` rebuilds the current compiler from the
+frozen historical seed through the bridge revisions pinned in
+`bootstrap/manifest.toml`, and requires the result to be
+byte-identical to the daily build path. It needs those
+revisions in the local git history (a full clone). The rules
+behind it -- the Bootstrap Subset compiler sources may use,
+and the two-stage rule for new language features -- are in
+`docs/build.md` under "Bootstrap contract". A change that
+makes the compiler sources use a newer feature must move
+`minimum_direct_rev` there first and keep this suite green.
+
 ## Small steps
 
 One small, verified step per commit. Keep each commit (and each
