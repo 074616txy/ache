@@ -64,8 +64,21 @@
 //     it, the enum-builtin through insert fs/sort
 //     fixtures after those (carried by the fs/sort corpus
 //     below; their reject neighbours ride the reject
+//     corpus), the float-classification through
+//     trim_chars fixtures, and the clear/truncate and
+//     pad through exponent/hex-arm fixtures (their
+//     reject sites ride the reject corpus). Exit code,
 //     corpus), and the float-classification through
 //     trim_chars fixtures (their reject sites ride
+//     the reject corpus), and the hex-arm through
+//     mutable-alias-chain fixtures (rawcr through
+//     nested-binder named fixtures; their reject
+//     sites ride the reject corpus). Exit code,
+//     stdout and stderr must match exactly, and the
+//     exit code must be 0 or 1.
+//     the reject corpus), and the arrayalias fixture
+//     with the json/csv/builder/test/args std drivers
+//     after it (their reject neighbours likewise ride
 //     the reject corpus). Exit code, stdout and
 //     stderr must match exactly, and the exit code
 //     must be 0 or 1.
@@ -88,8 +101,9 @@
 //     fs/sort, field/string and arena/literal stretches
 //     and the std driver concatenations. Exit code and
 //     stderr must match exactly, output non-empty exactly
-//     on accept, verdicts pinned. Only the
-//     examples/compiler emit glob stays in run.sh.
+//     on accept, verdicts pinned, and the
+//     examples/compiler emit glob (every tree source
+//     once; the shell ran it twice).
 //
 // Extraction follows the shell originals: the function body
 // runs from the line holding the marker to the first line
@@ -3144,6 +3158,147 @@ fn check_diff_float_arena() {
     pass("PASS check_diff float/arena corpus (proc_run)")
 }
 
+// Clear/truncate and pad-through-exponent-arm check_diff
+// stretches of run.sh: clear, truncate, pad, fill,
+// zerolit, the five zerolitdup spellings (the shell
+// loop over four duplicate-arm variants plus the
+// pinned first one), zerolitlong, hex, badhex,
+// floatbig, floattiny, floatbound, floatexp and
+// exparm, sources verbatim from the shell printf
+// fixtures in shell order; the generated long-literal
+// fixtures are rebuilt with repeat at the same lengths
+// the shell head -c pipelines used. The twenty-three
+// reject-file check_diff sites inside these ranges
+// ride the reject corpus above with diff=true (the
+// stray repeat after exparm rechecked the negative
+// zero exponent arm, already covered there), so they
+// are not duplicated here. The shell check_diff lines
+// for these stretches are deleted; this corpus and
+// the reject corpus own them now.
+fn check_diff_clear_literal() {
+    let labels = [
+        "clear",
+        "truncate",
+        "pad",
+        "fill",
+        "zerolit",
+        "zerolitdup",
+        "zerolitdup-1",
+        "zerolitdup-2",
+        "zerolitdup-3",
+        "zerolitdup-4",
+        "zerolitlong",
+        "hex",
+        "badhex",
+        "floatbig",
+        "floattiny",
+        "floatbound",
+        "floatexp",
+        "exparm"]
+    let sources = [
+        "fn main() { let mut xs = [1, 2, 3]; clear(xs); print(len(xs)); push(xs, 9); print(xs[0]); clear(xs); clear(xs); print(len(xs)); let mut ws = [\"a\", \"b\"]; clear(ws); print(len(ws)); push(ws, \"z\"); print(join(ws, \"|\")) }\n",
+        "fn main() { let mut xs = [1, 2, 3, 4]; truncate(xs, 2); print(len(xs)); print(xs[0] + xs[1]); truncate(xs, 2); print(len(xs)); push(xs, 9); print(xs[2]); truncate(xs, 0); print(len(xs)); let mut ws = [\"a\", \"b\", \"c\"]; truncate(ws, 1); print(join(ws, \"|\")); let mut zs = [5, 6, 7]; truncate(zs, pop(zs) - 5); print(len(zs)); print(zs[0] + zs[1]) }\n",
+        "fn pad_row(width: int, s: string) -> string { return pad_left(\"\", width + 2, \" \") + s + pad_right(s, width, \" \") }\nfn main() { print(pad_left(\"42\", 5, \"0\")); print(pad_right(\"ab\", 5, \"xy\")); print(pad_left(\"hello\", 3, \"0\")); print(pad_right(\"hi\", -1, \"x\")); print(pad_left(\"hi\", 2, \"\")); print(pad_left(\"\", 3, \"ab\")); print(\"[\" + pad_row(4, \"hi\") + \"]\") }\n",
+        "fn main() { print(len(repeat(\"x\", 100000))); print(byte_at(repeat(\"x\", 100000), 99999)); print(len(repeat(\"abc\", 100000))); print(slice(repeat(\"abc\", 100000), 299991, 300000)); print(slice(repeat(\"abcdefghij\", 10000), 99990, 100000)); print(repeat(\"ab\", 16)); print(repeat(\"ab\", 17)); print(slice(pad_left(\"x\", 100001, \"=-\"), 99996, 100001)); print(slice(pad_right(\"ab\", 100000, \"xyz\"), 99997, 100000)); print(pad_left(\"x\", 33, \"=-\")); print(len(pad_right(\"\", 99999, \"abcdefg\"))); print(slice(pad_right(\"\", 99999, \"abcdefg\"), 99993, 99999)) }\n",
+        "fn main() { print(0_010); print(0_08); print(0_); print(000_); print(00_010); print(0__010); print(010); print(-0_010); print(0_0); print(0_010.5); print(0_.5); print(0_0e1_0); print(0x_010); print(-0_9223372036854775808); print(match 10 { 0_010 => 1, _ => 2 }); print(match 8 { 010 => 1, 0_08 => 2, _ => 3 }) }\n",
+        "fn main() { print(match 10 { 0_010 => 1, 10 => 2, _ => 3 }) }\n",
+        "fn main() { print(match 10 { 010 => 1, 0_010 => 2, _ => 3 }) }\n",
+        "fn main() { print(match 0 { 0_ => 1, 0 => 2, _ => 3 }) }\n",
+        "fn main() { print(match 0 { -0_ => 1, 0_0 => 2, _ => 3 }) }\n",
+        "fn main() { print(match 0 - 9223372036854775807 - 1 { -0_9223372036854775808 => 1, -9223372036854775808 => 2, _ => 3 }) }\n",
+        "fn main() { print(0_" + repeat("0", 200000) + "_1) }\n",
+        "fn main() { print(0xFF); print(0X10); print(0xdead_beef); print(0x0); print(-0xA); print(0x7FFFFFFFFFFFFFFF); print(0xCC & 0x0F); let x = 0x2A; print(match x { 0x2a => 1, _ => 0 }) }\n",
+        "fn main() { print(0x) }\n",
+        "fn main() { print(" + repeat("9", 400) + ".0) }\n",
+        "fn main() { print(0." + repeat("0", 400) + "1) }\n",
+        "fn main() { print(17976931348623157" + repeat("0", 292) + ".0); print(0." + repeat("0", 323) + "5) }\n",
+        "fn main() { print(1e3); print(1.5e-3); print(2E+2); print(0e-999); print(0.0e999); print(str_float(1.7976931348623157e308)); print(str_float(5e-324)); print(1_0e1_0) }\n",
+        "fn main() { print(match 1.5e3 { 1e3 => 1, 1.5e3 => 2, _ => 3 }) }\n"]
+    let wants = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0]
+    if len(labels) != len(sources)
+    || len(labels) != len(wants) {
+        fail("FAIL check_diff clear/literal length drift")
+    }
+    let mut i = 0
+    while i < len(labels) {
+        let rc = check_diff_source("clear/literal "
+            + labels[i], sources[i])
+        expect_rc("clear/literal " + labels[i],
+            wants[i], rc)
+        i += 1
+    }
+    pass("PASS check_diff clear/literal corpus (proc_run)")
+}
+
+// Middle check_diff slice of run.sh (sites 37-71
+// of the 107 remaining, in file order): the hex
+// negative-zero/trailing-ident reject sites, then
+// rawcr, trigraph, clit, dupstr, dupstr2,
+// nodupstr, longarm, copy-builtin, slicearray,
+// the slice reject sites, envset, envseq, the
+// env/cwd reject sites, cwd, noopstr, ops2,
+// nested-binder and the mutable-alias direct/map/
+// string-array/chain reject sites. The fifteen
+// named fixtures below carry their shell
+// printf/generated sources verbatim (clit via
+// from_bytes, longarm rebuilt with repeat, cwd
+// with the scratch path spliced in), in shell
+// order, verdicts pinned: dupstr, dupstr2 and
+// longarm reject, the rest accept. The twenty
+// reject-file check_diff sites in this slice
+// ride the reject corpus above with diff=true,
+// so they are not duplicated here. The shell
+// check_diff lines for this slice are deleted;
+// this corpus and the reject corpus own them now.
+fn check_diff_string_env() {
+    let labels = [
+        "rawcr",
+        "trigraph",
+        "clit",
+        "dupstr",
+        "dupstr2",
+        "nodupstr",
+        "longarm",
+        "copy-builtin",
+        "slicearray",
+        "envset",
+        "envseq",
+        "cwd",
+        "noopstr",
+        "ops2",
+        "nested-binder"]
+    let sources = [
+        "fn main() { print(len(\"a\rb\")); print(\"a\rb\" == \"a\\rb\"); print(match \"x\ry\" { \"x\\ry\" => 7, _ => 0 }) }\n",
+        "fn main() { print(len(\"??/n\")); print(\"??/n\"); print(len(\"a??/\")); print(\"a??/\"); print(\"???/\"); print(len(\"????/\")); print(\"??=??(??)??!??<??>??-??'\"); print(match \"??/\" { \"??/\" => 1, _ => 0 }) }\n",
+        from_bytes([102, 110, 32, 109, 97, 105, 110, 40, 41, 32, 123, 32, 112, 114, 105, 110, 116, 40, 34, 97, 226, 128, 174, 98, 57, 32, 99, 97, 102, 195, 169, 32, 1, 127, 255, 226, 128, 166, 34, 41, 32, 125, 10]),
+        "fn main() { print(match \"a\tb\" { \"a\\tb\" => 1, \"a\tb\" => 2, _ => 0 }) }\n",
+        "fn main() { print(match \"a\rb\" { \"a\\rb\" => 1, \"a\rb\" => 2, _ => 0 }) }\n",
+        "fn main() { print(match \"a\tb\" { \"a\\tb\" => 1, \"a\\rc\" => 2, _ => 0 }) }\n",
+        "fn main() { print(match \"x\" { \"" + repeat("a", 100000) + "\\t\" => 1, \"" + repeat("a", 100000) + "\t\" => 2, _ => 0 }) }\n",
+        "fn main() { let a = [1, 2]; let mut b = copy(a); push(b, 3); b[0] = 9; print(len(a)); print(a[0]); print(len(b)); print(b[0]); let mut m = map_new(); map_set(m, \"k\", 1); let mut n = copy(m); map_set(n, \"k\", 7); map_set(n, \"j\", 8); print(map_len(m)); print(map_get(m, \"k\")); print(map_len(n)); print(map_get(n, \"k\")); let s = \"hi\"; let mut t = copy(s); t += \"!\"; print(s); print(t); let mut xs = [3, 1, 2]; let mut ys = xs; push(ys, 4); print(len(xs)); let zs = xs; sort(xs); print(zs[0]); print(len(zs)); let mut w = match 1 { 1 => copy(a), _ => [9] } push(w, 5); print(len(a)); print(len(w)) }\n",
+        "fn main() { let xs = [10, 20, 30, 40]; let mid = slice(xs, 1, 3); print(len(mid)); print(mid[0]); print(mid[1]); print(len(slice(xs, 0, 0))); print(len(slice(xs, 4, 4))); print(len(slice(xs, 0, 4))); let mut tail = slice(xs, 2, 4); push(tail, 50); tail[0] = 99; print(len(xs)); print(xs[2]); print(len(tail)); print(tail[0]); let words = [\"ache\", \"blood\", \"ache\"]; print(join(slice(words, 1, 3), \"-\")); print(join(slice(words, 0, 1), \"-\")); print(len(slice(words, 3, 3))); let rev = [40, 10, 30]; let mut sorted = slice(rev, 0, 3); sort(sorted); print(sorted[0]); print(rev[0]); print(slice(\"abcdef\", 1, 4)); print(slice(\"abc\", 3, 3) == \"\") }\n",
+        "fn main() { print(env_get(\"ACHE_TEST_NEW\")); print(env_set(\"ACHE_TEST_NEW\", \"one\")); print(env_get(\"ACHE_TEST_NEW\")); let before = env_get(\"ACHE_TEST_NEW\"); print(env_set(\"ACHE_TEST_NEW\", \"second\")); print(before); print(len(before)); print(env_get(\"ACHE_TEST_NEW\")); print(env_set(\"ACHE_TEST_NEW\", \"\")); print(env_has(\"ACHE_TEST_NEW\")); print(len(env_get(\"ACHE_TEST_NEW\"))); print(env_set(\"\", \"x\")); print(env_set(\"A=B\", \"x\")); print(env_unset(\"ACHE_TEST_NEW\")); print(env_has(\"ACHE_TEST_NEW\")); print(env_unset(\"ACHE_TEST_NEW\")); print(env_unset(\"\")); print(env_unset(\"A=B\")) }\n",
+        "let mut n = 0\nfn key() -> string { n = n + 1; return \"ACHE_TEST_SEQ\" }\nfn val() -> string { n = n + 10; return str(n) }\nfn main() { print(env_set(key(), val())); print(env_get(\"ACHE_TEST_SEQ\")); print(n) }\n",
+        "fn main() { print(pid() > 0); print(pid() == pid()); print(chdir(\"" + scratch + "/ache-cwdtest\")); print(ends_with(cwd(), \"/ache-cwdtest\")); let before = cwd(); print(chdir(\"sub\")); print(ends_with(cwd(), \"/ache-cwdtest/sub\")); print(ends_with(before, \"/ache-cwdtest\")); print(write_file(\"rel.txt\", \"hi\")); print(read_file(\"rel.txt\")); print(chdir(\"..\")); print(ends_with(cwd(), \"/ache-cwdtest\")); print(chdir(\"" + scratch + "/ache-no-such-dir-xyz\")); print(chdir(\"\")); print(chdir(\"/etc/passwd\")); print(ends_with(cwd(), \"/ache-cwdtest\")) }\n",
+        "fn main() { print(\"[\" + trim(\"  hi\") + \"]\"); print(\"[\" + trim(\"hi\") + \"]\"); print(upper(\"ABC\")); print(lower(\"abc\")); print(upper(\"123abc\")); print(replace(\"abc\", \"z\", \"q\")); print(replace(\"abc\", \"b\", \"b\")); print(repeat(\"abc\", 1)); print(\"[\" + slice(\"abc\", 0, 3) + \"]\"); print(\"[\" + slice(\"abc\", 1, 1) + \"]\"); print(\"abc\" + \"\"); print(\"\" + \"abc\"); print(chr(65) + chr(65) + chr(255) == \"AA\" + chr(255)); print(trim_chars(\"xxhi\", \"x\")); print(trim_chars(\"hi\", \"\")) }\n",
+        "enum E { A, B } fn f(x: int) -> int { return x } fn main() { let mut a = 8; let mut b = 2; a += b; a -= 1; a *= 2; a /= 3; a %= 4; print(a == 2); print(a != b); print(a <= b); print(a >= b); print(a > 0 && b > 0); print(a > 9 || b > 0); print(f(a << 2)); print(a >> 1); print(match E.B { E.A => 1, E.B => 2 }); for i in 0..3 { print(i) } let mut c = 12; c &= 10; c |= 3; c ^= 5; c <<= 1; c >>= 2; print(c); let mut s = \"x\"; s += \"y\"; print(s) }\n",
+        "enum E { A(int), B } fn main() { let a = [1]; let mut b = match E.A(5) { E.A(a) => match E.A(6) { E.A(x) => a, _ => 9 }, _ => 8 } print(b) }\n"]
+    let wants = [0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+    if len(labels) != len(sources)
+    || len(labels) != len(wants) {
+        fail("FAIL check_diff string/env length drift")
+    }
+    let mut i = 0
+    while i < len(labels) {
+        let rc = check_diff_source("string/env "
+            + labels[i], sources[i])
+        expect_rc("string/env " + labels[i],
+            wants[i], rc)
+        i += 1
+    }
+    pass("PASS check_diff string/env corpus (proc_run)")
+}
+
 fn check_check_diff_corpus() {
     build_ache_check()
     check_diff_tree_files()
@@ -3157,6 +3312,8 @@ fn check_check_diff_corpus() {
     check_diff_fs_builtins()
     check_diff_named_mid()
     check_diff_float_arena()
+    check_diff_clear_literal()
+    check_diff_string_env()
     check_diff_named_early()
     check_diff_named_types()
     check_emit_lambda_bad()
@@ -4911,6 +5068,112 @@ fn check_diff_late_drivers() {
     pass("PASS check_diff late driver corpus (proc_run)")
 }
 
+// Alias/driver check_diff stretch of run.sh, in shell
+// order: the arrayalias fixture, then the json, csv,
+// builder (api and differential), test (pass and fail),
+// testing-example and args std drivers. Each driver is
+// std/<lib>.ache plus a main; run.sh still generates
+// that main from a heredoc for its build/run and
+// differential assertions, so the main is extracted
+// from run.sh here instead of duplicated, exactly as
+// the late drivers above do: the fixture check_diff
+// sees is byte-identical to the shell one by
+// construction, and a missing, duplicated or resized
+// heredoc fails loudly (main lengths are pinned). The
+// testing example is std/test.ache plus
+// examples/testing.ache, like the json-pretty and
+// csv-sum concatenations above. The twenty-eight
+// reject-file check_diff sites inside this range ride
+// the reject corpus with diff=true, so they are not
+// duplicated here. Every fixture accepts; verdicts
+// are pinned. The shell check_diff lines for this
+// stretch are deleted; this corpus and the reject
+// corpus own them now.
+fn check_diff_alias_drivers() {
+    build_ache_check()
+    let alias = write_scratch("arrayalias.ache",
+        "struct Bag { xs: [int] }\n"
+        + "enum E { V([int]), N }\n"
+        + "fn view(xs: [int]) -> int { return len(xs) }\n"
+        + "fn main() {\n"
+        + "    let mut a = [1, 2]\n"
+        + "    let mut b = Bag(a)\n"
+        + "    push(b.xs, 3)\n"
+        + "    print(len(a))\n"
+        + "    let mut c = b\n"
+        + "    push(c.xs, 4)\n"
+        + "    print(len(a))\n"
+        + "    print(view(a))\n"
+        + "    print(match E.V(a) { E.V(xs) => len(xs), E.N => 0 })\n"
+        + "    let mut parts = split(\"a,b\", \",\")\n"
+        + "    push(parts, \"c\")\n"
+        + "    print(join(parts, \"-\"))\n"
+        + "    let mut copied = copy(b.xs)\n"
+        + "    push(copied, 9)\n"
+        + "    print(len(a))\n"
+        + "    print(len(copied))\n"
+        + "}\n")
+    expect_rc("check arrayalias", 0,
+        check_diff("arrayalias", alias))
+    let names = ["json-driver", "csv-driver",
+        "builder-api", "builder-diff", "test-pass",
+        "test-fail", "args-driver"]
+    let libs = ["json", "csv", "builder", "builder",
+        "test", "test", "args"]
+    let main_lens = [226, 219, 1086, 1681, 631, 470,
+        1288]
+    if len(names) != len(libs)
+    || len(names) != len(main_lens) {
+        fail("FAIL alias driver corpus length drift")
+    }
+    let shell = read_rel("tests/run.sh")
+    let mut i = 0
+    while i < len(names) {
+        let name = names[i]
+        let marker = "cat >> \"$T/ache-" + name +
+            ".ache\" <<'EOF'\n"
+        let start = index_of(shell, marker)
+        if start < 0 {
+            fail("FAIL alias driver " + name
+                + " heredoc not found in tests/run.sh")
+        }
+        if index_of_from(shell, marker,
+            start + len(marker)) >= 0 {
+            fail("FAIL alias driver " + name
+                + " heredoc duplicated in tests/run.sh")
+        }
+        let body_start = start + len(marker)
+        let body_end = index_of_from(shell, "\nEOF\n",
+            body_start)
+        if body_end < 0 {
+            fail("FAIL alias driver " + name
+                + " heredoc unterminated in tests/run.sh")
+        }
+        let main_src = slice(shell, body_start,
+            body_end + 1)
+        if len(main_src) != main_lens[i] {
+            fail("FAIL alias driver " + name
+                + " main length " + str(len(main_src))
+                + " want " + str(main_lens[i]))
+        }
+        let path = write_scratch(name + ".ache",
+            read_rel("std/" + libs[i] + ".ache")
+            + main_src)
+        expect_rc("check " + name, 0,
+            check_diff(name, path))
+        if name == "test-fail" {
+            let testing = write_scratch(
+                "ex-testing.ache",
+                read_rel("std/test.ache")
+                + read_rel("examples/testing.ache"))
+            expect_rc("check ex-testing", 0,
+                check_diff("ex-testing", testing))
+        }
+        i += 1
+    }
+    pass("PASS check_diff alias/driver corpus (proc_run)")
+}
+
 // emit_diff differential, first portion of run.sh: the
 // emitter written in Ache must agree with the seed check
 // command on exit code (0 accept / 1 reject only) and
@@ -4928,10 +5191,11 @@ fn check_diff_late_drivers() {
 // Fixture sources are verbatim from run.sh, in shell
 // order, with the accept/reject verdict pinned where
 // run.sh pins it by building, running or rejecting the
-// fixture. The examples/compiler emit glob stays in
-// run.sh: emitting every compiler source would add
-// several seconds to a runner that already runs under
-// the suite timeout. The named-fixture, CR, separator
+// fixture. The examples/compiler emit glob closes
+// the emit corpus below: one pass over the tree
+// (the shell ran it twice) costs a few seconds,
+// less than the two shell loops it replaces. The
+// named-fixture, CR, separator
 // and greediness emit_diff shell lines are deleted;
 // this corpus is authoritative for them. The tail and
 // named corpora below likewise own every other
@@ -5924,6 +6188,51 @@ fn check_emit_named_drivers() {
     pass("PASS emit_diff std driver corpus (proc_run)")
 }
 
+// The examples/compiler emit glob of run.sh: the
+// self-hosted emitter against seed check on every
+// examples/*.ache, the vision fixture and
+// compiler/*.ache, enumerated with list_dir exactly
+// as the check_diff tree corpus does. run.sh ran the
+// glob twice (the second loop was the first minus
+// the vision fixture); one pass here keeps every
+// file covered once, and the accept/reject split is
+// pinned to the same 25/6 as the check_diff tree, so
+// a verdict flip on either side fails. The shell
+// loops and the shell emit_diff helper are deleted;
+// this corpus owns the glob now.
+fn check_emit_tree_files() {
+    let mut accepts = 0
+    let mut rejects = 0
+    for name in ache_files_in("examples") {
+        if emit_diff("examples/" + name,
+            "examples/" + name) == 0 {
+            accepts += 1
+        } else {
+            rejects += 1
+        }
+    }
+    if emit_diff("examples/vision/hello.ache",
+        "examples/vision/hello.ache") == 0 {
+        accepts += 1
+    } else {
+        rejects += 1
+    }
+    for name in ache_files_in("compiler") {
+        if emit_diff("compiler/" + name,
+            "compiler/" + name) == 0 {
+            accepts += 1
+        } else {
+            rejects += 1
+        }
+    }
+    if accepts != 25 || rejects != 6 {
+        fail("FAIL emit_diff tree verdicts accepts="
+            + str(accepts) + " rejects=" + str(rejects)
+            + " want 25/6")
+    }
+    pass("PASS emit_diff examples/compiler (proc_run)")
+}
+
 fn check_emit_corpus() {
     // check_check_diff_tail, run just before this, built
     // the self-hosted checker at this path.
@@ -5939,6 +6248,7 @@ fn check_emit_corpus() {
     check_emit_named_types2()
     check_emit_named_arena()
     check_emit_named_drivers()
+    check_emit_tree_files()
 }
 
 fn check_proc_corpus() {
@@ -5967,14 +6277,15 @@ fn check_proc_corpus() {
     check_accept_corpus()
     check_check_diff_tail()
     check_diff_late_drivers()
+    check_diff_alias_drivers()
     check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
-    if check_diff_count != 791
-    || emit_diff_count != 674 {
+    if check_diff_count != 833
+    || emit_diff_count != 705 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 791/674")
+            + str(emit_diff_count) + " want 833/705")
     }
 }
 
@@ -6018,9 +6329,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 48 {
+    if pass_count != 52 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 47")
+            + " want 52")
     }
     print("PASS tests/run.ache shadow checks")
 }

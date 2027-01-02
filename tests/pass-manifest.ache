@@ -1,0 +1,1442 @@
+// PASS manifest guard, written in Ache. This replaces the
+// shell original (tests/pass-manifest.sh, deleted): the
+// checks and the tests/pass-manifest.txt format are the
+// same, so a deleted PASS group still fails loudly instead
+// of silently shrinking the suite.
+//
+// Usage:
+//   pass-manifest static <repo-root> <pin-file>
+//   pass-manifest runtime <repo-root> <file> <output-log>
+//       <pin-file>
+//
+// The static check requires every PASS line in the
+// manifest to still exist exactly once in its source (a
+// second copy printed unconditionally would keep the
+// runtime check green after the group's own checks were
+// deleted), no unlisted PASS line to appear in a wrapper,
+// every listed SKIP line to occur as often as the manifest
+// says, and every corpus count to match exactly. The
+// runtime check requires every required PASS line for one
+// file to have actually been printed; a conditional line
+// may print one of its listed SKIP prefixes instead, but
+// printing neither is a stub, not a skip. PASS lookups are
+// anchored at line start (after indentation) so commenting
+// a PASS line out does not satisfy them, and a shell
+// PASS/SKIP echo carrying a redirection or a pipe fails:
+// the wrappers' echo recorder would still record it for
+// the runtime check even though nothing reached stdout.
+// A PASS/SKIP echo ending in a line continuation fails
+// too, for the same reason. Corpus counts ignore comment
+// and fn-definition lines, so commenting an entry out (or
+// adding a commented copy of a deleted one) cannot keep
+// the count green. A bare write_file/append_file/
+// write_bytes statement in an .ache wrapper fails: an
+// unchecked fixture write leaves stale input in place for
+// the checks that follow. SKIP lines are inventoried in
+// both directions: a stray SKIP echo could otherwise
+// satisfy a conditional group whose checks were stubbed
+// out, and deleting a sub-check's SKIP line would shrink
+// coverage silently. Shell sources are read with heredoc
+// bodies removed, so a PASS, SKIP or corpus line inside a
+// fixture heredoc counts for nothing.
+//
+// The manifest hash is pinned by the static check and
+// re-verified at runtime, so a mid-run write that shrinks
+// the manifest cannot turn the runtime check green. The
+// shell original kept the pin in a shell variable; static
+// and runtime are separate processes now, so the pin lives
+// in a scratch file the wrapper hands to both. A missing
+// pin file fails the runtime check instead of skipping
+// the comparison: the wrappers always run static first.
+//
+// This file is in the reverse inventory too, so its own
+// PASS lines are listed in the manifest and the bare-write
+// ban applies here. It only uses builtins the stage0 seed
+// already has, so the wrappers build it with the seed
+// right after verifying the seed hash, before any other
+// check runs. Failures print FAIL lines and exit 1; usage
+// errors exit 2.
+
+let mut root = ""
+let mut fails = 0
+
+// Manifest entries, in file order.
+let mut e_kind: [string] = []
+let mut e_file: [string] = []
+let mut e_a: [string] = []
+let mut e_b: [string] = []
+
+// Source cache: each referenced file is read once. Lines
+// live in one flat array; c_off/c_cnt slice it per file.
+// Opener lines (echo/print/pass with a quoted literal) are
+// extracted the same way: op_text holds the quoted text,
+// op_kind the opener spelling (0 echo+space, 1 echo,
+// 2 print(, 3 print(+space, 4 pass(, 5 pass(+space).
+let mut c_name: [string] = []
+let mut c_off: [int] = []
+let mut c_cnt: [int] = []
+let mut c_ooff: [int] = []
+let mut c_ocnt: [int] = []
+let mut c_missing: [int] = []
+let mut all_lines: [string] = []
+let mut op_text: [string] = []
+let mut op_kind: [int] = []
+
+fn fail(msg: string) {
+    print(msg)
+    fails += 1
+}
+
+fn write_or_fail(path: string, content: string) {
+    if !write_file(path, content) {
+        print("FAIL pass manifest: cannot write " + path)
+        exit(1)
+    }
+}
+
+fn is_space_byte(b: int) -> bool {
+    return b == 32 || b == 9 || b == 10 || b == 11 ||
+        b == 12 || b == 13
+}
+
+fn is_word_byte(b: int) -> bool {
+    return b == 95 || (b >= 48 && b <= 57) ||
+        (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+fn indent_len(s: string) -> int {
+    let mut i = 0
+    while i < len(s) && is_space_byte(byte_at(s, i)) {
+        i += 1
+    }
+    return i
+}
+
+fn starts_at(s: string, pos: int, prefix: string) -> bool {
+    if pos < 0 || pos + len(prefix) > len(s) {
+        return false
+    }
+    return slice(s, pos, pos + len(prefix)) == prefix
+}
+
+// FNV-1a over the manifest bytes, plus its length. This
+// only has to notice a change within one suite run, so it
+// does not need to be a cryptographic hash. The offset
+// basis is spelled as its signed 64-bit value.
+fn manifest_pin(content: string) -> string {
+    let mut h = -3750763034362895579
+    let mut i = 0
+    while i < len(content) {
+        h = (h ^ byte_at(content, i)) * 1099511628211
+        i += 1
+    }
+    return str(len(content)) + ":" + str(h)
+}
+
+fn manifest_path() -> string {
+    return root + "/tests/pass-manifest.txt"
+}
+
+// Split one manifest line the way the shell original's
+// tab-IFS read did: tab runs separate the first three
+// parts, the fourth field keeps the rest verbatim
+// (embedded tabs included), and leading/trailing tabs are
+// dropped. A line with fewer parts leaves the rest "".
+fn parse_entry(line: string) {
+    let n = len(line)
+    let mut pos = 0
+    let mut parts: [string] = []
+    let mut f = 0
+    while f < 3 {
+        while pos < n && byte_at(line, pos) == 9 {
+            pos += 1
+        }
+        let start = pos
+        while pos < n && byte_at(line, pos) != 9 {
+            pos += 1
+        }
+        push(parts, slice(line, start, pos))
+        f += 1
+    }
+    while pos < n && byte_at(line, pos) == 9 {
+        pos += 1
+    }
+    let mut end = n
+    while end > pos && byte_at(line, end - 1) == 9 {
+        end -= 1
+    }
+    push(e_kind, parts[0])
+    push(e_file, parts[1])
+    push(e_a, parts[2])
+    push(e_b, slice(line, pos, end))
+}
+
+// Read and parse the manifest. Returns its content, or ""
+// after printing the missing-manifest failure.
+fn load_manifest() -> string {
+    let path = manifest_path()
+    if !is_file(path) {
+        print("FAIL pass manifest missing: " + path)
+        return ""
+    }
+    let content = read_file(path)
+    for line in lines(content) {
+        parse_entry(line)
+    }
+    return content
+}
+
+// The heredoc delimiter a shell line opens, or "". Only
+// uppercase-word delimiters count, as in the shell
+// original: that shape keeps shift expressions in fixture
+// strings (1 << bits) from opening a phantom heredoc.
+fn heredoc_delim(line: string) -> string {
+    let n = len(line)
+    let mut i = 0
+    while i + 1 < n {
+        if byte_at(line, i) == 60 && byte_at(line, i + 1) == 60 {
+            let mut j = i + 2
+            if j < n && byte_at(line, j) == 45 {
+                j += 1
+            }
+            if j < n && byte_at(line, j) == 39 {
+                j += 1
+            }
+            if j < n && byte_at(line, j) >= 65 &&
+                    byte_at(line, j) <= 90 {
+                let start = j
+                j += 1
+                while j < n && (is_word_byte(byte_at(line, j)) &&
+                        !(byte_at(line, j) >= 97 &&
+                        byte_at(line, j) <= 122)) {
+                    j += 1
+                }
+                return slice(line, start, j)
+            }
+        }
+        i += 1
+    }
+    return ""
+}
+
+// Read one source file into the cache (shell wrappers with
+// heredoc bodies removed) and extract its opener lines.
+// A missing file caches as empty, so the lookups against
+// it fail as deleted groups, as they did when grep found
+// nothing to read.
+fn load_file(name: string) -> int {
+    let mut i = 0
+    while i < len(c_name) {
+        if c_name[i] == name {
+            return i
+        }
+        i += 1
+    }
+    let idx = len(c_name)
+    push(c_name, name)
+    push(c_off, len(all_lines))
+    push(c_cnt, 0)
+    push(c_ooff, len(op_text))
+    push(c_ocnt, 0)
+    push(c_missing, 0)
+    let path = root + "/" + name
+    if !is_file(path) {
+        c_missing[idx] = 1
+        return idx
+    }
+    let strip = name == "tests/run.sh" ||
+        name == "tests/native.sh"
+    let mut heredoc = ""
+    for line in lines(read_file(path)) {
+        if heredoc != "" {
+            let t = indent_len(line)
+            if slice(line, t, len(line)) == heredoc {
+                heredoc = ""
+            }
+            continue
+        }
+        push(all_lines, line)
+        c_cnt[idx] += 1
+        if strip {
+            heredoc = heredoc_delim(line)
+        }
+        // Opener extraction: an indented echo/print(/pass(
+        // immediately followed by a quoted literal, with at
+        // most one space before the quote.
+        let at = indent_len(line)
+        let mut kind = -1
+        let mut q = -1
+        if starts_at(line, at, "echo") {
+            let mut j = at + 4
+            if j < len(line) && byte_at(line, j) == 32 {
+                kind = 0
+                j += 1
+            } else {
+                kind = 1
+            }
+            if j < len(line) && byte_at(line, j) == 34 {
+                q = j
+            }
+        } else if starts_at(line, at, "print(") {
+            let mut j = at + 6
+            if j < len(line) && byte_at(line, j) == 32 {
+                kind = 3
+                j += 1
+            } else {
+                kind = 2
+            }
+            if j < len(line) && byte_at(line, j) == 34 {
+                q = j
+            }
+        } else if starts_at(line, at, "pass(") {
+            let mut j = at + 5
+            if j < len(line) && byte_at(line, j) == 32 {
+                kind = 5
+                j += 1
+            } else {
+                kind = 4
+            }
+            if j < len(line) && byte_at(line, j) == 34 {
+                q = j
+            }
+        }
+        if q >= 0 {
+            let close_at = index_of_from(line, "\"", q + 1)
+            let mut text = ""
+            if close_at < 0 {
+                text = slice(line, q + 1, len(line))
+            } else {
+                text = slice(line, q + 1, close_at)
+            }
+            push(op_text, text)
+            push(op_kind, kind)
+            c_ocnt[idx] += 1
+        }
+    }
+    return idx
+}
+
+fn kind_matches(kind: int, mode: int) -> bool {
+    // mode 0: shell echo with one space; mode 1: .ache
+    // print(/pass( with no space; mode 2: any opener.
+    if mode == 0 {
+        return kind == 0
+    }
+    if mode == 1 {
+        return kind == 2 || kind == 4
+    }
+    return true
+}
+
+// Count source lines whose opener-quoted text starts with
+// prefix. A prefix containing a quote cannot be decided
+// from the extracted text, so that case rescans raw lines
+// for the literal opener spelling plus prefix.
+fn count_opener(idx: int, prefix: string, mode: int) -> int {
+    let mut n = 0
+    if contains(prefix, "\"") {
+        let mut i = 0
+        while i < c_cnt[idx] {
+            let line = all_lines[c_off[idx] + i]
+            let at = indent_len(line)
+            let mut hit = false
+            if mode == 0 || mode == 2 {
+                hit = hit || starts_at(line, at,
+                    "echo \"" + prefix)
+            }
+            if mode == 2 {
+                hit = hit || starts_at(line, at,
+                    "echo\"" + prefix)
+            }
+            if mode == 1 || mode == 2 {
+                hit = hit || starts_at(line, at,
+                    "print(\"" + prefix)
+                hit = hit || starts_at(line, at,
+                    "pass(\"" + prefix)
+            }
+            if mode == 2 {
+                hit = hit || starts_at(line, at,
+                    "print( \"" + prefix)
+                hit = hit || starts_at(line, at,
+                    "pass( \"" + prefix)
+            }
+            if hit {
+                n += 1
+            }
+            i += 1
+        }
+        return n
+    }
+    let mut i = 0
+    while i < c_ocnt[idx] {
+        let at = c_ooff[idx] + i
+        if kind_matches(op_kind[at], mode) &&
+                starts_with(op_text[at], prefix) {
+            n += 1
+        }
+        i += 1
+    }
+    return n
+}
+
+// ---- grep -E subset for corpus count patterns ----
+// The manifest's count patterns are grep -E patterns, so
+// this is a small ERE engine: alternation, groups,
+// * + ? {m,n}, bracket classes with POSIX names, dot, and
+// ^ $ anchors, compiled to a Thompson NFA and simulated
+// with state sets (no backtracking blowup on a hostile
+// pattern). Word-boundary escapes and backreferences are
+// rejected loudly instead of being silently miscounted.
+
+let mut pat = ""
+let mut ppos = 0
+let mut pfail = 0
+// AST nodes: kind 0 empty, 1 char, 2 any, 3 class,
+// 4 concat, 5 alt, 6 star, 7 plus, 8 quest, 9 repeat,
+// 10 bol, 11 eol. n_v holds the byte or class index.
+let mut n_kind: [int] = []
+let mut n_l: [int] = []
+let mut n_r: [int] = []
+let mut n_v: [int] = []
+let mut n_min: [int] = []
+let mut n_max: [int] = []
+// Character classes as flat 256-entry membership tables.
+let mut cls_bits: [int] = []
+let mut cls_count = 0
+// NFA instructions: op 0 char, 1 any, 2 class, 3 split_inst,
+// 4 bol, 5 eol, 6 match. i_x is the successor (or first
+// split target), i_y the second split target.
+let mut i_op: [int] = []
+let mut i_x: [int] = []
+let mut i_y: [int] = []
+let mut i_v: [int] = []
+let mut nfa_start = 0
+let mut nfa_anchored = 0
+let mut sim_seen: [int] = []
+let mut sim_gen = 0
+let mut sim_cur: [int] = []
+let mut sim_nxt: [int] = []
+
+fn new_node(kind: int, l: int, r: int, v: int) -> int {
+    push(n_kind, kind)
+    push(n_l, l)
+    push(n_r, r)
+    push(n_v, v)
+    push(n_min, 0)
+    push(n_max, 0)
+    return len(n_kind) - 1
+}
+
+fn posix_bit(name: string, b: int) -> int {
+    if name == "space" {
+        if is_space_byte(b) { return 1 }
+        return 0
+    }
+    if name == "blank" {
+        if b == 32 || b == 9 { return 1 }
+        return 0
+    }
+    if name == "digit" {
+        if b >= 48 && b <= 57 { return 1 }
+        return 0
+    }
+    if name == "upper" {
+        if b >= 65 && b <= 90 { return 1 }
+        return 0
+    }
+    if name == "lower" {
+        if b >= 97 && b <= 122 { return 1 }
+        return 0
+    }
+    if name == "alpha" {
+        if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) {
+            return 1
+        }
+        return 0
+    }
+    if name == "alnum" {
+        if is_word_byte(b) && b != 95 { return 1 }
+        return 0
+    }
+    if name == "xdigit" {
+        if (b >= 48 && b <= 57) || (b >= 65 && b <= 70) ||
+                (b >= 97 && b <= 102) {
+            return 1
+        }
+        return 0
+    }
+    if name == "cntrl" {
+        if b < 32 || b == 127 { return 1 }
+        return 0
+    }
+    if name == "graph" {
+        if b > 32 && b < 127 { return 1 }
+        return 0
+    }
+    if name == "print" {
+        if b >= 32 && b < 127 { return 1 }
+        return 0
+    }
+    if name == "punct" {
+        if b > 32 && b < 127 && !is_word_byte(b) { return 1 }
+        return 0
+    }
+    return -1
+}
+
+// Register a class from a 256-entry table; returns its
+// index.
+fn add_class(bits: [int]) -> int {
+    let mut i = 0
+    while i < 256 {
+        push(cls_bits, bits[i])
+        i += 1
+    }
+    cls_count += 1
+    return cls_count - 1
+}
+
+fn blank_bits() -> [int] {
+    let mut bits: [int] = []
+    let mut i = 0
+    while i < 256 {
+        push(bits, 0)
+        i += 1
+    }
+    return bits
+}
+
+// A class for the \s and \w escapes (and negations).
+fn escape_class(e: int) -> int {
+    let mut bits = copy(blank_bits())
+    let mut b = 0
+    while b < 256 {
+        let mut hit = 0
+        if e == 115 || e == 83 {
+            if is_space_byte(b) { hit = 1 }
+        } else {
+            if is_word_byte(b) { hit = 1 }
+        }
+        if e == 83 || e == 87 {
+            hit = 1 - hit
+        }
+        bits[b] = hit
+        b += 1
+    }
+    return add_class(bits)
+}
+
+// Parse a bracket class; ppos is just past '['.
+fn parse_class() -> int {
+    let mut bits = copy(blank_bits())
+    let mut neg = false
+    if ppos < len(pat) && byte_at(pat, ppos) == 94 {
+        neg = true
+        ppos += 1
+    }
+    let mut first = true
+    while ppos < len(pat) &&
+            (byte_at(pat, ppos) != 93 || first) {
+        first = false
+        if starts_at(pat, ppos, "[:") {
+            let close_at = index_of_from(pat, ":]", ppos + 2)
+            if close_at < 0 {
+                pfail = 1
+                return 0
+            }
+            let name = slice(pat, ppos + 2, close_at)
+            let mut b = 0
+            let mut known = true
+            while b < 256 {
+                let bit = posix_bit(name, b)
+                if bit < 0 {
+                    known = false
+                } else if bit == 1 {
+                    bits[b] = 1
+                }
+                b += 1
+            }
+            if !known {
+                pfail = 1
+                return 0
+            }
+            ppos = close_at + 2
+            continue
+        }
+        let lo = byte_at(pat, ppos)
+        ppos += 1
+        if ppos + 1 < len(pat) && byte_at(pat, ppos) == 45 &&
+                byte_at(pat, ppos + 1) != 93 {
+            ppos += 1
+            let hi = byte_at(pat, ppos)
+            ppos += 1
+            if hi < lo {
+                pfail = 1
+                return 0
+            }
+            let mut b = lo
+            while b <= hi {
+                bits[b] = 1
+                b += 1
+            }
+        } else {
+            bits[lo] = 1
+        }
+    }
+    if ppos >= len(pat) {
+        pfail = 1
+        return 0
+    }
+    ppos += 1
+    if neg {
+        let mut b = 0
+        while b < 256 {
+            bits[b] = 1 - bits[b]
+            b += 1
+        }
+    }
+    return add_class(bits)
+}
+
+fn parse_alt() -> int {
+    let mut left = parse_concat()
+    while ppos < len(pat) && byte_at(pat, ppos) == 124 {
+        ppos += 1
+        let right = parse_concat()
+        left = new_node(5, left, right, 0)
+    }
+    return left
+}
+
+fn parse_concat() -> int {
+    let mut node = -1
+    while ppos < len(pat) && byte_at(pat, ppos) != 124 &&
+            byte_at(pat, ppos) != 41 {
+        let atom = parse_repeat()
+        if pfail != 0 {
+            return 0
+        }
+        if node < 0 {
+            node = atom
+        } else {
+            node = new_node(4, node, atom, 0)
+        }
+    }
+    if node < 0 {
+        return new_node(0, 0, 0, 0)
+    }
+    return node
+}
+
+fn parse_repeat() -> int {
+    let atom = parse_atom()
+    if pfail != 0 || ppos >= len(pat) {
+        return atom
+    }
+    let c = byte_at(pat, ppos)
+    if c == 42 {
+        ppos += 1
+        return new_node(6, atom, 0, 0)
+    }
+    if c == 43 {
+        ppos += 1
+        return new_node(7, atom, 0, 0)
+    }
+    if c == 63 {
+        ppos += 1
+        return new_node(8, atom, 0, 0)
+    }
+    if c == 123 {
+        // Try {m}, {m,}, {m,n}; a malformed brace is a
+        // literal, as in grep.
+        let save = ppos
+        ppos += 1
+        let mut lo = -1
+        let mut hi = -2
+        let mut v = 0
+        let mut digits = 0
+        while ppos < len(pat) && byte_at(pat, ppos) >= 48 &&
+                byte_at(pat, ppos) <= 57 {
+            v = v * 10 + byte_at(pat, ppos) - 48
+            digits += 1
+            ppos += 1
+        }
+        if digits > 0 {
+            lo = v
+            hi = v
+        }
+        if ppos < len(pat) && byte_at(pat, ppos) == 44 {
+            ppos += 1
+            v = 0
+            digits = 0
+            while ppos < len(pat) &&
+                    byte_at(pat, ppos) >= 48 &&
+                    byte_at(pat, ppos) <= 57 {
+                v = v * 10 + byte_at(pat, ppos) - 48
+                digits += 1
+                ppos += 1
+            }
+            if digits > 0 {
+                hi = v
+            } else {
+                hi = -1
+            }
+        }
+        if lo < 0 || ppos >= len(pat) ||
+                byte_at(pat, ppos) != 125 ||
+                (hi >= 0 && hi < lo) || lo > 1000 ||
+                hi > 1000 {
+            ppos = save
+            return atom
+        }
+        ppos += 1
+        let node = new_node(9, atom, 0, 0)
+        n_min[node] = lo
+        n_max[node] = hi
+        return node
+    }
+    return atom
+}
+
+fn parse_atom() -> int {
+    let c = byte_at(pat, ppos)
+    if c == 40 {
+        ppos += 1
+        let node = parse_alt()
+        if ppos >= len(pat) || byte_at(pat, ppos) != 41 {
+            pfail = 1
+            return 0
+        }
+        ppos += 1
+        return node
+    }
+    if c == 91 {
+        ppos += 1
+        let cls = parse_class()
+        return new_node(3, 0, 0, cls)
+    }
+    if c == 46 {
+        ppos += 1
+        return new_node(2, 0, 0, 0)
+    }
+    if c == 94 {
+        ppos += 1
+        return new_node(10, 0, 0, 0)
+    }
+    if c == 36 {
+        ppos += 1
+        return new_node(11, 0, 0, 0)
+    }
+    if c == 92 {
+        ppos += 1
+        if ppos >= len(pat) {
+            pfail = 1
+            return 0
+        }
+        let e = byte_at(pat, ppos)
+        ppos += 1
+        if e == 115 || e == 83 || e == 119 || e == 87 {
+            return new_node(3, 0, 0, escape_class(e))
+        }
+        if e == 98 || e == 66 || e == 60 || e == 62 ||
+                e == 96 || e == 39 ||
+                (e >= 49 && e <= 57) {
+            // Word-boundary escapes and backreferences:
+            // outside the supported subset, fail loudly
+            // rather than miscount.
+            pfail = 1
+            return 0
+        }
+        // Any other escaped byte is literal, as in grep:
+        // \( and \" in the manifest, and \d is a plain
+        // d there, not a digit class.
+        return new_node(1, 0, 0, e)
+    }
+    ppos += 1
+    return new_node(1, 0, 0, c)
+}
+
+fn new_inst(op: int, x: int, y: int, v: int) -> int {
+    push(i_op, op)
+    push(i_x, x)
+    push(i_y, y)
+    push(i_v, v)
+    return len(i_op) - 1
+}
+
+fn compile_star(child: int, next: int) -> int {
+    let split_inst = new_inst(3, 0, next, 0)
+    i_x[split_inst] = compile_node(child, split_inst)
+    return split_inst
+}
+
+fn compile_quest(child: int, next: int) -> int {
+    let body = compile_node(child, next)
+    return new_inst(3, body, next, 0)
+}
+
+// Compile an AST node so control flows to instruction
+// next afterwards; returns the entry instruction.
+fn compile_node(node: int, next: int) -> int {
+    let kind = n_kind[node]
+    if kind == 0 {
+        return next
+    }
+    if kind == 1 {
+        return new_inst(0, next, 0, n_v[node])
+    }
+    if kind == 2 {
+        return new_inst(1, next, 0, 0)
+    }
+    if kind == 3 {
+        return new_inst(2, next, 0, n_v[node])
+    }
+    if kind == 4 {
+        let mid = compile_node(n_r[node], next)
+        return compile_node(n_l[node], mid)
+    }
+    if kind == 5 {
+        let a = compile_node(n_l[node], next)
+        let b = compile_node(n_r[node], next)
+        return new_inst(3, a, b, 0)
+    }
+    if kind == 6 {
+        return compile_star(n_l[node], next)
+    }
+    if kind == 7 {
+        let split_inst = new_inst(3, 0, next, 0)
+        let body = compile_node(n_l[node], split_inst)
+        i_x[split_inst] = body
+        return body
+    }
+    if kind == 8 {
+        return compile_quest(n_l[node], next)
+    }
+    if kind == 9 {
+        let mut cur = next
+        if n_max[node] < 0 {
+            cur = compile_star(n_l[node], cur)
+        } else {
+            let mut i = n_min[node]
+            while i < n_max[node] {
+                cur = compile_quest(n_l[node], cur)
+                i += 1
+            }
+        }
+        let mut i = 0
+        while i < n_min[node] {
+            cur = compile_node(n_l[node], cur)
+            i += 1
+        }
+        return cur
+    }
+    if kind == 10 {
+        return new_inst(4, next, 0, 0)
+    }
+    return new_inst(5, next, 0, 0)
+}
+
+// Parse and compile a corpus pattern. Returns false when
+// the pattern is outside the supported subset.
+fn compile_pattern(pattern: string) -> bool {
+    pat = pattern
+    ppos = 0
+    pfail = 0
+    n_kind = []
+    n_l = []
+    n_r = []
+    n_v = []
+    n_min = []
+    n_max = []
+    cls_bits = []
+    cls_count = 0
+    i_op = []
+    i_x = []
+    i_y = []
+    i_v = []
+    let ast = parse_alt()
+    if pfail != 0 || ppos != len(pat) {
+        return false
+    }
+    let match_inst = new_inst(6, 0, 0, 0)
+    nfa_start = compile_node(ast, match_inst)
+    nfa_anchored = 0
+    if len(pat) > 0 && byte_at(pat, 0) == 94 &&
+            !contains(pat, "|") {
+        nfa_anchored = 1
+    }
+    sim_seen = []
+    let mut i = 0
+    while i < len(i_op) {
+        push(sim_seen, 0)
+        i += 1
+    }
+    sim_gen = 0
+    return true
+}
+
+// Add an instruction and its epsilon closure to a state
+// list (which: 0 current, 1 next) at line position pos.
+fn sim_add(which: int, inst: int, pos: int, line_len: int) {
+    if sim_seen[inst] == sim_gen {
+        return
+    }
+    sim_seen[inst] = sim_gen
+    let op = i_op[inst]
+    if op == 3 {
+        sim_add(which, i_x[inst], pos, line_len)
+        sim_add(which, i_y[inst], pos, line_len)
+        return
+    }
+    if op == 4 {
+        if pos == 0 {
+            sim_add(which, i_x[inst], pos, line_len)
+        }
+        return
+    }
+    if op == 5 {
+        if pos == line_len {
+            sim_add(which, i_x[inst], pos, line_len)
+        }
+        return
+    }
+    if which == 0 {
+        push(sim_cur, inst)
+    } else {
+        push(sim_nxt, inst)
+    }
+}
+
+fn inst_matches(inst: int, b: int) -> bool {
+    let op = i_op[inst]
+    if op == 0 {
+        return i_v[inst] == b
+    }
+    if op == 1 {
+        return b != 10
+    }
+    if op == 2 {
+        return cls_bits[i_v[inst] * 256 + b] == 1
+    }
+    return false
+}
+
+// grep semantics: the pattern may match anywhere in the
+// line; ^ and $ anchor it.
+fn line_matches(line: string) -> bool {
+    let n = len(line)
+    sim_gen += 1
+    sim_cur = []
+    let mut pos = 0
+    while pos <= n {
+        sim_add(0, nfa_start, pos, n)
+        let mut i = 0
+        while i < len(sim_cur) {
+            if i_op[sim_cur[i]] == 6 {
+                return true
+            }
+            i += 1
+        }
+        if pos == n {
+            return false
+        }
+        let b = byte_at(line, pos)
+        sim_gen += 1
+        sim_nxt = []
+        i = 0
+        while i < len(sim_cur) {
+            let inst = sim_cur[i]
+            if inst_matches(inst, b) {
+                sim_add(1, i_x[inst], pos + 1, n)
+            }
+            i += 1
+        }
+        sim_cur = sim_nxt
+        if len(sim_cur) == 0 && nfa_anchored == 1 {
+            return false
+        }
+        pos += 1
+    }
+    return false
+}
+
+// Corpus count: lines matching the pattern, ignoring
+// comment and fn-definition lines. -1 on a bad pattern.
+fn count_corpus(idx: int, pattern: string) -> int {
+    if !compile_pattern(pattern) {
+        return -1
+    }
+    let mut got = 0
+    let mut i = 0
+    while i < c_cnt[idx] {
+        let line = all_lines[c_off[idx] + i]
+        let at = indent_len(line)
+        let excluded = starts_at(line, at, "//") ||
+            starts_at(line, at, "#") ||
+            starts_at(line, at, "fn ")
+        if !excluded && line_matches(line) {
+            got += 1
+        }
+        i += 1
+    }
+    return got
+}
+
+// The static prefix a reverse-inventory line is compared
+// by: cut at the first $ (a runtime value follows) and
+// drop trailing spaces.
+fn static_prefix(text: string) -> string {
+    let mut s = text
+    let dollar = index_of(s, "$")
+    if dollar >= 0 {
+        s = slice(s, 0, dollar)
+    }
+    let mut end = len(s)
+    while end > 0 && byte_at(s, end - 1) == 32 {
+        end -= 1
+    }
+    return slice(s, 0, end)
+}
+
+fn sorted_unique(xs: [string]) -> [string] {
+    let mut sorted = copy(xs)
+    sort_strings(sorted)
+    let mut out: [string] = []
+    let mut i = 0
+    while i < len(sorted) {
+        if i == 0 || sorted[i] != sorted[i - 1] {
+            push(out, sorted[i])
+        }
+        i += 1
+    }
+    return out
+}
+
+fn same_strings(a: [string], b: [string]) -> bool {
+    if len(a) != len(b) {
+        return false
+    }
+    let mut i = 0
+    while i < len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// Lines of one wrapper that break the stdout rules: a
+// shell PASS/SKIP echo with a redirection or pipe after
+// its closing quote, or ending in a line continuation
+// (which could hide one on the next line); a bare fixture
+// write in an .ache wrapper. Returns "line:text" entries
+// through the two globals, shell and .ache separately.
+let mut bad_redir: [string] = []
+let mut bad_cont: [string] = []
+let mut bad_bare: [string] = []
+
+fn scan_bad_lines(idx: int, is_shell: bool) {
+    bad_redir = []
+    bad_cont = []
+    bad_bare = []
+    let mut i = 0
+    while i < c_cnt[idx] {
+        let line = all_lines[c_off[idx] + i]
+        let at = indent_len(line)
+        let tag = str(i + 1) + ":" + line
+        if is_shell {
+            if starts_at(line, at, "echo \"") {
+                let rest = slice(line, at + 6, len(line))
+                if starts_with(rest, "PASS ") ||
+                        starts_with(rest, "ALL ") ||
+                        starts_with(rest, "SKIP ") {
+                    let close_at = index_of_from(line, "\"",
+                        at + 6)
+                    if close_at >= 0 {
+                        let tail = slice(line, close_at + 1,
+                            len(line))
+                        if contains(tail, ">") ||
+                                contains(tail, "|") {
+                            push(bad_redir, tag)
+                        }
+                    }
+                    if len(line) > 0 &&
+                            byte_at(line, len(line) - 1) == 92 {
+                        push(bad_cont, tag)
+                    }
+                }
+            }
+        } else {
+            if starts_at(line, at, "write_file(") ||
+                    starts_at(line, at, "append_file(") ||
+                    starts_at(line, at, "write_bytes(") {
+                push(bad_bare, tag)
+            }
+        }
+        i += 1
+    }
+}
+
+fn print_bad(header: string, xs: [string]) {
+    if len(xs) == 0 {
+        return
+    }
+    print(header)
+    fails += 1
+    for x in xs {
+        print(x)
+    }
+}
+
+// Byte-wise string ordering (the language only compares
+// strings for equality); sort_strings uses the same order.
+fn str_less(a: string, b: string) -> bool {
+    let mut i = 0
+    while i < len(a) && i < len(b) {
+        if byte_at(a, i) != byte_at(b, i) {
+            return byte_at(a, i) < byte_at(b, i)
+        }
+        i += 1
+    }
+    return len(a) < len(b)
+}
+
+fn check_static(pin_file: string) -> int {
+    let content = load_manifest()
+    if content == "" && !is_file(manifest_path()) {
+        return 1
+    }
+    let pin = manifest_pin(content)
+    write_or_fail(pin_file, pin + "\n")
+    // The shell wrappers are read with heredoc bodies
+    // removed; a wrapper that cannot be read that way
+    // fails once here, not as hundreds of missing lines.
+    for name in ["tests/run.sh", "tests/native.sh"] {
+        let idx = load_file(name)
+        if c_missing[idx] == 1 || c_cnt[idx] == 0 {
+            print("FAIL pass manifest: cannot strip " +
+                "heredocs from " + name)
+            return 1
+        }
+    }
+    let mut e = 0
+    while e < len(e_kind) {
+        let kind = e_kind[e]
+        let file = e_file[e]
+        let a = e_a[e]
+        let b = e_b[e]
+        if kind == "" || starts_with(kind, "#") {
+            e += 1
+            continue
+        }
+        let idx = load_file(file)
+        if kind == "pass" || kind == "conditional" {
+            let mut mode = 0
+            if ends_with(file, ".ache") {
+                mode = 1
+            }
+            let n = count_opener(idx, a, mode)
+            if n == 0 {
+                fail("FAIL pass manifest: '" + a +
+                    "' no longer in " + file +
+                    " (group deleted? update " +
+                    "tests/pass-manifest.txt in the same " +
+                    "commit)")
+            } else if n != 1 {
+                fail("FAIL pass manifest: '" + a +
+                    "' occurs " + str(n) + " times in " +
+                    file + ", want exactly once (a second " +
+                    "copy would stay green after the group " +
+                    "is deleted)")
+            }
+            if kind == "conditional" {
+                if b == "" {
+                    fail("FAIL pass manifest: conditional '" +
+                        a + "' lists no SKIP prefix")
+                }
+                // In a shell wrapper each listed SKIP
+                // prefix must be spelled by exactly one
+                // echo: deleting the SKIP branch would
+                // otherwise only fail on a host missing
+                // the tool, and a second copy printed
+                // unconditionally would forge the skip for
+                // a stubbed group. (.ache wrappers build
+                // SKIP lines dynamically; the runtime check
+                // and the skip inventory cover those.)
+                if ends_with(file, ".sh") {
+                    for skip in split(b, "|") {
+                        if skip == "" {
+                            continue
+                        }
+                        let m = count_opener(idx, skip, 0)
+                        if m != 1 {
+                            fail("FAIL pass manifest: SKIP " +
+                                "prefix '" + skip + "' for '" +
+                                a + "' occurs " + str(m) +
+                                " times in " + file +
+                                ", want exactly once (SKIP " +
+                                "branch deleted, or a copy " +
+                                "added?)")
+                        }
+                    }
+                }
+            }
+        } else if kind == "skip" {
+            let n = count_opener(idx, b, 2)
+            if str(n) != a {
+                fail("FAIL pass manifest: SKIP line '" + b +
+                    "' occurs " + str(n) + " times in " +
+                    file + ", manifest says " + a +
+                    " (update tests/pass-manifest.txt in " +
+                    "the same commit)")
+            }
+        } else if kind == "count" {
+            let got = count_corpus(idx, b)
+            if got < 0 {
+                fail("FAIL pass manifest: corpus pattern '" +
+                    b + "' in " + file + " is outside the " +
+                    "supported grep -E subset")
+            } else if str(got) != a {
+                fail("FAIL pass manifest: corpus '" + b +
+                    "' in " + file + " has " + str(got) +
+                    " lines, manifest says " + a +
+                    " (entry added or deleted? update " +
+                    "tests/pass-manifest.txt in the same " +
+                    "commit)")
+            }
+        } else {
+            fail("FAIL pass manifest: unknown kind '" +
+                kind + "'")
+        }
+        e += 1
+    }
+    // Reverse direction: a PASS line added to a wrapper
+    // without a manifest entry would not be guarded, so
+    // require the manifest to list it. Dynamic lines are
+    // compared by their static prefix, as stored.
+    let wrappers = ["tests/run.sh", "tests/native.sh",
+        "tests/run.ache", "tests/native.ache",
+        "tests/platform-real.ache",
+        "tests/pass-manifest.ache"]
+    for file in wrappers {
+        let idx = load_file(file)
+        let is_shell = ends_with(file, ".sh")
+        scan_bad_lines(idx, is_shell)
+        if is_shell {
+            print_bad("FAIL pass manifest: PASS/SKIP echo " +
+                "with redirection or pipe in " + file +
+                " (PASS/SKIP lines must reach stdout):",
+                bad_redir)
+            print_bad("FAIL pass manifest: PASS/SKIP echo " +
+                "with line continuation in " + file +
+                " (a pipe or redirection could hide on " +
+                "the next line):", bad_cont)
+        } else {
+            print_bad("FAIL pass manifest: unchecked " +
+                "fixture write in " + file +
+                " (use write_or_fail):", bad_bare)
+        }
+        let mut found_raw: [string] = []
+        let mut skip_raw: [string] = []
+        let mut i = 0
+        while i < c_ocnt[idx] {
+            let text = op_text[c_ooff[idx] + i]
+            if starts_with(text, "PASS ") ||
+                    starts_with(text, "ALL ") {
+                push(found_raw, static_prefix(text))
+            }
+            if starts_with(text, "SKIP ") {
+                push(skip_raw, static_prefix(text))
+            }
+            i += 1
+        }
+        let found = sorted_unique(found_raw)
+        let mut listed_raw: [string] = []
+        let mut prefixes: [string] = []
+        e = 0
+        while e < len(e_kind) {
+            if e_file[e] == file {
+                if e_kind[e] == "pass" ||
+                        e_kind[e] == "conditional" {
+                    push(listed_raw, e_a[e])
+                }
+                if e_kind[e] == "conditional" {
+                    for p in split(e_b[e], "|") {
+                        push(prefixes, p)
+                    }
+                }
+                if e_kind[e] == "skip" {
+                    push(prefixes, e_b[e])
+                }
+            }
+            e += 1
+        }
+        let listed = sorted_unique(listed_raw)
+        if !same_strings(found, listed) {
+            print("FAIL pass manifest: PASS lines in " +
+                file + " differ from " +
+                "tests/pass-manifest.txt:")
+            fails += 1
+            let mut li = 0
+            let mut fi = 0
+            while li < len(listed) || fi < len(found) {
+                if fi >= len(found) ||
+                        (li < len(listed) &&
+                        str_less(listed[li], found[fi])) {
+                    print("< " + listed[li])
+                    li += 1
+                } else if li >= len(listed) ||
+                        str_less(found[fi], listed[li]) {
+                    print("> " + found[fi])
+                    fi += 1
+                } else {
+                    li += 1
+                    fi += 1
+                }
+            }
+        }
+        // SKIP inventory, reverse direction: every SKIP
+        // line spelled in the source must be covered by a
+        // listed prefix at a word boundary. An unlisted
+        // SKIP echo is how a stubbed conditional group
+        // would forge its skip.
+        for line in sorted_unique(skip_raw) {
+            let mut covered = false
+            for prefix in prefixes {
+                if line == prefix {
+                    covered = true
+                } else if len(prefix) < len(line) &&
+                        starts_with(line, prefix) &&
+                        !is_word_byte(byte_at(line,
+                        len(prefix))) {
+                    covered = true
+                }
+            }
+            if !covered {
+                fail("FAIL pass manifest: unlisted SKIP " +
+                    "line '" + line + "' in " + file +
+                    " (list it in tests/pass-manifest.txt " +
+                    "in the same commit)")
+            }
+        }
+    }
+    if !is_file(manifest_path()) ||
+            manifest_pin(read_file(manifest_path())) != pin {
+        fail("FAIL pass manifest: " +
+            "tests/pass-manifest.txt changed during the " +
+            "static check")
+    }
+    if fails > 0 {
+        return 1
+    }
+    print("PASS pass manifest static check")
+    return 0
+}
+
+// A line in the log equals prefix or continues it at a
+// word boundary, so "PASS cryptoXYZ" does not satisfy
+// "PASS crypto". Prefixes stored with a trailing "(" or
+// ":" (a runtime value follows) accept any continuation.
+fn present(log_lines: [string], prefix: string) -> bool {
+    for line in log_lines {
+        if !starts_with(line, prefix) {
+            continue
+        }
+        if len(line) == len(prefix) {
+            return true
+        }
+        if len(prefix) > 0 {
+            let last = byte_at(prefix, len(prefix) - 1)
+            if last == 40 || last == 58 || last == 32 {
+                return true
+            }
+        }
+        if !is_word_byte(byte_at(line, len(prefix))) {
+            return true
+        }
+    }
+    return false
+}
+
+// Every required (non-conditional) PASS line for one file
+// must appear in the output log, by static prefix at a
+// word boundary. A conditional line must appear as either
+// its PASS prefix or one of its listed SKIP prefixes. The
+// final ALL ... PASS line is excluded: it is printed
+// after this check, and the static check covers it.
+fn check_runtime(want_file: string, log_path: string,
+        pin_file: string) -> int {
+    let content = load_manifest()
+    if content == "" && !is_file(manifest_path()) {
+        return 1
+    }
+    if !is_file(pin_file) {
+        print("FAIL pass manifest: pin file missing: " +
+            pin_file + " (the static check must run first)")
+        return 1
+    }
+    if trim(read_file(pin_file)) != manifest_pin(content) {
+        print("FAIL pass manifest: " +
+            "tests/pass-manifest.txt changed since the " +
+            "static check (a mid-run write must not shrink " +
+            "the required lines)")
+        return 1
+    }
+    let mut log_lines: [string] = []
+    if is_file(log_path) {
+        log_lines = lines(read_file(log_path))
+    }
+    let mut e = 0
+    while e < len(e_kind) {
+        if e_file[e] == want_file {
+            if e_kind[e] == "pass" {
+                if !starts_with(e_a[e], "ALL ") &&
+                        !present(log_lines, e_a[e]) {
+                    fail("FAIL pass manifest: required " +
+                        "line '" + e_a[e] + "' was not " +
+                        "printed by " + want_file)
+                }
+            } else if e_kind[e] == "conditional" {
+                if !present(log_lines, e_a[e]) {
+                    let mut ok = false
+                    for skip in split(e_b[e], "|") {
+                        if skip != "" &&
+                                present(log_lines, skip) {
+                            ok = true
+                        }
+                    }
+                    if !ok {
+                        fail("FAIL pass manifest: " +
+                            "conditional line '" + e_a[e] +
+                            "' printed neither PASS nor a " +
+                            "listed SKIP in " + want_file)
+                    }
+                }
+            }
+        }
+        e += 1
+    }
+    if fails > 0 {
+        return 1
+    }
+    print("PASS pass manifest runtime check for " +
+        want_file)
+    return 0
+}
+
+fn main() {
+    if arg_count() >= 2 {
+        root = arg(2)
+    }
+    if arg_count() == 4 && arg(1) == "static" {
+        exit(check_static(arg(3)))
+    }
+    if arg_count() == 6 && arg(1) == "runtime" {
+        exit(check_runtime(arg(3), arg(4), arg(5)))
+    }
+    eprint("usage: pass-manifest static <repo-root> " +
+        "<pin-file> | runtime <repo-root> <file> " +
+        "<output-log> <pin-file>")
+    exit(2)
+}

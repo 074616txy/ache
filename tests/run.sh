@@ -37,27 +37,47 @@ trap 'exit 143' TERM
 # PASS manifest guard: a deleted PASS group or corpus
 # entry fails here instead of silently shrinking the
 # suite; the runtime half at the end requires every
-# required PASS line to have actually been printed.
-. tests/pass-manifest.sh
+# required PASS line to have actually been printed. The
+# guard itself is tests/pass-manifest.ache, built with
+# the seed below; all that stays in shell is this echo
+# recorder, which logs every PASS/SKIP line this shell
+# prints to the suite's stdout for the runtime half.
+# Only the first line of the first argument can be
+# recorded: a multi-line blob echoed at once (captured
+# subprocess output, say) must not forge the PASS lines
+# embedded after its first line. A line printed into a
+# pipe, a command substitution, or a redirected group or
+# function call never reaches the suite's stdout, so it
+# is not recorded either: the recorder compares stdout's
+# identity (via /proc, where present) with the identity
+# captured here. Where /proc is unavailable (stock
+# macOS) the identity is empty and recording falls back
+# to the guard's static redirection/pipe ban alone. The
+# pid is captured before the command substitution:
+# inside it, fd 1 is the capture pipe, not the suite's
+# stdout, and /proc/self would name the readlink process.
+_pm_pid=${BASHPID:-$$}
+_PASS_MANIFEST_STDOUT_ID=$(readlink /proc/$_pm_pid/fd/1 2>/dev/null || true)
+echo() {
+    builtin echo "$@"
+    if [ -n "${PASS_MANIFEST_LOG:-}" ]; then
+        _pm_line=${1:-}
+        _pm_line=${_pm_line%%$'\n'*}
+        case "$_pm_line" in
+            PASS*|SKIP*|ALL\ *\ PASS)
+                if [ -n "$_PASS_MANIFEST_STDOUT_ID" ]; then
+                    _pm_pid=${BASHPID:-$$}
+                    if [ "$(readlink /proc/$_pm_pid/fd/1 2>/dev/null || true)" \
+                         != "$_PASS_MANIFEST_STDOUT_ID" ]; then
+                        return 0
+                    fi
+                fi
+                printf '%s\n' "$_pm_line" >> "$PASS_MANIFEST_LOG" ;;
+        esac
+    fi
+}
 PASS_MANIFEST_LOG="$T/pass-manifest.log"
 : > "$PASS_MANIFEST_LOG"
-pass_manifest_static . || exit 1
-# A hang is a failure, not a slow pass. timeout is GNU coreutils;
-# where it is absent (stock macOS) the checks simply run unwrapped.
-TO=""
-command -v timeout > /dev/null 2>&1 && TO="timeout 30"
-TO_LONG=""
-command -v timeout > /dev/null 2>&1 && TO_LONG="timeout 180"
-# A negative test passes only on the exact expected exit code:
-# 1 is a source/module error or a runtime trap, 2 is usage/IO.
-# Anything else -- a crash (128+signal), timeout's 124, a missing
-# binary's 127 -- is a failure, not a rejection. Callers keep their
-# own redirections; they apply to the command run here.
-expect_fail() {
-    want=$1; label=$2; shift 2
-    rc=0; $TO "$@" || rc=$?
-    if [ $rc -ne "$want" ]; then echo "FAIL $label (rc=$rc, want $want)"; exit 1; fi
-}
 SEED="$T/seed"
 # stage0 is the checked-in bootstrap compiler. Tests pin its
 # hash and never compile C to obtain a compiler.
@@ -75,6 +95,31 @@ stage0_hash=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' bootstrap/manife
     || { echo "FAIL stage0 hash"; exit 1; }
 cp "$stage0_file" "$SEED"
 chmod 755 "$SEED"
+# The manifest guard needs no builtin newer than the
+# seed, so it is built and run before anything else: a
+# deleted PASS group fails here, not an hour in. The pin
+# file carries the manifest hash to the runtime checks.
+"$SEED" build tests/pass-manifest.ache \
+    -o "$T/pass-manifest" \
+    || { echo "FAIL tests/pass-manifest.ache build"; exit 1; }
+"$T/pass-manifest" static . "$T/pass-manifest.pin" \
+    || exit 1
+# A hang is a failure, not a slow pass. timeout is GNU coreutils;
+# where it is absent (stock macOS) the checks simply run unwrapped.
+TO=""
+command -v timeout > /dev/null 2>&1 && TO="timeout 30"
+TO_LONG=""
+command -v timeout > /dev/null 2>&1 && TO_LONG="timeout 180"
+# A negative test passes only on the exact expected exit code:
+# 1 is a source/module error or a runtime trap, 2 is usage/IO.
+# Anything else -- a crash (128+signal), timeout's 124, a missing
+# binary's 127 -- is a failure, not a rejection. Callers keep their
+# own redirections; they apply to the command run here.
+expect_fail() {
+    want=$1; label=$2; shift 2
+    rc=0; $TO "$@" || rc=$?
+    if [ $rc -ne "$want" ]; then echo "FAIL $label (rc=$rc, want $want)"; exit 1; fi
+}
 # Shadow test runner: tests/run.ache reimplements the pure
 # checks (sync guards, builtin documentation, VS Code files,
 # no C sources) plus a proc_run corpus (examples, fixtures,
@@ -95,15 +140,17 @@ $TO "$T/assemble-build" > "$T/ache-build.ache" \
     -o "$T/ache-test-runner" \
     || { echo "FAIL tests/run.ache build"; exit 1; }
 mkdir -p "$T/run-proc"
-# The runner owns every named-fixture emit_diff site now, so
-# it gets the long timeout; the shell work it replaced is gone.
+# The runner owns every emit_diff site now, the
+# examples/compiler tree glob included, so it gets the
+# long timeout; the shell work it replaced is gone.
 $TO_LONG "$T/ache-test-runner" . "$SEED" "$T/run-proc" \
     > "$T/ache-test-runner.out" \
     || { cat "$T/ache-test-runner.out"; echo "FAIL tests/run.ache shadow checks"; exit 1; }
 cat "$T/ache-test-runner.out"
 grep -Fxq 'PASS tests/run.ache shadow checks' "$T/ache-test-runner.out" \
     || { echo "FAIL tests/run.ache (no PASS line)"; exit 1; }
-pass_manifest_runtime . tests/run.ache "$T/ache-test-runner.out" \
+"$T/pass-manifest" runtime . tests/run.ache \
+    "$T/ache-test-runner.out" "$T/pass-manifest.pin" \
     || exit 1
 # Platform-real suite: tests/platform-real.ache is
 # authoritative for host detection, target selection,
@@ -134,21 +181,22 @@ cat "$T/platform-real.out"
 grep -Fxq 'PASS tests/platform-real.ache checks' \
     "$T/platform-real.out" \
     || { echo "FAIL tests/platform-real.ache (no PASS line)"; exit 1; }
-pass_manifest_runtime . tests/platform-real.ache \
-    "$T/platform-real.out" || exit 1
+"$T/pass-manifest" runtime . tests/platform-real.ache \
+    "$T/platform-real.out" "$T/pass-manifest.pin" \
+    || exit 1
 # Same drift guard for the .acheb format constants: FORMAT.md is
 # the specification independent readers are written from, so its
 # kind table, magic, version, CRC/FNV parameters and caps must
-# match the seed exactly. python3 is optional in this suite, so
-# absence skips loudly (ACHE_REQUIRE_PYTHON3=1 makes it fatal).
-if command -v python3 > /dev/null 2>&1; then
-    $TO python3 tests/format_constants.py compiler/module.ache FORMAT.md
-    echo "PASS format constants"
-elif [ -n "${ACHE_REQUIRE_PYTHON3:-}" ]; then
-    echo "FAIL format constants: python3 required but not found"; exit 1
-else
-    echo "SKIP format constants: python3 not found"
-fi
+# match the packer exactly. The guard is Ache
+# (tests/format_constants.ache, built with the unified compiler
+# like tests/run.ache), so it runs unconditionally: no python3
+# presence guard, no skip.
+"$T/ache-unified" build --target linux-x86_64 \
+    tests/format_constants.ache -o "$T/format-constants" \
+    || { echo "FAIL tests/format_constants.ache build"; exit 1; }
+$TO "$T/format-constants" compiler/module.ache FORMAT.md \
+    || { echo "FAIL format constants"; exit 1; }
+echo "PASS format constants"
 # examples/vision/hello.ache is a lex/parse fixture only:
 # check rejects it, and it must stay out of the runnable
 # examples set. examples/hello.ache actually runs and is
@@ -684,21 +732,6 @@ done
 "$SEED" build compiler/lex.ache -o "$T/ache-lex"
 "$SEED" build compiler/parse.ache -o "$T/ache-parse"
 "$SEED" build compiler/emit.ache -o "$T/ache-emit"
-emit_diff() {
-    # The C backend is gone. The self-hosted emitter still has to
-    # accept what check accepts and reject what check rejects,
-    # with empty stdout on rejection.
-    se=0; $TO "$SEED" check "$1" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || se=$?
-    ee=0; $TO "$T/ache-emit" "$1" > "$T/ache-self.c" 2> "$T/ache-self.err" || ee=$?
-    if [ $se -ne $ee ]; then echo "FAIL emit exit differs: $1"; exit 1; fi
-    [ $se -le 1 ] || { echo "FAIL emit exit not clean: $1 (rc=$se)"; exit 1; }
-    diff "$T/ache-seed.err" "$T/ache-self.err"
-    if [ $se -eq 0 ]; then
-        [ -s "$T/ache-self.c" ] || { echo "FAIL emit wrote nothing: $1"; exit 1; }
-    else
-        [ ! -s "$T/ache-self.c" ] || { echo "FAIL emit wrote partial output: $1"; exit 1; }
-    fi
-}
 for f in examples/*.ache examples/vision/hello.ache compiler/*.ache; do
     "$SEED" lex "$f" > "$T/ache-seed.tokens"
     "$T/ache-lex" "$f" > "$T/ache-self.tokens"
@@ -1449,8 +1482,6 @@ printf 'enum E { A(int), B } fn main() { let E = 100; print(E); print(match E.A(
 printf 'enum E { A(int), B } fn main() { let E = 5; let v = E.B; print(E) }\n' > $T/ache-shadowbare.ache
 "$SEED" check $T/ache-shadowbare.ache 2> $T/ache-seed.err || true
 printf "error 1:55: variant hidden by the local variable named 'E'\n" | diff - $T/ache-seed.err
-for f in examples/*.ache examples/vision/hello.ache compiler/*.ache; do emit_diff "$f"; done
-for f in examples/*.ache compiler/*.ache; do emit_diff "$f"; done
 # Separator discipline: between statements and top-level items a
 # line break or one ';' is required, unless the previous item ends
 # in '}', which delimits itself; match arms, struct fields and enum
@@ -4765,17 +4796,11 @@ out=$("$T/ache-clear") || { echo "FAIL clear (rc=$?)"; exit 1; }
 0
 0
 z" ] || { echo "FAIL clear"; "$T/ache-clear"; exit 1; }
-check_diff "$T/ache-clear.ache"
 reject "clear immutable" 'fn main() { let xs = [1, 2]; clear(xs) }'
-check_diff "$T/ache-reject.ache"
 reject "clear string" 'fn main() { let mut s = "ab"; clear(s) }'
-check_diff "$T/ache-reject.ache"
 reject "clear arity" 'fn main() { let mut xs = [1]; clear(xs, xs) }'
-check_diff "$T/ache-reject.ache"
 reject "clear is void" 'fn main() { let mut xs = [1]; print(clear(xs)) }'
-check_diff "$T/ache-reject.ache"
 reject "clear redefinition" 'fn clear(xs: int) { } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # truncate drops the tail past n in either array kind, keeping
 # the array usable; n outside 0..len traps. Mutable place.
 printf 'fn main() { let mut xs = [1, 2, 3, 4]; truncate(xs, 2); print(len(xs)); print(xs[0] + xs[1]); truncate(xs, 2); print(len(xs)); push(xs, 9); print(xs[2]); truncate(xs, 0); print(len(xs)); let mut ws = ["a", "b", "c"]; truncate(ws, 1); print(join(ws, "|")); let mut zs = [5, 6, 7]; truncate(zs, pop(zs) - 5); print(len(zs)); print(zs[0] + zs[1]) }\n' > "$T/ache-truncate.ache"
@@ -4789,7 +4814,6 @@ out=$("$T/ache-truncate") || { echo "FAIL truncate (rc=$?)"; exit 1; }
 a
 2
 11" ] || { echo "FAIL truncate"; "$T/ache-truncate"; exit 1; }
-check_diff "$T/ache-truncate.ache"
 printf 'fn main() { let mut xs = [1, 2]; truncate(xs, 3) }\n' > "$T/ache-truncate-oob.ache"
 "$SEED" build "$T/ache-truncate-oob.ache" -o "$T/ache-truncate-oob"
 if "$T/ache-truncate-oob" > /dev/null 2> "$T/ache-truncate-oob.err"; then echo "FAIL truncate oob ran"; exit 1; fi
@@ -4798,7 +4822,6 @@ printf 'fn main() { let mut xs = [1, 2]; truncate(xs, 0 - 1) }\n' > "$T/ache-tru
 "$SEED" build "$T/ache-truncate-neg.ache" -o "$T/ache-truncate-neg"
 if "$T/ache-truncate-neg" > /dev/null 2>&1; then echo "FAIL truncate negative ran"; exit 1; fi
 reject "truncate immutable" 'fn main() { let xs = [1, 2]; truncate(xs, 1) }'
-check_diff "$T/ache-reject.ache"
 reject "truncate string" 'fn main() { let mut s = "ab"; truncate(s, 1) }'
 reject "truncate length type" 'fn main() { let mut xs = [1]; truncate(xs, "1") }'
 reject "truncate arity" 'fn main() { let mut xs = [1]; truncate(xs) }'
@@ -5808,7 +5831,6 @@ hi
 hi
 aba
 [      hihi  ]" ] || { echo "FAIL pad"; exit 1; }
-check_diff "$T/ache-pad.ache"
 printf 'fn main() { print(pad_left("a", 5, "")) }\n' > "$T/ache-pad-empty.ache"
 "$SEED" build "$T/ache-pad-empty.ache" -o "$T/ache-pad-empty"
 rc=0; "$T/ache-pad-empty" > /dev/null 2> "$T/ache-pad-empty.err" || rc=$?
@@ -5818,11 +5840,8 @@ printf 'fn main() { print(pad_right("a", 9223372036854775807, "x")) }\n' > "$T/a
 rc=0; "$T/ache-pad-big" > /dev/null 2> "$T/ache-pad-big.err" || rc=$?
 [ $rc -eq 1 ] && grep -q "pad_right: result too large" "$T/ache-pad-big.err" || { echo "FAIL pad big rc=$rc"; exit 1; }
 reject "pad_left arity" 'fn main() { print(pad_left("a", 5)) }'
-check_diff "$T/ache-reject.ache"
 reject "pad_right string width" 'fn main() { print(pad_right("a", "5", "x")) }'
-check_diff "$T/ache-reject.ache"
 reject "pad_left redefinition" 'fn pad_left(s: string, w: int, p: string) -> string { return s } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # large repeat/pad fills: one-byte, short-pattern and long-pattern
 # fills, the short-fill boundary, and truncated cycling pads must
 # spell exactly what the per-copy/per-byte fills did
@@ -5840,7 +5859,6 @@ zxy
 =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-x
 99999
 fgabcd" ] || { echo "FAIL large repeat/pad fill"; exit 1; }
-check_diff "$T/ache-fill.ache"
 # underscore and leading-zero decimal literals: underscores are
 # separators and leading zeros are decimal, never C octal, so
 # 0_010 and 010 are ten (not eight), 0_08 is eight, and an
@@ -5873,7 +5891,6 @@ diff "$T/ache-seed.tokens" "$T/ache-self.tokens"
 "$SEED" parse "$T/ache-zerolit.ache" > "$T/ache-seed.ast"
 "$T/ache-parse" "$T/ache-zerolit.ache" > "$T/ache-self.ast"
 diff "$T/ache-seed.ast" "$T/ache-self.ast"
-check_diff "$T/ache-zerolit.ache"
 "$SEED" pack "$T/ache-zerolit.ache" "$T/ache-zerolit.acheb" > /dev/null
 "$SEED" info "$T/ache-zerolit.acheb" > /dev/null
 "$SEED" dump "$T/ache-zerolit.acheb" > "$T/ache-zerolit.dump"
@@ -5883,24 +5900,19 @@ diff "$T/ache-seed.ast" "$T/ache-zerolit.dump"
 printf 'fn main() { print(match 10 { 0_010 => 1, 10 => 2, _ => 3 }) }\n' > "$T/ache-zerolitdup.ache"
 rc=0; "$SEED" check "$T/ache-zerolitdup.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
 [ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "error 1:42: duplicate match arm in 'match'" ] || { echo "FAIL zerolit duplicate rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
-check_diff "$T/ache-zerolitdup.ache"
 for dup in 'match 10 { 010 => 1, 0_010 => 2, _ => 3 }' \
            'match 0 { 0_ => 1, 0 => 2, _ => 3 }' \
            'match 0 { -0_ => 1, 0_0 => 2, _ => 3 }' \
            'match 0 - 9223372036854775807 - 1 { -0_9223372036854775808 => 1, -9223372036854775808 => 2, _ => 3 }'; do
     printf 'fn main() { print(%s) }\n' "$dup" > "$T/ache-zerolitdup.ache"
     expect_fail 1 "duplicate zerolit pattern accepted: $dup" "$SEED" check "$T/ache-zerolitdup.ache" 2>/dev/null
-    check_diff "$T/ache-zerolitdup.ache"
 done
 # the range check reads the same decimal value: the one-past
 # magnitude is out of range bare and under a minus alike
 reject "zerolit out of range" 'fn main() { print(0_9223372036854775808) }'
-check_diff "$T/ache-reject.ache"
 reject "zerolit negative out of range" 'fn main() { print(-0_9223372036854775809) }'
-check_diff "$T/ache-reject.ache"
 # a long run of zeros and underscores still emits in bulk
 { printf 'fn main() { print(0_'; head -c 200000 /dev/zero | tr '\0' '0'; printf '_1) }\n'; } > "$T/ache-zerolitlong.ache"
-check_diff "$T/ache-zerolitlong.ache"
 # hex integer literals: 0x/0X, underscores between digits, value
 # capped at int64 max like decimal; match patterns key by value,
 # so 0x10 duplicates 16 and -0x0 duplicates 0
@@ -5921,16 +5933,13 @@ diff "$T/ache-seed.tokens" "$T/ache-self.tokens"
 "$SEED" parse "$T/ache-hex.ache" > "$T/ache-seed.ast"
 "$T/ache-parse" "$T/ache-hex.ache" > "$T/ache-self.ast"
 diff "$T/ache-seed.ast" "$T/ache-self.ast"
-check_diff "$T/ache-hex.ache"
 printf 'fn main() { print(0x) }\n' > "$T/ache-badhex.ache"
 se=0; "$SEED" lex "$T/ache-badhex.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || se=$?
 ee=0; "$T/ache-lex" "$T/ache-badhex.ache" > "$T/ache-self.out" 2> "$T/ache-self.err" || ee=$?
 [ $se -eq 1 ] && [ $ee -eq 1 ] || { echo "FAIL bad hex exit ($se/$ee)"; exit 1; }
 [ ! -s "$T/ache-seed.out" ] && [ ! -s "$T/ache-self.out" ] || { echo "FAIL bad hex stdout not empty"; exit 1; }
 diff "$T/ache-seed.err" "$T/ache-self.err"
-check_diff "$T/ache-badhex.ache"
 reject "hex underscore only" 'fn main() { print(0x_) }'
-check_diff "$T/ache-reject.ache"
 reject "hex out of range" 'fn main() { print(0x8000000000000000) }'
 # float literals out of double range are rejected like oversized
 # ints: overflow to inf and underflow of a nonzero literal to zero
@@ -5939,16 +5948,13 @@ reject "hex out of range" 'fn main() { print(0x8000000000000000) }'
 # subnormal stays legal
 { printf 'fn main() { print('; head -c 400 /dev/zero | tr '\0' 9; printf '.0) }\n'; } > "$T/ache-floatbig.ache"
 expect_fail 1 "float overflow accepted" "$SEED" check "$T/ache-floatbig.ache" 2>/dev/null
-check_diff "$T/ache-floatbig.ache"
 { printf 'fn main() { print(0.'; head -c 400 /dev/zero | tr '\0' 0; printf '1) }\n'; } > "$T/ache-floattiny.ache"
 expect_fail 1 "float underflow accepted" "$SEED" check "$T/ache-floattiny.ache" 2>/dev/null
-check_diff "$T/ache-floattiny.ache"
 { printf 'fn main() { print(17976931348623157'; head -c 292 /dev/zero | tr '\0' 0; printf '.0); print(0.'; head -c 323 /dev/zero | tr '\0' 0; printf '5) }\n'; } > "$T/ache-floatbound.ache"
 "$SEED" build "$T/ache-floatbound.ache" -o "$T/ache-floatbound"
 out=$("$T/ache-floatbound") || { echo "FAIL float boundary literals (rc=$?)"; exit 1; }
 [ "$out" = "1.7976931348623157e+308
 5e-324" ] || { echo "FAIL float boundary literals"; exit 1; }
-check_diff "$T/ache-floatbound.ache"
 # exponent float literals: 1e3, 1.5e-3, 2E+2; a zero mantissa
 # stays zero however large the exponent digits, and range checks
 # apply to exponent form exactly as to plain form
@@ -5963,35 +5969,22 @@ out=$("$T/ache-floatexp") || { echo "FAIL exponent float literals (rc=$?)"; exit
 1.7976931348623157e+308
 5e-324
 100000000000.0" ] || { echo "FAIL exponent float literals"; "$T/ache-floatexp"; exit 1; }
-check_diff "$T/ache-floatexp.ache"
 reject "float bare exponent" 'fn main() { print(1e) }'
-check_diff "$T/ache-reject.ache"
 reject "float exponent sign only" 'fn main() { print(1.5e+) }'
-check_diff "$T/ache-reject.ache"
 reject "float exponent overflow" 'fn main() { print(1e999) }'
-check_diff "$T/ache-reject.ache"
 reject "float exponent underflow" 'fn main() { print(1e-999) }'
-check_diff "$T/ache-reject.ache"
 # float match arms key by value: exponent and plain spellings of
 # one value duplicate, and -0e5 duplicates 0.0
 reject "exponent duplicate arm" 'fn main() { print(match 1000.0 { 1e3 => 1, 1000.0 => 2, _ => 3 }) }'
-check_diff "$T/ache-reject.ache"
 reject "exponent case duplicate arm" 'fn main() { print(match 1000.0 { 1E3 => 1, 1e3 => 2, _ => 3 }) }'
-check_diff "$T/ache-reject.ache"
 reject "negative zero exponent arm" 'fn main() { print(match 0.0 { -0e5 => 1, 0.0 => 2, _ => 3 }) }'
-check_diff "$T/ache-reject.ache"
 printf 'fn main() { print(match 1.5e3 { 1e3 => 1, 1.5e3 => 2, _ => 3 }) }\n' > "$T/ache-exparm.ache"
 "$SEED" build "$T/ache-exparm.ache" -o "$T/ache-exparm"
 out=$("$T/ache-exparm") || { echo "FAIL exponent match arm (rc=$?)"; exit 1; }
 [ "$out" = "2" ] || { echo "FAIL exponent match arm"; exit 1; }
-check_diff "$T/ache-exparm.ache"
-check_diff "$T/ache-reject.ache"
 reject "hex duplicate arm" 'fn main() { let x = 16; print(match x { 0x10 => 1, 16 => 2, _ => 3 }) }'
-check_diff "$T/ache-reject.ache"
 reject "hex negative zero arm" 'fn main() { let x = 0; print(match x { -0x0 => 1, 0 => 2, _ => 3 }) }'
-check_diff "$T/ache-reject.ache"
 reject "hex trailing ident" 'fn main() { print(0x1g) }'
-check_diff "$T/ache-reject.ache"
 # stdout write failure must not exit 0 with the output silently
 # lost: every command reports it as an IO error (exit 2) with a
 # stderr diagnostic. /dev/full is Linux/BSD; skip where absent.
@@ -6078,7 +6071,6 @@ out=$("$T/ache-rawcr") || { echo "FAIL raw CR string (rc=$?)"; exit 1; }
 [ "$out" = "3
 1
 7" ] || { echo "FAIL raw CR string"; exit 1; }
-check_diff "$T/ache-rawcr.ache"
 # trigraphs are ordinary bytes in an Ache string, never C
 # trigraphs: ??/ must not become a backslash (which would turn
 # "??/n" into a newline and "a??/" into an unterminated C
@@ -6099,7 +6091,6 @@ printf '4\n??/n\n4\na??/\n???/\n5\n??=??(??)??!??<??>??-??\047\n1\n' > "$T/ache-
 rc=0; "$T/ache-trigraph" > "$T/ache-trigraph.out" 2> "$T/ache-trigraph.err" || rc=$?
 [ $rc -eq 0 ] && [ ! -s "$T/ache-trigraph.err" ] || { echo "FAIL trigraph program rc=$rc"; cat "$T/ache-trigraph.err"; exit 1; }
 cmp "$T/ache-trigraph.expected" "$T/ache-trigraph.out" || { echo "FAIL trigraph string bytes"; od -An -c "$T/ache-trigraph.out"; exit 1; }
-check_diff "$T/ache-trigraph.ache"
 # a long run of trigraphs must not send the self-hosted emitter
 # quadratic either; that emit fixture lives in tests/run.ache
 # a long literal containing one raw CR must not send the
@@ -6122,7 +6113,6 @@ printf 'a\342\200\256b9 caf\303\251 \001\177\377\342\200\246\n' > $T/ache-clit.e
 rc=0; $T/ache-clit > $T/ache-clit.out 2> $T/ache-clit.err || rc=$?
 [ $rc -eq 0 ] && [ ! -s $T/ache-clit.err ] || { echo "FAIL C literal program rc=$rc"; cat $T/ache-clit.err; exit 1; }
 cmp $T/ache-clit.expected $T/ache-clit.out || { echo "FAIL C literal runtime bytes"; od -An -tx1 $T/ache-clit.out; exit 1; }
-check_diff $T/ache-clit.ache
 # a long non-ASCII literal: every byte escapes, and neither
 # emitter may go quadratic building the encoded form; that
 # emit fixture lives in tests/run.ache
@@ -6132,23 +6122,19 @@ check_diff $T/ache-clit.ache
 printf 'fn main() { print(match "a\tb" { "a\\tb" => 1, "a\tb" => 2, _ => 0 }) }\n' > "$T/ache-dupstr.ache"
 rc=0; "$SEED" check "$T/ache-dupstr.ache" 2>/dev/null || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL duplicate string arm tab rc=$rc"; exit 1; }
-check_diff "$T/ache-dupstr.ache"
 printf 'fn main() { print(match "a\rb" { "a\\rb" => 1, "a\rb" => 2, _ => 0 }) }\n' > "$T/ache-dupstr2.ache"
 rc=0; "$SEED" check "$T/ache-dupstr2.ache" 2>/dev/null || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL duplicate string arm CR rc=$rc"; exit 1; }
-check_diff "$T/ache-dupstr2.ache"
 printf 'fn main() { print(match "a\tb" { "a\\tb" => 1, "a\\rc" => 2, _ => 0 }) }\n' > "$T/ache-nodupstr.ache"
 "$SEED" build "$T/ache-nodupstr.ache" -o "$T/ache-nodupstr"
 out=$("$T/ache-nodupstr") || { echo "FAIL distinct string arms (rc=$?)"; exit 1; }
 [ "$out" = "1" ] || { echo "FAIL distinct string arms"; exit 1; }
-check_diff "$T/ache-nodupstr.ache"
 # a long string arm containing an escape must not send the
 # self-hosted checker quadratic either, and its decoded key must
 # still collide with the same arm spelled with a raw tab
 { printf 'fn main() { print(match "x" { "'; head -c 100000 /dev/zero | tr '\0' 'a'; printf '\\t" => 1, "'; head -c 100000 /dev/zero | tr '\0' 'a'; printf '\t" => 2, _ => 0 }) }\n'; } > "$T/ache-longarm.ache"
 rc=0; "$SEED" check "$T/ache-longarm.ache" 2>/dev/null || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL duplicate long string arm rc=$rc"; exit 1; }
-check_diff "$T/ache-longarm.ache"
 # immutable aliasing: a mutable binding may not alias an array or
 # map owned by an immutable binding, through a name, a match arm
 # or an assignment expression; copy() makes an independent value.
@@ -6172,7 +6158,6 @@ hi!
 4
 2
 3" ] || { echo "FAIL copy builtin"; "$T/ache-copy-builtin"; exit 1; }
-check_diff "$T/ache-copy-builtin.ache"
 # slice also takes arrays: a fresh copy of the half-open range,
 # with string slice's bounds trap. The result is independent of
 # the source (pushing to it, or sorting it, leaves the source
@@ -6197,7 +6182,6 @@ ache
 40
 bcd
 1" ] || { echo "FAIL slice array"; "$T/ache-slicearray"; exit 1; }
-check_diff "$T/ache-slicearray.ache"
 # slice takes [float] and [bool] arrays too: the element slots
 # are copied like [int]/[string]. The stage0 seed still rejects
 # these, so this runs the self-hosted checker/emitter directly
@@ -6225,15 +6209,10 @@ for bad_slice in 'slice([1, 2], 0, 5)' 'slice([1, 2], -1, 1)' 'slice([1, 2], 2, 
     [ $rc -eq 1 ] && [ "$err" = "slice out of bounds" ] || { echo "FAIL $bad_slice rc=$rc err=$err"; exit 1; }
 done
 reject "slice int arg" 'fn main() { print(slice(1, 0, 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "slice map arg" 'fn main() { let m = map_new(); print(slice(m, 0, 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "slice float bound" 'fn main() { print(slice([1], 0.0, 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "slice string bound" 'fn main() { print(slice("abc", "0", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "slice arity" 'fn main() { print(slice([1], 0)) }'
-check_diff "$T/ache-reject.ache"
 # --- stdlib-env regression block (rebased onto 1bd0201) ---
 # env_set/env_unset: this process only; set replaces, a string
 # read before the replace is a snapshot (env_get copies, since
@@ -6259,22 +6238,16 @@ second
 1
 0
 0" ] || { echo "FAIL env_set/env_unset"; ACHE_TEST_NEW=outer "$T/ache-envset"; exit 1; }
-check_diff "$T/ache-envset.ache"
 # env_set arguments evaluate left to right like every call
 printf 'let mut n = 0\nfn key() -> string { n = n + 1; return "ACHE_TEST_SEQ" }\nfn val() -> string { n = n + 10; return str(n) }\nfn main() { print(env_set(key(), val())); print(env_get("ACHE_TEST_SEQ")); print(n) }\n' > $T/ache-envseq.ache
 "$SEED" build $T/ache-envseq.ache -o $T/ache-envseq
 [ "$($T/ache-envseq)" = "1
 11
 11" ] || { echo "FAIL env_set arg order"; "$T/ache-envseq"; exit 1; }
-check_diff "$T/ache-envseq.ache"
 reject "env_set arity" 'fn main() { print(env_set("A")) }'
-check_diff "$T/ache-reject.ache"
 reject "env_set type" 'fn main() { print(env_set("A", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "env_unset type" 'fn main() { print(env_unset(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "env_set redefinition" 'fn env_set(a: string, b: string) -> bool { return true } fn main() { print(env_set("A", "B")) }'
-check_diff "$T/ache-reject.ache"
 # cwd/chdir/pid: cwd is a snapshot (ends_with, since /tmp may be a
 # symlink), chdir moves relative file paths with it and is false
 # -- leaving cwd unchanged -- for a missing path, "", and a file;
@@ -6298,17 +6271,11 @@ hi
 0
 1" ] || { echo "FAIL cwd/chdir/pid"; "$T/ache-cwd"; exit 1; }
 [ -f "$T/ache-cwdtest/sub/rel.txt" ] || { echo "FAIL chdir relative write"; exit 1; }
-check_diff "$T/ache-cwd.ache"
 reject "cwd arity" 'fn main() { print(cwd(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "pid arity" 'fn main() { print(pid(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "chdir type" 'fn main() { print(chdir(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "cwd redefinition" 'fn cwd() -> string { return "" } fn main() { print(cwd()) }'
-check_diff $T/ache-reject.ache
 reject "pid shadow" 'fn main() { let pid = 1; print(pid) }'
-check_diff $T/ache-reject.ache
 
 # --- alloc regression block (rebased onto 1bd0201) ---
 # no-op string operations share their input instead of copying
@@ -6333,7 +6300,6 @@ abc
 1
 hi
 hi" ] || { echo "FAIL no-op string sharing values"; exit 1; }
-check_diff "$T/ache-noopstr.ache"
 # ...and at scale: no-op operations on a 200KB string in a loop
 # must not retain a fresh copy per iteration (5000 iterations
 # of five copying no-ops retained ~5GB before sharing)
@@ -6359,7 +6325,6 @@ printf 'enum E { A, B } fn f(x: int) -> int { return x } fn main() { let mut a =
 2
 7
 xy" ] || { echo "FAIL two-byte operators"; exit 1; }
-check_diff "$T/ache-ops2.ache"
 
 # a nested match's binder does not un-shadow an enclosing match's
 # binder: here the inner arm's a is the outer binder (an int), not
@@ -6370,45 +6335,25 @@ printf 'enum E { A(int), B } fn main() { let a = [1]; let mut b = match E.A(5) {
 "$SEED" build "$T/ache-nested-binder.ache" -o "$T/ache-nested-binder"
 out=$("$T/ache-nested-binder") || { echo "FAIL nested match binder value (rc=$?)"; exit 1; }
 [ "$out" = "5" ] || { echo "FAIL nested match binder value"; exit 1; }
-check_diff "$T/ache-nested-binder.ache"
 reject "mutable alias direct" 'fn main() { let a = [1]; let mut b = a; push(b, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias map" 'fn main() { let m = map_new(); let mut n = m; map_set(n, "k", 1) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias string array" 'fn main() { let a = ["x"]; let mut b = a; push(b, "y") }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias chain" 'fn main() { let a = [1]; let b = a; let mut c = b; push(c, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias match" 'fn main() { let a = [1]; let mut b = match 1 { 1 => [9], _ => a } push(b, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias nested match" 'fn main() { let a = [1]; let mut b = match 1 { 1 => match 2 { 2 => a, _ => [9] }, _ => [8] } push(b, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias assignment expr" 'fn main() { let a = [1]; let mut b = [0]; let mut c = (b = a); push(c, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias rebind" 'fn main() { let a = [1]; let mut b = [0]; b = a; push(b, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias rebind match" 'fn main() { let a = [1]; let mut b = [0]; b = match 1 { 1 => a, _ => [9] } push(b, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias global" 'let G = [1]; fn main() { let mut b = G; push(b, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias global init" 'let G = [1]; let mut H = G; fn main() { push(H, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias global rebind" 'let G = [1]; let mut H = [0]; fn main() { H = G; push(H, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "copy int arg" 'fn main() { print(copy(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "copy arity" 'fn main() { let a = [1]; print(copy(a, a)) }'
-check_diff "$T/ache-reject.ache"
 reject "copy redefinition" 'fn copy(x: int) -> int { return x } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 reject "copy shadow" 'fn main() { let copy = [1]; print(len(copy)) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias nested binder" 'enum E { A(int), B } fn main() { let a = [1]; let mut b = match E.A(5) { E.A(x) => match E.A(6) { E.A(y) => a, _ => [9] }, _ => [8] } push(b, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "copy float arg" 'fn main() { print(copy(1.5)) }'
-check_diff "$T/ache-reject.ache"
 reject "copy bool arg" 'fn main() { print(copy(true)) }'
-check_diff "$T/ache-reject.ache"
 # copy() of a struct or enum value, as docs/language.md
 # promises: a fresh aggregate like assignment, so field
 # writes on the copy leave the original alone while arrays
@@ -6448,7 +6393,6 @@ expect_fail 1 "copy of wrong struct accepted" "$T/ache-check" "$T/ache-copy-wron
 # and a match binder views its payload. None of them may be
 # bound or assigned mutably; copy() is the way out.
 printf 'struct Bag { xs: [int] }\nenum E { V([int]), N }\nfn view(xs: [int]) -> int { return len(xs) }\nfn main() {\n    let mut a = [1, 2]\n    let mut b = Bag(a)\n    push(b.xs, 3)\n    print(len(a))\n    let mut c = b\n    push(c.xs, 4)\n    print(len(a))\n    print(view(a))\n    print(match E.V(a) { E.V(xs) => len(xs), E.N => 0 })\n    let mut parts = split("a,b", ",")\n    push(parts, "c")\n    print(join(parts, "-"))\n    let mut copied = copy(b.xs)\n    push(copied, 9)\n    print(len(a))\n    print(len(copied))\n}\n' > "$T/ache-arrayalias.ache"
-check_diff "$T/ache-arrayalias.ache"
 "$SEED" build "$T/ache-arrayalias.ache" -o "$T/ache-arrayalias"
 [ "$("$T/ache-arrayalias")"  = "3
 4
@@ -6458,29 +6402,17 @@ a-b-c
 4
 5" ] || { echo "FAIL array aliasing output"; "$T/ache-arrayalias"; exit 1; }
 reject "push array parameter" 'fn f(xs: [int]) -> int { push(xs, 2); return len(xs) } fn main() { print(f([1])) }'
-check_diff "$T/ache-reject.ache"
 reject "assign through array parameter" 'fn f(xs: [int]) -> int { xs[0] = 2; return xs[0] } fn main() { print(f([1])) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias parameter" 'fn f(xs: [int]) -> int { let mut ys = xs; push(ys, 2); return len(ys) } fn main() { print(f([1])) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias call result" 'fn make() -> [int] { return [1] } fn main() { let mut xs = make(); push(xs, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias returned parameter" 'fn id(xs: [int]) -> [int] { return xs } fn main() { let a = [1]; let mut b = id(a); push(b, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias struct construction" 'struct Bag { xs: [int] } fn main() { let a = [1]; let mut b = Bag(a); push(b.xs, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias nested construction" 'struct Inner { xs: [int] } struct Outer { inner: Inner } fn main() { let a = [1]; let mut o = Outer(Inner(a)); push(o.inner.xs, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias field assignment" 'struct Bag { xs: [int] } fn main() { let a = [1]; let mut b = Bag([0]); b.xs = a; push(b.xs, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias payload construction" 'enum E { V([int]), N } fn main() { let a = [1]; let mut e = E.V(a); print(0) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias field extraction" 'struct Bag { xs: [int] } fn main() { let mut b = Bag([1]); let mut xs = b.xs; push(xs, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias match binder" 'enum E { V([int]), N } fn main() { let e = E.V([1]); let mut xs = match e { E.V(ys) => ys, E.N => [0] } push(xs, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias call assignment" 'fn make() -> [int] { return [1] } fn main() { let mut xs = [0]; xs = make(); push(xs, 2) }'
-check_diff "$T/ache-reject.ache"
 # native backend: compiler/elf.ache encodes x86-64 itself (labels
 # with rel32 fixups), lays out an ELF64 executable around the code
 # (no cc/as/ld) and writes it with write_bytes. The demo program
@@ -6950,7 +6882,6 @@ fn main() {
     }
 }
 EOF
-check_diff "$T/ache-json-driver.ache"
 "$SEED" build "$T/ache-json-driver.ache" -o "$T/ache-json-driver"
 cat std/json.ache > "$T/ache-json-api.ache"
 cat >> "$T/ache-json-api.ache" <<'EOF'
@@ -7076,7 +7007,6 @@ fn main() {
     }
 }
 EOF
-check_diff "$T/ache-csv-driver.ache"
 "$SEED" build "$T/ache-csv-driver.ache" -o "$T/ache-csv-driver"
 cat std/csv.ache > "$T/ache-csv-api.ache"
 cat >> "$T/ache-csv-api.ache" <<'EOF'
@@ -7185,7 +7115,6 @@ fn main() {
     print(builder_len(0))
 }
 EOF
-check_diff "$T/ache-builder-api.ache"
 "$SEED" build "$T/ache-builder-api.ache" -o "$T/ache-builder-api"
 "$T/ache-builder-api" > "$T/ache-builder-api.out"
 cat > "$T/ache-builder-api.expected" <<'EOF'
@@ -7265,7 +7194,6 @@ fn main() {
     print("builder differential ok")
 }
 EOF
-check_diff "$T/ache-builder-diff.ache"
 "$SEED" build "$T/ache-builder-diff.ache" -o "$T/ache-builder-diff"
 "$T/ache-builder-diff" > "$T/ache-builder-diff.out"
 printf '1\n1\n1\n1\n1\n1\n0\n1\nbuilder differential ok\n' > "$T/ache-builder-diff.expected"
@@ -7362,7 +7290,6 @@ fn main() -> int {
     return test_summary()
 }
 EOF
-check_diff "$T/ache-test-pass.ache"
 "$SEED" build "$T/ache-test-pass.ache" -o "$T/ache-test-pass"
 rc=0; $TO "$T/ache-test-pass" > "$T/ache-test-pass.out" 2> "$T/ache-test-pass.err" || rc=$?
 [ $rc -eq 0 ] || { echo "FAIL test pass rc=$rc"; cat "$T/ache-test-pass.err"; exit 1; }
@@ -7396,7 +7323,6 @@ fn main() -> int {
     return test_summary()
 }
 EOF
-check_diff "$T/ache-test-fail.ache"
 "$SEED" build "$T/ache-test-fail.ache" -o "$T/ache-test-fail"
 expect_fail 1 "test failing suite" "$T/ache-test-fail" > "$T/ache-test-fail.out" 2> "$T/ache-test-fail.err"
 cat > "$T/ache-test-fail.expected" <<'EOF'
@@ -7414,7 +7340,6 @@ EOF
 diff "$T/ache-test-fail.expected" "$T/ache-test-fail.out" || { echo "FAIL test fail output"; exit 1; }
 [ ! -s "$T/ache-test-fail.err" ] || { echo "FAIL test fail stderr not empty"; cat "$T/ache-test-fail.err"; exit 1; }
 cat std/test.ache examples/testing.ache > "$T/ache-ex-testing.ache"
-check_diff "$T/ache-ex-testing.ache"
 "$SEED" build "$T/ache-ex-testing.ache" -o "$T/ache-ex-testing"
 rc=0; $TO "$T/ache-ex-testing" > "$T/ache-ex-testing.out" 2> "$T/ache-ex-testing.err" || rc=$?
 [ $rc -eq 0 ] || { echo "FAIL testing example rc=$rc"; cat "$T/ache-ex-testing.err"; exit 1; }
@@ -7478,7 +7403,6 @@ fn main() -> int {
     return 0
 }
 EOF
-check_diff "$T/ache-args-driver.ache"
 "$SEED" build "$T/ache-args-driver.ache" -o "$T/ache-args-driver"
 cat std/args.ache > "$T/ache-args-errkeep.ache"
 cat >> "$T/ache-args-errkeep.ache" <<'EOF'
@@ -13192,5 +13116,6 @@ case "$start" in
 esac
 cmp "$T/ache-self" "$T/ache-self2" || { echo "FAIL self-compile not a fixed point"; exit 1; }
 
-pass_manifest_runtime . tests/run.sh "$PASS_MANIFEST_LOG" || exit 1
+"$T/pass-manifest" runtime . tests/run.sh \
+    "$PASS_MANIFEST_LOG" "$T/pass-manifest.pin" || exit 1
 echo "ALL TESTS PASS"

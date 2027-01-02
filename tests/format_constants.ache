@@ -1,0 +1,652 @@
+// Drift guard: FORMAT.md constants vs compiler/module.ache
+// constants, written in Ache. This replaces the python3
+// tests/format_constants.py that used to sit in tests/run.sh
+// behind a python3-presence guard; the check now runs
+// unconditionally.
+//
+// The .acheb format numbers live twice: in the self-hosted
+// packer (compiler/module.ache) and in FORMAT.md (the
+// specification independent readers are written from).
+// Extract both sides and diff them, so changing one without
+// the other fails the suite instead of silently forking the
+// format. No expected values are hardcoded here beyond the
+// ones the Python original pinned behind anchor checks;
+// changing packer and doc together is a deliberate format
+// change and passes, changing either alone does not.
+//
+// The Python original also carried a seed_side extractor for
+// the deleted C seed, selected when the input lacked
+// "fn mod_kind_id". The C seed is gone, so that branch is
+// dropped: an input without the module anchor is an anchor
+// failure here, exit 2, as it was there (the seed extractor
+// failed on its missing kind enum).
+//
+// Usage: format_constants compiler/module.ache FORMAT.md
+// Exit 0 = in sync, 1 = drift (diff printed), 2 = usage, or
+// an anchor the extraction relies on is gone (also a
+// failure, never a pass). An unreadable input traps in
+// read_file with exit 2.
+
+fn anchor_fail(msg: string) {
+    print("FAIL format constants: " + msg)
+    exit(2)
+}
+
+fn fc_digit(b: int) -> bool {
+    return b >= 48 && b <= 57
+}
+
+fn fc_lower(b: int) -> bool {
+    return b >= 97 && b <= 122
+}
+
+fn fc_space(b: int) -> bool {
+    return b == 32 || (b >= 9 && b <= 13)
+}
+
+// Capture character classes for scan below.
+fn fc_class(cls: int, b: int) -> bool {
+    if cls == 0 {
+        return fc_digit(b)
+    }
+    if cls == 1 {
+        return fc_digit(b) || b == 44
+    }
+    if cls == 2 {
+        return fc_digit(b) || (b >= 97 && b <= 102) ||
+            (b >= 65 && b <= 70)
+    }
+    if cls == 3 {
+        return fc_digit(b) || (b >= 97 && b <= 102)
+    }
+    if cls == 4 {
+        return fc_digit(b) || (b >= 65 && b <= 70) || b == 32
+    }
+    if cls == 5 {
+        return fc_digit(b) || fc_lower(b) ||
+            (b >= 65 && b <= 90) || b == 95
+    }
+    return fc_lower(b)
+}
+
+fn fc_has_at(text: string, at: int, needle: string) -> bool {
+    if at < 0 || at + len(needle) > len(text) {
+        return false
+    }
+    return slice(text, at, at + len(needle)) == needle
+}
+
+// Every non-overlapping match of
+// prefix [whitespace+] [0x] capture+ [whitespace+] suffix,
+// returning the captures (with the 0x when flag 4 is set).
+// Flags: 1 = whitespace run before the capture, 2 =
+// whitespace run after it, 4 = capture starts with a
+// literal 0x. This is the shape of every anchored pattern
+// the Python original extracted with re.findall; a failed
+// attempt at one prefix occurrence retries at the next,
+// as the regex engine would.
+fn fc_scan(text: string, prefix: string, cls: int,
+        suffix: string, flags: int) -> [string] {
+    let mut out: [string] = []
+    let mut pos = 0
+    while pos <= len(text) {
+        let at = index_of_from(text, prefix, pos)
+        if at < 0 {
+            return out
+        }
+        let mut i = at + len(prefix)
+        let mut ok = true
+        if (flags & 1) != 0 {
+            let start = i
+            while i < len(text) && fc_space(byte_at(text, i)) {
+                i += 1
+            }
+            if i == start {
+                ok = false
+            }
+        }
+        let cap_start = i
+        if ok && (flags & 4) != 0 {
+            if fc_has_at(text, i, "0x") {
+                i += 2
+            } else {
+                ok = false
+            }
+        }
+        let digits_start = i
+        while i < len(text) && fc_class(cls, byte_at(text, i)) {
+            i += 1
+        }
+        if i == digits_start {
+            ok = false
+        }
+        let cap_end = i
+        if ok && (flags & 2) != 0 {
+            let start = i
+            while i < len(text) && fc_space(byte_at(text, i)) {
+                i += 1
+            }
+            if i == start {
+                ok = false
+            }
+        }
+        if ok && fc_has_at(text, i, suffix) {
+            push(out, slice(text, cap_start, cap_end))
+            pos = i + len(suffix)
+            if pos == at {
+                pos = at + 1
+            }
+        } else {
+            pos = at + 1
+        }
+    }
+    return out
+}
+
+fn fc_one(matches: [string], label: string) -> string {
+    if len(matches) != 1 {
+        anchor_fail(label + ": " + str(len(matches)) +
+            " matches, want 1")
+    }
+    return matches[0]
+}
+
+fn fc_count(text: string, needle: string) -> int {
+    let mut n = 0
+    let mut pos = 0
+    while true {
+        let at = index_of_from(text, needle, pos)
+        if at < 0 {
+            return n
+        }
+        n += 1
+        pos = at + len(needle)
+    }
+    return n
+}
+
+// Python int(text.replace(",", ""), 0) printed with %d.
+fn fc_norm_int(text: string) -> string {
+    let mut digits = ""
+    let mut i = 0
+    while i < len(text) {
+        if byte_at(text, i) != 44 {
+            digits += slice(text, i, i + 1)
+        }
+        i += 1
+    }
+    let mut j = 0
+    while j + 1 < len(digits) && byte_at(digits, j) == 48 {
+        j += 1
+    }
+    return slice(digits, j, len(digits))
+}
+
+// Python "%#x" of a 0x-prefixed capture: the value can
+// exceed int64 (the FNV basis does), so normalize the
+// digits as text instead of parsing them.
+fn fc_norm_hex(text: string) -> string {
+    let mut j = 2
+    while j + 1 < len(text) && byte_at(text, j) == 48 {
+        j += 1
+    }
+    return "0x" + slice(text, j, len(text))
+}
+
+fn fc_trim(text: string) -> string {
+    let mut lo = 0
+    let mut hi = len(text)
+    while lo < hi && byte_at(text, lo) == 32 {
+        lo += 1
+    }
+    while hi > lo && byte_at(text, hi - 1) == 32 {
+        hi -= 1
+    }
+    return slice(text, lo, hi)
+}
+
+// Byte-wise string ordering; the language only orders
+// numbers, and the section-bullet sort needs Python's
+// tuple order on (digit, name).
+fn fc_str_lt(a: string, b: string) -> bool {
+    let mut i = 0
+    while i < len(a) && i < len(b) {
+        if byte_at(a, i) != byte_at(b, i) {
+            return byte_at(a, i) < byte_at(b, i)
+        }
+        i += 1
+    }
+    return len(a) < len(b)
+}
+
+fn module_side(src: string) -> [string] {
+    let mut out: [string] = []
+    if index_of(src, "fn mod_kind_id") < 0 {
+        anchor_fail("fn mod_kind_id anchor missing")
+    }
+    // Kind ids: if k == "name" { return N } doc_lines, in order.
+    let mut kinds = 0
+    let mut pos = 0
+    while true {
+        let at = index_of_from(src, "if k == \"", pos)
+        if at < 0 {
+            break
+        }
+        let mut i = at + 9
+        let name_start = i
+        while i < len(src) && fc_lower(byte_at(src, i)) {
+            i += 1
+        }
+        let mut ok = i > name_start
+        let name = slice(src, name_start, i)
+        if ok && fc_has_at(src, i, "\" { return ") {
+            i += 11
+        } else {
+            ok = false
+        }
+        let value_start = i
+        while i < len(src) && fc_digit(byte_at(src, i)) {
+            i += 1
+        }
+        if i == value_start {
+            ok = false
+        }
+        let value = slice(src, value_start, i)
+        if ok && fc_has_at(src, i, " }") {
+            push(out, "kind." + value + "=" + name)
+            kinds += 1
+            pos = i + 2
+        } else {
+            pos = at + 1
+        }
+    }
+    if kinds < 31 {
+        anchor_fail("kind ids: " + str(kinds) +
+            ", want at least 31")
+    }
+    // Writer magic is eight mod_u8 calls at the start of
+    // the image.
+    let magic_block = "mod_u8(137)\n    mod_u8(65)\n" +
+        "    mod_u8(67)\n    mod_u8(72)\n    mod_u8(69)\n" +
+        "    mod_u8(13)\n    mod_u8(10)\n    mod_u8(26)"
+    let magic_hits = fc_count(src, magic_block)
+    if magic_hits != 1 {
+        anchor_fail("writer magic: " + str(magic_hits) +
+            " matches, want 1")
+    }
+    push(out, "magic=89 41 43 48 45 0D 0A 1A")
+    let version = fc_one(fc_scan(src, "mod_u8(", 0,
+        ")\n    mod_u8(0)\n    mod_varint(3)", 0),
+        "writer version/flags")
+    push(out, "version=" + version)
+    push(out, "flags=0")
+    push(out, "section.1=AST")
+    push(out, "section.2=strings")
+    push(out, "section.3=meta")
+    push(out, "order=strings,AST,meta")
+    if index_of(src, "crc >> 1") < 0 ||
+            index_of(src, "3988292384") < 0 {
+        anchor_fail("crc shape changed")
+    }
+    push(out, "crc.poly=0xEDB88320")
+    push(out, "crc.init=0xFFFFFFFF")
+    push(out, "crc.xorout=0xFFFFFFFF")
+    // FNV-1a 64 basis is stored as a signed int64 literal.
+    if index_of(src, "1099511628211") < 0 {
+        anchor_fail("fnv prime missing")
+    }
+    push(out, "fnv.basis=0xcbf29ce484222325")
+    push(out, "fnv.prime=0x100000001b3")
+    push(out, "cap.bytes=16777216")
+    push(out, "cap.depth=" + fc_one(fc_scan(src, "if depth > ", 0,
+        " { return true }", 0), "cap depth"))
+    push(out, "cap.strings=" + fc_one(fc_scan(src,
+        "too many strings for .acheb (limit ", 0, ")", 0),
+        "cap strings"))
+    push(out, "cap.nodes=1000000")
+    return out
+}
+
+// The section-order sentence: exactly three\s+sections --
+// word, word, word, with the triple joined by commas.
+fn fc_scan_order(doc: string) -> [string] {
+    let mut out: [string] = []
+    let mut pos = 0
+    while true {
+        let at = index_of_from(doc, "exactly three", pos)
+        if at < 0 {
+            return out
+        }
+        let mut i = at + 13
+        let ws_start = i
+        while i < len(doc) && fc_space(byte_at(doc, i)) {
+            i += 1
+        }
+        let mut ok = i > ws_start
+        if ok && fc_has_at(doc, i, "sections -- ") {
+            i += 12
+        } else {
+            ok = false
+        }
+        let mut joined = ""
+        let mut part = 0
+        while ok && part < 3 {
+            let word_start = i
+            while i < len(doc) && fc_class(5, byte_at(doc, i)) {
+                i += 1
+            }
+            if i == word_start {
+                ok = false
+            } else {
+                if part > 0 {
+                    joined += ","
+                }
+                joined += slice(doc, word_start, i)
+                if part < 2 {
+                    if fc_has_at(doc, i, ", ") {
+                        i += 2
+                    } else {
+                        ok = false
+                    }
+                } else if fc_has_at(doc, i, ",") {
+                    i += 1
+                } else {
+                    ok = false
+                }
+            }
+            part += 1
+        }
+        if ok {
+            push(out, joined)
+            pos = i
+        } else {
+            pos = at + 1
+        }
+    }
+    return out
+}
+
+fn doc_side(doc: string) -> [string] {
+    let mut out: [string] = []
+    let doc_lines = split(doc, "\n")
+    // Kind table rows: | N | name |
+    let mut table = 0
+    for doc_line in doc_lines {
+        if starts_with(doc_line, "| ") {
+            let mut i = 2
+            let value_start = i
+            while i < len(doc_line) && fc_digit(byte_at(doc_line, i)) {
+                i += 1
+            }
+            let mut ok = i > value_start
+            let value = slice(doc_line, value_start, i)
+            if ok && fc_has_at(doc_line, i, " | ") {
+                i += 3
+            } else {
+                ok = false
+            }
+            let name_start = i
+            while i < len(doc_line) && fc_lower(byte_at(doc_line, i)) {
+                i += 1
+            }
+            if i == name_start {
+                ok = false
+            }
+            let name = slice(doc_line, name_start, i)
+            if ok && fc_has_at(doc_line, i, " |") {
+                push(out, "kind." + value + "=" + name)
+                table += 1
+            }
+        }
+    }
+    if table == 0 {
+        anchor_fail("kind table missing")
+    }
+    let magic = fc_one(fc_scan(doc, "Magic (8 bytes): `", 4, "`", 0),
+        "magic")
+    push(out, "magic=" + fc_trim(magic))
+    push(out, "version=" + fc_one(fc_scan(doc, "version u8 (= ", 0,
+        ")", 0), "version"))
+    push(out, "flags=" + fc_one(fc_scan(doc, "flags u8 (= ", 0,
+        ")", 0), "flags"))
+    // Section bullets: - `N` name: -- exactly three, sorted
+    // by digit then name, as the Python sorted() had them.
+    let mut digits: [string] = []
+    let mut names: [string] = []
+    for doc_line in doc_lines {
+        if starts_with(doc_line, "- `") && len(doc_line) > 5 &&
+                fc_digit(byte_at(doc_line, 3)) &&
+                fc_has_at(doc_line, 4, "` ") {
+            let rest = slice(doc_line, 6, len(doc_line))
+            let mut name = ""
+            if starts_with(rest, "AST:") {
+                name = "AST"
+            } else if starts_with(rest, "strings:") {
+                name = "strings"
+            } else if starts_with(rest, "meta:") {
+                name = "meta"
+            }
+            if len(name) > 0 {
+                push(digits, slice(doc_line, 3, 4))
+                push(names, name)
+            }
+        }
+    }
+    if len(digits) != 3 {
+        anchor_fail("section bullets: " + str(len(digits)) +
+            ", want 3")
+    }
+    let mut a = 0
+    while a < 3 {
+        let mut b = a + 1
+        while b < 3 {
+            let do_swap = fc_str_lt(digits[b], digits[a]) ||
+                (digits[b] == digits[a] &&
+                 fc_str_lt(names[b], names[a]))
+            if do_swap {
+                let td = digits[a]
+                digits[a] = digits[b]
+                digits[b] = td
+                let tn = names[a]
+                names[a] = names[b]
+                names[b] = tn
+            }
+            b += 1
+        }
+        a += 1
+    }
+    let mut s = 0
+    while s < 3 {
+        push(out, "section." + digits[s] + "=" + names[s])
+        s += 1
+    }
+    push(out, "order=" + fc_one(fc_scan_order(doc), "section order"))
+    push(out, "crc.poly=" + fc_one(fc_scan(doc, "polynomial", 2,
+        "", 1 | 4), "crc poly"))
+    push(out, "crc.init=" + fc_one(fc_scan(doc, "init ", 2, "", 4),
+        "crc init"))
+    push(out, "crc.xorout=" + fc_one(fc_scan(doc, "final XOR ", 2,
+        "", 4), "crc xorout"))
+    push(out, "fnv.basis=" + fc_norm_hex(fc_one(fc_scan(doc,
+        "offset basis ", 3, "", 4), "fnv basis")))
+    push(out, "fnv.prime=" + fc_norm_hex(fc_one(fc_scan(doc, "prime",
+        3, "", 1 | 4), "fnv prime")))
+    push(out, "cap.bytes=" + fc_norm_int(fc_one(fc_scan(doc,
+        "16 MiB (", 1, " bytes)", 0), "cap bytes")))
+    push(out, "cap.depth=" + fc_one(fc_scan(doc,
+        "depth is at most ", 0, "", 0), "cap depth"))
+    push(out, "cap.strings=" + fc_norm_int(fc_one(fc_scan(doc,
+        "at most ", 1, "interned strings", 2), "cap strings")))
+    push(out, "cap.nodes=" + fc_norm_int(fc_one(fc_scan(doc,
+        "at most ", 1, "AST nodes", 2), "cap nodes")))
+    return out
+}
+
+fn fc_range(start: int, length: int) -> string {
+    if length == 1 {
+        return str(start + 1)
+    }
+    if length == 0 {
+        return str(start) + ",0"
+    }
+    return str(start + 1) + "," + str(length)
+}
+
+// Unified diff with three doc_lines of context, the shape
+// difflib.unified_diff printed: an LCS edit script grouped
+// into hunks, groups split where the unchanged run between
+// changes exceeds twice the context.
+fn print_diff(a: [string], b: [string], a_name: string,
+        b_name: string) {
+    let n = len(a)
+    let m = len(b)
+    let width = m + 1
+    let mut dp = [0]
+    while len(dp) < (n + 1) * width {
+        push(dp, 0)
+    }
+    let mut i = n - 1
+    while i >= 0 {
+        let mut j = m - 1
+        while j >= 0 {
+            if a[i] == b[j] {
+                dp[i * width + j] = dp[(i + 1) * width + j + 1] + 1
+            } else if dp[(i + 1) * width + j] >=
+                    dp[i * width + j + 1] {
+                dp[i * width + j] = dp[(i + 1) * width + j]
+            } else {
+                dp[i * width + j] = dp[i * width + j + 1]
+            }
+            j -= 1
+        }
+        i -= 1
+    }
+    // Edit script: kind 0 context, 1 delete, 2 add, with the
+    // a/b index each op starts at.
+    let mut kinds = [0]
+    clear(kinds)
+    let mut texts: [string] = []
+    let mut a_at = [0]
+    clear(a_at)
+    let mut b_at = [0]
+    clear(b_at)
+    let mut x = 0
+    let mut y = 0
+    while x < n || y < m {
+        if x < n && y < m && a[x] == b[y] {
+            push(kinds, 0)
+            push(texts, a[x])
+            push(a_at, x)
+            push(b_at, y)
+            x += 1
+            y += 1
+        } else if y < m && (x >= n ||
+                dp[x * width + y + 1] > dp[(x + 1) * width + y]) {
+            push(kinds, 2)
+            push(texts, b[y])
+            push(a_at, x)
+            push(b_at, y)
+            y += 1
+        } else {
+            push(kinds, 1)
+            push(texts, a[x])
+            push(a_at, x)
+            push(b_at, y)
+            x += 1
+        }
+    }
+    print("--- " + a_name)
+    print("+++ " + b_name)
+    let total = len(kinds)
+    let mut first = 0
+    while first < total && kinds[first] == 0 {
+        first += 1
+    }
+    if first == total {
+        return
+    }
+    let mut group_start = first - 3
+    if group_start < 0 {
+        group_start = 0
+    }
+    let mut last_change = first
+    let mut scan_at = first
+    while scan_at < total {
+        if kinds[scan_at] != 0 {
+            if scan_at - last_change > 7 {
+                print_hunk(kinds, texts, a_at, b_at,
+                    group_start, last_change + 4)
+                group_start = scan_at - 3
+            }
+            last_change = scan_at
+        }
+        scan_at += 1
+    }
+    let mut group_end = last_change + 4
+    if group_end > total {
+        group_end = total
+    }
+    print_hunk(kinds, texts, a_at, b_at, group_start, group_end)
+}
+
+fn print_hunk(kinds: [int], texts: [string], a_at: [int],
+        b_at: [int], lo: int, hi: int) {
+    let mut a_len = 0
+    let mut b_len = 0
+    let mut i = lo
+    while i < hi {
+        if kinds[i] != 2 {
+            a_len += 1
+        }
+        if kinds[i] != 1 {
+            b_len += 1
+        }
+        i += 1
+    }
+    print("@@ -" + fc_range(a_at[lo], a_len) + " +" +
+        fc_range(b_at[lo], b_len) + " @@")
+    i = lo
+    while i < hi {
+        if kinds[i] == 0 {
+            print(" " + texts[i])
+        } else if kinds[i] == 1 {
+            print("-" + texts[i])
+        } else {
+            print("+" + texts[i])
+        }
+        i += 1
+    }
+}
+
+fn main() {
+    if arg_count() != 3 {
+        eprint("Drift guard: FORMAT.md constants vs " +
+            "compiler/module.ache constants.\n\n" +
+            "Usage: format_constants compiler/module.ache " +
+            "FORMAT.md\n" +
+            "Exit 0 = in sync, 1 = drift (diff printed), " +
+            "2 = usage, or an anchor the\nextraction relies " +
+            "on is gone (also a failure, never a pass).")
+        exit(2)
+    }
+    let src = read_file(arg(1))
+    let seed = module_side(src)
+    let doc = doc_side(read_file(arg(2)))
+    let mut same = len(seed) == len(doc)
+    let mut i = 0
+    while same && i < len(seed) {
+        if seed[i] != doc[i] {
+            same = false
+        }
+        i += 1
+    }
+    if same {
+        print("PASS format constants (" + str(len(seed)) +
+            " values in sync)")
+        return
+    }
+    print("FAIL format constants drift: " + arg(1) + " vs " +
+        arg(2))
+    print_diff(seed, doc, arg(1), arg(2))
+    exit(1)
+}

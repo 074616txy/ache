@@ -67,12 +67,15 @@ otherwise say so in the pull request.
 
 ### Z3 proof tests (optional)
 
-`tests/z3_proof.py` checks decoded native integer codegen
+`tests/z3_proof.ache` checks decoded native integer codegen
 templates (branch condition codes, constant folding, shifts,
 checked division and modulo) against Z3 bit-vector obligations,
 each paired with a negative control. It runs as part of
 `tests/native.sh` when python3 and libz3 are present and skips
-otherwise; `ACHE_Z3=1` makes a skip a failure. The claim covers
+otherwise; `ACHE_Z3=1` makes a skip a failure. The driver is
+Ache; `tests/z3_oracle.py` is only a thin libz3 oracle it
+invokes through `proc_run`, since there is no z3 command-line
+solver to call and Ache cannot dlopen libz3. The claim covers
 only those templates under their stated register assumptions, not
 the whole compiler. A changed byte pattern fails the check: update
 the template and the model together, or remove the obligation.
