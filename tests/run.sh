@@ -13766,7 +13766,7 @@ EOF
 120000" ] || { echo "FAIL wasm grow output"; cat "$T/ache-wasm.out"; exit 1; }
     # Byte-exact trap stderr: command substitution would
     # swallow a stray NUL in the composed index message.
-    printf 'fn main() -> int { let xs = [1, 2] print(xs[-1]) return 0 }\n' \
+    printf 'fn main() -> int { let xs = [1, 2]; print(xs[-1]); return 0 }\n' \
         > "$T/ache-wasm-trap.ache"
     $TO "$T/ache-wasi" build --target wasm32-wasi \
         "$T/ache-wasm-trap.ache" -o "$T/ache-wasm-trap.wasm" --force
@@ -14683,7 +14683,7 @@ printf '0.30000000000000004\n3.0\n1.4142135623730951\n' | \
 # A reserved name as a local let is rejected by every
 # target driver, like the checker rejects it; the subset
 # drivers once checked fn/param/global/for binders only.
-printf 'fn main() -> int { let len = 3 print(len) return 0 }\n' \
+printf 'fn main() -> int { let len = 3 print(len); return 0 }\n' \
     > "$T/ache-uni-reserved.ache"
 for t in windows-x86_64 macos-arm64 linux-x86_64 linux-arm64 \
          wasm32-wasi linux-riscv64 freebsd-x86_64 \

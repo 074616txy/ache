@@ -6877,7 +6877,7 @@ type Option|fn f() -> Option[int] { return Some(1) } fn main() -> int { return 0
 type Option|fn f(o: Option[int]) -> int { return 0 } fn main() -> int { return f(None) }
 type Result|fn f() -> Result[int,string] { return Ok(1) } fn main() -> int { return 0 }
 constructor None|fn main() -> int { let x: Option[int] = None return 0 }
-constructor Some|fn main() -> int { let x = Some(1) return 0 }
+constructor Some|fn main() -> int { let x = Some(1); return 0 }
 type Result|fn f(r: Result[int,string]) -> Result[string,string] { let x = r? return Ok(str(x)) } fn main() -> int { return 0 }
 EOF
 # ? without an Option/Result operand is a checker error, and the
