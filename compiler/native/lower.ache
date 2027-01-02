@@ -5533,6 +5533,18 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
                     return
                 }
             }
+            if nkind[a] == "ident" && nkind[b] == "ident" &&
+               name_is_var(ntext[a]) && name_is_var(ntext[b]) {
+                let reg_lid = native_find(ntext[a])
+                let reg_rid = native_find(ntext[b])
+                if reg_lid > 0 && reg_rid > 0 &&
+                   local_regs[reg_lid] != 0 && local_regs[reg_rid] != 0 &&
+                   ident_kind(reg_lid) == 1 && ident_kind(reg_rid) == 1 {
+                    emit_cmp_rr(local_regs[reg_lid], local_regs[reg_rid])
+                    emit_jcc(branch_cc(op, sense), label)
+                    return
+                }
+            }
             let left = expr_native(a)
             if left >= 100000 && (op == "==" || op == "!=") {
                 // Snapshot the left enum before the right side

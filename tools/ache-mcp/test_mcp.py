@@ -1138,14 +1138,50 @@ def main():
         assert want_code in codes, (want_code, r)
     print("PASS python refusal diagnostics")
 
+    # P0 trust: launcher failure / truncation / invalid UTF-8
+    # is inconclusive, never identical; a launched nonzero exit
+    # compares normally.
+    sys.path.insert(0, HERE)
+    import server as mcp_server
+    conv = {"ache_code": "x", "convert_ms": 0}
+    base = {"rc": 1, "stdout": "", "stderr": ""}
+    for bad in ({"launch_failed": True},
+                {"output_truncated": True},
+                {"stdout_invalid_utf8": True},
+                {"sandbox_unavailable": True},
+                {"timed_out": True}):
+        r = mcp_server.diff_verdict(dict(base, **bad),
+                                    dict(base, **bad), conv)
+        assert not r["identical"], (bad, r)
+        assert r["diagnostics"][0]["code"] == "inconclusive", r
+    r = mcp_server.diff_verdict(dict(base), dict(base), conv)
+    assert r["identical"], r
+    print("PASS diff verdict inconclusive")
+
+    # Python arbitrary precision: provable overflow refused,
+    # runtime overflow traps instead of wrapping.
+    r = tool("convert_library", {"language": "python", "code":
+             "if __name__ == \"__main__\":\n"
+             "    print(9223372036854775807 + 1)\n"})
+    assert not r["ok"], r
+    assert r["diagnostics"][0]["code"] == "int-range", r
+    r = tool("differential_test", {"language": "python", "code":
+             "if __name__ == \"__main__\":\n"
+             "    x = 9223372036854775807\n"
+             "    print(x + 1)\n"})
+    assert not r["identical"], r
+    print("PASS python int overflow")
+
     hello = 'fn main() {\nprint("hi")\n}\n'
     assert tool("check_ache", {"code": hello})["ok"]
     assert not tool("check_ache",
                     {"code": "fn main() { print(nope) }"})["ok"]
     built = tool("build_ache", {"code": hello})
     assert built["ok"] and built["binary_bytes"] > 0, built
+    assert built["backend"] == "native", built
     ran = tool("run_ache", {"code": hello})
     assert ran["rc"] == 0 and ran["stdout"] == "hi\n", ran
+    assert ran["backend"] == "native", ran
     fmt = tool("format_ache", {"code": hello})
     assert fmt["ok"] and '    print("hi")' in fmt["code"], fmt
     exp = tool("explain_diagnostic",

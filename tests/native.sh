@@ -1632,6 +1632,34 @@ timeout 30 env -i PATH=/none ./N3 build deferload.ache -o deferload.bin
 timeout 30 env -i PATH=/none ./deferload.bin >"$tmp/actual.out"
 printf '9\n11\n9\n11\n14\n3\n15\n10\n' | cmp - "$tmp/actual.out"
 echo "PASS native deferred local loads"
+cat >regcmp.ache <<'EOF'
+fn main() {
+    let mut i = 0
+    let mut n = 100000
+    let mut a = 0
+    while i < n {
+        a += i
+        i += 1
+    }
+    print(a)
+    let mut x = -5
+    let mut y = 5
+    if x < y { print(1) }
+    if x <= y { print(2) }
+    if y > x { print(3) }
+    if y >= x { print(4) }
+    if x == y { print(5) } else { print(6) }
+    if x != y { print(7) }
+    while x < y {
+        x += 5
+    }
+    print(x)
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build regcmp.ache -o regcmp.bin
+timeout 30 env -i PATH=/none ./regcmp.bin >"$tmp/actual.out"
+printf '4999950000\n1\n2\n3\n4\n6\n7\n5\n' | cmp - "$tmp/actual.out"
+echo "PASS native register compare"
 # Wrong-arity calls reject cleanly (rc 1, no output), as the
 # checker rejects them, instead of reading unset registers.
 while IFS='|' read -r name src; do

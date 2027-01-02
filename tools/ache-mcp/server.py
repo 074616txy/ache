@@ -67,6 +67,7 @@ def run_limited(argv, stdin="", timeout=10, cwd=None,
                            (16 << 20, 16 << 20))
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+    launch_marker = None
     if isolate:
         bwrap = shutil.which("bwrap")
         if not bwrap or not cwd:
@@ -104,6 +105,25 @@ def run_limited(argv, stdin="", timeout=10, cwd=None,
             if root not in ("/", os.path.expanduser("~")):
                 extra = ["--ro-bind", root, root]
                 inner[0] = exe
+        # Launcher/program distinction: a tiny wrapper writes a
+        # marker in /work, then execs the real program. If the
+        # marker never appears, bubblewrap/the exec failed and
+        # the program never ran -- that must not be compared as
+        # a program exit. A program that does run may exit with
+        # any status and still be compared.
+        fd, launch_marker = tempfile.mkstemp(
+            prefix=".ache-launch-", dir=cwd)
+        os.close(fd)
+        os.unlink(launch_marker)
+        marker_name = os.path.basename(launch_marker)
+        wrapper = (
+            "import os,sys;"
+            "m='/work/'+sys.argv[1];"
+            "open(m,'w').close();"
+            "\ntry:\n os.execvpe(sys.argv[2],sys.argv[2:],os.environ)"
+            "\nexcept OSError:\n os.unlink(m);sys.exit(127)")
+        inner = ["/usr/bin/python3", "-c", wrapper,
+                 marker_name] + inner
         argv = [bwrap, "--ro-bind", "/usr", "/usr",
                 "--ro-bind", "/lib", "/lib",
                 "--ro-bind", "/lib64", "/lib64",
@@ -143,20 +163,38 @@ def run_limited(argv, stdin="", timeout=10, cwd=None,
                                start_new_session=True)
             rc = p.returncode
             timed_out = False
+            launch_error = None
         except subprocess.TimeoutExpired:
             rc = None
             timed_out = True
+            launch_error = None
+        except OSError as e:
+            rc = None
+            timed_out = False
+            launch_error = "%s: %s" % (type(e).__name__, e)
         out_f.seek(0)
         err_f.seek(0)
-        stdout = out_f.read(OUT_CAP + 1).decode(
-            "utf-8", "replace")
-        stderr = err_f.read(OUT_CAP + 1).decode(
-            "utf-8", "replace")
+        out_bytes = out_f.read(OUT_CAP + 1)
+        err_bytes = err_f.read(OUT_CAP + 1)
+        stdout = out_bytes.decode("utf-8", "replace")
+        stderr = err_bytes.decode("utf-8", "replace")
     r = {"rc": rc, "stdout": stdout[:OUT_CAP],
          "stderr": stderr[:OUT_CAP],
          "ms": round((time.perf_counter() - t0) * 1000, 1)}
-    if len(stdout) > OUT_CAP or len(stderr) > OUT_CAP:
+    if stdout.encode("utf-8") != out_bytes[:OUT_CAP] and \
+            len(out_bytes) <= OUT_CAP:
+        r["stdout_invalid_utf8"] = True
+    if len(out_bytes) > OUT_CAP or len(err_bytes) > OUT_CAP:
         r["output_truncated"] = True
+    if launch_error:
+        r["launch_failed"] = True
+        r["stderr"] = launch_error
+    if launch_marker is not None:
+        launched = os.path.exists(launch_marker)
+        if launched:
+            os.unlink(launch_marker)
+        elif not timed_out:
+            r["launch_failed"] = True
     if timed_out:
         r["stderr"] = "timeout after %ss" % timeout
         r["timed_out"] = True
@@ -224,13 +262,17 @@ def tool_check_ache(a):
 
 
 def build(code, d, src):
+    """Native backend only: ache build, never cc. The C seed
+    and emit-c are gone, so a native-subset miss is a build
+    failure rather than a fallback."""
     exe = os.path.join(d, "prog")
     t0 = time.perf_counter()
     r = run_limited([seed_binary(), "build", src, "-o", exe],
                     timeout=60)
-    if r["rc"] != 0:
-        return None, {"ok": False, "stage": "build", **r}
-    return exe, {"ok": True,
+    if r["rc"] != 0 or not os.path.exists(exe):
+        return None, {"ok": False, "stage": "build",
+                      "backend": "native", **r}
+    return exe, {"ok": True, "backend": "native",
                  "binary_bytes": os.path.getsize(exe),
                  "build_ms": round(
                      (time.perf_counter() - t0) * 1000, 1)}
@@ -261,6 +303,7 @@ def tool_run_ache(a):
                         timeout=timeout, cwd=d, isolate=True)
         r["binary_bytes"] = info["binary_bytes"]
         r["build_ms"] = info["build_ms"]
+        r["backend"] = info["backend"]
         return r
     return with_source(code, go)
 
@@ -420,39 +463,60 @@ def tool_language_reference(a):
 
 
 def diff_verdict(orig, conv_run, conv):
-    """Timeout on either side is inconclusive, never identical."""
-    if orig.get("timed_out") or conv_run.get("timed_out") \
-            or orig.get("sandbox_unavailable") \
-            or conv_run.get("sandbox_unavailable"):
+    """Identical only for two launched runs with complete,
+    lossless stdout and equal exit codes. Launcher failure,
+    timeout, sandbox failure, truncation, non-UTF-8 stdout, or
+    a converted side that never built/ran is inconclusive --
+    never identical. A launched program exiting nonzero is a
+    real result and compares normally."""
+    reason = None
+    for side, result in (("original", orig),
+                         ("converted", conv_run)):
+        if result.get("timed_out"):
+            reason = side + " timed out"
+        elif result.get("sandbox_unavailable"):
+            reason = side + " sandbox unavailable"
+        elif result.get("launch_failed"):
+            reason = side + " failed to launch"
+        elif result.get("ok") is False or \
+                not isinstance(result.get("stdout"), str) or \
+                result.get("rc") is None:
+            reason = side + " did not run to completion"
+        elif result.get("output_truncated"):
+            reason = side + " exceeded the output limit"
+        elif result.get("stdout_invalid_utf8"):
+            reason = side + " produced non-UTF-8 stdout"
+        elif isinstance(result.get("rc"), int) and \
+                result["rc"] < 0:
+            reason = side + " died by signal"
+        if reason:
+            break
+    if reason:
         return {"ok": False, "identical": False,
-                "stage": "timeout" if (orig.get("timed_out")
-                                       or conv_run.get(
-                                           "timed_out"))
-                else "runtime",
+                "stage": "runtime",
                 "diagnostics": [{
                     "line": 0, "code": "inconclusive",
-                    "message": "a side timed out or the sandbox "
-                               "is unavailable; equality is "
-                               "not proven"}],
-                "original": {"rc": orig["rc"],
-                             "stdout": orig["stdout"],
-                             "stderr": orig["stderr"]},
+                    "message": reason + "; equality is not proven"}],
+                "original": {"rc": orig.get("rc"),
+                             "stdout": orig.get("stdout"),
+                             "stderr": orig.get("stderr")},
                 "converted": {"rc": conv_run.get("rc"),
                               "stdout": conv_run.get("stdout"),
                               "stderr": conv_run.get("stderr")},
                 "ache_code": conv["ache_code"],
                 "convert_ms": conv["convert_ms"]}
-    same = orig["stdout"] == conv_run.get("stdout") and \
-        orig["rc"] == conv_run.get("rc") and \
-        not orig.get("output_truncated") and \
-        not conv_run.get("output_truncated")
+    same = orig["stdout"] == conv_run["stdout"] and \
+        orig["rc"] == conv_run["rc"] and \
+        (orig["rc"] == 0 or
+         bool(orig.get("stderr")) ==
+         bool(conv_run.get("stderr")))
     return {"ok": same, "identical": same,
             "original": {"rc": orig["rc"],
                          "stdout": orig["stdout"],
                          "stderr": orig["stderr"]},
-            "converted": {"rc": conv_run.get("rc"),
-                          "stdout": conv_run.get("stdout"),
-                          "stderr": conv_run.get("stderr")},
+            "converted": {"rc": conv_run["rc"],
+                          "stdout": conv_run["stdout"],
+                          "stderr": conv_run["stderr"]},
             "ache_code": conv["ache_code"],
             "convert_ms": conv["convert_ms"]}
 
@@ -594,6 +658,7 @@ def tool_estimate_footprint(a):
     return {"source_bytes": len(code.encode()),
             "check_ms": chk["ms"], "check_ok": chk["ok"],
             "binary_bytes": built.get("binary_bytes"),
+            "backend": built.get("backend"),
             "build_ms": built.get("build_ms")}
 
 
