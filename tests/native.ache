@@ -7,13 +7,14 @@
 // same compiler with no C toolchain, seed output mode
 // and tmp-symlink contract, compiler size and cold
 // self-compile), then the CLI contract, check against
-// the seed, plain builds, default output naming and
-// no-C-toolchain builds. For now native.sh builds and
-// runs this in addition to the shell originals, which
-// remain authoritative; nothing here replaces them yet.
-// Building this file needs a current compiler (proc_run
-// postdates the stage0 seed): native.sh builds it with
-// the just-proven N3 binary.
+// the seed, plain builds, default output naming,
+// no-C-toolchain builds, selective-runtime ELF format
+// probes and runtime closure probes. For now native.sh
+// builds and runs this in addition to the shell
+// originals, which remain authoritative; nothing here
+// replaces them yet. Building this file needs a current
+// compiler (proc_run postdates the stage0 seed):
+// native.sh builds it with the just-proven N3 binary.
 //
 // Usage: native [repo-root] [seed] [scratch-dir]
 //   repo-root defaults to "."; seed defaults to the
@@ -531,6 +532,149 @@ fn check_no_toolchain() {
     print("PASS native build with no C toolchain (proc_run)")
 }
 
+fn elf_u64(bytes: [int], off: int) -> int {
+    let mut v = 0
+    let mut i = 7
+    while i >= 0 {
+        v = v * 256 + bytes[off + i]
+        i -= 1
+    }
+    return v
+}
+
+// ELF64 little-endian x86-64 header probe: magic, class,
+// data encoding and machine, then the first program
+// header's p_filesz (the RX segment size). File size
+// cannot show selective runtime emission for small
+// programs (the data page pads every product to 4104
+// bytes), so the shell original asserts on p_filesz;
+// this ports that format probe byte for byte.
+fn elf_rx_size(label: string, path: string) -> int {
+    let bytes = read_bytes(path)
+    if len(bytes) < 64 || bytes[0] != 127
+        || bytes[1] != 69 || bytes[2] != 76
+        || bytes[3] != 70 || bytes[4] != 2
+        || bytes[5] != 1 || bytes[18] != 62
+        || bytes[19] != 0 {
+        fail("FAIL native format probe " + label
+            + " not ELF64 x86-64")
+    }
+    let phoff = elf_u64(bytes, 32)
+    if phoff <= 0 || phoff + 40 > len(bytes) {
+        fail("FAIL native format probe " + label
+            + " bad program header offset")
+    }
+    return elf_u64(bytes, phoff + 32)
+}
+
+fn check_selective_runtime_sizes() {
+    // A product carries only the runtime helpers it
+    // reaches. Before selective emission recur's RX
+    // segment was about 21.5 KB and hello's about
+    // 21.2 KB (the full runtime); the bounds sit far
+    // under those and above the selective sizes.
+    write_file(scratch + "/sel-recur.ache",
+        "fn fib(n: int) -> int {\n"
+        + "    if n < 2 { return n }\n"
+        + "    return fib(n - 1) + fib(n - 2)\n}\n"
+        + "fn main() -> int {\n"
+        + "    print(fib(20))\n    return 0\n}\n")
+    build_and_run("selrecur", "sel-recur.ache", "6765\n")
+    if elf_rx_size("recur", scratch + "/selrecur.bin")
+        >= 4500 {
+        fail("FAIL native selective runtime recur size")
+    }
+    write_file(scratch + "/hello-small.ache",
+        "fn main() -> int { print(\"hi\"); return 0 }\n")
+    build_and_run("hellosmall", "hello-small.ache",
+        "hi\n")
+    if elf_rx_size("hello", scratch + "/hellosmall.bin")
+        >= 4000 {
+        fail("FAIL native selective runtime hello size")
+    }
+    // File size only moves at page crossings: a 350-byte
+    // literal plus the full runtime spills past one
+    // page; with only print retained it fits one page.
+    write_file(scratch + "/biglit.ache",
+        "fn main() -> int { print(\""
+        + repeat("a", 350) + "\"); return 0 }\n")
+    build_and_run("biglit", "biglit.ache",
+        repeat("a", 350) + "\n")
+    if file_size(scratch + "/biglit.bin") != 4104 {
+        fail("FAIL native selective runtime biglit size")
+    }
+    print("PASS native selective runtime sizes (proc_run)")
+}
+
+fn run_with_stdin(label: string, bin: string,
+    stdin_name: string, want: string) {
+    let out = scratch + "/" + label + ".out"
+    let rc = proc_run([bin], scratch + "/" + stdin_name,
+        out, out + ".err", scratch, ["PATH=/none"],
+        60000, 1)
+    expect_rc("native run " + label, 0, rc)
+    if read_file(out) != want {
+        fail("FAIL native run " + label + " output")
+    }
+}
+
+fn check_closure_probes() {
+    // Each call reaches a helper only through another
+    // helper, so a missing dependency edge either fails
+    // the compile (undefined label) or breaks the run:
+    // contains delegates to index_of, join walks the
+    // array and concatenates, copy(map) clones through
+    // alloc and memcpy, sort_strings compares through
+    // strcmp, and the float print path runs through the
+    // registered float runtime into the string helpers.
+    write_file(scratch + "/closure.ache",
+        "fn main() -> int {\n"
+        + "    if contains(\"hello\", \"ell\")"
+        + " { print(\"contains\") }\n"
+        + "    let parts = [\"a\", \"b\"]\n"
+        + "    print(join(parts, \"\"))\n"
+        + "    let mut m = map_new()\n"
+        + "    map_set(m, \"a\", 1)\n"
+        + "    let mut c = copy(m)\n"
+        + "    map_set(c, \"a\", 2)\n"
+        + "    print(map_get(m, \"a\"))\n"
+        + "    print(map_get(c, \"a\"))\n"
+        + "    let mut words = [\"pear\", \"apple\","
+        + " \"fig\"]\n"
+        + "    sort_strings(words)\n"
+        + "    print(join(words, \"\"))\n"
+        + "    print(parse_float(\"2.5\") + 1.25)\n"
+        + "    print(str_float(0.1))\n"
+        + "    return 0\n}\n")
+    build_and_run("closure", "closure.ache",
+        "contains\nab\n1\n2\napplefigpear\n3.75\n0.1\n")
+    // read_line alone must still pull the shared stdin
+    // body in; read_stdin alone stands on its own.
+    write_file(scratch + "/stdin-line.ache",
+        "fn main() -> int { print(read_line());"
+        + " return 0 }\n")
+    let rc = seed_run("native build stdin-line",
+        ["build", "stdin-line.ache", "-o",
+        scratch + "/stdin-line.bin"], "stdin-line.log")
+    expect_rc("native build stdin-line", 0, rc)
+    write_file(scratch + "/stdin-line.txt", "only line\n")
+    run_with_stdin("stdinline",
+        scratch + "/stdin-line.bin", "stdin-line.txt",
+        "only line\n\n")
+    write_file(scratch + "/stdin-all.ache",
+        "fn main() -> int { print(read_stdin());"
+        + " return 0 }\n")
+    let rc2 = seed_run("native build stdin-all",
+        ["build", "stdin-all.ache", "-o",
+        scratch + "/stdin-all.bin"], "stdin-all.log")
+    expect_rc("native build stdin-all", 0, rc2)
+    write_file(scratch + "/stdin-all.txt", "only stdin\n")
+    run_with_stdin("stdinall",
+        scratch + "/stdin-all.bin", "stdin-all.txt",
+        "only stdin\n\n")
+    print("PASS native selective runtime closure (proc_run)")
+}
+
 fn main() {
     if arg_count() > 4 {
         eprint("usage: native [repo-root] [seed] [scratch]")
@@ -563,5 +707,7 @@ fn main() {
     check_builds()
     check_default_naming()
     check_no_toolchain()
+    check_selective_runtime_sizes()
+    check_closure_probes()
     print("PASS tests/native.ache shadow checks")
 }
