@@ -4,12 +4,13 @@
 // pack/dump round trip, the full reject corpus, accept and
 // CLI cases), reimplemented on shared runtime helpers
 // (run_child / expect_seed / reject_one and friends) so the
-// shell blocks can eventually be deleted. For now run.sh
-// builds and runs this in addition to the shell originals,
-// which remain authoritative; nothing here replaces them
-// yet. Building
-// this file needs a current compiler (proc_run postdates the
-// stage0 seed): run.sh builds it with the unified binary.
+// shell blocks can eventually be deleted. The pure checks
+// below are authoritative now: run.sh builds and runs this
+// and their shell originals are deleted, so a mismatch
+// fails the suite. The proc_run corpus still runs in
+// addition to its shell originals. Building this file
+// needs a current compiler (proc_run postdates the stage0
+// seed): run.sh builds it with the unified binary.
 //
 // Usage: run [repo-root] [seed] [scratch-dir]
 //   repo-root defaults to "."; seed defaults to the stage0
