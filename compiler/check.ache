@@ -2977,6 +2977,16 @@ fn die_unknown_type(tnode: int) {
     check_die("unknown type", type_node_name(tnode))
 }
 
+// A name that denotes some declared type (or trait), scalar or
+// not. An explicit type argument naming nothing at all is an
+// unknown type, not merely a non-scalar one: id[Nope] should
+// say so, while id[P] for a struct P keeps the scalar report.
+fn is_known_type_name(name: string) -> bool {
+    return is_scalar_ty(type_of_name(name)) || is_struct(name) ||
+           is_enum(name) || gen_find(name, "") > 0 ||
+           trait_find(name) > 0
+}
+
 fn local_find(name: string) -> int {
     if map_has(sym_idx, name) {
         return map_get(sym_idx, name)
@@ -3568,12 +3578,16 @@ fn decl_type_ty(tnode: int) -> int {
         }
         let mut args = [""]
         let mut nargs = 0
+        let mut unknown = -1
         let mut a = nchild[tnode]
         while a >= 0 {
             let mut aval = ""
             if nkind[a] == "ident" &&
                is_scalar_ty(type_of_name(ntext[a])) {
                 aval = scalar_ty_name(type_of_name(ntext[a]))
+            } else if nkind[a] == "ident" && unknown < 0 &&
+                      !is_known_type_name(ntext[a]) {
+                unknown = a
             }
             push(args, aval)
             nargs += 1
@@ -3582,6 +3596,10 @@ fn decl_type_ty(tnode: int) -> int {
         check_node = tnode
         if nargs != gen_tp_count[decl] {
             check_die("wrong type argument count for", ntext[tnode])
+        }
+        if unknown >= 0 {
+            check_node = unknown
+            die_unknown_type(unknown)
         }
         let mut i = 1
         while i <= nargs {
@@ -4583,6 +4601,12 @@ fn validate_generic_type(tnode: int, decl: int) {
         }
         a = nchild[tnode]
         while a >= 0 {
+            if nkind[a] == "ident" &&
+               tp_index(decl, ntext[a]) < 0 &&
+               !is_known_type_name(ntext[a]) {
+                check_node = a
+                die_unknown_type(a)
+            }
             if nkind[a] != "ident" ||
                (tp_index(decl, ntext[a]) < 0 &&
                 !is_scalar_ty(type_of_name(ntext[a]))) {
@@ -5329,6 +5353,7 @@ fn resolve_generic_call(call: int, f: int, nargs: int) -> string {
     if explicit {
         let mut args = [""]
         let mut ntargs = 0
+        let mut unknown = -1
         let mut a = nchild[f]
         while a >= 0 {
             let mut aval = ""
@@ -5338,6 +5363,10 @@ fn resolve_generic_call(call: int, f: int, nargs: int) -> string {
             } else if gen_nbound[decl] > 0 && nkind[a] == "ident" {
                 aval = ntext[a]
             }
+            if nkind[a] == "ident" && unknown < 0 &&
+               !is_known_type_name(ntext[a]) {
+                unknown = a
+            }
             push(args, aval)
             ntargs += 1
             a = nnext[a]
@@ -5345,6 +5374,10 @@ fn resolve_generic_call(call: int, f: int, nargs: int) -> string {
         check_node = call
         if ntargs != gen_tp_count[decl] {
             check_die("wrong type argument count for", name)
+        }
+        if unknown >= 0 {
+            check_node = unknown
+            die_unknown_type(unknown)
         }
         let mut i = 1
         while i <= ntargs {
