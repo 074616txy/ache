@@ -2491,7 +2491,7 @@ fn emit_array_eq(elem: int) {
 }
 
 fn combine(s: string, lk: int, rk: int) -> int {
-    if lk >= 100000 || rk >= 100000 {
+    if (lk >= 100000 && lk < 200000) || (rk >= 100000 && rk < 200000) {
         // Enum equality, as in the C backend: equal tags, then
         // equal payloads for that variant (word compare for
         // int/bool, strcmp for string, float equality for a
@@ -3084,7 +3084,7 @@ fn bin_native(i: int) -> int {
         }
     }
     let left = expr_native(a)
-    if left >= 100000 && (op == "==" || op == "!=") {
+    if left >= 100000 && left < 200000 && (op == "==" || op == "!=") {
         // Snapshot the left enum before the right side runs:
         // it may reassign the variable the left side came from.
         emit_copy_value(left)
@@ -4835,7 +4835,7 @@ fn match_native(i: int) -> int {
     let mut seen_floats = map_new()
     let mut seen_strs = map_new()
     let mut covered = [0]
-    if sk >= 100000 {
+    if sk >= 100000 && sk < 200000 {
         let mut ci = 0
         while ci < enum_var_count[sk - 100000] { push(covered, 0); ci += 1 }
     }
@@ -5026,7 +5026,7 @@ fn match_native(i: int) -> int {
         arm = nnext[arm]
     }
     if wild == 0 {
-        if sk >= 100000 {
+        if sk >= 100000 && sk < 200000 {
             let mut ci = 0
             while ci < enum_var_count[sk - 100000] {
                 if covered[ci + 1] == 0 {
@@ -5647,7 +5647,7 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
                 }
             }
             let left = expr_native(a)
-            if left >= 100000 && (op == "==" || op == "!=") {
+            if left >= 100000 && left < 200000 && (op == "==" || op == "!=") {
                 // Snapshot the left enum before the right side
                 // runs, as bin_native does.
                 emit_copy_value(left)
@@ -5674,7 +5674,7 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
             let right = expr_native(b)
             emit_mov_rr(rsi, rax)
             emit_mov_load_rbp(rdi, slot)
-            if left >= 100000 || right >= 100000 {
+            if (left >= 100000 && left < 200000) || (right >= 100000 && right < 200000) {
                 combine(op, left, right)
                 emit_test_rr(rax, rax)
                 if sense == 1 { emit_jcc(5, label) }
