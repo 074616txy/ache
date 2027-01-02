@@ -6645,6 +6645,26 @@ if ((ache_v_init_sum_gen == ache_v_init_gen)) {
 return;
 }
 int64_t ache_v_n = ((int64_t)((uint64_t)((ache_v_fn_name)->len) - (uint64_t)(1LL))); (void)ache_v_n;
+if ((({ int64_t _a0 = ((int64_t)((uint64_t)((ache_v_g_name)->len) - (uint64_t)(1LL))); int64_t _a1 = ache_v_n; ((int64_t)((uint64_t)(_a0) * (uint64_t)(_a1))); }) < 32768LL)) {
+(void)((ache_v_init_sum_max = ache_arr_of(1, (int64_t)(uintptr_t)(0LL))));
+(void)((ache_v_init_sum_bound = ache_arr_of(1, (int64_t)(uintptr_t)(0LL))));
+(void)((ache_v_init_root_stamp = ache_arr_of(1, (int64_t)(uintptr_t)(0LL))));
+(void)((ache_v_init_root_seq = ache_arr_of(1, (int64_t)(uintptr_t)(0LL))));
+(void)((ache_v_init_cover_stamp = ache_arr_of(1, (int64_t)(uintptr_t)(0LL))));
+(void)((ache_v_init_proven = ache_arr_of(1, (int64_t)(uintptr_t)(0LL))));
+int64_t ache_v_i = 0LL; (void)ache_v_i;
+while ((ache_v_i < ache_v_n)) {
+(void)(ache_arr_push(ache_v_init_sum_max, (int64_t)(uintptr_t)(1000000000LL)));
+(void)(ache_arr_push(ache_v_init_sum_bound, (int64_t)(uintptr_t)(100000LL)));
+(void)(ache_arr_push(ache_v_init_root_stamp, (int64_t)(uintptr_t)(0LL)));
+(void)(ache_arr_push(ache_v_init_root_seq, (int64_t)(uintptr_t)(0LL)));
+(void)(ache_arr_push(ache_v_init_cover_stamp, (int64_t)(uintptr_t)(0LL)));
+(void)(ache_arr_push(ache_v_init_proven, (int64_t)(uintptr_t)(100000LL)));
+(void)(({ int64_t _v = ache_v_i; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_i = _v; _v; }));
+}
+(void)((ache_v_init_sum_gen = ache_v_init_gen));
+return;
+}
 AcheArray* ache_v_direct = ache_arr_of(1, (int64_t)(uintptr_t)(0LL)); (void)ache_v_direct;
 AcheArray* ache_v_local_leaf = ache_arr_of(1, (int64_t)(uintptr_t)(0LL)); (void)ache_v_local_leaf;
 (void)((ache_v_init_sum_max = ache_arr_of(1, (int64_t)(uintptr_t)(0LL))));

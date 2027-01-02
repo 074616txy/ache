@@ -5125,6 +5125,22 @@ static void init_summaries_compute(void) {
                sizeof(unsigned) * (cap - init_sum_cap));
         init_sum_cap = cap;
     }
+    /* Summaries pay one walk of every body; below this size the
+       exact per-global walk is cheaper, so install sentinels
+       that never prune instead. */
+    if ((long long)nglobal_syms * n < 32768) {
+        for (int i = 0; i < n; i++) {
+            init_sum_max[i] = 1000000000;
+            init_sum_bound[i] = INIT_SUM_BIG;
+            init_proven[i] = INIT_SUM_BIG;
+            init_root_stamp[i] = 0;
+            init_cover_stamp[i] = 0;
+            sum_edge_head[i] = sum_redge_head[i] = -1;
+        }
+        sum_nedge = 0;
+        init_sum_gen = init_gen;
+        return;
+    }
     int *direct = malloc(sizeof(int) * (n ? n : 1));
     int *local_leaf = malloc(sizeof(int) * (n ? n : 1));
     if (!direct || !local_leaf) {

@@ -4588,6 +4588,29 @@ fn init_summaries_compute() {
         return
     }
     let n = len(fn_name) - 1
+    // Summaries pay one walk of every body; below this size the
+    // exact per-global walk is cheaper, so install sentinels
+    // that never prune instead.
+    if (len(g_name) - 1) * n < 32768 {
+        init_sum_max = [0]
+        init_sum_bound = [0]
+        init_root_stamp = [0]
+        init_root_seq = [0]
+        init_cover_stamp = [0]
+        init_proven = [0]
+        let mut i = 0
+        while i < n {
+            push(init_sum_max, 1000000000)
+            push(init_sum_bound, 100000)
+            push(init_root_stamp, 0)
+            push(init_root_seq, 0)
+            push(init_cover_stamp, 0)
+            push(init_proven, 100000)
+            i += 1
+        }
+        init_sum_gen = init_gen
+        return
+    }
     let mut direct = [0]
     let mut local_leaf = [0]
     init_sum_max = [0]
