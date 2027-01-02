@@ -3033,8 +3033,8 @@ printf 'spawned\nshort\nlong\nfirst\nsecond\ntimed out\n1\n2\n7\nsent8\npeer\nma
 # a lone sleeper is not a deadlock: main returns and the drain
 # waits for the deadline
 cat > "$T/ache-timers-drain.ache" <<'EOF'
-async fn napper() { sleep_ms(30) print("napper woke") }
-fn main() { spawn napper() print("main") }
+async fn napper() { sleep_ms(30); print("napper woke") }
+fn main() { spawn napper(); print("main") }
 EOF
 check_diff "$T/ache-timers-drain.ache"
 emit_diff "$T/ache-timers-drain.ache"
