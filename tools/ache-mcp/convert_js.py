@@ -1313,9 +1313,12 @@ class JsConverter:
                 if n["kind"] == "member" and \
                         n["obj"]["kind"] == "name" and \
                         n["obj"]["name"] == pname:
-                    if n["name"] in ("push", "pop", "join",
-                                     "sort", "reverse"):
+                    if n["name"] in ("push", "pop", "sort",
+                                     "reverse", "includes",
+                                     "indexOf", "slice", "concat"):
                         evidence.add("list-unknown")
+                    elif n["name"] == "join":
+                        evidence.add("list-string")
                     elif n["name"] in STRING_METHODS:
                         evidence.add("string")
                 if n["kind"] == "call" and \
@@ -1331,13 +1334,28 @@ class JsConverter:
                 evidence = weak
             elif not evidence and weak == {"int", "float"}:
                 evidence = {"float"}
-            if "list-unknown" in evidence or \
-                    any(e.startswith("list-") for e in evidence):
-                self.diag(fn, "container-boundary",
-                          "parameter %r of %s is an array; arrays "
-                          "cannot cross an Ache function boundary "
-                          "yet, keep them inside the function"
-                          % (pname, fn["name"]))
+            lists = {e for e in evidence if e.startswith("list-")}
+            if lists:
+                evidence -= lists
+                lists.discard("list-unknown")
+                if evidence or len(lists) > 1:
+                    self.diag(fn, "ambiguous-type",
+                              "conflicting type evidence for "
+                              "parameter %r of %s" % (pname, fn["name"]))
+                if not lists:
+                    self.diag(fn, "ambiguous-type",
+                              "cannot infer element type of array "
+                              "parameter %r of %s; call it with "
+                              "[1] or [\"a\"] in this file"
+                              % (pname, fn["name"]))
+                t = lists.pop()
+                if t not in ("list-int", "list-string"):
+                    self.diag(fn, "unsupported",
+                              "%s array parameters are not "
+                              "converted (int/string only)" % t)
+                env[pname] = t
+                ptypes.append(t)
+                continue
             if len(evidence) == 1:
                 t = evidence.pop()
             elif evidence == {"int", "float"}:
@@ -1904,8 +1922,11 @@ class JsConverter:
                           % (name, len(ptypes)))
             vals = []
             for a, pt in zip(args, ptypes):
-                v = self.expr(a, env, consts)
                 at = self.type_hint(a, env)
+                if at == "list-unknown" and pt.startswith("list-"):
+                    vals.append("[]")
+                    continue
+                v = self.expr(a, env, consts)
                 if pt == "float" and at == "int":
                     v = "((%s) * 1.0)" % v
                 elif at is not None and at != pt:
@@ -2249,6 +2270,14 @@ class JsConverter:
                   "string method .%s() is not converted" % m)
 
     def array_method(self, n, o, ot, m, args, env, consts):
+        if m in ("push", "pop", "sort", "reverse") and \
+                n["func"]["obj"]["kind"] == "name" and \
+                n["func"]["obj"]["name"] in getattr(
+                    self, "_param_lists", set()):
+            self.diag(n, "container-boundary",
+                      "parameter %r is a read-only array view; "
+                      "JS mutation would be visible to the caller"
+                      % n["func"]["obj"]["name"])
         def ev(a):
             return self.expr(a, env, consts)
         if m == "push" and len(args) == 1:
@@ -2480,6 +2509,11 @@ class JsConverter:
                     "    }"])
                 return ["let mut %s = %s" % (name, v)]
             return ["%slet mut %s = %s" % (pad, name, v)] + fixup
+        if init["kind"] == "name" and init["name"] in getattr(
+                self, "_param_lists", set()):
+            self._param_lists.add(name)
+            consts.add(name)
+            return ["%slet %s = %s" % (pad, name, v)]
         if const:
             consts.add(name)
             if t.startswith("list-"):
@@ -2535,6 +2569,12 @@ class JsConverter:
                           % (name, tt, vt))
             return "%s = %s" % (name, v)
         if target["kind"] == "index":
+            if target["obj"]["kind"] == "name" and \
+                    target["obj"]["name"] in getattr(
+                        self, "_param_lists", set()):
+                self.diag(n, "container-boundary",
+                          "parameter %r is a read-only array view"
+                          % target["obj"]["name"])
             ot = self.type_hint(target["obj"], env)
             if not (ot and ot.startswith("list-")):
                 self.diag(n, "unsupported",
@@ -3174,8 +3214,8 @@ class JsConverter:
             if n["kind"] == "call" and n["func"]["kind"] == "name" \
                     and n["func"]["name"] in self.func_nodes:
                 for idx, a in enumerate(n["args"]):
-                    t = self.type_hint(a, {})
-                    if t in ("int", "float", "string", "bool"):
+                    t = self.type_hint(a, name_types)
+                    if t in ("int", "float", "string", "bool") or (t and t.startswith("list-") and t != "list-unknown"):
                         call_evidence.setdefault(
                             (n["func"]["name"], idx), set()).add(t)
         # Globals first (declarations among top-level statements).
@@ -3284,7 +3324,7 @@ class JsConverter:
                             for idx, a in enumerate(n["args"]):
                                 t = self.type_hint(a, cenv)
                                 if t in ("int", "float", "string",
-                                         "bool"):
+                                         "bool") or (t and t.startswith("list-") and t != "list-unknown"):
                                     extra.setdefault(idx, set()).add(t)
                 merged = dict(call_evidence)
                 for idx, ts in extra.items():
@@ -3332,8 +3372,9 @@ class JsConverter:
     def convert_function(self, fn, env):
         ptypes, ret = self.functions[fn["name"]]
         env = dict(env)
-        sig = ", ".join("%s: %s" % kv
-                        for kv in zip(fn["params"], ptypes))
+        sig = ", ".join("%s: %s" % (p, "[%s]" % t[5:]
+                        if t.startswith("list-") else t)
+                        for p, t in zip(fn["params"], ptypes))
         header = "fn %s(%s)%s {" % (
             fn["name"], sig, (" -> " + ret) if ret else "")
         assigned = set()
@@ -3344,6 +3385,13 @@ class JsConverter:
             if n["kind"] in ("preinc", "postinc") and \
                     n["target"]["kind"] == "name":
                 assigned.add(n["target"]["name"])
+        for p, t in zip(fn["params"], ptypes):
+            if t.startswith("list-") and p in assigned:
+                self.diag(fn, "container-boundary",
+                          "read-only array parameter %r cannot "
+                          "be reassigned" % p)
+        self._param_lists = {p for p, t in zip(fn["params"], ptypes)
+                             if t.startswith("list-")}
         shadow = ["    let mut %s = %s" % (p, p)
                   for p in fn["params"] if p in assigned]
         self._cur_ret = ret

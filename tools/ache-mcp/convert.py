@@ -18,11 +18,10 @@ aliasing, method mutation of self, f-string !r, ...), it refuses.
 
 import ast
 
-# Ache types a parameter or return value may have today. Arrays and
-# maps exist as locals and globals but cannot cross a user function
-# boundary in this converter, so list/dict parameters are refused,
-# not faked. (Generated __py_* helpers may take/return arrays; that
-# is an internal detail with known element types.)
+# Scalar parameters/returns, plus read-only list[int]/list[str]
+# parameters (Ache [int]/[string] immutable views). List returns,
+# dict parameters/returns, and mutation through a list parameter
+# are refused, not faked.
 SCALARS = {"int": "int", "float": "float", "str": "string", "bool": "bool"}
 BUILTINS = {
     "print", "len", "push", "pop", "remove_at", "insert", "clear",
@@ -123,6 +122,7 @@ class Converter:
         self.module_order = {}
         self.keys_source = {}    # keys-view var -> dict var
         self.param_structs = set()  # struct params incl. self
+        self.param_lists = set()  # read-only list params
         self.order_declared = set()
         self.in_stmt_call = False
         self.scope_declared = set()
@@ -265,7 +265,7 @@ class Converter:
                       % name)
 
     # ---------- type inference (lite, fail-closed) ----------
-    def ann_type(self, node, ann):
+    def ann_type(self, node, ann, allow_list=False):
         """Annotation -> Ache scalar/struct type or refuse."""
         if ann is None:
             return None
@@ -278,14 +278,19 @@ class Converter:
                       "type %r cannot cross an Ache function boundary "
                       "yet (scalars and structs only)" % ann.id)
         if isinstance(ann, ast.Subscript):
+            if allow_list and isinstance(ann.value, ast.Name) and \
+                    ann.value.id == "list" and \
+                    isinstance(ann.slice, ast.Name) and \
+                    ann.slice.id in ("int", "str"):
+                return "list[%s]" % SCALARS[ann.slice.id]
             self.diag(node, "unsupported-type",
-                      "container types cannot cross an Ache function "
-                      "boundary yet; keep lists/dicts inside the "
-                      "function or pass scalars")
+                      "only read-only list[int]/list[str] parameters "
+                      "cross an Ache function boundary in this "
+                      "converter; list returns and dicts do not")
         self.diag(node, "unsupported-type", "unsupported annotation")
 
     def infer_param(self, fn, arg, default):
-        t = self.ann_type(fn, arg.annotation)
+        t = self.ann_type(fn, arg.annotation, allow_list=True)
         if t:
             return t
         if default is not None:
@@ -974,17 +979,24 @@ class Converter:
             return '""'
         return "(" + " + ".join(parts) + ")"
 
-    def check_call_args(self, node, env):
-        """Container arguments cannot cross a user function
-        boundary; struct/scalar arguments can (structs copy, and
-        callee mutation of a struct parameter is refused)."""
-        for a in node.args:
+    def check_call_args(self, node, env, expected=None):
+        for i, a in enumerate(node.args):
             t = self.type_hint(a, env)
-            if is_list(t) or t in ("map", "keys"):
+            want = expected[i] if expected and i < len(expected) else None
+            if is_list(t):
+                if want == t:
+                    continue
+                self.diag(a, "container-boundary" if not is_list(want)
+                          else "type-mismatch",
+                          "list argument does not match a read-only "
+                          "list[int]/list[str] parameter")
+            if t in ("map", "keys"):
                 self.diag(a, "container-boundary",
-                          "passing a list/dict to a function "
-                          "cannot cross an Ache function boundary "
-                          "in this converter")
+                          "passing a dict to a function cannot cross "
+                          "an Ache function boundary in this converter")
+            if is_list(want) and t is not None and t != want:
+                self.diag(a, "type-mismatch",
+                          "argument does not match list parameter")
 
     def e_Call(self, node, env):
         if node.keywords:
@@ -1145,14 +1157,16 @@ class Converter:
         if name in self.classes:
             fields = self.classes[name]
             self.need(node, args, len(fields), len(fields), name)
-            self.check_call_args(node, env)
+            self.check_call_args(node, env, [t for _, t in fields])
             vals = [self.expr(a, env) for a in args]
             return "%s(%s)" % (name, ", ".join(vals))
         if name in self.functions:
             params, _ = self.functions[name]
             self.need(node, args, len(params), len(params), name)
-            self.check_call_args(node, env)
-            vals = [self.expr(a, env) for a in args]
+            self.check_call_args(node, env, params)
+            vals = ["[]" if isinstance(a, ast.List) and not a.elts
+                    and is_list(params[i]) else self.expr(a, env)
+                    for i, a in enumerate(args)]
             return "%s(%s)" % (name, ", ".join(vals))
         self.diag(node, "unknown-call",
                   "call to unknown function %r" % name)
@@ -1184,11 +1198,11 @@ class Converter:
                 self.diag(node, "unsupported-method",
                           "method .%s() is not defined on %s"
                           % (m, obj_t))
-            arity, _ = self.method_sig[(obj_t, m)]
+            arity, _, mparams = self.method_sig[(obj_t, m)]
             self.need(node, args, arity, arity, "." + m)
-            self.check_call_args(node, env)
+            self.check_call_args(node, env, mparams)
             obj = self.expr(f.value, env)
-            vals = [self.expr(a, env) for a in args]
+            vals = ["[]" if isinstance(a, ast.List) and not a.elts and i < len(mparams) and is_list(mparams[i]) else self.expr(a, env) for i, a in enumerate(args)]
             return "%s(%s%s)" % (
                 self.methods[(obj_t, m)], obj,
                 (", " + ", ".join(vals)) if vals else "")
@@ -1285,10 +1299,20 @@ class Converter:
         self.diag(node, "unsupported-method",
                   "string method .%s() is not supported" % m)
 
+    def guard_list_mutation(self, node, name):
+        if name in self.param_lists:
+            self.diag(node, "list-mutation",
+                      "parameter %r is a read-only list view; "
+                      "Python mutation would be visible to the "
+                      "caller; copy it first (ys = %s.copy())"
+                      % (name, name))
+
     def list_method(self, node, f, obj, obj_t, m, args, env,
                     allowed_none=False):
         if m in ("append", "pop", "insert", "remove", "clear",
                  "sort", "reverse"):
+            if isinstance(f.value, ast.Name):
+                self.guard_list_mutation(node, f.value.id)
             if not isinstance(f.value, ast.Name):
                 self.diag(node, "unsupported",
                           "mutating list method .%s() needs the "
@@ -1531,6 +1555,13 @@ class Converter:
             self.diag(value_node, "type-mismatch",
                       "annotation %s does not match the value type "
                       "%s" % (ann.id, t))
+        if isinstance(value_node, ast.Name) and \
+                value_node.id in self.param_lists:
+            if not first:
+                self.guard_list_mutation(value_node, value_node.id)
+            self.param_lists.add(name)
+            env[name] = t
+            return ["%slet %s = %s" % (pad, name, value_node.id)]
         v = self.expr(value_node, env)
         if is_list(t) and isinstance(value_node, (
                 ast.Call, ast.Subscript, ast.BinOp, ast.BoolOp,
@@ -1607,6 +1638,7 @@ class Converter:
                           "item assignment needs the list bound "
                           "to a variable")
             base = t.value.id
+            self.guard_list_mutation(node, base)
             if self.type_hint(t.slice, env) not in (None, "int", "bool"):
                 self.diag(node, "type-mismatch", "index must be int")
             it = self.fresh("i")
@@ -1629,6 +1661,8 @@ class Converter:
                           "visible to the caller in Python but "
                           "mutates a copy in Ache; return the new "
                           "value instead" % t.value.id)
+            if isinstance(node.value, ast.Name):
+                self.guard_list_mutation(node, node.value.id)
             if not any(f == t.attr for f, _ in self.classes[base_t]):
                 self.diag(node, "unsupported-attribute",
                           "no field .%s on %s" % (t.attr, base_t))
@@ -1652,6 +1686,8 @@ class Converter:
                           "augmented assignment to unknown name %r"
                           % t.id)
             lt = env[t.id]
+            if is_list(lt):
+                self.guard_list_mutation(node, t.id)
             if is_list(lt) and isinstance(node.op, ast.Add):
                 # In-place extend: aliases must see the new
                 # elements, so push from a copy of the RHS
@@ -1721,6 +1757,7 @@ class Converter:
                               "item assignment needs the list "
                               "bound to a variable")
                 base = t.value.id
+                self.guard_list_mutation(node, base)
                 it = self.fresh("i")
                 lines.append("%slet %s = %s" % (
                     pad, it, self.numeric(t.slice, env)))
@@ -1943,7 +1980,9 @@ class Converter:
                 ast.Call, ast.Subscript, ast.BinOp, ast.BoolOp,
                 ast.IfExp)):
             iter_s = "copy(%s)" % iter_s
-        lines = ["%slet mut %s = %s" % (pad, it_v, iter_s),
+        mut = "" if isinstance(it, ast.Name) and \
+            it.id in self.param_lists else "mut "
+        lines = ["%slet %s%s = %s" % (pad, mut, it_v, iter_s),
                  "%slet mut %s = 0" % (pad, idx),
                  "%swhile %s < len(%s) {" % (pad, idx, it_v)]
         if it_t == "string":
@@ -1997,6 +2036,8 @@ class Converter:
             obj_t = self.type_hint(v.func.value, env)
             m = v.func.attr
             obj = v.func.value.id
+            if is_list(obj_t) and m in ("insert", "remove", "pop"):
+                self.guard_list_mutation(v, obj)
             if is_list(obj_t) and m == "insert":
                 self.need(v, v.args, 2, 2, ".insert")
                 idx = self.fresh("i")
@@ -2106,11 +2147,13 @@ class Converter:
         saved_order = self.dict_order
         saved_keys = self.keys_source
         saved_params = self.param_structs
+        saved_lists = self.param_lists
         saved_self = self.self_type
         self.dict_order = {k: v for k, v in self.module_order.items()
                            if k not in assigned}
         self.keys_source = {}
         self.param_structs = set()
+        self.param_lists = set()
         self.self_type = self_type
         try:
             sig = []
@@ -2133,8 +2176,15 @@ class Converter:
                 env[arg.arg] = t
                 if t in self.classes:
                     self.param_structs.add(arg.arg)
+                if is_list(t):
+                    self.param_lists.add(arg.arg)
+                    if arg.arg in assigned:
+                        self.diag(fn, "list-mutation",
+                                  "read-only list parameter %r "
+                                  "cannot be reassigned" % arg.arg)
                 ptypes.append(t)
-                sig.append("%s: %s" % (arg.arg, t))
+                sig.append("%s: %s" % (arg.arg,
+                           "[%s]" % elem_of(t) if is_list(t) else t))
             if any(d is not None for d in defaults[start:]):
                 self.diag(fn, "unsupported",
                           "default parameter values; pass explicitly")
@@ -2147,7 +2197,7 @@ class Converter:
             self.functions[name] = (ptypes, ret)
             if self_type is not None:
                 self.method_sig[(self_type, fn.name)] = \
-                    (len(ptypes), ret)
+                    (len(ptypes), ret, ptypes)
             header = "fn %s(%s)%s {" % (
                 name, ", ".join(sig), (" -> " + ret) if ret else "")
             # Ache parameters are immutable; shadow any parameter
@@ -2165,6 +2215,7 @@ class Converter:
             self.dict_order = saved_order
             self.keys_source = saved_keys
             self.param_structs = saved_params
+            self.param_lists = saved_lists
             self.self_type = saved_self
 
     def convert_class(self, node):
@@ -2230,7 +2281,9 @@ class Converter:
             self.method_sig.setdefault(
                 (node.name, m.name),
                 (len(m.args.args) - 1,
-                 self.ann_type(m, m.returns)))
+                 self.ann_type(m, m.returns),
+                 [self.ann_type(m, a.annotation, allow_list=True)
+                  for a in m.args.args[1:]]))
         lines = ["struct %s {" % node.name]
         for i, (fname, ftype) in enumerate(fields):
             comma = "," if i < len(fields) - 1 else ""
@@ -3503,7 +3556,7 @@ class Converter:
                                      len(node.args.defaults)) + \
                     list(node.args.defaults)
                 for arg, default in zip(node.args.args, defaults):
-                    t = self.ann_type(node, arg.annotation)
+                    t = self.ann_type(node, arg.annotation, allow_list=True)
                     if t is None and default is not None:
                         t = self.literal_type(default)
                     if t is None:
@@ -3757,6 +3810,7 @@ class Converter:
                         self._is_main_guard(node):
                     self.dict_order = self.module_order
                     self.param_structs = set()
+                    self.param_lists = set()
                     self.scope_declared = set(self.module_declared)
                     lines.append("fn main() {")
                     lines += self.block(node.body, self.module_env, 1)

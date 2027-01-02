@@ -146,7 +146,8 @@ helpers:
 Functions and module structure:
 
 - Top-level `def` with scalar parameters/returns
-  (`int`, `float`, `str`, `bool`), annotated or inferable.
+  (`int`, `float`, `str`, `bool`) and read-only
+  `list[int]`/`list[str]` parameters (mutation refused).
 - Recursion, calls between converted functions.
 - `if __name__ == "__main__":` becomes `fn main()`.
 - Module-level assignments become globals.
@@ -266,7 +267,7 @@ array `.length`, `.push`, `.pop`, `.join` (string arrays),
 | Regex, `Date`, `JSON`, `Object.*`, `Array.*`, `eval` | Refused |
 | `Math.random`, `Math.log/exp/sin/...` | Refused (nondeterministic / no Ache builtin) |
 | Global `isNaN`/`isFinite` (coercing) | Refused; use `Number.isNaN` / `Number.isFinite` |
-| Array parameters/returns, `.includes/.indexOf/.slice` on arrays | Refused (`container-boundary`); arrays stay inside a function |
+| Array returns, mutation of an array parameter, `.includes/.indexOf/.slice` on arrays | Refused; read-only `[int]`/`[string]` parameters inferred from call sites convert |
 | Float/bool arrays | Refused; Ache arrays hold int or string elements today |
 | String index out of bounds | Converts via `js_char_at`, returning `""` where JS yields `undefined` |
 | Out-of-bounds array index / `pop()` on empty | Converts, but Ache **traps** where JS yields `undefined` — guard indices |
@@ -301,7 +302,8 @@ Functions and module structure:
 
 Types: `int`/`int64` → `int`, `float64` → `float`, `bool`,
 `string`, `byte`/`rune` → `int` (code points / bytes), `[]int` and
-`[]string` slices and `map[string]int` **inside one function**,
+`[]string` slices (read-only parameters convert; mutation
+refused) and `map[string]int` **inside one function**,
 struct types across boundaries. Untyped numeric constants adapt
 (`ratio(7, 2)` for `float64` parameters). Zero values are emitted
 explicitly (`var n int` → `let mut n = 0`, struct zero values field
@@ -357,7 +359,7 @@ Package subsets:
 | Interfaces, generics, pointers, methods on pointers, closures, reflection | Refused by name |
 | `int32`/`uint`/`float32`/complex widths | Refused (`unsupported-type`); Ache is int64/float64 |
 | `[]float64`, `[]bool`, maps other than `map[string]int` | Refused; Ache arrays hold int or string |
-| Slice/map parameters or returns | Refused (`container-boundary`); keep containers inside one function |
+| Slice returns, map parameters/returns, slice-parameter mutation | Refused (`container-boundary`); read-only `[]int`/`[]string` parameters convert |
 | `fmt.Print` / `Printf` without trailing newline | Refused; Ache `print` always terminates the line |
 | Printing a slice/map/struct with `fmt` | Refused; loop and print elements/fields |
 | `delete(map, k)`, `cap`, `copy`, `clear` | Refused; no Ache equivalent yet |
@@ -407,7 +409,8 @@ Functions and module structure:
 
 Types: `i64`/`isize` -> `int`, `f64` -> `float`, `bool`,
 `String`/`&str` -> `string`, `Vec<i64>`/`Vec<String>`/`Vec<&str>`
-and `HashMap<String, i64>` **inside one function**, structs and
+and `HashMap<String, i64>` **inside one function**; read-only
+`&[i64]`/`&[String]` parameters convert, structs and
 enums across boundaries. `usize` is only for lengths and indexes
 (`xs.len()`, `xs[i]`, `as` casts in index position); declaring a
 `usize` parameter is refused. Other widths (`i32`, `u64`, `f32`,
@@ -522,8 +525,9 @@ bits); `long`/`long long`/`size_t`/`int64_t` are Ache `int`;
 globals; `char buf[N]` is a mutable string value. Refused
 (`unsupported-type`): `float`, `long double`, unsigned 64-bit,
 pointers other than `char *`, arrays of `double`/struct,
-multi-dimensional arrays. Array parameters are
-`container-boundary`.
+multi-dimensional arrays. Read-only integer/string array
+parameters (`int xs[]`, `char *names[]`) convert; writes
+through them are refused.
 
 Statements: declarations with initializers, assignment and
 compound assignment (including field/index places), `if`/`else`,
@@ -591,7 +595,7 @@ Every refusal is `{line, code, message}`. Common codes:
 |---|---|---|
 | `unsupported-import` | `import` / `from` | Inline the dependency, or convert it as its own library first |
 | `ambiguous-type` | Type cannot be proven | Add an annotation |
-| `unsupported-type` | `list[...]`/`dict[...]` parameter or return | Keep containers inside the function; pass scalars. Ache cannot pass arrays/maps across function boundaries yet |
+| `unsupported-type` | `list[...]` return, `dict[...]` parameter or return | Read-only `list[int]`/`list[str]` parameters convert; returns and dicts do not |
 | `container-boundary` | `dict.get(k, d)`, `x in list` | Rewrite with `map_has`/`map_get` or an explicit loop |
 | `empty-list` | `xs = []` with no element evidence | Annotate: `xs: list[int] = []` |
 | `unsupported` | Generators, exceptions, decorators, `*args`, kwargs, comprehensions, lambda, async, `with`, tuple targets, slice steps, list slicing/repetition, `sum()` | Rewrite the construct in the supported subset |
@@ -602,17 +606,18 @@ Every refusal is `{line, code, message}`. Common codes:
 | `unsupported-language` | Language not supported yet | `python`, `javascript`, `go`, `rust`, and `c` today |
 | `multiple-returns` | Go function returns several values | Return a struct |
 | `map-order` | Ranging over a Go map | Collect keys, sort, range over the slice |
-| `container-boundary` | Slice/map parameter or return | Keep containers inside one function |
+| `container-boundary` | Slice/array return, map boundary, parameter mutation | Read-only array/slice parameters convert; mutation and returns do not |
 | `loose-equality` | JS `==`/`!=` | Use `===`/`!==` |
 | `const-reassign` | Assignment to a JS `const` | Use `let` |
 | `unknown-name` | Undeclared variable | Declare it; implicit globals are not converted |
 
 ### Honest limits
 
-- **Containers cannot cross function boundaries yet.** Ache arrays
-  and maps are locals/globals only. Libraries whose API is
-  `f(list) -> list` need restructuring (or a future Ache feature),
-  and the converter says so instead of faking it.
+- **Read-only array parameters convert; returns and maps do
+  not.** Python `list[int]`, JS inferred arrays, Go `[]int`,
+  Rust `&[i64]`, and C `int xs[]` parameters become Ache
+  `[int]`/`[string]` immutable views. Mutation through a
+  parameter, array returns, and map boundaries are refused.
 - **Python integers are checked int64.** Constant expressions
   that provably overflow int64 are refused (`int-range`); runtime
   `+ - * ** <<`, unary `-`, and `abs` trap on overflow instead of

@@ -358,8 +358,8 @@ def tool_format_ache(a):
 EXPLANATIONS = [
     ("unknown type", "The named type does not exist. Parameters and "
      "returns may be int, float, bool, string, or a struct/enum "
-     "declared in the file. Arrays and maps cannot cross a function "
-     "boundary yet."),
+     "declared in the file. Read-only [int]/[string] parameters "
+     "cross boundaries; maps and array returns do not."),
     ("parameter needs a type", "Every parameter needs an explicit "
      "type: fn f(x: int) -> int."),
     ("cannot assign to immutable", "Bindings are immutable unless "
@@ -402,8 +402,8 @@ REFERENCE = {
     "types": "int (int64, wrapping), float (double), bool, string "
              "(bytes), arrays [1, 2] / [\"a\"], maps via map_new() "
              "(string -> int), structs, enums with payloads. "
-             "Parameters/returns: scalars and structs/enums only; "
-             "arrays/maps stay inside a function or global.",
+             "Parameters: scalars, structs/enums, read-only "
+             "[int]/[string]. Returns: scalars/structs/enums.",
     "functions": "fn name(x: int, s: string) -> int { ... } "
                  "Parameters immutable. Recursion fine. Exactly "
                  "one fn main() for a program.",
