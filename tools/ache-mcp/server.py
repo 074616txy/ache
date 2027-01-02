@@ -411,6 +411,17 @@ REFERENCE = {
             "map_len, map_keys (sorted). Values are int.",
     "arrays": "let mut xs = [1, 2]; push/pop/insert/remove_at/"
               "clear/sort/reverse; xs[i] bounds-checked; len(xs).",
+    "memory": "Allocation is never freed except by the scoped "
+              "arena: let m = arena_mark() binds a mark directly, "
+              "arena_reset(m) reclaims everything allocated since "
+              "it (innermost mark first, same block), and "
+              "arena_promote(s) copies a string into permanent "
+              "storage. The checker rejects escapes into older "
+              "bindings, globals, and older containers, use after "
+              "reset, and float conversion while a mark is live. "
+              "Mark/reset per iteration in allocating loops; "
+              "converted code that relied on a GC grows without "
+              "bound otherwise.",
     "traps": "Division/modulo by zero, out-of-bounds index, "
              "missing map key, chr out of range: print a message "
              "to stderr and exit 1. IO/usage errors exit 2.",

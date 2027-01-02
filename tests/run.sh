@@ -47,7 +47,7 @@ expect_fail() {
 SEED="$T/seed"
 # stage0 is the checked-in bootstrap compiler. Tests pin its
 # hash and never compile C to obtain a compiler.
-stage0_hash=6914ce4172bc21af3cafc42bd846ed27230873e10b90d87182d08d99eccec04f
+stage0_hash=233956ab67ef8ac19d447530b3485156fcdcad119ea609033d72843e98eeea4d
 [ "$(sha256sum bootstrap/ache-linux-x86_64 | awk '{print $1}')" = "$stage0_hash" ] \
     || { echo "FAIL stage0 hash"; exit 1; }
 cp bootstrap/ache-linux-x86_64 "$SEED"
@@ -3501,7 +3501,7 @@ check_diff "$T/ache-reject.ache"
 # every builtin name stays reserved (the seed dispatches on name
 # length; a name dropped from its length group would silently
 # become definable), and near-miss names stay definable
-for bn in clamp signum pow_int capitalize is_alnum map_remove print len push pop remove_at insert clear truncate swap read_file write_file arg arg_count byte_at slice eprint exit map_new map_get map_get_or map_has map_set map_len join split chr str parse_int starts_with contains index_of last_index_of index_of_from count is_digit is_alpha is_space is_upper is_lower is_hex_digit is_nan is_inf is_finite floor ceil sqrt ends_with replace repeat trim trim_chars pad_left pad_right upper lower map_keys parse_float str_float fields to_int to_float parse_int_or parse_float_or trim_start trim_end round trunc lines strip_prefix strip_suffix split_once rsplit_once env_get env_has append_file sort read_line read_stdin write_bytes make_executable now_ms monotonic_ms sleep_ms abs min max gcd lcm sort_strings reverse list_dir path_join path_dir path_base path_ext path_stem to_bytes from_bytes file_exists is_dir is_file file_size file_readable mkdir mkdir_all remove_file rename_file copy_file copy map_values read_bytes remove_dir; do
+for bn in clamp signum pow_int capitalize is_alnum map_remove print len push pop remove_at insert clear truncate swap read_file write_file arg arg_count byte_at slice eprint exit map_new map_get map_get_or map_has map_set map_len join split chr str parse_int starts_with contains index_of last_index_of index_of_from count is_digit is_alpha is_space is_upper is_lower is_hex_digit is_nan is_inf is_finite floor ceil sqrt ends_with replace repeat trim trim_chars pad_left pad_right upper lower map_keys parse_float str_float fields to_int to_float parse_int_or parse_float_or trim_start trim_end round trunc lines strip_prefix strip_suffix split_once rsplit_once env_get env_has append_file sort read_line read_stdin write_bytes make_executable now_ms monotonic_ms sleep_ms abs min max gcd lcm sort_strings reverse list_dir path_join path_dir path_base path_ext path_stem to_bytes from_bytes file_exists is_dir is_file file_size file_readable mkdir mkdir_all remove_file rename_file copy_file copy map_values read_bytes remove_dir arena_mark arena_reset arena_promote; do
     printf 'fn %s() -> int { return 1 }\nfn main() { print(1) }\n' "$bn" > "$T/ache-reserved.ache"
     expect_fail 1 "builtin $bn redefined" "$SEED" check "$T/ache-reserved.ache" 2>/dev/null
 done
@@ -5722,6 +5722,105 @@ check_diff "$T/ache-reject.ache"
 reject "repeat string count" 'fn main() { print(repeat("a", "b")) }'
 check_diff "$T/ache-reject.ache"
 reject "repeat redefinition" 'fn repeat(s: string, n: int) -> string { return s } fn main() { }'
+check_diff "$T/ache-reject.ache"
+# Scoped arena: arena_mark/arena_reset reclaim everything
+# allocated since the mark; arena_promote copies a string into
+# permanent storage. The checker is conservative: a mark binds
+# directly with let, resets innermost-first in the same block,
+# and no pointer-like value may escape into an older binding,
+# a global, or an older container (map keys included).
+cat > "$T/ache-arena.ache" <<'EOF'
+fn main() {
+    let mut keep = ""
+    let mut total = 0
+    let mut i = 0
+    while i < 100 {
+        let m = arena_mark()
+        let buf = repeat("x", 4096)
+        total += byte_at(buf, 4095)
+        if i == 42 {
+            keep = arena_promote("kept-" + str(i))
+        }
+        arena_reset(m)
+        i += 1
+    }
+    print(keep)
+    print(total)
+    let outer = arena_mark()
+    let a = repeat("a", 100)
+    let inner = arena_mark()
+    let b = repeat("b", 100)
+    print(len(a) + len(b))
+    arena_reset(inner)
+    print(len(a))
+    arena_reset(outer)
+    let m2 = arena_mark()
+    let mut xs = [1, 2, 3]
+    push(xs, 4)
+    let mut mp = map_new()
+    map_set(mp, "k" + str(7), 9)
+    print(xs[3] + map_get(mp, "k7"))
+    arena_reset(m2)
+    print("done")
+}
+EOF
+"$SEED" build "$T/ache-arena.ache" -o "$T/ache-arena"
+out=$("$T/ache-arena") || { echo "FAIL arena (rc=$?)"; exit 1; }
+[ "$out" = "kept-42
+12000
+200
+100
+13
+done" ] || { echo "FAIL arena"; exit 1; }
+check_diff "$T/ache-arena.ache"
+emit_diff "$T/ache-arena.ache"
+reject "arena_mark not direct let" 'fn main() { print(arena_mark()) }'
+check_diff "$T/ache-reject.ache"
+reject "arena_mark arity" 'fn main() { let m = arena_mark(1); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena_reset arity" 'fn main() { let m = arena_mark(); arena_reset() }'
+check_diff "$T/ache-reject.ache"
+reject "arena_reset non-innermost" 'fn main() { let m = arena_mark(); let n = arena_mark(); arena_reset(m); arena_reset(n) }'
+check_diff "$T/ache-reject.ache"
+reject "arena mark not reset" 'fn main() { let m = arena_mark(); print(1) }'
+check_diff "$T/ache-reject.ache"
+reject "arena reset in nested block" 'fn main() { let m = arena_mark(); if true { arena_reset(m) } }'
+check_diff "$T/ache-reject.ache"
+reject "arena break while live" 'fn main() { while true { let m = arena_mark(); break } }'
+check_diff "$T/ache-reject.ache"
+reject "arena return while live" 'fn f() -> int { let m = arena_mark(); return 1 } fn main() { print(f()) }'
+check_diff "$T/ache-reject.ache"
+reject "arena lambda while live" 'fn main() { let m = arena_mark(); let f = |x| x + 1; arena_reset(m); print(f(1)) }'
+check_diff "$T/ache-reject.ache"
+reject "arena escape to older binding" 'fn main() { let mut out = ""; let m = arena_mark(); out = repeat("x", 3); arena_reset(m); print(out) }'
+check_diff "$T/ache-reject.ache"
+reject "arena escape to global" 'let mut g = ""
+fn main() { let m = arena_mark(); g = repeat("x", 3); arena_reset(m); print(g) }'
+check_diff "$T/ache-reject.ache"
+reject "arena push into older array" 'fn main() { let mut xs = ["a"]; let m = arena_mark(); push(xs, repeat("x", 2)); arena_reset(m); print(xs[1]) }'
+check_diff "$T/ache-reject.ache"
+reject "arena map key escape" 'fn main() { let mut mp = map_new(); let m = arena_mark(); map_set(mp, repeat("k", 2), 1); arena_reset(m); print(map_len(mp)) }'
+check_diff "$T/ache-reject.ache"
+reject "arena use after reset" 'fn main() { let m = arena_mark(); let s = repeat("x", 3); arena_reset(m); print(s) }'
+check_diff "$T/ache-reject.ache"
+reject "arena float conversion" 'fn main() { let m = arena_mark(); print(parse_float("1.5")); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena env mutation" 'fn main() { let m = arena_mark(); print(env_set("A", "b")); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena eprint float" 'fn main() { let m = arena_mark(); eprint(1.5); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena assign to live mark" 'fn main() { let mut m = arena_mark(); m = 3; arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena_promote type" 'fn main() { print(arena_promote(1)) }'
+check_diff "$T/ache-reject.ache"
+reject "arena_promote arity" 'fn main() { print(arena_promote()) }'
+check_diff "$T/ache-reject.ache"
+reject "arena_mark redefinition" 'fn arena_mark() -> int { return 0 } fn main() { }'
+check_diff "$T/ache-reject.ache"
+reject "let shadows arena_reset" 'fn main() { let arena_reset = 1; print(arena_reset) }'
+check_diff "$T/ache-reject.ache"
+reject "arena_mark in global initializer" 'let g = arena_mark()
+fn main() { print(g) }'
 check_diff "$T/ache-reject.ache"
 # trim_chars: byte cutset from both ends; empty cutset is the
 # identity, an all-cutset string trims to ""
@@ -12249,8 +12348,8 @@ echo "PASS examples gallery"
 # `ache-std-fs`/`ache-std-url`/`ache-std-http`
 # prepend that std/ file (concatenation is
 # how the library is used), and a `sh` block runs with bash -e
-# in one shared scratch tree holding seed/ache.c and
-# examples/hello.ache, in document order, so the getting-started
+# in one shared scratch tree holding bootstrap/ache-linux-x86_64
+# and examples/hello.ache, in document order, so the getting-started
 # narrative (build the compiler, then use it) works as written.
 # Every snippet must be followed by a `text` block holding its
 # exact expected stdout. The snippet count is pinned: adding or
@@ -12292,8 +12391,8 @@ for doc in ["docs/getting-started.md", "docs/language.md"]:
             f.write(blocks[i + 1][1])
         manifest.append("%s %s %s" % (tag, src, exp))
         i += 2
-if len(manifest) != 28:
-    print("FAIL docs snippet count %d, want 28" % len(manifest))
+if len(manifest) != 29:
+    print("FAIL docs snippet count %d, want 29" % len(manifest))
     sys.exit(1)
 with open(os.path.join(out, "manifest"), "w") as f:
     f.write("\n".join(manifest) + "\n")
@@ -12312,9 +12411,9 @@ cp examples/hello.ache "$T/docs-sh/examples/"
 while read -r docs_tag docs_src docs_exp; do
     case "$docs_tag" in
         sh)
-            # The sh snippets compile the seed with cc, which
-            # takes far longer than the generic 30s budget on a
-            # small shared machine.
+            # The sh snippets copy and run the stage0 compiler,
+            # which can take longer than the generic 30s budget
+            # on a small shared machine.
             (cd "$T/docs-sh" && timeout 300 bash -e "$docs_src" > out.txt 2> err.txt) \
                 || { echo "FAIL docs sh snippet $docs_src"; cat "$T/docs-sh/err.txt"; exit 1; }
             diff "$docs_exp" "$T/docs-sh/out.txt" \

@@ -26,8 +26,8 @@
 # The unified compiler is taken from $ACHE_BUILD_BIN
 # when set (ACHE_BIN elsewhere in this repo means the
 # seed/checker binary, which has no --target); otherwise
-# it is assembled and built here from the seed, which
-# needs python3 and a C compiler on the host. On a
+# it is assembled and built here from the pinned stage0
+# compiler, which needs python3 on the host. On a
 # target machine without those, build the compiler
 # elsewhere, copy it over, and set ACHE_BUILD_BIN.
 # Run it as ./tests/platform-real.sh or with bash; it is
@@ -130,15 +130,15 @@ if [ -z "$ACHE" ]; then
         echo "FAIL python3 needed to assemble the compiler (or set ACHE_BUILD_BIN)"
         exit 1
     }
-    command -v cc > /dev/null 2>&1 || {
-        echo "FAIL cc needed to build the compiler (or set ACHE_BUILD_BIN)"
+    [ -x bootstrap/ache-linux-x86_64 ] || {
+        echo "FAIL bootstrap/ache-linux-x86_64 needed to build the compiler (or set ACHE_BUILD_BIN)"
         exit 1
     }
-    cc -O2 -o "$T/seed" seed/ache.c seed/native_build.c
+    cp bootstrap/ache-linux-x86_64 "$T/seed"
+    chmod 755 "$T/seed"
     python3 tools/assemble-build.py > "$T/ache-build.ache"
     "$T/seed" check "$T/ache-build.ache" > /dev/null
-    "$T/seed" emit-c "$T/ache-build.ache" > "$T/ache-build.c"
-    cc -O1 -o "$T/ache" "$T/ache-build.c"
+    "$T/seed" build "$T/ache-build.ache" -o "$T/ache"
     ACHE="$T/ache"
 fi
 [ -x "$ACHE" ] || { echo "FAIL ACHE_BUILD_BIN $ACHE is not executable"; exit 1; }

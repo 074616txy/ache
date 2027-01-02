@@ -615,6 +615,16 @@ Every refusal is `{line, code, message}`. Common codes:
 
 ### Honest limits
 
+- **Converted code inherits never-freed allocation.** Source
+  programs relying on a GC (Python/JS/Go), `Drop` (Rust), or
+  `free` (C) in a long loop grow memory without bound unless
+  the Ache side marks and resets per iteration with
+  `arena_mark()` / `arena_reset(m)` (and `arena_promote(s)`
+  for a string that must survive). The arena names are
+  reserved in every converter, so converted code cannot
+  declare them; no source-language construct converts into an
+  arena call automatically.
+
 - **Read-only array parameters convert; returns and maps do
   not.** Python `list[int]`, JS inferred arrays, Go `[]int`,
   Rust `&[i64]`, and C `int xs[]` parameters become Ache
