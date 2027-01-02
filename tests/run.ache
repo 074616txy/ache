@@ -2753,14 +2753,19 @@ fn check_emit_lambda_bad() {
 
 fn check_diff_generics() {
     // Generics fixtures from run.sh, in shell order:
-    // the accepted foundation program, the rejected
-    // list, the diag_golden row, and the nonscalar
-    // inference list. Their emit_diff, parse, build/run,
-    // pack and exact-diagnostic assertions stay in the
-    // shell; the check_diff lines and the diag row move
-    // here and the verdict is pinned as the shell pins it.
+    // the accepted foundation program, the map
+    // annotation pack fixture, the rejected list, the
+    // diag_golden row, and the nonscalar inference
+    // list. Their parse, build/run, pack and
+    // exact-diagnostic assertions stay in the shell;
+    // the check_diff and emit_diff lines and the diag
+    // row move here and the verdict is pinned as the
+    // shell pins it. The map fixture had no check_diff
+    // line, so it is emit-only.
     expect_rc("generics-ok", 0,
-        check_diff_source("generics-ok", "fn id[T](x: T) -> T { return x }\nstruct Box[T] { v: T }\nstruct Pair[T, U] { a: T, b: U }\nstruct Wrap { b: Box[int] }\nfn unbox[T](b: Box[T]) -> T { return b.v }\nfn flip[T, U](p: Pair[T, U]) -> Pair[U, T] { return Pair(p.b, p.a) }\nfn twice[T](x: T) -> T { return id(id(x)) }\nlet g = id(5)\nfn main() {\n    print(id(1))\n    print(id(\"hi\"))\n    print(id[int](2))\n    print(twice(3))\n    print(g)\n    let b = Box(3)\n    print(unbox(b))\n    let c: Box[string] = Box(\"x\")\n    print(c.v)\n    let q = flip(Pair(1, \"y\"))\n    print(q.a)\n    print(q.b)\n    print(Wrap(Box(4)).b.v)\n    print(Box[int](6).v)\n    let Box = [10, 20]\n    let int = 1\n    print(Box[int])\n}\n"))
+        check_emit_diff_source("generics-ok", "fn id[T](x: T) -> T { return x }\nstruct Box[T] { v: T }\nstruct Pair[T, U] { a: T, b: U }\nstruct Wrap { b: Box[int] }\nfn unbox[T](b: Box[T]) -> T { return b.v }\nfn flip[T, U](p: Pair[T, U]) -> Pair[U, T] { return Pair(p.b, p.a) }\nfn twice[T](x: T) -> T { return id(id(x)) }\nlet g = id(5)\nfn main() {\n    print(id(1))\n    print(id(\"hi\"))\n    print(id[int](2))\n    print(twice(3))\n    print(g)\n    let b = Box(3)\n    print(unbox(b))\n    let c: Box[string] = Box(\"x\")\n    print(c.v)\n    let q = flip(Pair(1, \"y\"))\n    print(q.a)\n    print(q.b)\n    print(Wrap(Box(4)).b.v)\n    print(Box[int](6).v)\n    let Box = [10, 20]\n    let int = 1\n    print(Box[int])\n}\n"))
+    expect_rc("mapann-pack", 0,
+        emit_diff_source("mapann-pack", "fn main() { let m: map[string,int] = map_new(); print(map_len(m)) }\n"))
     let bad = [
         "fn same[T](x: T, y: T) -> T { return x } fn main() { print(same(1, \"s\")) }\n",
         "fn get[T](o: Option[T]) -> int { return 0 } fn main() { print(get(None)) }\n",
@@ -2790,7 +2795,7 @@ fn check_diff_generics() {
     while i < len(bad) {
         let label = "generics-bad " + str(i + 1)
         expect_rc(label, 1,
-            check_diff_source(label, bad[i]))
+            check_emit_diff_source(label, bad[i]))
         i += 1
     }
     diag_golden("generics", "5:15",
@@ -2805,10 +2810,10 @@ fn check_diff_generics() {
     while i < len(nonscalar) {
         let label = "gennonscalar-bad " + str(i + 1)
         expect_rc(label, 1,
-            check_diff_source(label, nonscalar[i]))
+            check_emit_diff_source(label, nonscalar[i]))
         i += 1
     }
-    print("PASS check_diff generics corpus (proc_run)")
+    print("PASS check_diff/emit_diff generics corpus (proc_run)")
 }
 
 fn check_diff_named_traits() {

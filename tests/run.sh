@@ -2001,7 +2001,6 @@ printf '%s\n' 'fn id[T](x: T) -> T { return x }' \
   '    let int = 1' \
   '    print(Box[int])' \
   '}' > "$T/ache-generics-ok.ache"
-emit_diff "$T/ache-generics-ok.ache"
 "$SEED" parse "$T/ache-generics-ok.ache" > "$T/ache-seed.ast"
 "$T/ache-parse" "$T/ache-generics-ok.ache" > "$T/ache-self.ast"
 diff "$T/ache-seed.ast" "$T/ache-self.ast"
@@ -2028,7 +2027,6 @@ grep -qF '(typeapp' "$T/ache-generics-ok.dump" || { echo "FAIL typeapp node lost
 # a map annotation packs and reads back (the loader once omitted
 # the map type shape and called its own module corrupt)
 printf 'fn main() { let m: map[string,int] = map_new(); print(map_len(m)) }\n' > "$T/ache-mapann.ache"
-emit_diff "$T/ache-mapann.ache"
 "$SEED" pack "$T/ache-mapann.ache" "$T/ache-mapann.acheb" > /dev/null
 "$SEED" info "$T/ache-mapann.acheb" > /dev/null
 for src in \
@@ -2057,7 +2055,6 @@ for src in \
   'fn get[T](x: T) -> T { return later } let a = get(1) let later = 2 fn main() { print(a) }'; do
     printf '%s\n' "$src" > "$T/ache-generics-bad.ache"
     expect_fail 1 "bad generics program accepted: $src" "$SEED" check "$T/ache-generics-bad.ache" 2>/dev/null
-    emit_diff "$T/ache-generics-bad.ache"
 done
 # Inference that fails only because the argument's type is a
 # known non-scalar names the scalar-only rule, like the
@@ -2072,7 +2069,6 @@ for spec in \
     printf '%s\n' "$src" > "$T/ache-gennonscalar-bad.ache"
     rc=0; "$SEED" check "$T/ache-gennonscalar-bad.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
     [ $rc -eq 1 ] && [ "$(cat "$T/ache-seed.err")" = "$want" ] || { echo "FAIL generic nonscalar diagnostic: $src"; cat "$T/ache-seed.err"; exit 1; }
-    emit_diff "$T/ache-gennonscalar-bad.ache"
 done
 for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
          "$T/ache-diag-wordenum.ache" "$T/ache-diag-wordfield.ache" \
