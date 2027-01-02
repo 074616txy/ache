@@ -1,7 +1,8 @@
 // Shadow test runner, written in Ache: the pure (file-reading
 // only) checks from tests/run.sh plus a proc_run corpus
 // (examples build/run against goldens, lex/parse fixtures,
-// pack/dump round trip, the full reject corpus, accept and
+// pack/dump round trip, the mid fs/path build-run
+// block, the full reject corpus, accept and
 // CLI cases), reimplemented on shared runtime helpers
 // (run_child / expect_seed / reject_one and friends) so the
 // shell blocks can eventually be deleted. The pure checks
@@ -1191,6 +1192,201 @@ fn check_pack_meta() {
         read_file(scratch_path("bigstr.dump")),
         read_file(scratch_path("bigstr.parse")))
     pass("PASS pack meta and big string table (proc_run)")
+}
+
+// Mid fs/path corpus: the list_dir through file_size
+// build/run/expect_fail block that sat in run.sh after
+// the read_line group. Its reject() neighbours already
+// ride the reject corpus below, so the shell originals
+// are deleted whole and this corpus owns the build/run
+// assertions now, on accept_one / trap_one.
+fn fixture_or_fail(ok: bool, what: string) {
+    if!ok {
+        fail("FAIL mid fs/path fixture " + what)
+    }
+}
+
+// One trap case: the seed build succeeds, the run exits
+// with exactly want_rc, stdout stays empty and stderr
+// matches byte for byte. The shell compared stripped
+// text or discarded stderr; pinning both exactly is a
+// deliberate tightening.
+fn trap_one(label: string, src: string, want_rc: int,
+    want_err: string) {
+    let path = write_scratch("trap.ache", src + "\n")
+    let bin = scratch_path("trap.bin")
+    expect_seed("trap build " + label,
+        ["build", path, "-o", bin], "trap.log", 0)
+    let out = scratch_path("trap.out")
+    expect_child("trap run " + label, [bin], out, root,
+        want_rc)
+    expect_empty("trap stdout " + label, out)
+    expect_text_eq("trap stderr " + label,
+        read_file(out + ".err"), want_err)
+}
+
+fn check_mid_fs_path() {
+    // list_dir: names sorted bytewise, dotfiles in, "."
+    // and ".." out, an empty directory is an empty
+    // array, a missing one traps with exit 2.
+    let dirtest = scratch_path("mid-dirtest")
+    fixture_or_fail(mkdir_all(dirtest + "/sub"),
+        "dirtest")
+    write_or_fail(dirtest + "/b.txt", "")
+    write_or_fail(dirtest + "/a.txt", "")
+    write_or_fail(dirtest + "/.hidden", "")
+    accept_one("list_dir",
+        "fn main() { print(join(list_dir(\"" + dirtest
+        + "\"), \",\")); print(len(list_dir(\""
+        + dirtest + "/sub\"))) }",
+        ".hidden,a.txt,b.txt,sub\n0\n")
+    let missing = scratch_path("mid-no-such-dir-xyz")
+    trap_one("list_dir missing",
+        "fn main() { print(len(list_dir(\"" + missing
+        + "\"))) }",
+        2, "cannot open directory " + missing + "\n")
+    // path_join/path_dir/path_base: pure '/' string
+    // ops, no "." or ".." normalization, join is not a
+    // sandbox (an absolute second arg wins).
+    accept_one("path helpers",
+        "fn main() { print(\"[\" + path_join(\"a\", \"b\")"
+        + " + \"]\"); print(\"[\" + path_join(\"a//\", \"b\")"
+        + " + \"]\"); print(\"[\" + path_join(\"/\", \"b\")"
+        + " + \"]\"); print(\"[\" + path_join(\"a\", \"/b\")"
+        + " + \"]\"); print(\"[\" + path_join(\"\", \"b\")"
+        + " + \"]\"); print(\"[\" + path_join(\"a\", \"\")"
+        + " + \"]\"); print(\"[\" + path_join(\"\", \"\")"
+        + " + \"]\"); print(\"[\" + path_dir(\"a/b.txt\")"
+        + " + \"]\"); print(\"[\" + path_dir(\"b.txt\")"
+        + " + \"]\"); print(\"[\" + path_dir(\"/b.txt\")"
+        + " + \"]\"); print(\"[\" + path_dir(\"a/b/\")"
+        + " + \"]\"); print(\"[\" + path_dir(\"a//b\")"
+        + " + \"]\"); print(\"[\" + path_dir(\"/\")"
+        + " + \"]\"); print(\"[\" + path_dir(\"\")"
+        + " + \"]\"); print(\"[\" + path_base(\"a/b.txt\")"
+        + " + \"]\"); print(\"[\" + path_base(\"a/b/\")"
+        + " + \"]\"); print(\"[\" + path_base(\"/\")"
+        + " + \"]\"); print(\"[\" + path_base(\"\")"
+        + " + \"]\") }",
+        "[a/b]\n[a/b]\n[/b]\n[/b]\n[b]\n[a]\n[]\n[a]\n"
+        + "[]\n[/]\n[a]\n[a]\n[/]\n[]\n[b.txt]\n[b]\n"
+        + "[]\n[]\n")
+    // path_ext keeps the dot; leading dots of the base
+    // are not an extension and a dot in a directory
+    // part does not count.
+    accept_one("path_ext/path_stem",
+        "fn main() { print(\"[\" + path_ext(\"a/b.tar.gz\")"
+        + " + \"]\"); print(\"[\""
+        + " + path_stem(\"a/b.tar.gz\") + \"]\");"
+        + " print(\"[\" + path_ext(\".gitignore\")"
+        + " + \"]\"); print(\"[\""
+        + " + path_stem(\".gitignore\") + \"]\");"
+        + " print(\"[\" + path_ext(\"a/.hidden.txt\")"
+        + " + \"]\"); print(\"[\""
+        + " + path_stem(\"a/.hidden.txt\") + \"]\");"
+        + " print(\"[\" + path_ext(\"b.\") + \"]\");"
+        + " print(\"[\" + path_stem(\"b.\") + \"]\");"
+        + " print(\"[\" + path_ext(\"a.b/c\") + \"]\");"
+        + " print(\"[\" + path_ext(\"..\") + \"]\");"
+        + " print(\"[\" + path_stem(\"..\") + \"]\");"
+        + " print(\"[\" + path_ext(\"/\") + \"]\");"
+        + " print(\"[\" + path_stem(\"a/b/\") + \"]\") }",
+        "[.gz]\n[b.tar]\n[]\n[.gitignore]\n[.txt]\n"
+        + "[.hidden]\n[.]\n[b]\n[]\n[]\n[..]\n[]\n[b]\n")
+    // to_bytes/from_bytes: string <-> byte array
+    // roundtrip, empty string, high bytes, and a pushed
+    // byte; from_bytes traps on 0 (a string cannot hold
+    // NUL, like chr) and on values outside 1..255.
+    accept_one("to_bytes/from_bytes",
+        "fn main() { let bs = to_bytes(\"Hi\");"
+        + " print(len(bs)); print(bs[0]); print(bs[1]);"
+        + " print(from_bytes(bs));"
+        + " print(len(to_bytes(\"\")));"
+        + " print(\"[\" + from_bytes([]) + \"]\");"
+        + " let hi = to_bytes(chr(200) + chr(255));"
+        + " print(hi[0]); print(hi[1]);"
+        + " print(len(from_bytes(hi)));"
+        + " let mut grown = to_bytes(\"A\");"
+        + " push(grown, 66); print(from_bytes(grown)) }",
+        "2\n72\n105\nHi\n0\n[]\n200\n255\n2\nAB\n")
+    trap_one("from_bytes NUL",
+        "fn main() { print(from_bytes([65, 0, 66])) }",
+        1, "from_bytes: byte out of range\n")
+    trap_one("from_bytes 256",
+        "fn main() { print(from_bytes([256])) }",
+        1, "from_bytes: byte out of range\n")
+    trap_one("from_bytes -1",
+        "fn main() { print(from_bytes([-1])) }",
+        1, "from_bytes: byte out of range\n")
+    // file_exists/is_dir: stat-based probes, false
+    // (never a trap) for a missing path; a directory
+    // exists and is_dir, a file exists only.
+    let probe = scratch_path("mid-probe-dir")
+    fixture_or_fail(mkdir_all(probe), "probe-dir")
+    write_or_fail(probe + "/f.txt", "x")
+    let no_path = scratch_path("mid-no-such-path-xyz")
+    accept_one("file_exists/is_dir",
+        "fn main() { print(file_exists(\"" + probe
+        + "/f.txt\")); print(is_dir(\"" + probe
+        + "/f.txt\")); print(file_exists(\"" + probe
+        + "\")); print(is_dir(\"" + probe
+        + "\")); print(file_exists(\"" + no_path
+        + "\")); print(is_dir(\"" + no_path
+        + "\")); print(file_exists(\"\")) }",
+        "1\n0\n1\n1\n0\n0\n0\n")
+    // is_file: regular files only; a directory, a fifo,
+    // a missing path and a broken symlink are false, a
+    // symlink to a file is true.
+    let isfile = scratch_path("mid-isfile")
+    fixture_or_fail(mkdir_all(isfile), "isfile")
+    write_or_fail(isfile + "/f.txt", "x")
+    fixture_or_fail(fifo_create(isfile + "/pipe"),
+        "isfile pipe")
+    fixture_or_fail(
+        symlink_create("f.txt", isfile + "/link"),
+        "isfile link")
+    fixture_or_fail(
+        symlink_create("gone.txt", isfile + "/broken"),
+        "isfile broken")
+    accept_one("is_file",
+        "fn main() { print(is_file(\"" + isfile
+        + "/f.txt\")); print(is_file(\"" + isfile
+        + "\")); print(is_file(\"" + isfile
+        + "/pipe\")); print(is_file(\"" + isfile
+        + "/link\")); print(is_file(\"" + isfile
+        + "/broken\")); print(is_file(\"" + no_path
+        + "\")); print(is_file(\"\")) }",
+        "1\n0\n0\n1\n0\n0\n0\n")
+    // file_readable: access(R_OK) following symlinks; a
+    // readable file and directory are true, a broken
+    // symlink and a missing path are false, never a
+    // trap.
+    accept_one("file_readable",
+        "fn main() { print(file_readable(\"" + isfile
+        + "/f.txt\")); print(file_readable(\"" + isfile
+        + "\")); print(file_readable(\"" + isfile
+        + "/link\")); print(file_readable(\"" + isfile
+        + "/broken\")); print(file_readable(\"" + no_path
+        + "\")); print(file_readable(\"\")) }",
+        "1\n1\n1\n0\n0\n0\n")
+    // file_size: byte size of a regular file (an empty
+    // file is 0, a symlink follows to the target size);
+    // -1, never a trap, for a directory, a fifo, a
+    // broken symlink, a missing path and the empty
+    // path.
+    write_or_fail(isfile + "/five.txt", "hello")
+    write_or_fail(isfile + "/empty.txt", "")
+    accept_one("file_size",
+        "fn main() { print(file_size(\"" + isfile
+        + "/five.txt\")); print(file_size(\"" + isfile
+        + "/empty.txt\")); print(file_size(\"" + isfile
+        + "/link\")); print(file_size(\"" + isfile
+        + "\")); print(file_size(\"" + isfile
+        + "/pipe\")); print(file_size(\"" + isfile
+        + "/broken\")); print(file_size(\"" + no_path
+        + "\")); print(file_size(\"\")) }",
+        "5\n0\n1\n-1\n-1\n-1\n-1\n-1\n")
+    pass("PASS mid fs/path build-run corpus (proc_run)")
 }
 
 // Reject corpus: every reject() case in run.sh, in shell
@@ -6793,6 +6989,7 @@ fn check_proc_corpus() {
     check_std_alias()
     check_pack_roundtrip()
     check_pack_meta()
+    check_mid_fs_path()
     check_reject_corpus()
     check_accept_corpus()
     check_check_diff_tail()
@@ -6850,9 +7047,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 57 {
+    if pass_count != 58 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 57")
+            + " want 58")
     }
     print("PASS tests/run.ache shadow checks")
 }
