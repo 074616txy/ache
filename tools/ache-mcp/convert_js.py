@@ -1315,8 +1315,7 @@ class JsConverter:
                         n["obj"]["name"] == pname:
                     if n["name"] in ("push", "pop", "sort",
                                      "reverse", "includes",
-                                     "indexOf", "slice", "concat",
-                                     "length"):
+                                     "indexOf", "slice", "concat"):
                         evidence.add("list-unknown")
                     elif n["name"] == "join":
                         evidence.add("list-string")
