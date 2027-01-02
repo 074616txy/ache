@@ -5870,6 +5870,7 @@ fn register_traits(prog: int) {
                     check_die("impl method needs a body:", ntext[m])
                 }
                 validate_method_signature(m, false, target)
+                check_node = m
                 if method_param_count(m) != method_param_count(sig) {
                     check_die("method parameter count mismatch in",
                               ntext[m])
@@ -5880,6 +5881,7 @@ fn register_traits(prog: int) {
                     let ip = method_param_at(m, i)
                     if !trait_type_matches(nchild[sp], nchild[ip],
                                            target) {
+                        check_node = nchild[ip]
                         check_die("method parameter type mismatch in",
                                   ntext[m])
                     }
@@ -5891,6 +5893,10 @@ fn register_traits(prog: int) {
                    (sret >= 0 && iret < 0) ||
                    (sret >= 0 && iret >= 0 &&
                     !trait_type_matches(sret, iret, target)) {
+                    check_node = m
+                    if iret >= 0 {
+                        check_node = iret
+                    }
                     check_die("method return type mismatch in", ntext[m])
                 }
                 if fld_find(target, ntext[m]) > 0 {
