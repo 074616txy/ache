@@ -4911,7 +4911,7 @@ class Converter:
             self.hoist_line(ind + 1, "if rs_is_ws(%s / 8) {" % d)
             self.hoist_line(
                 ind + 2,
-                "if %s >= 0 { push(%s, slice(%s, %s, %s)) "
+                if %s >= 0 { push(%s, slice(%s, %s, %s)); "
                 "%s = 0 - 1 }" % (start, out, s_tmp, start, i,
                                    start))
             self.hoist_line(ind + 1, "} else if %s < 0 { %s = %s }"
