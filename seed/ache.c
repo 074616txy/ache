@@ -7131,7 +7131,7 @@ static void gen_program(int prog) {
            "   huge constant index stays -Werror clean in the C. */\n"
            "static __attribute__((unused)) void ache_arr_insert(AcheArray* a, int64_t i, int64_t v) {\n"
            "  if (i < 0 || (uint64_t)i > (uint64_t)a->len) { fflush(stdout); fprintf(stderr, \"index out of bounds: %%lld (len %%lld)\\n\", (long long)i, (long long)a->len); exit(1); }\n"
-           "  if (a->len == a->cap) { a->cap = a->cap ? a->cap * 2 : 4; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }\n"
+           "  if (a->len == a->cap) ache_arr_grow(a);\n"
            "  memmove(a->data + i + 1, a->data + i, sizeof(int64_t) * (size_t)(a->len - i));\n"
            "  a->data[i] = v; a->len++;\n"
            "}\n"
