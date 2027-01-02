@@ -855,7 +855,8 @@ limits in detail; the short version:
   resolution, netloc accessors (`url_hostname`, `url_port`,
   `url_username`), `url_quote` / `url_unquote` with per-component
   safe sets, and ordered query accessors (`url_query_get`,
-  `url_query_set`). Stateless, errors as values. Semantics follow
+  `url_query_set`, and `url_query_pairs` for a linear walk of
+  a whole query; per-index accessors rescan each call). Stateless, errors as values. Semantics follow
   Python's `urllib.parse`, quirks included; the deliberate
   divergences are strict percent-decoding (a bare `%` is an
   error), query blanks kept, and an invalid port reported as -2
