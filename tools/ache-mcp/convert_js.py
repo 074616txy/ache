@@ -914,7 +914,8 @@ HELPER_FN_NAMES = {
     "js_substring", "js_replace_first", "js_parse_int",
     "js_parse_float", "js_is_integer", "js_min_float",
     "js_max_float", "js_repeat", "js_iadd", "js_isub", "js_imul",
-    "js_pow_int", "js_pow_float",
+    "js_pow_int", "js_pow_float", "js_utf16_units",
+    "js_utf16_cmp",
 }
 JS_BUILTIN_GLOBALS = {
     "Math", "console", "Number", "Object", "Array", "JSON",
@@ -2285,6 +2286,12 @@ class JsConverter:
                   "string method .%s() is not converted" % m)
 
     def array_method(self, n, o, ot, m, args, env, consts):
+        if m in ("push", "pop") and \
+                n["func"]["obj"]["kind"] != "name":
+            self.diag(n, "unsupported",
+                      "%s() on a non-variable receiver is not "
+                      "converted; assign it to a variable first"
+                      % m)
         if m in ("push", "pop", "sort", "reverse") and \
                 n["func"]["obj"]["kind"] == "name" and \
                 n["func"]["obj"]["name"] in getattr(
@@ -2320,22 +2327,20 @@ class JsConverter:
                           "sort with a comparator callback is not "
                           "converted; write the comparison loop")
             if ot == "list-string":
-                # sort_strings needs a mutable binding and
-                # returns nothing; JS sort() returns the array.
-                # A helper cannot sort through an immutable
-                # array parameter, so value use is refused
-                # instead of silently dropping the result.
-                if getattr(self, "_stmt_call", None) is not n:
-                    self.diag(n, "unsupported",
-                              "sort() used as a value is not "
-                              "converted; sort as a statement, "
-                              "then use the array")
+                # Statement sort on a variable is emitted by
+                # stmt() as an inline UTF-16-order loop; JS
+                # sort() returns the array and a helper cannot
+                # sort through an immutable array parameter,
+                # so value use is refused here.
                 if n["func"]["obj"]["kind"] != "name":
                     self.diag(n, "unsupported",
                               "sort() on a non-variable receiver "
                               "is not converted; assign it to a "
                               "variable first")
-                return "sort_strings(%s)" % o
+                self.diag(n, "unsupported",
+                          "sort() used as a value is not "
+                          "converted; sort as a statement, "
+                          "then use the array")
             self.diag(n, "unsupported",
                       "default sort() on numbers is lexicographic "
                       "in JS ([10, 9] stays [10, 9]); that trap "
@@ -2426,6 +2431,50 @@ class JsConverter:
                                            statement=True)]
             if v["kind"] == "assign":
                 return self.assign_stmt(v, env, consts, pad)
+            if v["kind"] == "call" and \
+                    v["func"]["kind"] == "member" and \
+                    v["func"]["name"] == "sort" and \
+                    not v["args"] and \
+                    v["func"]["obj"]["kind"] == "name" and \
+                    self.type_hint(v["func"]["obj"], env) == \
+                    "list-string":
+                # JS sorts strings by UTF-16 code units;
+                # Ache sort_strings is byte order, which
+                # inverts astral characters against high-BMP
+                # ones. Inline insertion sort at the call
+                # site (a helper cannot mutate through an
+                # immutable array parameter), preserving
+                # aliasing.
+                if v["func"]["obj"]["name"] in getattr(
+                        self, "_param_lists", set()):
+                    self.diag(v, "container-boundary",
+                              "parameter %r is a read-only "
+                              "array view; JS mutation would "
+                              "be visible to the caller"
+                              % v["func"]["obj"]["name"])
+                self.helpers.add("utf16_cmp")
+                seq = getattr(self, "_sort_seq", 0) + 1
+                self._sort_seq = seq
+                xs = self.expr(v["func"]["obj"], env, consts)
+                i = "js_sort_i_%d" % seq
+                j = "js_sort_j_%d" % seq
+                val = "js_sort_v_%d" % seq
+                return [
+                    "%slet mut %s = 1" % (pad, i),
+                    "%swhile %s < len(%s) {" % (pad, i, xs),
+                    "%s    let %s = %s[%s]" % (pad, val, xs, i),
+                    "%s    let mut %s = %s" % (pad, j, i),
+                    "%s    while (%s > 0) && "
+                    "(js_utf16_cmp(%s[%s - 1], %s) > 0) {"
+                    % (pad, j, xs, j, val),
+                    "%s        %s[%s] = %s[%s - 1]"
+                    % (pad, xs, j, xs, j),
+                    "%s        %s = %s - 1" % (pad, j, j),
+                    "%s    }" % pad,
+                    "%s    %s[%s] = %s" % (pad, xs, j, val),
+                    "%s    %s = %s + 1" % (pad, i, i),
+                    "%s}" % pad,
+                ]
             self._stmt_call = v
             try:
                 return [pad + self.expr(v, env, consts)]
@@ -3211,6 +3260,58 @@ class JsConverter:
             "}",
             "",
         ],
+        "utf16_units": [
+            "fn js_utf16_units(s: string) -> [int] {",
+            "    let mut out = [0]",
+            "    clear(out)",
+            "    let mut i = 0",
+            "    while i < len(s) {",
+            "        let b = byte_at(s, i)",
+            "        let mut cp = b",
+            "        let mut step = 1",
+            "        if (b >= 240) && (i + 3 < len(s)) {",
+            "            cp = (b - 240) * 262144 + "
+            "(byte_at(s, i + 1) - 128) * 4096 + "
+            "(byte_at(s, i + 2) - 128) * 64 + "
+            "(byte_at(s, i + 3) - 128)",
+            "            step = 4",
+            "        } else if (b >= 224) && (i + 2 < len(s)) {",
+            "            cp = (b - 224) * 4096 + "
+            "(byte_at(s, i + 1) - 128) * 64 + "
+            "(byte_at(s, i + 2) - 128)",
+            "            step = 3",
+            "        } else if (b >= 192) && (i + 1 < len(s)) {",
+            "            cp = (b - 192) * 64 + "
+            "(byte_at(s, i + 1) - 128)",
+            "            step = 2",
+            "        }",
+            "        if cp >= 65536 {",
+            "            push(out, 55296 + (cp - 65536) / 1024)",
+            "            push(out, 56320 + (cp - 65536) % 1024)",
+            "        } else {",
+            "            push(out, cp)",
+            "        }",
+            "        i = i + step",
+            "    }",
+            "    return out",
+            "}",
+            "",
+        ],
+        "utf16_cmp": [
+            "fn js_utf16_cmp(a: string, b: string) -> int {",
+            "    let ua = js_utf16_units(a)",
+            "    let ub = js_utf16_units(b)",
+            "    let mut i = 0",
+            "    while (i < len(ua)) && (i < len(ub)) {",
+            "        if ua[i] != ub[i] {",
+            "            return ua[i] - ub[i]",
+            "        }",
+            "        i = i + 1",
+            "    }",
+            "    return len(ua) - len(ub)",
+            "}",
+            "",
+        ],
         "pow_int": [
             "fn js_pow_int(base: int, e: int) -> int {",
             "    let mut r = 1",
@@ -3467,6 +3568,8 @@ class JsConverter:
         lines += ["}", ""]
         if "pow_int" in self.helpers:
             self.helpers.add("imul")
+        if "utf16_cmp" in self.helpers:
+            self.helpers.add("utf16_units")
         helper_lines = []
         for h in sorted(self.helpers):
             helper_lines += self.HELPERS[h]
