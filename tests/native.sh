@@ -57,7 +57,7 @@ cp examples/vision/hello.ache "$w/vision-hello.ache"
 # stage0 is the checked-in bootstrap compiler. Its hash is the
 # trust root: tests refuse a different binary, and stage0 must
 # rebuild the compiler sources to a byte-identical generation.
-stage0_hash=f37748cb4925d37c2f9061d29bd5ce915c6c15b3f2399d8eab1d34c92a05cba0
+stage0_hash=6077644e8bdefbb52cd4b1e18e81460d9b1b21eea455fe47fa1d8242c99d31aa
 [[ $(sha256sum bootstrap/ache-linux-x86_64 | awk '{print $1}') == "$stage0_hash" ]]
 cp bootstrap/ache-linux-x86_64 "$tmp/seed"
 chmod 755 "$tmp/seed"
@@ -757,7 +757,7 @@ for op in lex parse; do
     for f in lex.ache parse.ache check.ache emit.ache elf.ache native.ache \
              arrays.ache enums.ache fib.ache globals.ache hello.ache \
              io.ache lambdas.ache maps.ache match.ache strings.ache structs.ache types.ache generics.ache \
-             traits.ache vision-hello.ache; do
+             traits.ache patterns.ache vision-hello.ache; do
         "$tmp/seed" "$op" "$f" >"$tmp/reference.out"
         timeout 30 env -i PATH=/none "./$op.bin" "$f" >"$tmp/actual.out"
         cmp "$tmp/reference.out" "$tmp/actual.out"
@@ -7188,6 +7188,20 @@ declaration impl|impl Area for Point { fn area(self: Point) -> int { return self
 generic function show|fn show[T: Area](v: T) -> int { return v.area() } trait Area { fn area(self: Self) -> int } struct Point { x: int } impl Area for Point { fn area(self: Point) -> int { return self.x } } fn main() -> int { return show(Point(1)) }
 EOF
 echo "PASS native traits rejections"
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >patbad.ache
+    "$tmp/seed" check patbad.ache >/dev/null
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build patbad.ache -o patbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e patbad.unsupported && ! -s "$tmp/out" ]]
+    grep -q "^native subset: expression match" "$tmp/err"
+done <<'EOF'
+guard|fn main() -> int { return match 1 { 1 if true => 1, _ => 0 } }
+or|fn main() -> int { return match 1 { 1 | 2 => 1, _ => 0 } }
+nested|enum E { A(int), B } fn main() -> int { return match E.A(1) { E.A(0) => 0, E.A(_) => 1, E.B => 2 } }
+EOF
+echo "PASS native patterns rejections"
 cat >intmin.ache <<'EOF'
 fn main() -> int {
     print(-9223372036854775808)

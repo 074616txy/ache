@@ -851,19 +851,44 @@ fn parse_primary() -> int {
             let arm = new_node("arm", "")
             nline[arm] = tline[tp]
             ncol[arm] = tcol[tp]
+            let mut pat = -1
             if is_op("-") {
                 tp += 1
-                let pat = new_node("un", "-")
+                pat = new_node("un", "-")
                 add_child(pat, parse_postfix())
-                add_child(arm, pat)
             } else {
-                add_child(arm, parse_postfix())
+                pat = parse_postfix()
+            }
+            if is_op("|") {
+                let orp = new_node_at("orpat", "", nline[pat], ncol[pat])
+                add_child(orp, pat)
+                while is_op("|") {
+                    tp += 1
+                    if is_op("-") {
+                        tp += 1
+                        let alt = new_node("un", "-")
+                        add_child(alt, parse_postfix())
+                        add_child(orp, alt)
+                    } else {
+                        add_child(orp, parse_postfix())
+                    }
+                }
+                pat = orp
+            }
+            add_child(arm, pat)
+            let mut guard = -1
+            if is_kw("if") {
+                tp += 1
+                guard = parse_expr()
             }
             expect_op("=>")
             let saved_depth = bracket_depth
             bracket_depth = 0
             add_child(arm, parse_expr())
             bracket_depth = saved_depth
+            if guard >= 0 {
+                add_child(arm, guard)
+            }
             add_child(node, arm)
             require_comma_sep()
         }
@@ -1820,6 +1845,34 @@ fn rw_is_alias(name: string) -> bool {
     return false
 }
 
+fn rw_pattern(pat: int) {
+    if pat < 0 {
+        return
+    }
+    if nkind[pat] == "orpat" {
+        let mut alt = nchild[pat]
+        while alt >= 0 {
+            rw_pattern(alt)
+            alt = nnext[alt]
+        }
+        return
+    }
+    if nkind[pat] == "call" {
+        let callee = nchild[pat]
+        rw_walk(callee)
+        let mut b = -1
+        if callee >= 0 { b = nnext[callee] }
+        while b >= 0 {
+            if nkind[b] == "ident" {
+                rw_locals += ntext[b] + "\n"
+            }
+            b = nnext[b]
+        }
+    } else if nkind[pat] == "field" {
+        rw_walk(pat)
+    }
+}
+
 fn rw_walk(node: int) {
     if node < 0 { return }
     let kind = nkind[node]
@@ -1942,21 +1995,11 @@ fn rw_walk(node: int) {
             let pat = nchild[arm]
             let saved = rw_locals
             if pat >= 0 {
-                if nkind[pat] == "call" {
-                    let callee = nchild[pat]
-                    rw_walk(callee)
-                    let mut b = -1
-                    if callee >= 0 { b = nnext[callee] }
-                    while b >= 0 {
-                        if nkind[b] == "ident" {
-                            rw_locals += ntext[b] + "\n"
-                        }
-                        b = nnext[b]
-                    }
-                } else if nkind[pat] == "field" {
-                    rw_walk(pat)
-                }
+                rw_pattern(pat)
                 rw_walk(nnext[pat])
+                if nnext[nnext[pat]] >= 0 {
+                    rw_walk(nnext[nnext[pat]])
+                }
             }
             rw_locals = saved
             arm = nnext[arm]

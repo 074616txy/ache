@@ -143,6 +143,7 @@ fn mod_kind_id(k: string) -> int {
     if k == "typeapp" { return 33 }
     if k == "trait" { return 34 }
     if k == "impl" { return 35 }
+    if k == "orpat" { return 36 }
     return -1
 }
 
@@ -183,6 +184,7 @@ fn mod_kind_name(id: int) -> string {
     if id == 33 { return "typeapp" }
     if id == 34 { return "trait" }
     if id == 35 { return "impl" }
+    if id == 36 { return "orpat" }
     return ""
 }
 
@@ -797,21 +799,33 @@ fn mod_shape(node: int, generic_ctx: int) {
             if i == 0 { bad = !(expr || ck == "typeapp") }
             else { bad = !expr }
         } else if kind == "arm" {
+            if i == 0 { bad = !(expr || ck == "orpat") }
+            else { bad = !expr }
+        } else if kind == "orpat" {
             bad = !expr
         } else {
             bad = !expr
         }
-        if kind == "arm" && i == 0 && ck == "call" {
-            let pf = nchild[c]
-            let mut bind = -1
-            if pf >= 0 { bind = nnext[pf] }
-            if bind >= 0 && nkind[bind] == "ident" && is_reserved_word(ntext[bind]) { bad = true }
+        if kind == "arm" && i == 0 {
+            let mut alt = c
+            if ck == "orpat" { alt = nchild[c] }
+            while alt >= 0 && !bad {
+                if nkind[alt] == "call" {
+                    let pf = nchild[alt]
+                    let mut bind = -1
+                    if pf >= 0 { bind = nnext[pf] }
+                    if bind >= 0 && nkind[bind] == "ident" && ntext[bind] != "_" &&
+                       is_reserved_word(ntext[bind]) { bad = true }
+                }
+                if ck == "orpat" { alt = nnext[alt] } else { alt = -1 }
+            }
         }
         if trydot && kind != "field" { bad = true }
         if range && !(kind == "for" && i == 0) { bad = true }
         if kind == "match" && i > 0 && !last && ck == "arm" {
             let pat = nchild[c]
-            if pat >= 0 && nkind[pat] == "ident" && ntext[pat] == "_" { bad = true }
+            if pat >= 0 && nkind[pat] == "ident" && ntext[pat] == "_" &&
+               nnext[pat] >= 0 && nnext[nnext[pat]] < 0 { bad = true }
         }
         if kind == "bin" && i == 0 && (ntext[node] == "=" || ntext[node] == "+=" || ntext[node] == "-=" || ntext[node] == "*=" || ntext[node] == "/=" || ntext[node] == "%=" || ntext[node] == "&=" || ntext[node] == "|=" || ntext[node] == "^=" || ntext[node] == "<<=" || ntext[node] == ">>=") {
             let mut base = c
@@ -827,7 +841,9 @@ fn mod_shape(node: int, generic_ctx: int) {
     if kind == "param" && kids > 1 { bad = true }
     if kind == "let" && (kids < 1 || kids > 2) { bad = true }
     if kind == "if" && (kids < 2 || kids > 3) { bad = true }
-    if (kind == "for" || kind == "while" || kind == "index" || kind == "bin" || kind == "arm") && kids != 2 { bad = true }
+    if (kind == "for" || kind == "while" || kind == "index" || kind == "bin") && kids != 2 { bad = true }
+    if kind == "arm" && (kids < 2 || kids > 3) { bad = true }
+    if kind == "orpat" && kids < 2 { bad = true }
     if (kind == "un" || kind == "try" || kind == "expr" || kind == "field") && kids != 1 { bad = true }
     if (kind == "ident" || kind == "int" || kind == "float" || kind == "string" || kind == "bool" || kind == "nil" || kind == "break" || kind == "continue") && kids != 0 { bad = true }
     if kind == "impl" && kids < 1 { bad = true }
@@ -850,7 +866,7 @@ fn mod_shape(node: int, generic_ctx: int) {
 fn mod_read_ast(depth: int, wide: int, in_loop: int, generic_ctx: int) -> int {
     if depth > 512 { mod_fail("corrupt .acheb: nesting too deep") }
     let kind_id = mod_read_u8()
-    if kind_id > 35 { mod_fail("corrupt .acheb: bad node kind " + str(kind_id)) }
+    if kind_id > 36 { mod_fail("corrupt .acheb: bad node kind " + str(kind_id)) }
     let kind = mod_kind_name(kind_id)
     if depth == 0 && kind != "program" {
         mod_fail("corrupt .acheb: root node is not a program")
@@ -1028,7 +1044,46 @@ fn mod_seen_pair(kinds: [string], texts: [string], kind: string, text: string) -
     return false
 }
 
+fn mod_subpattern_full(bind: int) -> int {
+    if bind < 0 || nnext[bind] >= 0 { mod_ctx("bad match pattern") }
+    if nkind[bind] == "ident" {
+        if ntext[bind] != "_" && is_reserved(ntext[bind]) {
+            mod_ctx("reserved builtin name")
+        }
+        return 1
+    }
+    let mut stack = [bind]
+    while len(stack) > 0 {
+        let sub = stack[len(stack) - 1]
+        stack = slice(stack, 0, len(stack) - 1)
+        if nkind[sub] == "bin" && ntext[sub] == "|" {
+            if nchild[sub] < 0 || nnext[nchild[sub]] < 0 {
+                mod_ctx("bad match pattern")
+            }
+            push(stack, nchild[sub])
+            push(stack, nnext[nchild[sub]])
+        } else {
+            let mut lit = sub
+            if nkind[lit] == "un" && ntext[lit] == "-" {
+                lit = nchild[lit]
+            }
+            if lit < 0 || (nkind[lit] != "int" && nkind[lit] != "float" &&
+                           nkind[lit] != "string" && nkind[lit] != "bool") {
+                mod_ctx("bad match pattern")
+            }
+            if lit != sub && nkind[lit] != "int" && nkind[lit] != "float" {
+                mod_ctx("bad match pattern")
+            }
+        }
+    }
+    return 0
+}
+
 fn mod_validate_match(idx: int) {
+    // Only an unguarded arm covers: a guarded arm may repeat a
+    // pattern an earlier guarded arm tried, but no arm may
+    // repeat what an unguarded arm covered. A nested literal
+    // is partial cover, keyed by variant plus literal.
     let mut narms = 0
     let mut seen_kinds = [""]
     let mut seen_texts = [""]
@@ -1037,83 +1092,95 @@ fn mod_validate_match(idx: int) {
         narms += 1
         let pat = nchild[c]
         if pat < 0 { mod_ctx("bad match pattern") }
-        if nkind[pat] == "ident" && ntext[pat] == "_" {
-            c = nnext[c]
-        } else if nkind[pat] == "ident" && ntext[pat] == "None" {
-            if mod_seen_pair(seen_kinds, seen_texts, "ctor", "None") {
-                mod_ctx("duplicate match arm")
-            }
-            push(seen_kinds, "ctor")
-            push(seen_texts, "None")
-            c = nnext[c]
-        } else if nkind[pat] == "int" || nkind[pat] == "float" ||
-                  nkind[pat] == "string" || nkind[pat] == "bool" ||
-                  (nkind[pat] == "un" && ntext[pat] == "-") {
-            let mut lit = pat
-            if nkind[lit] == "un" && ntext[lit] == "-" {
-                lit = nchild[lit]
-            }
-            if lit < 0 || (lit != pat && nkind[lit] != "int" &&
-                           nkind[lit] != "float") ||
-               (nkind[lit] != "int" && nkind[lit] != "float" &&
-                nkind[lit] != "string" && nkind[lit] != "bool") {
-                mod_ctx("bad match pattern")
-            }
-            // Same spelling is a duplicate by identity, before
-            // pattern_key copies a long literal. Distinct
-            // spellings of one value still meet in the key set.
-            if mod_seen_pair(seen_kinds, seen_texts, nkind[pat], ntext[lit]) {
-                mod_ctx("duplicate match arm")
-            }
-            push(seen_kinds, nkind[pat])
-            push(seen_texts, ntext[lit])
-            let key = mod_pattern_key(pat)
-            if mod_seen(seen_texts, key) { mod_ctx("duplicate match arm") }
-            push(seen_texts, key)
-            c = nnext[c]
-        } else if nkind[pat] == "call" && nchild[pat] >= 0 &&
-                  nkind[nchild[pat]] == "ident" {
-            let callee = nchild[pat]
-            let cname = ntext[callee]
-            if cname != "Some" && cname != "Ok" && cname != "Err" {
-                mod_ctx("bad match pattern")
-            }
-            let bind = nnext[callee]
-            if bind < 0 || nnext[bind] >= 0 || nkind[bind] != "ident" {
-                mod_ctx("bad match pattern")
-            }
-            if ntext[bind] != "_" && is_reserved(ntext[bind]) {
-                mod_ctx("reserved builtin name")
-            }
-            if mod_seen_pair(seen_kinds, seen_texts, "ctor", cname) {
-                mod_ctx("duplicate match arm")
-            }
-            push(seen_kinds, "ctor")
-            push(seen_texts, cname)
-            c = nnext[c]
-        } else {
-            let mut pf = pat
-            if nkind[pat] == "call" { pf = nchild[pat] }
-            if pf < 0 || nkind[pf] != "field" || nchild[pf] < 0 ||
-               nkind[nchild[pf]] != "ident" {
-                mod_ctx("bad match pattern")
-            }
-            if nkind[pat] == "call" {
-                let bind = nnext[pf]
-                if bind < 0 || nnext[bind] >= 0 || nkind[bind] != "ident" {
-                    mod_ctx("bad match pattern")
+        let body = nnext[pat]
+        let mut guarded = 0
+        if body >= 0 && nnext[body] >= 0 { guarded = 1 }
+        let mut alt = pat
+        if nkind[pat] == "orpat" { alt = nchild[pat] }
+        while alt >= 0 {
+            if nkind[alt] == "ident" && ntext[alt] == "_" {
+                if nkind[pat] == "orpat" { mod_ctx("bad match pattern") }
+            } else {
+                let mut lit = alt
+                if nkind[lit] == "un" && ntext[lit] == "-" {
+                    lit = nchild[lit]
                 }
-                if ntext[bind] != "_" && is_reserved(ntext[bind]) {
-                    mod_ctx("reserved builtin name")
+                if lit >= 0 && (nkind[lit] == "int" || nkind[lit] == "float" ||
+                                nkind[lit] == "string" || nkind[lit] == "bool") {
+                    if lit != alt && nkind[lit] != "int" && nkind[lit] != "float" {
+                        mod_ctx("bad match pattern")
+                    }
+                    let key = mod_pattern_key(alt)
+                    if guarded == 1 {
+                        if mod_seen(seen_texts, key) {
+                            mod_ctx("duplicate match arm")
+                        }
+                    } else {
+                        if mod_seen(seen_texts, key) {
+                            mod_ctx("duplicate match arm")
+                        }
+                        push(seen_texts, key)
+                    }
+                } else if nkind[alt] == "ident" && ntext[alt] == "None" {
+                    if guarded == 1 {
+                        if mod_seen_pair(seen_kinds, seen_texts, "ctor", "None") {
+                            mod_ctx("duplicate match arm")
+                        }
+                    } else if mod_seen_pair(seen_kinds, seen_texts, "ctor", "None") {
+                        mod_ctx("duplicate match arm")
+                    } else {
+                        push(seen_kinds, "ctor")
+                        push(seen_texts, "None")
+                    }
+                } else if nkind[alt] == "call" && nchild[alt] >= 0 &&
+                          nkind[nchild[alt]] == "ident" &&
+                          (ntext[nchild[alt]] == "Some" ||
+                           ntext[nchild[alt]] == "Ok" ||
+                           ntext[nchild[alt]] == "Err") {
+                    let cname = ntext[nchild[alt]]
+                    let full = mod_subpattern_full(nnext[nchild[alt]])
+                    if full == 1 {
+                        if guarded == 1 {
+                            if mod_seen_pair(seen_kinds, seen_texts, "ctor", cname) {
+                                mod_ctx("duplicate match arm")
+                            }
+                        } else if mod_seen_pair(seen_kinds, seen_texts, "ctor", cname) {
+                            mod_ctx("duplicate match arm")
+                        } else {
+                            push(seen_kinds, "ctor")
+                            push(seen_texts, cname)
+                        }
+                    }
+                } else {
+                    let mut pf = alt
+                    if nkind[alt] == "call" { pf = nchild[alt] }
+                    if pf < 0 || nkind[pf] != "field" || nchild[pf] < 0 ||
+                       nkind[nchild[pf]] != "ident" {
+                        mod_ctx("bad match pattern")
+                    }
+                    let mut full = 1
+                    if nkind[alt] == "call" {
+                        full = mod_subpattern_full(nnext[pf])
+                    }
+                    if full == 1 {
+                        let base = ntext[nchild[pf]]
+                        let variant = ntext[pf]
+                        if guarded == 1 {
+                            if mod_seen_pair(seen_kinds, seen_texts, base, variant) {
+                                mod_ctx("duplicate match arm")
+                            }
+                        } else if mod_seen_pair(seen_kinds, seen_texts, base, variant) {
+                            mod_ctx("duplicate match arm")
+                        } else {
+                            push(seen_kinds, base)
+                            push(seen_texts, variant)
+                        }
+                    }
                 }
             }
-            if mod_seen_pair(seen_kinds, seen_texts, ntext[nchild[pf]], ntext[pf]) {
-                mod_ctx("duplicate match arm")
-            }
-            push(seen_kinds, ntext[nchild[pf]])
-            push(seen_texts, ntext[pf])
-            c = nnext[c]
+            if nkind[pat] == "orpat" { alt = nnext[alt] } else { alt = -1 }
         }
+        c = nnext[c]
     }
     if narms == 0 { mod_ctx("match needs at least one arm") }
 }
