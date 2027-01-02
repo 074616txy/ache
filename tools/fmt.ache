@@ -512,7 +512,8 @@ fn render() -> string {
         exit(1)
     }
     if!started {
-        return ""
+        // No tokens: still exactly one final newline.
+        return "\n"
     }
     push(parts, "\n")
     return join(parts, "")

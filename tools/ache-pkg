@@ -192,8 +192,12 @@ def entry_path(manifest, is_root):
             err("error: %s: entry %r must be a relative .ache path"
                 % (root, rel))
         full = os.path.abspath(os.path.join(root, rel))
-        if os.path.commonpath([full, os.path.abspath(root)]) != \
-                os.path.abspath(root):
+        # realpath, not abspath: a symlinked directory
+        # inside the package must not smuggle the entry
+        # outside it.
+        real_root = os.path.realpath(root)
+        if os.path.commonpath([os.path.realpath(full),
+                               real_root]) != real_root:
             err("error: %s: entry %r escapes the package"
                 % (root, rel))
         if os.path.isfile(full) and not os.path.islink(full):
@@ -443,7 +447,11 @@ def read_lock(root):
     for p in data["packages"]:
         if not NAME_RE.match(p.get("name", "")) \
                 or not re.match(r"^sha256:[0-9a-f]{64}$",
-                                p.get("checksum", "")):
+                                p.get("checksum", "")) \
+                or not isinstance(p.get("version"), str) \
+                or not isinstance(p.get("dependencies"), list) \
+                or not all(isinstance(d, str)
+                           for d in p["dependencies"]):
             err("error: ache.lock: malformed entry for %r"
                 % p.get("name"))
     return data
@@ -453,13 +461,17 @@ def read_lock(root):
 
 def vendor(root, nodes):
     vendor_dir = os.path.join(root, VENDOR)
-    os.makedirs(vendor_dir, exist_ok=True)
     if os.path.islink(vendor_dir):
         err("error: %s is a symlink; refusing" % VENDOR)
+    os.makedirs(vendor_dir, exist_ok=True)
     for name in sorted(nodes):
         node = nodes[name]
         files = source_files(node["root"])
         stage = os.path.join(vendor_dir, ".tmp-" + name)
+        if os.path.islink(stage) or (os.path.lexists(stage)
+                                     and not os.path.isdir(stage)):
+            err("error: %s/%s is not a directory; refusing"
+                % (VENDOR, ".tmp-" + name))
         if os.path.isdir(stage):
             shutil.rmtree(stage)
         for rel in files:
@@ -473,6 +485,11 @@ def vendor(root, nodes):
             json.dump(marker, f, indent=2, sort_keys=True)
             f.write("\n")
         dest = os.path.join(vendor_dir, name)
+        if os.path.islink(dest) or (os.path.lexists(dest)
+                                    and not os.path.isdir(dest)):
+            shutil.rmtree(stage)
+            err("error: %s/%s is not a directory; refusing "
+                "to overwrite" % (VENDOR, name))
         if os.path.isdir(dest):
             if not os.path.isfile(os.path.join(dest, MARKER)):
                 shutil.rmtree(stage)
@@ -485,8 +502,8 @@ def vendor(root, nodes):
         full = os.path.join(vendor_dir, entry)
         if entry in nodes or entry.startswith(".tmp-"):
             continue
-        if os.path.isdir(full) and os.path.isfile(
-                os.path.join(full, MARKER)):
+        if os.path.isdir(full) and not os.path.islink(full) \
+                and os.path.isfile(os.path.join(full, MARKER)):
             shutil.rmtree(full)
 
 
@@ -527,13 +544,17 @@ def cmd_init(args):
     if not NAME_RE.match(name) or name in RESERVED:
         err("error: invalid package name %r "
             "(lowercase letters, digits, underscore)" % name)
-    if os.path.isfile(os.path.join(path, "ache.toml")):
+    if os.path.lexists(os.path.join(path, "ache.toml")):
         err("error: %s already has an ache.toml" % path)
+    if os.path.islink(os.path.join(path, "src")):
+        err("error: %s/src is a symlink; refusing" % path)
     os.makedirs(os.path.join(path, "src"), exist_ok=True)
     with open(os.path.join(path, "ache.toml"), "w") as f:
         f.write('[package]\nname = "%s"\nversion = "0.1.0"\n'
                 'entry = "src/main.ache"\n\n[dependencies]\n' % name)
     main = os.path.join(path, "src", "main.ache")
+    if os.path.islink(main):
+        err("error: %s is a symlink; refusing" % main)
     if not os.path.exists(main):
         with open(main, "w") as f:
             f.write('fn main() -> int {\n'
@@ -592,41 +613,62 @@ def cmd_build(args):
             "root": dep_root}
     order = topo_order(manifest, nodes)
     pieces = []
+
+    def read_piece(path):
+        # Sources are byte-oriented (a comment may hold
+        # any byte); surrogateescape round-trips them
+        # instead of crashing on non-UTF-8. A leading BOM
+        # is stripped: concatenated mid-unit it would be
+        # a stray token for the checker.
+        with open(path, errors="surrogateescape") as f:
+            text = f.read()
+        return text[1:] if text.startswith("\ufeff") else text
+
     for name in order:
         node = nodes[name]
         rel = entry_path(node["manifest"], is_root=False)
-        with open(os.path.join(node["root"], rel)) as f:
-            pieces.append("// package %s\n%s" % (name, f.read()))
-    rel = entry_path(manifest, is_root=True)
-    with open(rel) as f:
         pieces.append("// package %s\n%s"
-                      % (manifest["name"], f.read()))
+                      % (name, read_piece(
+                          os.path.join(node["root"], rel))))
+    rel = entry_path(manifest, is_root=True)
+    pieces.append("// package %s\n%s"
+                  % (manifest["name"], read_piece(rel)))
     unit = "\n".join(p if p.endswith("\n") else p + "\n"
                      for p in pieces)
+    if os.path.islink("target"):
+        err("error: target is a symlink; refusing to build")
     os.makedirs("target", exist_ok=True)
     unit_path = os.path.join("target", manifest["name"] + ".ache")
-    with open(unit_path, "w") as f:
+    c_path = os.path.join("target", manifest["name"] + ".c")
+    for p in (unit_path, c_path):
+        if os.path.islink(p):
+            err("error: %s is a symlink; refusing" % p)
+    with open(unit_path, "w", errors="surrogateescape") as f:
         f.write(unit)
     seed = find_seed()
     r = subprocess.run([seed, "check", unit_path],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True,
+                       errors="surrogateescape")
     if r.returncode != 0:
         sys.stderr.write(r.stderr)
         err("error: check failed for %s" % unit_path)
-    c_path = os.path.join("target", manifest["name"] + ".c")
     r = subprocess.run([seed, "emit-c", unit_path],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True,
+                       errors="surrogateescape")
     if r.returncode != 0:
         sys.stderr.write(r.stderr)
         err("error: emit-c failed for %s" % unit_path)
-    with open(c_path, "w") as f:
+    with open(c_path, "w", errors="surrogateescape") as f:
         f.write(r.stdout)
     if out is None:
         out = os.path.join("target", manifest["name"])
+        if os.path.islink(out):
+            err("error: %s is a symlink; refusing" % out)
     cc = os.environ.get("CC", "cc")
     r = subprocess.run([cc, "-O2", "-Wall", "-Wextra", "-Werror",
                         "-o", out, c_path],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True,
+                       errors="surrogateescape")
     if r.returncode != 0:
         sys.stderr.write(r.stderr)
         err("error: %s failed" % cc)

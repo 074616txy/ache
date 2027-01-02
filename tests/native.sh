@@ -6862,6 +6862,33 @@ type [bool]|fn f() -> [bool] { return [true] } fn main() -> int { return len(f()
 type [float]|fn f(xs: [float]) -> int { return len(xs) } fn main() -> int { return f([1.5]) }
 EOF
 echo "PASS native array parameters and returns"
+# Option and Result have no native lowering yet: every construct
+# rejects cleanly, rc 1, no output file, seed checker accepts.
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >optbad.ache
+    "$tmp/seed" check optbad.ache >/dev/null
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build optbad.ache -o optbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e optbad.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $name" "$tmp/err"
+done <<'EOF'
+type Option|fn f() -> Option[int] { return Some(1) } fn main() -> int { return 0 }
+type Option|fn f(o: Option[int]) -> int { return 0 } fn main() -> int { return f(None) }
+type Result|fn f() -> Result[int,string] { return Ok(1) } fn main() -> int { return 0 }
+constructor None|fn main() -> int { let x: Option[int] = None return 0 }
+constructor Some|fn main() -> int { let x = Some(1) return 0 }
+type Result|fn f(r: Result[int,string]) -> Result[string,string] { let x = r? return Ok(str(x)) } fn main() -> int { return 0 }
+EOF
+# ? without an Option/Result operand is a checker error, and the
+# native compiler runs the full checker before lowering.
+printf 'fn main() -> int { let x = 1? return x }\n' >optbad.ache
+status=0
+timeout 30 env -i PATH=/none ./N3 build optbad.ache -o optbad.unsupported \
+    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 && ! -e optbad.unsupported && ! -s "$tmp/out" ]]
+grep -Fxq "error 1:29: ? needs an Option or Result operand, not '?'" "$tmp/err"
+echo "PASS native option result rejection"
 # Legal programs outside the lowered subset: the checker accepts
 # them, so the lowerer must refuse by name instead of miscompiling.
 while IFS='|' read -r want src; do
@@ -7370,6 +7397,25 @@ elif [[ -n ${ACHE_REQUIRE_PYTHON3:-} ]]; then
 else
     echo "SKIP native differential fuzz: python3 not found"
 fi
+# A name containing the overlay's \x01 unset marker byte must
+# not unset (or hide) its prefix variable.
+cat >envmarker.ache <<'PROBE_EOF'
+fn main() -> int {
+    let weird = "ACHE_MARK" + chr(1) + "B"
+    print(env_set("ACHE_MARK", "real"))
+    print(env_unset(weird))
+    print(env_has("ACHE_MARK"))
+    print(env_get("ACHE_MARK"))
+    print(env_set(weird, "odd"))
+    print(env_get("ACHE_MARK"))
+    print(env_get(weird))
+    print(env_unset("ACHE_MARK"))
+    print(env_get(weird))
+    return 0
+}
+PROBE_EOF
+run_probe envmarker 0
+echo "PASS native env overlay marker byte"
 # Full compiler sources: each standalone tool builds natively
 # and matches the C seed on stdout, stderr and exit status.
 # lower.ache and cli.ache are not complete programs; they are
