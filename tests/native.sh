@@ -142,7 +142,20 @@ pass_manifest_runtime "$root" tests/native.ache \
 # checked division/modulo), each with a negative control. Skips
 # without python3 or libz3; ACHE_Z3=1 makes a skip a failure.
 if command -v python3 >/dev/null; then
-    timeout 300 python3 -I "$root/tests/z3_proof.py" "$w/N3"
+    # z3_proof.py exits 0 on a libz3 SKIP too, so the verdict
+    # line decides which of PASS/SKIP this shell records; a
+    # run that prints neither is a failure, not a pass.
+    timeout 300 python3 -I "$root/tests/z3_proof.py" "$w/N3" \
+        >"$tmp/z3.out" 2>&1 \
+        || { cat "$tmp/z3.out"; echo "FAIL z3 proof"; exit 1; }
+    cat "$tmp/z3.out"
+    if grep -q '^PASS z3 proof' "$tmp/z3.out"; then
+        echo "PASS z3 proof"
+    elif grep -q '^SKIP z3 proof' "$tmp/z3.out"; then
+        echo "SKIP z3 proof (libz3 not found)"
+    else
+        echo "FAIL z3 proof: no PASS or SKIP verdict"; exit 1
+    fi
 elif [[ ${ACHE_Z3:-} == 1 ]]; then
     echo "FAIL z3 proof: python3 not found (ACHE_Z3=1)"
     exit 1
@@ -5233,6 +5246,7 @@ echo "PASS native path escaping"
 # here is a failure, not a skip.
 if command -v python3 > /dev/null 2>&1; then
     python3 "$root/tests/diff_fuzz.py" --native "$PWD/N3" "$tmp/seed" "$tmp"
+    echo "PASS native differential fuzz"
 elif [[ -n ${ACHE_REQUIRE_PYTHON3:-} ]]; then
     echo "FAIL native differential fuzz: python3 required but not found"
     exit 1
@@ -5520,6 +5534,8 @@ PYEOF
         fin_case "$name" fsize
     done
     echo "PASS native finish semantics on size limit"
+else
+    echo "SKIP native finish semantics on size limit (python3 not found)"
 fi
 # A for-range loop past the register scan budget must not
 # take a callee-saved limit register: no push placeholder was

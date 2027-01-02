@@ -18,6 +18,14 @@
 #                       runtime the PASS or one SKIP must
 #                       actually print>
 #   count       <file> <expected lines> <grep -E pattern>
+conditional	tests/run.sh	PASS format constants	SKIP format constants
+conditional	tests/run.sh	PASS differential fuzz	SKIP differential fuzz
+conditional	tests/run.sh	PASS read_line tty EOF cleared	SKIP read_line tty
+conditional	tests/run.sh	PASS acheb fuzz	SKIP acheb fuzz
+pass	tests/run.sh	PASS lsp driver
+pass	tests/run.sh	PASS pkg driver
+conditional	tests/run.sh	PASS vscode grammar	SKIP vscode grammar
+conditional	tests/run.sh	PASS vscode extension.js syntax	SKIP vscode extension.js syntax
 pass	tests/run.sh	PASS loader context validation
 pass	tests/run.sh	PASS loader name classes
 pass	tests/run.sh	PASS loader declaration context
@@ -52,6 +60,8 @@ conditional	tests/run.sh	PASS mcp server	SKIP mcp server
 pass	tests/run.sh	PASS compiler size
 conditional	tests/run.sh	PASS cold self-compile	SKIP cold self-compile
 pass	tests/run.sh	ALL TESTS PASS
+conditional	tests/native.sh	PASS z3 proof	SKIP z3 proof
+conditional	tests/native.sh	PASS native differential fuzz	SKIP native differential fuzz
 pass	tests/native.sh	PASS native fixed point: three identical generations
 pass	tests/native.sh	PASS native struct probes against stage0 reference
 pass	tests/native.sh	PASS native match example
@@ -131,7 +141,7 @@ pass	tests/native.sh	PASS native path escaping
 pass	tests/native.sh	PASS native peak_rss_bytes and cpu_time_ms
 pass	tests/native.sh	PASS native arena reset keeps stdin state
 pass	tests/native.sh	PASS native finish semantics on /dev/full and closed fds
-pass	tests/native.sh	PASS native finish semantics on size limit
+conditional	tests/native.sh	PASS native finish semantics on size limit	SKIP native finish semantics on size limit
 pass	tests/native.sh	PASS native for-range past scan budget keeps slot limit
 pass	tests/native.sh	PASS native proc_run
 pass	tests/native.sh	PASS native umask_set file mode

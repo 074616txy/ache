@@ -143,6 +143,7 @@ pass_manifest_runtime . tests/platform-real.ache \
 # absence skips loudly (ACHE_REQUIRE_PYTHON3=1 makes it fatal).
 if command -v python3 > /dev/null 2>&1; then
     $TO python3 tests/format_constants.py compiler/module.ache FORMAT.md
+    echo "PASS format constants"
 elif [ -n "${ACHE_REQUIRE_PYTHON3:-}" ]; then
     echo "FAIL format constants: python3 required but not found"; exit 1
 else
@@ -1563,6 +1564,7 @@ if command -v python3 > /dev/null 2>&1; then
     mkdir -p $T/ache-difffuzz
     python3 tests/diff_fuzz.py --selftest
     python3 tests/diff_fuzz.py "$SEED" $T/ache-lex $T/ache-parse $T/ache-check $T/ache-emit $T/ache-difffuzz
+    echo "PASS differential fuzz"
 elif [ -n "$ACHE_REQUIRE_PYTHON3" ]; then
     echo "FAIL differential fuzz: python3 required but not found"; exit 1
 else
@@ -4093,7 +4095,17 @@ printf 'fn main() { print(read_file("/dev/stdout")) }\n' > "$T/ache-alias-rdout.
 expect_fail 2 "read_file /dev/stdout" "$T/ache-alias-rdout" > "$T/ache-alias-rdout.txt" 2>/dev/null
 # On a terminal, Ctrl-D ends one read_line; it must not poison later
 # reads (EOF flag cleared). Needs a pty, so drive it with python3
-# when available: lengths must come out 4, 0, 4.
+# when available: lengths must come out 4, 0, 4. This cannot move
+# to Ache yet: there is no pty builtin (openpty/ptsname), no way
+# to hold an fd open across calls (read_file/write_file are
+# whole-file), no termios to clear ECHO, and proc_run waits for
+# the child with stdin fixed to a path opened before the fork,
+# so nothing can write "one", then Ctrl-D, then "two" to a
+# master side while reading the replies. A pty/fd builtin pair
+# (open a pty, write/read the master incrementally) is the
+# missing piece; until then python3 drives it and absence is a
+# loud SKIP, fatal under ACHE_REQUIRE_PYTHON3 like the other
+# optional python3 groups.
 if command -v python3 > /dev/null 2>&1; then
 printf 'fn main() { print(len(read_line())); print(len(read_line())); print(len(read_line())) }\n' > "$T/ache-tty.ache"
 "$SEED" build "$T/ache-tty.ache" -o "$T/ache-tty"
@@ -4128,6 +4140,11 @@ os.write(m, b"two\n"); drain()
 _, status = os.waitpid(pid, 0)
 sys.exit(0 if out == b"4\r\n0\r\n4\r\n" and os.waitstatus_to_exitcode(status) == 0 else 1)
 PYEOF
+echo "PASS read_line tty EOF cleared"
+elif [ -n "${ACHE_REQUIRE_PYTHON3:-}" ]; then
+    echo "FAIL read_line tty: python3 required but not found"; exit 1
+else
+    echo "SKIP read_line tty (python3 not found)"
 fi
 reject "read_line arity" 'fn main() { print(read_line(1)) }'
 reject "read_stdin arity" 'fn main() { print(read_stdin("x")) }'
@@ -13986,6 +14003,7 @@ cmp "$T/ache-fib.acheb" "$T/ache-fib2.acheb" || { echo "FAIL pack determinism"; 
 # or 1 only, never crash or hang, with empty stdout on rejection
 if command -v python3 > /dev/null 2>&1; then
     $TO python3 tests/acheb_fuzz.py "$SEED" "$T/ache-fib.acheb" "$T/ache-ctxok.acheb"
+    echo "PASS acheb fuzz"
 elif [ -n "${ACHE_REQUIRE_PYTHON3:-}" ]; then
     echo "FAIL acheb fuzz: python3 required but not found"; exit 1
 else
@@ -14081,6 +14099,7 @@ echo "PASS fmt fixtures"
 # through the fmt binary built above.
 $TO python3 tests/lsp_driver.py "$SEED" "$T/ache-fmt" \
     || { echo "FAIL lsp driver"; exit 1; }
+echo "PASS lsp driver"
 # Package manager: tools/ache-pkg against path and file:// git
 # fixtures built under $T -- no network, HOME pinned into scratch.
 if command -v timeout > /dev/null 2>&1; then
@@ -14090,6 +14109,7 @@ else
     python3 tests/pkg_driver.py "$SEED" "$T" \
         || { echo "FAIL pkg driver"; exit 1; }
 fi
+echo "PASS pkg driver"
 # VS Code extension: JSON is strict, and the TextMate grammar
 # tokenizes its fixtures to the asserted scopes. The manifest
 # file/id/path checks live in tests/run.ache. python3/node
@@ -14097,10 +14117,16 @@ fi
 if command -v python3 > /dev/null 2>&1; then
     $TO python3 editors/vscode/test/check_grammar.py \
         || { echo "FAIL vscode grammar"; exit 1; }
+    echo "PASS vscode grammar"
+else
+    echo "SKIP vscode grammar (python3 not found)"
 fi
 if command -v node > /dev/null 2>&1; then
     node --check editors/vscode/extension.js \
         || { echo "FAIL vscode extension.js syntax"; exit 1; }
+    echo "PASS vscode extension.js syntax"
+else
+    echo "SKIP vscode extension.js syntax (node not found)"
 fi
 
 # MCP server: agents convert libraries and drive the toolchain
