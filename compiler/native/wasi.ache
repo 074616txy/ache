@@ -143,6 +143,21 @@ fn type_kind(name: string) -> int {
     return 0
 }
 
+// A declaration type node whose text is empty (fn, array and
+// builtin container types carry their shape in the node kind,
+// not the text) must still be named in the subset diagnostic,
+// the way the linux-x86_64 lowerer names it.
+fn type_kind_node(tnode: int) -> int {
+    if nkind[tnode] == "fntype" { fail_wasm("type fn") }
+    if nkind[tnode] == "array" {
+        fail_wasm("type [" + ntext[nchild[tnode]] + "]")
+    }
+    if nkind[tnode] == "call" {
+        fail_wasm("type " + ntext[nchild[tnode]])
+    }
+    return type_kind(ntext[tnode])
+}
+
 fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "pop", "remove_at",
         "insert", "clear", "truncate", "swap", "read_file",
@@ -3456,7 +3471,7 @@ fn collect_wasm(prog: int) {
             let mut p = nchild[i]
             while p >= 0 && nkind[p] == "param" {
                 if ntext[p] == "->" {
-                    fn_ret[id] = type_kind(ntext[nchild[p]])
+                    fn_ret[id] = type_kind_node(nchild[p])
                 } else {
                     if is_reserved(ntext[p]) {
                         fail_wasm("reserved name " + ntext[p])
@@ -3465,7 +3480,7 @@ fn collect_wasm(prog: int) {
                         fail_wasm("untyped parameter")
                     }
                     push(param_kinds,
-                        type_kind(ntext[nchild[p]]))
+                        type_kind_node(nchild[p]))
                     fn_nparam[id] += 1
                     if fn_nparam[id] > 6 {
                         fail_wasm("more than six parameters")

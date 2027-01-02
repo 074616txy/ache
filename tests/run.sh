@@ -16714,6 +16714,27 @@ for src in \
     grep -q "^android subset: " "$T/ache-cli.err" || { echo "FAIL android reject [$src] message"; cat "$T/ache-cli.err"; exit 1; }
     [ "$(cat "$T/ache-android-keep")" = "sentinel" ] || { echo "FAIL android reject [$src] clobbered output"; exit 1; }
 done
+# A declaration type whose node text is empty (fn, array and
+# builtin container types) is named in every subset driver's
+# diagnostic, never left blank after "type ".
+for spec in \
+  "windows-x86_64|windows" "macos-arm64|macos" \
+  "linux-arm64|linux" "wasm32-wasi|wasm" \
+  "linux-riscv64|riscv" "freebsd-x86_64|freebsd" \
+  "android-arm64|android"; do
+    target=${spec%%|*}; prefix=${spec#*|}
+    for pair in \
+      "type fn|fn apply(f: fn(int) -> int) -> int { return f(1) } fn main() { print(0) }" \
+      "type [int]|fn take(xs: [int]) -> int { return len(xs) } fn main() { print(0) }" \
+      "type map|fn take(m: map[string,int]) -> int { return map_len(m) } fn main() { print(0) }"; do
+        want="$prefix subset: ${pair%%|*}"; src=${pair#*|}
+        printf '%s\n' "$src" > "$T/ache-typename-bad.ache"
+        rc=0; "$T/ache-unified" build --target "$target" \
+            "$T/ache-typename-bad.ache" -o "$T/ache-typename.out" \
+            --force > /dev/null 2> "$T/ache-cli.err" || rc=$?
+        [ $rc -eq 1 ] && [ "$(cat "$T/ache-cli.err")" = "$want" ] || { echo "FAIL $target type name diagnostic: $src"; cat "$T/ache-cli.err"; exit 1; }
+    done
+done
 if command -v python3 > /dev/null 2>&1; then
 $TO python3 - "$T/ache-android-fib" <<'PYEOF8' || { echo "FAIL android structure"; exit 1; }
 import struct, sys

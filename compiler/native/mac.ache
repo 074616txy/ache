@@ -252,6 +252,21 @@ fn type_kind(name: string) -> int {
     return 0
 }
 
+// A declaration type node whose text is empty (fn, array and
+// builtin container types carry their shape in the node kind,
+// not the text) must still be named in the subset diagnostic,
+// the way the linux-x86_64 lowerer names it.
+fn type_kind_node(tnode: int) -> int {
+    if nkind[tnode] == "fntype" { fail_mac("type fn") }
+    if nkind[tnode] == "array" {
+        fail_mac("type [" + ntext[nchild[tnode]] + "]")
+    }
+    if nkind[tnode] == "call" {
+        fail_mac("type " + ntext[nchild[tnode]])
+    }
+    return type_kind(ntext[tnode])
+}
+
 fn is_reserved(name: string) -> bool {
     let names = ["print", "len", "push", "pop", "remove_at",
         "insert", "clear", "truncate", "swap", "read_file",
@@ -5355,7 +5370,7 @@ fn collect_types_mac(prog: int) {
                 }
                 push(field_names, ntext[f])
                 push(field_kinds,
-                    type_kind(ntext[nchild[f]]))
+                    type_kind_node(nchild[f]))
                 struct_nfield[sid] += 1
                 f = nnext[f]
             }
@@ -5369,7 +5384,7 @@ fn collect_types_mac(prog: int) {
                 }
                 push(var_names, ntext[v])
                 if nchild[v] >= 0 {
-                    let pk = type_kind(ntext[nchild[v]])
+                    let pk = type_kind_node(nchild[v])
                     if pk != 1 && pk != 2 && pk != 6 &&
                        pk != 8 {
                         fail_mac("payload type " +
@@ -5446,7 +5461,7 @@ fn collect_mac(prog: int) {
             let mut p = nchild[i]
             while p >= 0 && nkind[p] == "param" {
                 if ntext[p] == "->" {
-                    fn_ret[id] = type_kind(ntext[nchild[p]])
+                    fn_ret[id] = type_kind_node(nchild[p])
                 } else {
                     if is_reserved(ntext[p]) {
                         fail_mac("reserved name " + ntext[p])
@@ -5455,7 +5470,7 @@ fn collect_mac(prog: int) {
                         fail_mac("untyped parameter")
                     }
                     push(param_kinds,
-                        type_kind(ntext[nchild[p]]))
+                        type_kind_node(nchild[p]))
                     fn_nparam[id] += 1
                     if fn_nparam[id] > 6 {
                         fail_mac("more than six parameters")
