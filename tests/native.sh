@@ -211,7 +211,17 @@ grep -Fxq 'PASS tests/native.ache shadow checks' "$tmp/native-runner.out" \
 "$w/N3" build "$root/tests/z3_proof.ache" -o "$tmp/z3-proof" \
     || { echo "FAIL tests/z3_proof.ache build"; exit 1; }
 timeout 300 "$tmp/z3-proof" "$w/N3" \
-    "$root/tests/z3_oracle.py" "$tmp/z3-scratch"
+    "$root/tests/z3_oracle.py" "$tmp/z3-scratch" \
+    >"$tmp/z3.out" 2>&1 \
+    || { cat "$tmp/z3.out"; echo "FAIL z3 proof"; exit 1; }
+cat "$tmp/z3.out"
+if grep -q '^PASS z3 proof' "$tmp/z3.out"; then
+    echo "PASS z3 proof"
+elif grep -q '^SKIP z3 proof' "$tmp/z3.out"; then
+    echo "SKIP z3 proof (libz3 not found)"
+else
+    echo "FAIL z3 proof: no PASS or SKIP verdict"; exit 1
+fi
 # The seed and CLI output mode under a pinned umask and
 # the rlimit_get/rlimit_set group live in
 # tests/native.ache, run above (the runner pins its
