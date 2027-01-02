@@ -81,21 +81,21 @@ pass	tests/native.ache	PASS native env_get/env_has against stage0 reference (pro
 pass	tests/native.ache	PASS native write_file/append_file against stage0 reference (proc_run)
 pass	tests/native.ache	PASS native list_dir/is_dir/mkdir against stage0 reference (proc_run)
 pass	tests/native.ache	PASS native list_dir open trap against stage0 reference (proc_run)
-pass	tests/native.sh	PASS native to_bytes/from_bytes against stage0 reference
-pass	tests/native.sh	PASS native from_bytes range trap against stage0 reference
-pass	tests/native.sh	PASS native stdin probes against stage0 reference
-pass	tests/native.sh	PASS native bool/void builtin positions
-pass	tests/native.sh	PASS native gcd/lcm/case/convert/parse-or/map_get_or probes
-pass	tests/native.sh	PASS native mkdir_all/copy_file against stage0 reference
-pass	tests/native.sh	PASS native last-eleven arity/kind rejections
-pass	tests/native.sh	PASS native builtin coverage: 141 of 141 reserved names dispatched
-pass	tests/native.sh	PASS native final-twelve builtin probes
-pass	tests/native.sh	PASS native last-six builtin probes
-pass	tests/native.sh	PASS native last argument register probes
-pass	tests/native.sh	PASS native frameless function probes
-pass	tests/native.sh	PASS native identifier load/store shortcuts
-pass	tests/native.sh	PASS native branch conditions and constant operands
-pass	tests/native.sh	PASS native constant folding values
+pass	tests/native.ache	PASS native to_bytes/from_bytes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native from_bytes range trap against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native stdin probes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native bool/void builtin positions (proc_run)
+pass	tests/native.ache	PASS native gcd/lcm/case/convert/parse-or/map_get_or probes (proc_run)
+pass	tests/native.ache	PASS native mkdir_all/copy_file against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native last-eleven arity/kind rejections (proc_run)
+pass	tests/native.ache	PASS native builtin coverage: 141 of 141 reserved names dispatched (proc_run)
+pass	tests/native.ache	PASS native final-twelve builtin probes (proc_run)
+pass	tests/native.ache	PASS native last-six builtin probes (proc_run)
+pass	tests/native.ache	PASS native last argument register probes (proc_run)
+pass	tests/native.ache	PASS native frameless function probes (proc_run)
+pass	tests/native.ache	PASS native identifier load/store shortcuts (proc_run)
+pass	tests/native.ache	PASS native branch conditions and constant operands (proc_run)
+pass	tests/native.ache	PASS native constant folding values (proc_run)
 pass	tests/native.sh	PASS native constant folding keeps trap order
 pass	tests/native.sh	PASS native loop hoisting sees bitwise compound assignment
 pass	tests/native.sh	PASS native constant division by the smallest int
@@ -330,17 +330,17 @@ count	tests/run.ache	68	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )
 count	tests/run.ache	22	^[[:space:]]*expect_seed\(
 count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
 count	tests/run.ache	5	^[[:space:]]*check_emit_one\(
-count	tests/native.ache	295	^[[:space:]]*seed_reject\(
+count	tests/native.ache	320	^[[:space:]]*seed_reject\(
 count	tests/native.ache	25	^[[:space:]]*subset_reject\(
-count	tests/native.ache	147	^[[:space:]]*probe_out\(
-count	tests/native.ache	147	^[[:space:]]*probe_err\(
+count	tests/native.ache	149	^[[:space:]]*probe_out\(
+count	tests/native.ache	153	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	107	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	79	^[[:space:]]*diag_golden\(
-count	tests/native.sh	34	^run_probe[[:space:]]
-count	tests/native.sh	38	^[a-z_]+_(probe|reject|trap)[[:space:]]
-count	tests/native.sh	11	^[[:space:]]*seed_reject[[:space:]]
+count	tests/native.sh	21	^run_probe[[:space:]]
+count	tests/native.sh	25	^[a-z_]+_(probe|reject|trap)[[:space:]]
+count	tests/native.sh	8	^[[:space:]]*seed_reject[[:space:]]
 count	tests/native-reject.cases	271	^===[[:space:]]
 count	tests/platform-real.ache	11	^[[:space:]]*build_one\(target, "probe
 count	tests/platform-real.ache	11	^[[:space:]]*check_probe_run\(target, "probe

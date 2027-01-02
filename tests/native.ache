@@ -32,8 +32,13 @@
 // match/enums/types example, enum/match,
 // float/reserved-name, string builtin, parse_int trap,
 // string search/shaping, index_of_from trap and repeat
-// trap groups); the fixed-point group also remains in
-// shell as scaffolding. Building this file needs a
+// trap groups, and the to_bytes/from_bytes, stdin,
+// bool/void position, gcd/lcm, mkdir_all/copy_file,
+// last-eleven rejection, builtin coverage,
+// final-twelve, last-six, last argument register,
+// frameless, identifier shortcut, branch condition and
+// constant folding value groups); the fixed-point
+// group also remains in shell as scaffolding. Building this file needs a
 // current compiler (proc_run postdates the stage0
 // seed): native.sh builds it with the just-proven N3
 // binary.
@@ -7242,6 +7247,1131 @@ fn check_env_file_dir_groups() {
     pass("PASS native list_dir open trap against stage0 reference (proc_run)")
 }
 
+
+// ---- wave-14 remaining groups ----
+// The to_bytes through constant-folding-values groups
+// and the subset-rejections through long-literal groups
+// moved from tests/native.sh. diff_probe keeps the seed
+// differential the shell run_probe had; the twin-dir,
+// stdin, dead-function, trap and quadratic groups keep
+// their shell assertions (exact transcripts, modes,
+// marker absence, size bounds and CPU budgets) through
+// the helpers below.
+
+fn w14_write_bytes(path: string, bytes: [int]) {
+    remove_file(path)
+    if!write_bytes(path, bytes) {
+        fail("FAIL cannot write fixture " + path)
+    }
+}
+
+// One stdin case against both binaries: identical stdin
+// bytes must give identical stdout, stderr and status.
+fn w14_stdin_run(label: string, stdin_path: string,
+    want_rc: int) {
+    probe_run_stdin_dir(label, scratch + "/" + label + ".bin",
+        scratch, stdin_path, want_rc)
+    probe_run_stdin_dir(label + "-ref",
+        scratch + "/" + label + ".ref", scratch,
+        stdin_path, want_rc)
+    expect_probe_same(label)
+}
+
+fn w14_stdin_text(label: string, input: string,
+    want_rc: int) {
+    write_or_fail(scratch + "/w14-stdin.in", input)
+    w14_stdin_run(label, scratch + "/w14-stdin.in", want_rc)
+}
+
+fn w14_stdin_bytes(label: string, input: [int],
+    want_rc: int) {
+    w14_write_bytes(scratch + "/w14-stdin.in", input)
+    w14_stdin_run(label, scratch + "/w14-stdin.in", want_rc)
+}
+
+// A dead-function case: native only, exact stdout,
+// empty stderr, exact status, as deadfn_run asserted.
+fn w14_dead_run(label: string, source: string,
+    want_out: string, want_rc: int) {
+    native_probe(label, source, want_rc)
+    probe_out(label, want_out)
+    probe_err(label, "")
+}
+
+// A dead-body diagnostic: rc 1, no output file, and the
+// exact stderr line present, as deadfn_reject asserted
+// with grep -Fxq.
+fn w14_dead_reject(label: string, source: string,
+    err_line: string) {
+    write_or_fail(scratch + "/" + label + ".ache", source)
+    remove_file(scratch + "/" + label + ".unsupported")
+    remove_file(scratch + "/" + label
+        + ".unsupported.ache-tmp")
+    let rc = bin_run(["build", label + ".ache", "-o",
+        label + ".unsupported"], label + ".log")
+    expect_rc("native dead rejection " + label, 1, rc)
+    expect_empty("native dead rejection " + label
+        + " stdout", scratch + "/" + label + ".log")
+    expect_absent("native dead rejection " + label
+        + " output", scratch + "/" + label + ".unsupported")
+    expect_absent("native dead rejection " + label
+        + " tmp", scratch + "/" + label
+        + ".unsupported.ache-tmp")
+    let mut matched = false
+    for line in lines(read_file(scratch + "/" + label
+            + ".log.err")) {
+        if line == err_line {
+            matched = true
+        }
+    }
+    if!matched {
+        fail("FAIL native dead rejection " + label
+            + " stderr: " + read_file(scratch + "/"
+            + label + ".log.err"))
+    }
+}
+
+// Marker absence in a product binary, as grep -a -Fq
+// asserted; read_file cannot hold the NUL bytes.
+fn w14_bytes_contains(path: string,
+    needle: string) -> bool {
+    let bytes = read_bytes(path)
+    let want = to_bytes(needle)
+    if len(want) == 0 {
+        return true
+    }
+    let mut i = 0
+    while i + len(want) <= len(bytes) {
+        let mut j = 0
+        while j < len(want)
+        && bytes[i + j] == want[j] {
+            j += 1
+        }
+        if j == len(want) {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+// The shell capped address space and compile CPU with
+// ulimit in a subshell. The runner cannot lower its own
+// limits (its CPU counter is already past any small
+// budget, and restoring an unlimited address space is
+// not guaranteed), so a fresh wrapper lowers the named
+// limit and proc_runs the command under it; the child
+// inherits the limit with its own counters at zero.
+fn w14_build_limit_wrapper() {
+    build_native_probe("w14-limit",
+        "fn main() -> int {\n" +
+        "    if!rlimit_set(arg(1), parse_int(arg(2))) {\n" +
+        "        eprint(\"limit wrapper: cannot set\")\n" +
+        "        return 99\n" +
+        "    }\n" +
+        "    let mut argv = [arg(3)]\n" +
+        "    let mut i = 4\n" +
+        "    while i < arg_count() {\n" +
+        "        push(argv, arg(i))\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    return proc_run(argv, \"\", \"\", \"\", \"\","
+        + " [], 120000, 0)\n" +
+        "}\n")
+}
+
+// Run argv under the named limit; stdout and stderr land
+// in label.out / label.out.err like the probe helpers.
+fn w14_limited_run(label: string, kind: string,
+    value: int, argv: [string]) -> int {
+    let mut full = [scratch + "/w14-limit.bin", kind,
+        str(value)]
+    for a in argv {
+        push(full, a)
+    }
+    let out = scratch + "/" + label + ".out"
+    return run_child(full, out, out + ".err", scratch,
+        ["PATH=/none"], 1)
+}
+
+// Compile under a total-CPU budget, as compile_budget
+// asserted with bash time: the cpu rlimit kills a
+// quadratic compile past the budget however loaded the
+// machine is, where a wall-clock timeout would not.
+fn w14_compile_budget(label: string, src: string,
+    out_name: string) {
+    let start = monotonic_ms()
+    let rc = w14_limited_run(label, "cpu", 3,
+        [under_test, "build", src, "-o", out_name])
+    let elapsed = monotonic_ms() - start
+    if rc != 0 {
+        fail("FAIL native quadratic regression: " + src
+            + " compile status " + str(rc) + " stderr: "
+            + read_file(scratch + "/" + label + ".out.err"))
+    }
+    expect_empty("native quadratic " + label + " stdout",
+        scratch + "/" + label + ".out")
+    expect_empty("native quadratic " + label + " stderr",
+        scratch + "/" + label + ".out.err")
+    print("native quadratic regression: " + src
+        + " compiled in " + str(elapsed)
+        + "ms wall under a 3s CPU budget")
+}
+
+
+fn w14_name_in(names: [string], name: string) -> bool {
+    for n in names {
+        if n == name {
+            return true
+        }
+    }
+    return false
+}
+
+// Quoted [a-z_] names in text, deduplicated in first
+// occurrence order, as the shell grep -o | sort -u
+// extracted them. With a non-empty prefix only a quote
+// right after the prefix counts (name == "x" dispatch
+// arms); without one every quoted name counts (the
+// reserved list literal).
+fn w14_quoted_names(text: string,
+    prefix: string) -> [string] {
+    let mut names = split("", ",")
+    let mut i = 0
+    while i < len(text) {
+        let mut at = -1
+        if prefix == "" {
+            at = index_of_from(text, "\"", i)
+        } else {
+            let found = index_of_from(text,
+                prefix + "\"", i)
+            if found >= 0 {
+                at = found + len(prefix)
+            }
+        }
+        if at < 0 {
+            break
+        }
+        let end = index_of_from(text, "\"", at + 1)
+        if end < 0 {
+            break
+        }
+        let name = slice(text, at + 1, end)
+        let mut valid = len(name) > 0
+        let mut j = 0
+        while j < len(name) {
+            let b = byte_at(name, j)
+            if!(b == 95 || (b >= 97 && b <= 122)) {
+                valid = false
+            }
+            j += 1
+        }
+        if valid && !w14_name_in(names, name) {
+            push(names, name)
+        }
+        i = end + 1
+    }
+    return names
+}
+
+fn check_w14_early_groups() {
+    // to_bytes/from_bytes roundtrip, including the empty
+    // string, bytes past 127, a mutated array, a global
+    // initializer and every value 1..255 both ways.
+    diff_probe("w14-bytes",
+        "let mut g = to_bytes(\"hi\")\n" +
+        "fn main() {\n" +
+        "    print(len(g))\n" +
+        "    print(g[0])\n" +
+        "    print(from_bytes(g))\n" +
+        "    let b = to_bytes(\"Hello\")\n" +
+        "    print(len(b))\n" +
+        "    let mut sum = 0\n" +
+        "    for v in b { sum += v }\n" +
+        "    print(sum)\n" +
+        "    print(b[0])\n" +
+        "    print(b[4])\n" +
+        "    print(from_bytes(b))\n" +
+        "    print(len(to_bytes(\"\")))\n" +
+        "    print(len(from_bytes(to_bytes(\"\"))))\n" +
+        "    let hi = to_bytes(chr(195) + chr(169))\n" +
+        "    print(len(hi))\n" +
+        "    print(hi[0])\n" +
+        "    print(hi[1])\n" +
+        "    print(from_bytes(hi))\n" +
+        "    print(from_bytes([255, 1, 65]))\n" +
+        "    let mut c = [72, 105]\n" +
+        "    push(c, 33)\n" +
+        "    print(from_bytes(c))\n" +
+        "    let mut all = []\n" +
+        "    let mut i = 1\n" +
+        "    while i <= 255 { push(all, i); i += 1 }\n" +
+        "    let s = from_bytes(all)\n" +
+        "    let back = to_bytes(s)\n" +
+        "    print(len(s))\n" +
+        "    print(len(back))\n" +
+        "    print(back[0])\n" +
+        "    print(back[254])\n" +
+        "    let mut bad = 0\n" +
+        "    i = 0\n" +
+        "    while i < 255 {\n" +
+        "        if back[i] != i + 1 { bad += 1 }\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(bad)\n" +
+        "}\n", 0, ["PATH=/none"])
+    pass("PASS native to_bytes/from_bytes against stage0 reference (proc_run)")
+    // from_bytes traps on a value outside 1..255, after
+    // a valid prefix, with the exact message and exit 1.
+    let trap_values = [0, 256, -1, 1000000]
+    if len(trap_values) != 4 {
+        fail("FAIL native from_bytes trap list truncated")
+    }
+    let mut trap_i = 0
+    while trap_i < len(trap_values) {
+        let label = "w14-frombytes-trap" + str(trap_i)
+        diff_probe(label,
+            "fn main() {\n" +
+            "    print(\"before\")\n" +
+            "    print(from_bytes([65, "
+            + str(trap_values[trap_i]) + "]))\n" +
+            "    print(\"after\")\n" +
+            "}\n", 1, ["PATH=/none"])
+        probe_out(label, "before\n")
+        probe_err(label, "from_bytes: byte out of range\n")
+        trap_i += 1
+    }
+    pass("PASS native from_bytes range trap against stage0 reference (proc_run)")
+    // Stdin builtins: read_line and read_stdin share one
+    // buffered reader, so identical stdin bytes fed to
+    // the native binary and the seed reference must
+    // produce identical stdout, stderr and status,
+    // including interleaving, a partial final line,
+    // empty input, NUL traps, lines far past the
+    // reader chunk, and allocation churn between reads.
+    // A stdin that cannot be read is the read error
+    // trap, exit 2, for both: a directory as stdin
+    // fails the read exactly as a closed stdin did in
+    // the shell, with the same message.
+    build_native_probe("w14-line",
+        "fn main() {\n" +
+        "    let a = read_line()\n" +
+        "    print(\"a=[\" + a + \"] len=\" + str(len(a)))\n" +
+        "    let b = read_line()\n" +
+        "    print(\"b=[\" + b + \"] len=\" + str(len(b)))\n" +
+        "    print(\"c len=\" + str(len(read_line())))\n" +
+        "}\n")
+    build_seed_probe("w14-line")
+    build_native_probe("w14-mix",
+        "fn main() {\n" +
+        "    print(\"first=[\" + read_line() + \"]\")\n" +
+        "    let rest = read_stdin()\n" +
+        "    print(\"rest=[\" + rest + \"] len=\" + str(len(rest)))\n" +
+        "    print(\"after len=\" + str(len(read_line())))\n" +
+        "    print(\"again len=\" + str(len(read_stdin())))\n" +
+        "}\n")
+    build_seed_probe("w14-mix")
+    build_native_probe("w14-all",
+        "fn main() {\n" +
+        "    let s = read_stdin()\n" +
+        "    print(\"all=[\" + s + \"] len=\" + str(len(s)))\n" +
+        "    print(\"after len=\" + str(len(read_line())))\n" +
+        "}\n")
+    build_seed_probe("w14-all")
+    build_native_probe("w14-churn",
+        "fn main() {\n" +
+        "    print(\"a=[\" + read_line() + \"]\")\n" +
+        "    let mut xs = []\n" +
+        "    let mut i = 0\n" +
+        "    while i < 400000 {\n" +
+        "        push(xs, i)\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(xs[399999])\n" +
+        "    print(\"b=[\" + read_line() + \"]\")\n" +
+        "    print(\"rest=[\" + read_stdin() + \"]\")\n" +
+        "}\n")
+    build_seed_probe("w14-churn")
+    build_native_probe("w14-global-line",
+        "let g = read_line()\n" +
+        "fn main() {\n" +
+        "    print(\"g=[\" + g + \"]\")\n" +
+        "    print(\"next=[\" + read_line() + \"]\")\n" +
+        "}\n")
+    build_seed_probe("w14-global-line")
+    w14_stdin_text("w14-line", "one\ntwo\n", 0)
+    w14_stdin_text("w14-line", "one\ntwo", 0)
+    w14_stdin_text("w14-line", "", 0)
+    w14_stdin_text("w14-all", "", 0)
+    w14_stdin_text("w14-mix", "", 0)
+    w14_stdin_text("w14-line", "\n\n", 0)
+    w14_stdin_text("w14-mix", "first\nrest1\nrest2", 0)
+    w14_stdin_text("w14-mix", "only\n", 0)
+    w14_stdin_text("w14-all", "a\nb\nc", 0)
+    w14_stdin_text("w14-churn", "first\nsecond\nthird\n", 0)
+    w14_stdin_text("w14-global-line", "glob\nsecond\n", 0)
+    // A NUL past a newline traps on the read_line that
+    // reaches it, after the first line has printed; in
+    // read_stdin any NUL traps.
+    w14_stdin_bytes("w14-line",
+        [111, 107, 10, 98, 97, 100, 0, 120, 10], 1)
+    probe_err("w14-line", "read_line: NUL byte in input\n")
+    w14_stdin_bytes("w14-line",
+        [111, 107, 10, 0, 114, 101, 115, 116, 10], 1)
+    w14_stdin_bytes("w14-all", [97, 0, 98], 1)
+    probe_err("w14-all", "read_stdin: NUL byte in input\n")
+    // Lines and remainders far past the 8 KiB reader
+    // chunk, and a newline on the chunk boundary.
+    w14_stdin_text("w14-line",
+        repeat("x", 70000) + "\nrest\n", 0)
+    w14_stdin_text("w14-mix",
+        repeat("x", 70000) + "\n" + repeat("q", 70000), 0)
+    w14_stdin_text("w14-line",
+        repeat("y", 8191) + "\nend\n", 0)
+    w14_stdin_text("w14-line",
+        repeat("y", 8192) + "\nend\n", 0)
+    // Unreadable stdin: the read error trap, exact
+    // message, exit 2.
+    w14_stdin_run("w14-line", scratch, 2)
+    probe_err("w14-line", "read_line: cannot read stdin\n")
+    w14_stdin_run("w14-all", scratch, 2)
+    probe_err("w14-all", "read_stdin: cannot read stdin\n")
+    pass("PASS native stdin probes against stage0 reference (proc_run)")
+    // Bool-returning builtins are kind bool, not int:
+    // usable as an if condition and a bool return value.
+    // The bool/void rejection cases live in the
+    // seed_reject batch above.
+    diff_probe("w14-boolvoid",
+        "fn has_env() -> bool {\n" +
+        "    return env_has(\"PATH\")\n" +
+        "}\n" +
+        "fn starts() -> bool {\n" +
+        "    return starts_with(\"hello\", \"he\")\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    if starts() && has_env() && is_alpha(65) && is_space(32) &&\n" +
+        "       ends_with(\"hello\", \"lo\") {\n" +
+        "        print(1)\n" +
+        "    } else {\n" +
+        "        print(0)\n" +
+        "    }\n" +
+        "    if write_file(\"nb-boolvoid.txt\", \"x\") && is_dir(\".\") &&\n" +
+        "       append_file(\"nb-boolvoid.txt\", \"y\") {\n" +
+        "        print(read_file(\"nb-boolvoid.txt\"))\n" +
+        "    }\n" +
+        "    let mut a = [3, 1, 2]\n" +
+        "    sort(a)\n" +
+        "    reverse(a)\n" +
+        "    truncate(a, 2)\n" +
+        "    swap(a, 0, 1)\n" +
+        "    let mut ws = [\"b\", \"a\"]\n" +
+        "    sort_strings(ws)\n" +
+        "    print(ws[0])\n" +
+        "    sleep_ms(0)\n" +
+        "    print(a[0])\n" +
+        "    print(a[1])\n" +
+        "}\n", 0, ["PATH=/none"])
+    pass("PASS native bool/void builtin positions (proc_run)")
+    // gcd/lcm, is_lower/is_upper, to_int/to_float,
+    // parse_int_or/parse_float_or and map_get_or
+    // differentially against the seed, traps included.
+    diff_probe("w14-nb100-pure",
+        "fn main() {\n" +
+        "    print(gcd(12, 18))\n" +
+        "    print(gcd(-12, 18))\n" +
+        "    print(gcd(0, 0))\n" +
+        "    print(gcd(0, -5))\n" +
+        "    print(gcd(-9223372036854775807 - 1, 2))\n" +
+        "    print(lcm(4, 6))\n" +
+        "    print(lcm(-4, 6))\n" +
+        "    print(lcm(0, 9))\n" +
+        "    print(lcm(21, 6))\n" +
+        "    print(lcm(1, -9223372036854775807))\n" +
+        "    if is_lower(97) && is_lower(122) && !is_lower(96) &&\n" +
+        "       !is_lower(123) && !is_lower(65) && !is_lower(-1) {\n" +
+        "        print(1)\n" +
+        "    } else { print(0) }\n" +
+        "    if is_upper(65) && is_upper(90) && !is_upper(64) &&\n" +
+        "       !is_upper(91) && !is_upper(97) && !is_upper(1000000) {\n" +
+        "        print(1)\n" +
+        "    } else { print(0) }\n" +
+        "    print(to_int(3.99))\n" +
+        "    print(to_int(-3.99))\n" +
+        "    print(to_int(-0.5))\n" +
+        "    print(to_int(-9223372036854775808.0))\n" +
+        "    print(to_float(3))\n" +
+        "    print(to_float(-1))\n" +
+        "    print(to_float(9007199254740993))\n" +
+        "    print(parse_int_or(\" 42 \", 7))\n" +
+        "    print(parse_int_or(\"+42\", 7))\n" +
+        "    print(parse_int_or(\"42x\", 7))\n" +
+        "    print(parse_int_or(\"\", 7))\n" +
+        "    print(parse_int_or(\"-\", 7))\n" +
+        "    print(parse_int_or(\"0x10\", 7))\n" +
+        "    print(parse_int_or(\"99999999999999999999\", 7))\n" +
+        "    print(parse_int_or(\"-9223372036854775808\", 7))\n" +
+        "    print(parse_float_or(\"1.5\", 9.5))\n" +
+        "    print(parse_float_or(\"junk\", 9.5))\n" +
+        "    print(parse_float_or(\"nan\", 9.5))\n" +
+        "    print(parse_float_or(\"inf\", 9.5))\n" +
+        "    print(parse_float_or(\"-inf\", 9.5))\n" +
+        "    print(parse_float_or(\"1e\", 9.5))\n" +
+        "    print(parse_float_or(\".\", 9.5))\n" +
+        "    print(parse_float_or(\" 2.5 \", 9.5))\n" +
+        "    print(parse_float_or(\"1e999\", 9.5))\n" +
+        "    let mut m = map_new()\n" +
+        "    map_set(m, \"a\", 5)\n" +
+        "    print(map_get_or(m, \"a\", 9))\n" +
+        "    print(map_get_or(m, \"b\", 9))\n" +
+        "    map_set(m, \"b\", map_get_or(m, \"b\", 0) + 1)\n" +
+        "    print(map_get_or(m, \"b\", 9))\n" +
+        "}\n", 0, ["PATH=/none"])
+    let gcd_traps = [
+        "gcd(-9223372036854775807 - 1, 0)",
+        "lcm(-9223372036854775807 - 1, 1)",
+        "lcm(9223372036854775807, 2)",
+        "to_int(parse_float(\"nan\"))",
+        "to_int(parse_float(\"inf\"))",
+        "to_int(9223372036854775808.0)"]
+    if len(gcd_traps) != 6 {
+        fail("FAIL native gcd trap list truncated")
+    }
+    let mut gcd_i = 0
+    while gcd_i < len(gcd_traps) {
+        diff_probe("w14-nb100-trap" + str(gcd_i),
+            "fn main() { print(" + gcd_traps[gcd_i]
+            + ") }\n", 1, ["PATH=/none"])
+        gcd_i += 1
+    }
+    pass("PASS native gcd/lcm/case/convert/parse-or/map_get_or probes (proc_run)")
+    // mkdir_all and copy_file mutate the filesystem, so
+    // native and reference run in twin directories and
+    // the trees are compared, permission bits included.
+    build_native_probe("w14-nb100-fs",
+        "fn main() {\n" +
+        "    print(mkdir_all(\"x/y/z\"))\n" +
+        "    print(mkdir_all(\"x/y/z\"))\n" +
+        "    print(mkdir_all(\"x/y/\"))\n" +
+        "    print(mkdir_all(\"\"))\n" +
+        "    print(mkdir_all(\".\"))\n" +
+        "    print(mkdir_all(\"src.txt/sub\"))\n" +
+        "    print(mkdir_all(\"linkdir/deep\"))\n" +
+        "    print(copy_file(\"src.txt\", \"new.txt\"))\n" +
+        "    print(copy_file(\"src.txt\", \"exist.txt\"))\n" +
+        "    print(copy_file(\"src.txt\", \"src.txt\"))\n" +
+        "    print(copy_file(\"src.txt\", \"hard.txt\"))\n" +
+        "    print(copy_file(\"link.txt\", \"via-link.txt\"))\n" +
+        "    print(copy_file(\"src.txt\", \"linkdst.txt\"))\n" +
+        "    print(copy_file(\"missing.txt\", \"no.txt\"))\n" +
+        "    print(copy_file(\"x\", \"dir-copy.txt\"))\n" +
+        "    print(copy_file(\"src.txt\", \"x\"))\n" +
+        "    print(copy_file(\"src.txt\", \"/dev/stdout\"))\n" +
+        "    print(copy_file(\"/dev/stdin\", \"stdin-copy.txt\"))\n" +
+        "    print(file_size(\"exist.txt\"))\n" +
+        "}\n")
+    build_seed_probe("w14-nb100-fs")
+    let fs_native = make_probe_dir("w14-nb100-native")
+    let fs_ref = make_probe_dir("w14-nb100-ref")
+    let fs_dirs = [fs_native, fs_ref]
+    if len(fs_dirs) != 2 {
+        fail("FAIL native mkdir twin list truncated")
+    }
+    for dir in fs_dirs {
+        w14_write_bytes(dir + "/src.txt", [97, 0, 98, 10])
+        if!set_file_mode(dir + "/src.txt", 416) {
+            fail("FAIL native mkdir twin src mode")
+        }
+        write_or_fail(dir + "/exist.txt", "old")
+        if!set_file_mode(dir + "/exist.txt", 384) {
+            fail("FAIL native mkdir twin exist mode")
+        }
+        write_or_fail(dir + "/target.txt", "target")
+        if!set_file_mode(dir + "/target.txt", 420) {
+            fail("FAIL native mkdir twin target mode")
+        }
+        if!symlink_create("src.txt", dir + "/link.txt") {
+            fail("FAIL native mkdir twin link")
+        }
+        if!symlink_create("target.txt",
+                dir + "/linkdst.txt") {
+            fail("FAIL native mkdir twin linkdst")
+        }
+        let ln_rc = run_child(["ln", dir + "/src.txt",
+            dir + "/hard.txt"], scratch + "/w14-ln.log",
+            scratch + "/w14-ln.log.err", scratch, [], 0)
+        expect_rc("native mkdir twin hard link", 0, ln_rc)
+        if!mkdir_all(dir + "/realdir") {
+            fail("FAIL native mkdir twin realdir")
+        }
+        if!symlink_create("realdir", dir + "/linkdir") {
+            fail("FAIL native mkdir twin linkdir")
+        }
+    }
+    probe_run_dir("w14-nb100-fs",
+        scratch + "/w14-nb100-fs.bin", fs_native, 0)
+    probe_run_dir("w14-nb100-fs-ref",
+        scratch + "/w14-nb100-fs.ref", fs_ref, 0)
+    expect_probe_same("w14-nb100-fs")
+    let fs_files = ["src.txt", "new.txt", "exist.txt",
+        "via-link.txt", "target.txt"]
+    if len(fs_files) != 5 {
+        fail("FAIL native mkdir file list truncated")
+    }
+    for name in fs_files {
+        if!bytes_equal(fs_native + "/" + name,
+                fs_ref + "/" + name) {
+            fail("FAIL native mkdir twin content " + name)
+        }
+        if file_mode(fs_native + "/" + name)
+        != file_mode(fs_ref + "/" + name) {
+            fail("FAIL native mkdir twin mode " + name)
+        }
+    }
+    if file_mode(fs_native + "/new.txt") != 416 {
+        fail("FAIL native mkdir new.txt mode not 640")
+    }
+    if file_mode(fs_native + "/exist.txt") != 384 {
+        fail("FAIL native mkdir exist.txt mode not 600")
+    }
+    if!is_dir(fs_native + "/x/y/z")
+    || !is_dir(fs_native + "/realdir/deep") {
+        fail("FAIL native mkdir twin directories missing")
+    }
+    expect_absent("native mkdir no.txt",
+        fs_native + "/no.txt")
+    expect_absent("native mkdir dir-copy.txt",
+        fs_native + "/dir-copy.txt")
+    pass("PASS native mkdir_all/copy_file against stage0 reference (proc_run)")
+    seed_reject("w14-nb100-reject-0", "w14-reject.ache", "fn main() { print(gcd(1)) }\n")
+    seed_reject("w14-nb100-reject-1", "w14-reject.ache", "fn main() { print(lcm(1, 2, 3)) }\n")
+    seed_reject("w14-nb100-reject-2", "w14-reject.ache", "fn main() { print(is_lower(\"a\")) }\n")
+    seed_reject("w14-nb100-reject-3", "w14-reject.ache", "fn main() { print(to_int(1)) }\n")
+    seed_reject("w14-nb100-reject-4", "w14-reject.ache", "fn main() { print(to_float(1.5)) }\n")
+    seed_reject("w14-nb100-reject-5", "w14-reject.ache", "fn main() { print(parse_int_or(\"1\")) }\n")
+    seed_reject("w14-nb100-reject-6", "w14-reject.ache", "fn main() { print(parse_float_or(\"1\", 2)) }\n")
+    seed_reject("w14-nb100-reject-7", "w14-reject.ache", "fn main() { print(mkdir_all(1)) }\n")
+    seed_reject("w14-nb100-reject-8", "w14-reject.ache", "fn main() { print(copy_file(\"a\")) }\n")
+    pass("PASS native last-eleven arity/kind rejections (proc_run)")
+    // Coverage: reserved builtin names against the
+    // dispatch arms in call_native, extracted from the
+    // source under test. Every reserved builtin is
+    // dispatched by the native backend; the undispatched
+    // set is pinned empty so a future builtin cannot
+    // slip in silently.
+    let check_src = read_file(
+        join_path("compiler/check.ache"))
+    let names_at = index_of(check_src,
+        "let names = [\"print\", \"len\"")
+    if names_at < 0 {
+        fail("FAIL native coverage reserved list missing")
+    }
+    let names_end = index_of_from(check_src,
+        "for n in names", names_at)
+    if names_end < 0 {
+        fail("FAIL native coverage reserved list open")
+    }
+    let reserved = w14_quoted_names(slice(check_src,
+        names_at, names_end), "")
+    let lower_src = read_file(
+        join_path("compiler/native/lower.ache"))
+    let dispatch_at = index_of(lower_src, "\nfn call_native")
+    if dispatch_at < 0 {
+        fail("FAIL native coverage call_native missing")
+    }
+    let dispatch_end = index_of_from(lower_src,
+        "// Bits of a float literal", dispatch_at)
+    if dispatch_end < 0 {
+        fail("FAIL native coverage dispatch open")
+    }
+    let dispatched = w14_quoted_names(slice(lower_src,
+        dispatch_at, dispatch_end), "name == ")
+    if len(reserved) != 141 {
+        fail("FAIL native coverage reserved count "
+            + str(len(reserved)) + " want 141")
+    }
+    if len(dispatched) != 141 {
+        fail("FAIL native coverage dispatched count "
+            + str(len(dispatched)) + " want 141")
+    }
+    for name in reserved {
+        if!w14_name_in(dispatched, name) {
+            fail("FAIL native coverage undispatched "
+                + name)
+        }
+    }
+    for name in dispatched {
+        if!w14_name_in(reserved, name) {
+            fail("FAIL native coverage unreserved "
+                + name)
+        }
+    }
+    pass("PASS native builtin coverage: 141 of 141 reserved names dispatched (proc_run)")
+    // The final twelve reserved builtins,
+    // differentially against the seed: trim sides, strip
+    // affixes, split_once pair, lines, map_values,
+    // round/trunc; read_bytes/remove_dir in twin
+    // directories below.
+    diff_probe("w14-nb112-pure",
+        "let mut cur = split(\"\", \",\")\n" +
+        "fn show() {\n" +
+        "    print(len(cur))\n" +
+        "    let mut i = 0\n" +
+        "    while i < len(cur) { print(\"[\" + cur[i] + \"]\"); i += 1 }\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(\"[\" + trim_start(\"  ab  \") + \"]\")\n" +
+        "    print(\"[\" + trim_end(\"  ab  \") + \"]\")\n" +
+        "    print(\"[\" + trim_start(\"\") + \"]\")\n" +
+        "    print(\"[\" + trim_end(\"\\t\\r\\n\") + \"]\")\n" +
+        "    print(strip_prefix(\"foobar\", \"foo\"))\n" +
+        "    print(strip_prefix(\"foobar\", \"bar\"))\n" +
+        "    print(strip_prefix(\"foo\", \"foobar\"))\n" +
+        "    print(\"[\" + strip_prefix(\"foo\", \"\") + \"]\")\n" +
+        "    print(\"[\" + strip_prefix(\"foo\", \"foo\") + \"]\")\n" +
+        "    print(strip_suffix(\"foobar\", \"bar\"))\n" +
+        "    print(strip_suffix(\"foobar\", \"foo\"))\n" +
+        "    print(\"[\" + strip_suffix(\"foo\", \"foo\") + \"]\")\n" +
+        "    cur = split_once(\"a=b=c\", \"=\")\n" +
+        "    show()\n" +
+        "    cur = split_once(\"abc\", \"=\")\n" +
+        "    show()\n" +
+        "    cur = split_once(\"=abc\", \"=\")\n" +
+        "    show()\n" +
+        "    cur = split_once(\"abc\", \"\")\n" +
+        "    show()\n" +
+        "    cur = rsplit_once(\"a=b=c\", \"=\")\n" +
+        "    show()\n" +
+        "    cur = rsplit_once(\"abc\", \"\")\n" +
+        "    show()\n" +
+        "    cur = lines(\"a\\nb\\n\")\n" +
+        "    show()\n" +
+        "    cur = lines(\"a\\r\\nb\\r\\n\")\n" +
+        "    show()\n" +
+        "    cur = lines(\"\")\n" +
+        "    show()\n" +
+        "    cur = lines(\"\\n\")\n" +
+        "    show()\n" +
+        "    cur = lines(\"a\\rb\\n\")\n" +
+        "    show()\n" +
+        "    cur = lines(\"a\\n\\nb\")\n" +
+        "    show()\n" +
+        "    let mut m = map_new()\n" +
+        "    map_set(m, \"b\", 2)\n" +
+        "    map_set(m, \"a\", 1)\n" +
+        "    map_set(m, \"c\", 3)\n" +
+        "    let vs = map_values(m)\n" +
+        "    print(len(vs))\n" +
+        "    print(vs[0] + vs[1] * 10 + vs[2] * 100)\n" +
+        "    print(len(map_values(map_new())))\n" +
+        "    print(str_float(trunc(2.75)))\n" +
+        "    print(str_float(trunc(-2.75)))\n" +
+        "    print(str_float(trunc(-0.5)))\n" +
+        "    print(str_float(round(2.5)))\n" +
+        "    print(str_float(round(-2.5)))\n" +
+        "    print(str_float(round(2.4)))\n" +
+        "    print(str_float(round(-0.4)))\n" +
+        "    print(str_float(round(0.5)))\n" +
+        "    print(str_float(round(4503599627370496.0)))\n" +
+        "    print(str_float(round(parse_float(\"inf\"))))\n" +
+        "    print(str_float(trunc(parse_float(\"nan\"))))\n" +
+        "}\n", 0, ["PATH=/none"])
+    build_native_probe("w14-nb112-fs",
+        "fn main() {\n" +
+        "    let bs = read_bytes(\"data.bin\")\n" +
+        "    print(len(bs))\n" +
+        "    let mut i = 0\n" +
+        "    let mut sum = 0\n" +
+        "    while i < len(bs) { sum += bs[i] * (i + 1); i += 1 }\n" +
+        "    print(sum)\n" +
+        "    print(len(read_bytes(\"empty.bin\")))\n" +
+        "    print(mkdir(\"d1\"))\n" +
+        "    print(remove_dir(\"d1\"))\n" +
+        "    print(remove_dir(\"d1\"))\n" +
+        "    print(write_file(\"f.txt\", \"x\"))\n" +
+        "    print(remove_dir(\"f.txt\"))\n" +
+        "}\n")
+    build_seed_probe("w14-nb112-fs")
+    let nb112_native = make_probe_dir("w14-nb112-native")
+    let nb112_ref = make_probe_dir("w14-nb112-ref")
+    for dir in [nb112_native, nb112_ref] {
+        w14_write_bytes(dir + "/data.bin",
+            [65, 0, 66, 255, 10])
+        write_or_fail(dir + "/empty.bin", "")
+    }
+    probe_run_dir("w14-nb112-fs",
+        scratch + "/w14-nb112-fs.bin", nb112_native, 0)
+    probe_run_dir("w14-nb112-fs-ref",
+        scratch + "/w14-nb112-fs.ref", nb112_ref, 0)
+    expect_probe_same("w14-nb112-fs")
+    expect_absent("native final-twelve d1",
+        nb112_native + "/d1")
+    expect_absent("native final-twelve ref d1",
+        nb112_ref + "/d1")
+    seed_reject("w14-nb112-reject-0", "w14-reject.ache", "fn main() { print(lines(1)) }\n")
+    seed_reject("w14-nb112-reject-1", "w14-reject.ache", "fn main() { print(trim_start(\"a\", \"b\")) }\n")
+    seed_reject("w14-nb112-reject-2", "w14-reject.ache", "fn main() { print(strip_prefix(\"a\")) }\n")
+    seed_reject("w14-nb112-reject-3", "w14-reject.ache", "fn main() { print(split_once(\"a\", 1)) }\n")
+    seed_reject("w14-nb112-reject-4", "w14-reject.ache", "fn main() { print(map_values(1)) }\n")
+    seed_reject("w14-nb112-reject-5", "w14-reject.ache", "fn main() { print(read_bytes(1)) }\n")
+    seed_reject("w14-nb112-reject-6", "w14-reject.ache", "fn main() { print(remove_dir(1)) }\n")
+    seed_reject("w14-nb112-reject-7", "w14-reject.ache", "fn main() { print(round(1)) }\n")
+    seed_reject("w14-nb112-reject-8", "w14-reject.ache", "fn main() { print(trunc(\"x\")) }\n")
+    pass("PASS native final-twelve builtin probes (proc_run)")
+    // The last six reserved builtins, differentially
+    // against the seed: capitalize, clamp, is_alnum,
+    // map_remove, pow_int and signum, including float
+    // clamp/signum and a map_remove cluster large
+    // enough to force probe-chain slides.
+    diff_probe("w14-nb123-pure",
+        "fn main() {\n" +
+        "    print(capitalize(\"hello\"))\n" +
+        "    print(capitalize(\"Hello\"))\n" +
+        "    print(capitalize(\"\"))\n" +
+        "    print(capitalize(\"9lives\"))\n" +
+        "    print(capitalize(\"aBC\"))\n" +
+        "    print(clamp(5, 1, 10))\n" +
+        "    print(clamp(-5, 1, 10))\n" +
+        "    print(clamp(50, 1, 10))\n" +
+        "    print(clamp(3, 3, 3))\n" +
+        "    print(str_float(clamp(2.5, 0.0, 2.0)))\n" +
+        "    print(str_float(clamp(-1.5, 0.0, 2.0)))\n" +
+        "    print(str_float(clamp(parse_float(\"nan\"), 0.0, 2.0)))\n" +
+        "    print(str_float(clamp(1.0, parse_float(\"nan\"), 2.0)))\n" +
+        "    print(max(2.5, 2.5))\n" +
+        "    print(min(-2.5, -2.5))\n" +
+        "    print(max(-2.5, -2.5))\n" +
+        "    print(min(2.5, 2.5))\n" +
+        "    print(str_float(clamp(5.0, 5.0, 9.0)))\n" +
+        "    print(str_float(clamp(-5.0, -9.0, -5.0)))\n" +
+        "    print(is_alnum(48))\n" +
+        "    print(is_alnum(57))\n" +
+        "    print(is_alnum(65))\n" +
+        "    print(is_alnum(90))\n" +
+        "    print(is_alnum(97))\n" +
+        "    print(is_alnum(122))\n" +
+        "    print(is_alnum(47))\n" +
+        "    print(is_alnum(58))\n" +
+        "    print(is_alnum(64))\n" +
+        "    print(is_alnum(91))\n" +
+        "    print(is_alnum(96))\n" +
+        "    print(is_alnum(123))\n" +
+        "    print(is_alnum(-1))\n" +
+        "    print(is_alnum(256))\n" +
+        "    print(pow_int(2, 10))\n" +
+        "    print(pow_int(2, 0))\n" +
+        "    print(pow_int(0, 0))\n" +
+        "    print(pow_int(0, 5))\n" +
+        "    print(pow_int(-3, 3))\n" +
+        "    print(pow_int(-3, 4))\n" +
+        "    print(pow_int(1, 1000000))\n" +
+        "    print(pow_int(-1, 999999))\n" +
+        "    print(pow_int(3037000499, 2))\n" +
+        "    print(signum(42))\n" +
+        "    print(signum(-42))\n" +
+        "    print(signum(0))\n" +
+        "    print(signum(2.5))\n" +
+        "    print(signum(-2.5))\n" +
+        "    print(signum(0.0))\n" +
+        "    print(signum(-0.0))\n" +
+        "    print(signum(parse_float(\"inf\")))\n" +
+        "    print(signum(parse_float(\"-inf\")))\n" +
+        "    let mut m = map_new()\n" +
+        "    let mut i = 0\n" +
+        "    while i < 200 {\n" +
+        "        map_set(m, \"k\" + str(i), i * 3)\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(map_len(m))\n" +
+        "    print(map_remove(m, \"k0\"))\n" +
+        "    print(map_remove(m, \"k0\"))\n" +
+        "    print(map_remove(m, \"nope\"))\n" +
+        "    i = 0\n" +
+        "    let mut removed = 0\n" +
+        "    while i < 200 {\n" +
+        "        if i % 2 == 0 {\n" +
+        "            if map_remove(m, \"k\" + str(i)) { removed += 1 }\n" +
+        "        }\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(removed)\n" +
+        "    print(map_len(m))\n" +
+        "    i = 1\n" +
+        "    let mut sum = 0\n" +
+        "    while i < 200 {\n" +
+        "        sum += map_get(m, \"k\" + str(i))\n" +
+        "        i += 2\n" +
+        "    }\n" +
+        "    print(sum)\n" +
+        "    print(map_has(m, \"k2\"))\n" +
+        "    print(map_has(m, \"k3\"))\n" +
+        "    map_set(m, \"k2\", 777)\n" +
+        "    print(map_get(m, \"k2\"))\n" +
+        "    print(map_len(m))\n" +
+        "}\n", 0, ["PATH=/none"])
+    diff_probe("w14-nb123-clamp-trap", "fn main() { print(clamp(1, 5, 2)) }\n", 1, ["PATH=/none"])
+    diff_probe("w14-nb123-clamp-float-trap", "fn main() { print(str_float(clamp(1.0, 5.0, 2.0))) }\n", 1, ["PATH=/none"])
+    diff_probe("w14-nb123-signum-nan", "fn main() { print(signum(parse_float(\"nan\"))) }\n", 1, ["PATH=/none"])
+    diff_probe("w14-nb123-pow-neg", "fn main() { print(pow_int(2, -1)) }\n", 1, ["PATH=/none"])
+    diff_probe("w14-nb123-pow-overflow", "fn main() { print(pow_int(2, 63)) }\n", 1, ["PATH=/none"])
+    seed_reject("w14-nb123-reject-0", "w14-reject.ache", "fn main() { print(capitalize(1)) }\n")
+    seed_reject("w14-nb123-reject-1", "w14-reject.ache", "fn main() { print(clamp(1, 2)) }\n")
+    seed_reject("w14-nb123-reject-2", "w14-reject.ache", "fn main() { print(clamp(1, 2.0, 3)) }\n")
+    seed_reject("w14-nb123-reject-3", "w14-reject.ache", "fn main() { print(is_alnum(\"a\")) }\n")
+    seed_reject("w14-nb123-reject-4", "w14-reject.ache", "fn main() { print(pow_int(2.0, 3)) }\n")
+    seed_reject("w14-nb123-reject-5", "w14-reject.ache", "fn main() { print(signum(\"x\")) }\n")
+    seed_reject("w14-nb123-reject-6", "w14-reject.ache", "fn main() { let m = map_new(); print(map_remove(m, \"a\")) }\n")
+    pass("PASS native last-six builtin probes (proc_run)")
+    // The last call argument travels in its register,
+    // except copy and clamp, whose dispatch reloads the
+    // snapshot slots after calls; a six-argument call, a
+    // copied array and float clamp bounds all have to
+    // survive that split.
+    diff_probe("w14-lastarg",
+        "struct Point {\n" +
+        "    x: int,\n" +
+        "    y: int\n" +
+        "}\n" +
+        "fn six(a: int, b: int, c: int, d: int, e: int, f: int) -> int {\n" +
+        "    return a * 100000 + b * 10000 + c * 1000 + d * 100 + e * 10 + f\n" +
+        "}\n" +
+        "fn take(p: Point) -> int { return p.x * 10 + p.y }\n" +
+        "fn main() {\n" +
+        "    print(six(1, 2, 3, 4, 5, 6))\n" +
+        "    print(six(six(0, 0, 0, 0, 0, 1), 2, 3, 4, 5,\n" +
+        "              six(0, 0, 0, 0, 0, 7)))\n" +
+        "    let mut a = [10, 20, 30, 40]\n" +
+        "    let b = copy(a)\n" +
+        "    a[0] = 99\n" +
+        "    print(b[0] + b[1] + b[2] + b[3])\n" +
+        "    print(len(copy(a)))\n" +
+        "    print(clamp(50, 1, 10))\n" +
+        "    print(str_float(clamp(2.5, 1.0, 2.0)))\n" +
+        "    print(str_float(clamp(parse_float(\"nan\"), 1.0, 2.0)))\n" +
+        "    print(str_float(clamp(1.5, parse_float(\"nan\"), 2.0)))\n" +
+        "    let p = Point(3, 4)\n" +
+        "    print(take(p))\n" +
+        "    print(take(Point(5, 6)))\n" +
+        "    print(p.x)\n" +
+        "}\n", 0, ["PATH=/none"])
+    pass("PASS native last argument register probes (proc_run)")
+    // A function that allocates no frame slot skips its
+    // frame setup; every return, the fallthrough and
+    // calls made from such a function still work.
+    diff_probe("w14-frameless",
+        "fn answer() -> int { return 42 }\n" +
+        "fn greet() { print(\"hi\") }\n" +
+        "fn pick() -> int {\n" +
+        "    if true { return 1 }\n" +
+        "    return 2\n" +
+        "}\n" +
+        "fn nested() -> int { return answer() + pick() }\n" +
+        "fn with_local() -> int {\n" +
+        "    let x = 5\n" +
+        "    return x + answer()\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    greet()\n" +
+        "    print(answer())\n" +
+        "    print(pick())\n" +
+        "    print(nested())\n" +
+        "    print(with_local())\n" +
+        "}\n", 0, ["PATH=/none"])
+    pass("PASS native frameless function probes (proc_run)")
+    // Identifier load/store shortcuts: the probe pins
+    // the semantics those shortcuts must not move -- a
+    // call or assignment on the right still sees the old
+    // value snapshot, strings, globals, float promotion,
+    // bool equality and the bitwise/shift compounds
+    // behave, and struct/enum copies still copy.
+    diff_probe("w14-locals",
+        "let mut g = 10\n" +
+        "let mut gs = \"g\"\n" +
+        "fn bump() -> int { g += 5; return g }\n" +
+        "fn side() -> string { gs += \"!\"; return \"s\" }\n" +
+        "struct P { x: int, y: int }\n" +
+        "enum E { A(int), B }\n" +
+        "let mut ge = E.A(1)\n" +
+        "fn swap_e() -> E { ge = E.A(2); return E.A(2) }\n" +
+        "fn main() {\n" +
+        "    let mut x = 1\n" +
+        "    x += bump()\n" +
+        "    print(x)\n" +
+        "    print(g)\n" +
+        "    print(g + bump())\n" +
+        "    print(g)\n" +
+        "    g = g + 1\n" +
+        "    g += g\n" +
+        "    print(g)\n" +
+        "    print(bump() + g)\n" +
+        "    let mut a = 3\n" +
+        "    print(a + (a = 10))\n" +
+        "    a += (a = 100)\n" +
+        "    print(a)\n" +
+        "    print(a * a)\n" +
+        "    a += a * 2 + 1\n" +
+        "    print(a)\n" +
+        "    let mut s = \"a\"\n" +
+        "    s += \"b\" + s\n" +
+        "    print(s)\n" +
+        "    s = s + side()\n" +
+        "    print(s)\n" +
+        "    print(gs)\n" +
+        "    print(s == s)\n" +
+        "    gs += side()\n" +
+        "    print(gs)\n" +
+        "    let mut p = P(1, 2)\n" +
+        "    let mut q = p\n" +
+        "    q.x = 99\n" +
+        "    print(p.x)\n" +
+        "    p = p\n" +
+        "    p.y = 7\n" +
+        "    print(p.y)\n" +
+        "    print(ge == swap_e())\n" +
+        "    print(ge == ge)\n" +
+        "    let mut total = 0\n" +
+        "    let mut i = 1\n" +
+        "    while i <= 100 { total += i; i += 1 }\n" +
+        "    print(total)\n" +
+        "    let mut f = 1.5\n" +
+        "    let two = 2\n" +
+        "    print(f + two)\n" +
+        "    print(two * f)\n" +
+        "    f += 1\n" +
+        "    f *= two\n" +
+        "    print(f)\n" +
+        "    let mut flag = true\n" +
+        "    let other = false\n" +
+        "    print(flag == other)\n" +
+        "    print(flag != flag)\n" +
+        "    flag = other\n" +
+        "    print(flag)\n" +
+        "    let mut bits = 12\n" +
+        "    bits &= 10\n" +
+        "    bits |= 3\n" +
+        "    bits ^= 5\n" +
+        "    bits <<= 2\n" +
+        "    bits >>= 1\n" +
+        "    print(bits)\n" +
+        "    print(bits & bits)\n" +
+        "    print(bits << 1)\n" +
+        "    let mut n = 7\n" +
+        "    n %= 4\n" +
+        "    n /= 2\n" +
+        "    print(n)\n" +
+        "}\n", 0, ["PATH=/none"])
+    pass("PASS native identifier load/store shortcuts (proc_run)")
+    // Compare-and-branch conditions and constant right
+    // operands: short-circuit order and side effects,
+    // string, enum and float comparisons in conditions
+    // (NaN included), compound shifts, and
+    // strength-reduced constants wrapping exactly as
+    // the register forms do.
+    diff_probe("w14-condprobe",
+        "enum E { A(int), B(string), C }\n" +
+        "let mut calls = 0\n" +
+        "fn t(v: int) -> bool { calls += 1; return v != 0 }\n" +
+        "fn main() {\n" +
+        "    let mut i = 0\n" +
+        "    let mut sum = 0\n" +
+        "    while i < 100 && !(i == 57) { sum += i * 2; i += 1 }\n" +
+        "    print(sum)\n" +
+        "    print(i)\n" +
+        "    if t(0) && t(1) { print(1) }\n" +
+        "    if t(1) || t(1) { print(2) }\n" +
+        "    if !(t(0) || t(1)) { print(3) }\n" +
+        "    print(calls)\n" +
+        "    let s = \"mid\"\n" +
+        "    if s == \"mid\" && s != \"a\" { print(4) }\n" +
+        "    if E.A(1) == E.A(1) && E.B(\"x\") != E.C { print(5) }\n" +
+        "    let x = 9223372036854775807\n" +
+        "    print(x + 1)\n" +
+        "    print(x * 8)\n" +
+        "    print(x << 63)\n" +
+        "    print((0 - 8) >> 2)\n" +
+        "    print(x < 0)\n" +
+        "    print(x >= 0)\n" +
+        "    let mut y = 5\n" +
+        "    y *= 0\n" +
+        "    print(y)\n" +
+        "    y += 100000\n" +
+        "    print(y)\n" +
+        "    y <<= 3\n" +
+        "    print(y)\n" +
+        "    y >>= 2\n" +
+        "    print(y)\n" +
+        "    y &= 12\n" +
+        "    y |= 3\n" +
+        "    y ^= 5\n" +
+        "    print(y)\n" +
+        "    let f = 1.5\n" +
+        "    if f < 2 { print(6) }\n" +
+        "    if f > 2.0 { print(7) } else { print(8) }\n" +
+        "    if 1 < f { print(9) }\n" +
+        "    let nan = parse_float(\"nan\")\n" +
+        "    if nan == nan { print(10) } else { print(11) }\n" +
+        "    if nan != nan { print(12) }\n" +
+        "    if nan < 1.0 { print(13) } else { print(14) }\n" +
+        "    if nan >= 1.0 { print(15) } else { print(16) }\n" +
+        "    if !(nan <= 1.0) { print(17) }\n" +
+        "    if f == 1.5 && !(f != 1.5) { print(18) }\n" +
+        "    let mut j = 0\n" +
+        "    while j != 3 { j += 1 }\n" +
+        "    print(j)\n" +
+        "    if true && !false { print(19) }\n" +
+        "    print(f + 1)\n" +
+        "    print(1 + f)\n" +
+        "    print(f * 2)\n" +
+        "}\n", 0, ["PATH=/none"])
+    pass("PASS native branch conditions and constant operands (proc_run)")
+    // Constant folding: literal trees fold at compile
+    // time, wrapping exactly as the runtime arithmetic
+    // wraps, and a trapping operation is never folded.
+    diff_probe("w14-foldvals",
+        "fn main() {\n" +
+        "    print(9223372036854775807 + 1)\n" +
+        "    print(-9223372036854775808 - 1)\n" +
+        "    print(9223372036854775807 * 2)\n" +
+        "    print(-9223372036854775808 * -1)\n" +
+        "    print(3037000500 * 3037000500)\n" +
+        "    print(1 << 63)\n" +
+        "    print(-1 << 63)\n" +
+        "    print(255 >> 4)\n" +
+        "    print(-255 >> 4)\n" +
+        "    print(100 / 7)\n" +
+        "    print(-100 / 7)\n" +
+        "    print(-100 % 7)\n" +
+        "    print(100 % -7)\n" +
+        "    print(-9223372036854775808 % -1)\n" +
+        "    print(~0)\n" +
+        "    print(!true)\n" +
+        "    print(!false)\n" +
+        "    print(true && false)\n" +
+        "    print(false && true)\n" +
+        "    print(true || false)\n" +
+        "    print(false || true)\n" +
+        "    print(6 & 3)\n" +
+        "    print(6 | 3)\n" +
+        "    print(6 ^ 3)\n" +
+        "    print(1 + 2 * 3 << 2)\n" +
+        "    print(\"ab\" + \"cd\" + \"ef\")\n" +
+        "    print(len(\"hello\") + len(\"a\" + \"bc\"))\n" +
+        "    print(\"abc\" != \"abd\")\n" +
+        "    print(\"b\" == \"aa\")\n" +
+        "    print(\"x\" == \"x\")\n" +
+        "    print(false && (1 / 0 == 0))\n" +
+        "    print(true || (1 / 0 == 0))\n" +
+        "    print(-9223372036854775808)\n" +
+        "    print(-(-9223372036854775808))\n" +
+        "    print(0x7fffffffffffffff + 1)\n" +
+        "    print(-0x8000000000000000)\n" +
+        "    print(1 == 1 && 2 < 3)\n" +
+        "    print(len(\"\"))\n" +
+        "    if 1 + 1 == 2 { print(20) }\n" +
+        "    if \"a\" + \"b\" == \"ab\" { print(21) }\n" +
+        "}\n", 0, ["PATH=/none"])
+    pass("PASS native constant folding values (proc_run)")
+}
+
 fn main() {
     if arg_count() > 4 {
         eprint("usage: native [repo-root] [seed] [scratch]")
@@ -7321,20 +8451,21 @@ fn main() {
     check_subset_reject_groups()
     check_pad_path_array_groups()
     check_env_file_dir_groups()
+    check_w14_early_groups()
     // Exact size, so a dropped case or group fails
     // here instead of shrinking the corpus. Bump when
     // adding cases.
-    if seed_reject_count != 295 {
+    if seed_reject_count != 320 {
         fail("FAIL seed_reject corpus size "
-            + str(seed_reject_count) + " want 295")
+            + str(seed_reject_count) + " want 320")
     }
     if subset_reject_count != 25 {
         fail("FAIL subset_reject corpus size "
             + str(subset_reject_count) + " want 25")
     }
-    if pass_count != 109 {
+    if pass_count != 124 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 109")
+            + " want 124")
     }
     print("PASS tests/native.ache shadow checks")
 }
