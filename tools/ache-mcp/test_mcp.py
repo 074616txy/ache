@@ -391,6 +391,10 @@ def main():
          "unsupported"),
         ("package main\nfunc main() { fmt.Println(1) }\n",
          "unsupported-import"),
+        ("package main\nimport \"fmt\"\n"
+         "func main() { xs := make([]int, 2, 4)\n"
+         " ys := append(xs, 3); fmt.Println(ys[2]) }\n",
+         "unsupported"),
     ]
     for code, want_code in go_bad2:
         r = tool("convert_library",
@@ -455,6 +459,10 @@ def main():
     # closures, map order, match guards, Debug format, threads,
     # print! without a newline, checked arithmetic.
     rust_bad = [
+        ("fn main() { let mut x: usize = 5; x += 1; }\n",
+         "unsupported", 1),
+        ("fn main() { let xs = [1, 2, 3]; let n = xs.len();\n"
+         "    println!(\"{}\", n - 5); }\n", "unsupported", 2),
         ("trait Shape {\n    fn area(&self) -> f64;\n}\n"
          "fn main() {}\n", "unsupported-type", 1),
         ("fn id<T>(x: T) -> T { x }\nfn main() {}\n",
@@ -1133,6 +1141,19 @@ def main():
     foot = tool("estimate_footprint", {"code": hello})
     assert foot["check_ok"] and foot["binary_bytes"] > 0, foot
     print("PASS all tools")
+
+    # A malformed (non-object) request must not kill the server.
+    proc.stdin.write("[]\n")
+    proc.stdin.flush()
+    resp = json.loads(proc.stdout.readline())
+    assert resp["error"]["code"] == -32600, resp
+    assert call("ping")["result"] == {}
+    # Lone surrogates come back as diagnostics, not exceptions.
+    r = tool("convert_library",
+             {"language": "python", "code": "# \ud800\nx = 1\n"})
+    assert not r["ok"], r
+    assert r["diagnostics"][0]["code"] == "unconvertible-source", r
+    print("PASS malformed request handling")
     proc.stdin.close()
     proc.wait(timeout=10)
     print("ALL MCP TESTS PASS")

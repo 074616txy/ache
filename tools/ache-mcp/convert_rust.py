@@ -1514,6 +1514,19 @@ HELPERS = {
         "}",
         "",
     ],
+    # Negative i64 -> usize would wrap to a huge value Ache
+    # int cannot hold; trap like an index panic instead of
+    # silently printing the negative number.
+    "rs_usize": [
+        "fn rs_usize(x: int) -> int {",
+        "    if x < 0 {",
+        "        eprint(\"usize cast of a negative value\")",
+        "        exit(101)",
+        "    }",
+        "    return x",
+        "}",
+        "",
+    ],
     # Saturating float -> i64, exact (Rust `as` semantics).
     "rs_f64_to_i64": [
         "fn rs_f64_to_i64(x: float) -> int {",
@@ -1710,7 +1723,7 @@ HELPERS = {
         "            if cp >= 97 && cp <= 122 { mapped = cp - 32 }",
         "            else if cp >= 224 && cp <= 254 && cp != 247 { mapped = cp - 32 }",
         "            else if cp == 255 { mapped = 376 }",
-        "            else if cp == 223 { mapped = 83 extra = \"S\" }",
+        "            else if cp == 223 { mapped = 83; extra = \"S\" }",
         "            else if cp == 305 { mapped = 73 }",
         "            else if cp == 383 { mapped = 83 }",
         "            else if cp == 181 { mapped = 924 }",
@@ -1726,7 +1739,7 @@ HELPERS = {
         "            if cp >= 65 && cp <= 90 { mapped = cp + 32 }",
         "            else if cp >= 192 && cp <= 222 && cp != 215 { mapped = cp + 32 }",
         "            else if cp == 376 { mapped = 255 }",
-        "            else if cp == 304 { mapped = 105 extra = rs_encode(775) }",
+        "            else if cp == 304 { mapped = 105; extra = rs_encode(775) }",
         "            else if cp == 8490 { mapped = 107 }",
         "            else if cp == 8491 { mapped = 229 }",
         "            else if cp >= 913 && cp <= 929 { mapped = cp + 32 }",
@@ -1803,6 +1816,7 @@ class Converter:
         self.source_idents = set()
         self.fresh_prefix = "rs_t"
         self.cur_wrapper = None
+        self.usize_names = set()
 
     def diag(self, line, code, message):
         self.diags.append(Diag(line, code, message))
@@ -2898,6 +2912,16 @@ class Converter:
             or ty == "map[string]int" else ""
         lines.append(pad + "let %s%s = %s" % (mut, an, code))
         env[name] = (ty, an)
+        if (s["ty"] is not None and s["ty"][0] == "named"
+                and s["ty"][1] == ["usize"]) or \
+                (init["kind"] == "method"
+                 and init["name"] == "len") or \
+                (init["kind"] == "cast"
+                 and init["ty"][0] == "named"
+                 and init["ty"][1] == ["usize"]):
+            self.usize_names.add(name)
+        else:
+            self.usize_names.discard(name)
         return lines
 
     def emit_expr_stmt(self, e, env, indent):
@@ -4021,6 +4045,13 @@ class Converter:
         lines = self.flush_hoist()
         self.hoist = outer
         op = e["op"]
+        if op != "=" and lhs["kind"] == "path" and \
+                len(lhs["parts"]) == 1 and \
+                lhs["parts"][0] in self.usize_names:
+            self.diag(e["line"], "unsupported",
+                      "usize arithmetic is not converted "
+                      "(underflow/overflow past int64); "
+                      "cast to i64 first")
         if op == "=":
             rhs_code = self.coerce(rhs_code, rhs_ty, ty,
                                    e["line"])
@@ -4485,6 +4516,15 @@ class Converter:
         if op == "+" and lt == "string" and rt == "string":
             return "(%s + %s)" % (lc, rc), "string"
         if lt == "int" and rt == "int":
+            if op in ("+", "-", "*", "/", "%", "<<", ">>") and \
+                    any(side["kind"] == "path" and
+                        len(side["parts"]) == 1 and
+                        side["parts"][0] in self.usize_names
+                        for side in (e["left"], e["right"])):
+                self.diag(e["line"], "unsupported",
+                          "usize arithmetic is not converted "
+                          "(underflow/overflow past int64); "
+                          "cast to i64 first")
             if op == "/":
                 self.helper("rs_div")
                 return "rs_div(%s, %s)" % (lc, rc), "int"
@@ -4523,7 +4563,8 @@ class Converter:
         code, from_ty = self.emit_expr(e["expr"], env)
         if ty[0] == "named" and ty[1] == ["usize"]:
             if from_ty == "int":
-                return code, "int"
+                self.helper("rs_usize")
+                return "rs_usize(%s)" % code, "int"
             self.diag(e["line"], "unsupported",
                       "cast to usize is not converted")
         to_ty = self.resolve_type(ty, boundary=False)
@@ -4911,7 +4952,7 @@ class Converter:
             self.hoist_line(ind + 1, "if rs_is_ws(%s / 8) {" % d)
             self.hoist_line(
                 ind + 2,
-                "if %s >= 0 { push(%s, slice(%s, %s, %s)) "
+                "if %s >= 0 { push(%s, slice(%s, %s, %s)); "
                 "%s = 0 - 1 }" % (start, out, s_tmp, start, i,
                                    start))
             self.hoist_line(ind + 1, "} else if %s < 0 { %s = %s }"

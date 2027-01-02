@@ -236,8 +236,7 @@ fn math_exp_shift(x: float, shift: float) -> float {
         return 0.0
     }
     let k = floor(x / 0.6931471805599453 + 0.5)
-    let r = x - k * 6.93147180369123816490e-01
-        - k * 1.90821492927058770002e-10
+    let r = x - k * 6.93147180369123816490e-01 - k * 1.90821492927058770002e-10
     let mut poly = 1.0
     let mut i = 13.0
     while i >= 1.0 {
@@ -328,8 +327,7 @@ fn math_log(x: float) -> float {
         return x
     }
     let parts = math_log_parts(x)
-    return parts.e * 6.93147180369123816490e-01
-        + parts.e * 1.90821492927058770002e-10 + parts.logm
+    return parts.e * 6.93147180369123816490e-01 + parts.e * 1.90821492927058770002e-10 + parts.logm
 }
 
 fn math_log2(x: float) -> float {
@@ -357,8 +355,7 @@ fn math_log10(x: float) -> float {
         return x
     }
     let parts = math_log_parts(x)
-    return parts.e * 0.3010299956639812
-        + parts.logm * 0.4342944819032518
+    return parts.e * 0.3010299956639812 + parts.logm * 0.4342944819032518
 }
 
 fn math_log1p(x: float) -> float {
@@ -562,8 +559,7 @@ fn math_two_prod(a: float, b: float) -> MathPair {
     let prod = a * b
     let as = math_split(a)
     let bs = math_split(b)
-    let err = ((as.hi * bs.hi - prod) + as.hi * bs.lo
-        + as.lo * bs.hi) + as.lo * bs.lo
+    let err = ((as.hi * bs.hi - prod) + as.hi * bs.lo + as.lo * bs.hi) + as.lo * bs.lo
     return MathPair(prod, err)
 }
 
@@ -665,8 +661,7 @@ fn math_reduce_large(ax: float) -> MathReduced {
     let point = 1170 + 52 - e
     // Bit extraction is inlined: arrays cannot be parameters in
     // Ache today, so there is no limb_bit(prod, pos) helper.
-    let mut q = ((prod[point / 26] >> (point % 26)) & 1)
-        + 2 * ((prod[(point + 1) / 26] >> ((point + 1) % 26)) & 1)
+    let mut q = ((prod[point / 26] >> (point % 26)) & 1) + 2 * ((prod[(point + 1) / 26] >> ((point + 1) % 26)) & 1)
     let mut v = 0.0
     let mut pos = point - 1
     while pos >= point - 53 {
@@ -687,8 +682,7 @@ fn math_reduce_large(ax: float) -> MathReduced {
     }
     let pp = math_two_prod(s_hi, 1.570796325802803)
     let r = math_two_sum(pp.hi,
-        pp.lo + s_hi * 9.920935796805404e-10
-        + s_lo * 1.570796325802803)
+        pp.lo + s_hi * 9.920935796805404e-10 + s_lo * 1.570796325802803)
     return MathReduced(q + 0.0, r.hi, r.lo)
 }
 
@@ -737,10 +731,8 @@ fn math_sincos(x: float) -> MathPair {
     if ax > 16777216.0 {
         red = math_reduce_large(ax)
     }
-    let s = math_sin_poly(red.r_hi)
-        + red.r_lo * math_cos_poly(red.r_hi)
-    let c = math_cos_poly(red.r_hi)
-        - red.r_lo * math_sin_poly(red.r_hi)
+    let s = math_sin_poly(red.r_hi) + red.r_lo * math_cos_poly(red.r_hi)
+    let c = math_cos_poly(red.r_hi) - red.r_lo * math_sin_poly(red.r_hi)
     if red.q == 0.0 {
         return MathPair(sign * s, c)
     }
@@ -879,8 +871,7 @@ fn math_sinh(x: float) -> float {
         p = p * x2 + 1.0
         return x * p
     }
-    let r = math_exp_shift(abs(x), -1.0)
-        - math_exp_shift(-abs(x), -1.0)
+    let r = math_exp_shift(abs(x), -1.0) - math_exp_shift(-abs(x), -1.0)
     if x < 0.0 {
         return -r
     }
@@ -894,8 +885,7 @@ fn math_cosh(x: float) -> float {
     if is_inf(x) {
         return math_inf()
     }
-    return math_exp_shift(abs(x), -1.0)
-        + math_exp_shift(-abs(x), -1.0)
+    return math_exp_shift(abs(x), -1.0) + math_exp_shift(-abs(x), -1.0)
 }
 
 fn math_tanh(x: float) -> float {
@@ -990,14 +980,11 @@ fn math_lgamma(x: float) -> float {
     if x < 0.5 {
         // Reflection on |gamma|: lgamma(x) = log(pi) - log|sin(pi x)|
         // - lgamma(1 - x).
-        return 1.1447298858494002
-            - math_log(abs(math_sin(3.141592653589793 * x)))
-            - math_lgamma(1.0 - x)
+        return 1.1447298858494002 - math_log(abs(math_sin(3.141592653589793 * x))) - math_lgamma(1.0 - x)
     }
     let z = x - 1.0
     let t = z + 7.5
-    return 0.9189385332046727 + (z + 0.5) * math_log(t) - t
-        + math_log(math_lanczos(z))
+    return 0.9189385332046727 + (z + 0.5) * math_log(t) - t + math_log(math_lanczos(z))
 }
 
 fn math_gamma(x: float) -> float {
@@ -1025,13 +1012,11 @@ fn math_gamma(x: float) -> float {
         return math_factorial_int(x - 1.0)
     }
     if x < 0.5 {
-        return 3.141592653589793
-            / (math_sin(3.141592653589793 * x) * math_gamma(1.0 - x))
+        return 3.141592653589793 / (math_sin(3.141592653589793 * x) * math_gamma(1.0 - x))
     }
     let z = x - 1.0
     let t = z + 7.5
-    return 2.5066282746310002
-        * math_exp((z + 0.5) * math_log(t) - t) * math_lanczos(z)
+    return 2.5066282746310002 * math_exp((z + 0.5) * math_log(t) - t) * math_lanczos(z)
 }
 
 // Factorial of a float that is known to be a small integer
