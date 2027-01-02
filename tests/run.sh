@@ -14129,6 +14129,17 @@ if 0xD4000001 not in words:
     fail("no svc #0 in text segment")
 if 0xD4001001 in words:
     fail("BSD svc #0x80 leaked into linux image")
+# Entry stub ignores SIGPIPE (13) and SIGXFSZ (25)
+# via rt_sigaction (134) before anything runs, as the
+# seed does: exact prefix, so the sequence is reachable
+# and ordered, not dead code with wrong immediates.
+# Kernel acceptance is only proven under qemu/hardware.
+eq("entry sigaction prefix", words[:15],
+   [0xD10083FF, 0xD2800020, 0xF90003E0, 0xF90007FF,
+    0xF9000BFF, 0xF9000FFF, 0xD28001A0, 0x910003E1,
+    0xD2800002, 0xD2800103, 0xD28010C8, 0xD4000001,
+    0xD2800320, 0xD4000001, 0x910083FF])
+eq("rt_sigaction count", words.count(0xD28010C8), 1)
 bls = [w for w in words if w & 0xFC000000 == 0x94000000]
 if len(bls) < 5:
     fail(f"too few bl instructions: {len(bls)}")
@@ -14239,6 +14250,14 @@ EOF
         [ $rc -eq 1 ] || { echo "FAIL linux trap [$src] rc=$rc"; cat "$T/ache-linux.err"; exit 1; }
         [ "$(cat "$T/ache-linux.err")" = "$want" ] || { echo "FAIL linux trap [$src] message"; cat "$T/ache-linux.err"; exit 1; }
     done
+    printf 'fn main() { let mut i = 0 while i < 100000 { print(i) i += 1 } }\n' \
+        > "$T/ache-linux-spam.ache"
+    $TO "$T/ache-linux" build --target linux-arm64 \
+        "$T/ache-linux-spam.ache" -o "$T/ache-linux-spam" --force
+    rc=0; $TO "$QEMU_ARM64" "$T/ache-linux-spam" \
+        2> "$T/ache-linux.err" | head -c 10 > /dev/null || rc=$?
+    [ $rc -eq 2 ] || { echo "FAIL linux qemu closed pipe rc=$rc"; cat "$T/ache-linux.err"; exit 1; }
+    [ "$(cat "$T/ache-linux.err")" = "stdout: write failed" ] || { echo "FAIL linux qemu closed pipe message"; cat "$T/ache-linux.err"; exit 1; }
     echo "PASS linux qemu execution"
 else
     echo "SKIP linux qemu execution (qemu-aarch64 not found)"
@@ -15450,6 +15469,17 @@ if 0xD4000001 not in words:
     fail("no svc #0 in text segment")
 if 0xD4001001 in words:
     fail("BSD svc #0x80 leaked into android image")
+# Entry stub ignores SIGPIPE (13) and SIGXFSZ (25)
+# via rt_sigaction (134) before anything runs, as the
+# seed does: exact prefix, so the sequence is reachable
+# and ordered, not dead code with wrong immediates.
+# Kernel acceptance is only proven under qemu/hardware.
+eq("entry sigaction prefix", words[:15],
+   [0xD10083FF, 0xD2800020, 0xF90003E0, 0xF90007FF,
+    0xF9000BFF, 0xF9000FFF, 0xD28001A0, 0x910003E1,
+    0xD2800002, 0xD2800103, 0xD28010C8, 0xD4000001,
+    0xD2800320, 0xD4000001, 0x910083FF])
+eq("rt_sigaction count", words.count(0xD28010C8), 1)
 bls = [w for w in words if w & 0xFC000000 == 0x94000000]
 if len(bls) < 5:
     fail(f"too few bl instructions: {len(bls)}")
