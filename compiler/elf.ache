@@ -768,10 +768,19 @@ fn emit_setcc(cc: int, reg: int) {
 }
 
 // ALU r64, imm32 (sign-extended): kind 0 = add, 1 = or, 4 = and,
-// 5 = sub, 6 = xor, 7 = cmp. The imm8 form above only reaches
-// -128..127; frame sizes and constants past that need this.
+// 5 = sub, 6 = xor, 7 = cmp. Small constants take the imm8 form
+// (three bytes shorter, same semantics); frame sizes and
+// constants past -128..127 keep the imm32 form. The patched
+// frame subtraction does not come through here (emit_sub_rsp
+// writes its imm32 directly), so no placeholder shrinks.
 fn emit_alu_imm32(kind: int, reg: int, imm: int) {
     emit_rex(true, false, false, reg >= 8)
+    if imm >= -128 && imm <= 127 {
+        emit_u8(0x83)
+        emit_modrm(3, kind, reg)
+        emit_u8(imm)
+        return
+    }
     emit_u8(0x81)
     emit_modrm(3, kind, reg)
     emit_u32(imm)
