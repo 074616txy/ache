@@ -161,13 +161,15 @@ class LspClient {
     const proc = this.proc;
     if (!proc) return;
     this.stopping = true;
-    this.proc = null;
     try {
+      // _write no-ops without this.proc, so keep it set
+      // until shutdown/exit are actually on the wire.
       await this.request('shutdown', null, 1500);
       this.notify('exit');
     } catch (e) {
       // Server already gone; the kill below is the backstop.
     }
+    if (this.proc === proc) this.proc = null;
     const killer = setTimeout(() => {
       try {
         proc.kill();
