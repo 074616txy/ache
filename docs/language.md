@@ -867,8 +867,10 @@ limits in detail; the short version:
   backtracking blow-up: `regex_compile`, `regex_search`,
   `regex_match`, `regex_fullmatch`, `regex_group`,
   `regex_find_all` and `regex_replace`, with Python `re`
-  leftmost-first semantics on byte strings. One compiled pattern
-  at a time; no backreferences or lookahead.
+  leftmost-first semantics on byte strings, including
+  lookahead, fixed-width lookbehind and offset search
+  (`regex_search_from`). One compiled pattern at a time;
+  no backreferences.
 - `std/collections.ache` -- deques, heaps, disjoint-set union, an
   LRU cache and bitsets behind int handles, so many can be live
   at once: `deque_int_new` / `deque_str_new` (bounded or not),

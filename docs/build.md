@@ -294,8 +294,9 @@ See the bootstrap contract below.)
   per-section assertions, and
   `editors/vscode/test/check_grammar.py`, whose
   simplified TextMate engine needs the lookahead
-  patterns in the grammar (`(?=...)`, `(?<!...)`)
-  that `std/regex.ache` deliberately rejects.
+  patterns in the grammar (`(?=...)`, `(?<!...)`);
+  `std/regex.ache` now supports those and offset search,
+  which removes that blocker for a port.
 
 The shadows drive child processes through the
 `proc_run` builtin, dispatched on five targets:

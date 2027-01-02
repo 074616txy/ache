@@ -8285,8 +8285,9 @@ echo "PASS peak_rss_bytes and cpu_time_ms"
 # byte spans; the divergences are pinned explicitly instead of
 # hidden: matching here is bytewise with ASCII \d \w \s and
 # boundaries (Python str patterns are Unicode-aware), and
-# backreferences, lookahead, named groups and inline flags are
-# compile errors here where Python accepts them. Pattern errors
+# backreferences, named groups, inline flags and variable-width
+# lookbehind are compile errors here where Python accepts them.
+# Lookahead, fixed-width lookbehind and offset search are in. Pattern errors
 # are values, printed as ERR lines and diffed, not traps.
 cat std/regex.ache > "$T/ache-regex-driver.ache"
 cat >> "$T/ache-regex-driver.ache" <<'EOF'
@@ -8325,6 +8326,18 @@ fn main() -> int {
     }
     if mode == "full" {
         show_match(regex_fullmatch(s))
+        return 0
+    }
+    if mode == "searchfrom" {
+        show_match(regex_search_from(s, parse_int(arg(3))))
+        return 0
+    }
+    if mode == "matchfrom" {
+        show_match(regex_match_from(s, parse_int(arg(3))))
+        return 0
+    }
+    if mode == "fullfrom" {
+        show_match(regex_fullmatch_from(s, parse_int(arg(3))))
         return 0
     }
     if mode == "findall" {
