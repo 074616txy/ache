@@ -9,13 +9,14 @@ validators past the CRC gate -- must never crash, hang, or leak
 partial output: `info` and `dump` agree, exit 0 or 1 only, and
 exit 1 means empty stdout with a diagnostic on stderr. The seed
 is fixed, so a failure reproduces exactly; the failing case is
-kept at /tmp/ache-fuzz-fail.acheb.
+kept at a printed temp path.
 """
 import os
 import random
 import struct
 import subprocess
 import sys
+import tempfile
 import zlib
 
 SEED = 20270101
@@ -216,13 +217,28 @@ def mutations(data, rng):
         yield "mutate-%d" % i, bytes(b)
 
 
-def run_case(exe, label, data, want=None, cmds=("info", "dump")):
-    with open("/tmp/ache-fuzz.acheb", "wb") as f:
+def write_case(data):
+    # Unique per case: parallel suite runs must not overwrite
+    # each other's module between the info and dump calls.
+    fd, path = tempfile.mkstemp(prefix="ache-fuzz-", suffix=".acheb")
+    with os.fdopen(fd, "wb") as f:
         f.write(data)
+    return path
+
+
+def run_case(exe, label, data, want=None, cmds=("info", "dump")):
+    path = write_case(data)
+    try:
+        return run_case_at(exe, label, path, want, cmds)
+    finally:
+        os.unlink(path)
+
+
+def run_case_at(exe, label, path, want=None, cmds=("info", "dump")):
     rcs = []
     for cmd in cmds:
         try:
-            r = subprocess.run([exe, cmd, "/tmp/ache-fuzz.acheb"],
+            r = subprocess.run([exe, cmd, path],
                                capture_output=True, timeout=TIMEOUT)
         except subprocess.TimeoutExpired:
             return "%s %s: timeout" % (label, cmd)
@@ -245,18 +261,20 @@ def run_case(exe, label, data, want=None, cmds=("info", "dump")):
 
 def run_rss(exe, label, data, bound_kb=49152):
     """info must succeed without peak RSS past bound_kb (Linux)."""
-    with open("/tmp/ache-fuzz.acheb", "wb") as f:
-        f.write(data)
+    path = write_case(data)
     if not sys.platform.startswith("linux"):
-        return run_case(exe, label, data, 0, ("info",))
+        try:
+            return run_case_at(exe, label, path, 0, ("info",))
+        finally:
+            os.unlink(path)
     pid = os.fork()
     if pid == 0:
         devnull = os.open("/dev/null", os.O_WRONLY)
         os.dup2(devnull, 1)
         os.dup2(devnull, 2)
-        os.execv(os.path.abspath(exe),
-                 [exe, "info", "/tmp/ache-fuzz.acheb"])
+        os.execv(os.path.abspath(exe), [exe, "info", path])
     _, status, ru = os.wait4(pid, 0)
+    os.unlink(path)
     rc = os.waitstatus_to_exitcode(status)
     if rc != 0:
         return "%s info: rc=%d" % (label, rc)
@@ -279,10 +297,9 @@ def main(argv):
             total += 1
             err = run_case(exe, "%s:%s" % (path, label), blob)
             if err:
-                open("/tmp/ache-fuzz-fail.acheb", "wb").write(blob)
+                kept = write_case(blob)
                 print("FAIL acheb fuzz seed=%d %s "
-                      "(case kept at /tmp/ache-fuzz-fail.acheb)"
-                      % (SEED, err))
+                      "(case kept at %s)" % (SEED, err, kept))
                 return 1
     for label, blob, want in crafted():
         total += 1
@@ -294,10 +311,9 @@ def main(argv):
         else:
             err = run_case(exe, label, blob, want)
         if err:
-            open("/tmp/ache-fuzz-fail.acheb", "wb").write(blob)
+            kept = write_case(blob)
             print("FAIL acheb fuzz seed=%d %s "
-                  "(case kept at /tmp/ache-fuzz-fail.acheb)"
-                  % (SEED, err))
+                  "(case kept at %s)" % (SEED, err, kept))
             return 1
     print("PASS acheb fuzz (%d cases, seed %d)" % (total, SEED))
     return 0
