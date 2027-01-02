@@ -15930,8 +15930,16 @@ echo "PASS android-arm64 target driver"
 # same malformed command lines with exit 2 before
 # touching any file, and preserve an existing output on
 # a subset rejection. The linux-x86_64 output also runs.
+# tools/assemble-build.ache is the Ache port of the
+# assembler; it must produce byte-identical output to
+# the Python reference, which stays until the port is
+# trusted everywhere the .py runs.
 if command -v python3 > /dev/null 2>&1; then
 python3 tools/assemble-build.py > "$T/ache-build.ache"
+"$SEED" build tools/assemble-build.ache -o "$T/assemble-build"
+$TO "$T/assemble-build" > "$T/ache-build-ache.ache"
+cmp "$T/ache-build.ache" "$T/ache-build-ache.ache" || {
+    echo "FAIL assemble-build.ache differs from .py"; exit 1; }
 "$SEED" check "$T/ache-build.ache" > /dev/null
 "$SEED" build "$T/ache-build.ache" -o "$T/ache"
 cat > "$T/ache-uni.ache" <<'EOF'
