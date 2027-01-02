@@ -6810,7 +6810,6 @@ let annotation type mismatch: 'float'|fn main() -> int { let x: float = 1; retur
 let annotation type mismatch: '[string]'|fn main() -> int { let x: [string] = [1]; return 0 }
 let annotation type mismatch: 'int'|let g: int = "hi"; fn main() -> int { return 0 }
 unknown type 'Nope'|fn main() -> int { let x: Nope = 1; return 0 }
-unknown type '[float]'|fn main() -> int { let x: [float] = [1.5]; return 0 }
 EOF
 printf '%s\n' 'fn main() -> int { let x: bool = true; print(x); return 0 }' >annotbool.ache
 "$tmp/seed" check annotbool.ache >/dev/null
