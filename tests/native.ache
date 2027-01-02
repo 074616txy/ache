@@ -9,11 +9,32 @@
 // self-compile), then the CLI contract, check against
 // the seed, plain builds, default output naming,
 // no-C-toolchain builds, selective-runtime ELF format
-// probes and runtime closure probes. For now native.sh
+// probes and runtime closure probes, plus the CLI
+// output-contract groups between default naming and
+// the no-toolchain group (unreadable input, bad source
+// keeping an existing output, refusing output onto the
+// input, broken-symlink temp with long-name and mode,
+// rebuild and unwritable output). For now native.sh
 // builds and runs this in addition to the shell
 // originals, which remain authoritative; nothing here
 // replaces them yet. Building this file needs a current
+// probes and runtime closure probes. This suite is
+// authoritative for the groups whose shell originals
+// were deleted once fully shadowed (seed native
+// backend, size and cold self-compile, CLI contract,
+// check, plain builds, default naming, selective
+// sizes, closure); the fixed-point and seed-output
+// groups also remain in shell as scaffolding, and the
+// umask and cc-shim/strace groups stay shell-only.
+// Building this file needs a current
 // compiler (proc_run postdates the stage0 seed):
+// no-C-toolchain builds, the output path guard,
+// selective-runtime ELF format probes and runtime
+// closure probes. For now native.sh builds and runs
+// this in addition to the shell originals, which
+// remain authoritative; nothing here replaces them
+// yet. Building this file needs a current compiler
+// (proc_run postdates the stage0 seed):
 // native.sh builds it with the just-proven N3 binary.
 //
 // Usage: native [repo-root] [seed] [scratch-dir]
@@ -39,6 +60,7 @@ let mut seed = ""
 let mut scratch = ""
 let mut fp = ""
 let mut under_test = ""
+let mut cli_dir = ""
 
 fn fail(msg: string) {
     print(msg)
@@ -84,15 +106,20 @@ fn expect_absent(label: string, path: string) {
 
 // One compiler invocation under the run_cli
 // environment: empty base, PATH=/none, stdin /dev/null.
-fn cli_run(binary: string, argv: [string],
-    out_name: string) -> int {
+fn cli_run_dir(binary: string, argv: [string],
+    out_name: string, dir: string) -> int {
     let mut full = [binary]
     for a in argv {
         push(full, a)
     }
     return run_child(full, scratch + "/" + out_name,
-        scratch + "/" + out_name + ".err", scratch,
+        scratch + "/" + out_name + ".err", dir,
         ["PATH=/none"], 1)
+}
+
+fn cli_run(binary: string, argv: [string],
+    out_name: string) -> int {
+    return cli_run_dir(binary, argv, out_name, scratch)
 }
 
 fn bin_run(argv: [string], out_name: string) -> int {
@@ -665,6 +692,326 @@ fn check_default_naming() {
     print("PASS native default output naming (proc_run)")
 }
 
+// ---- CLI output contract ----
+// Mirrors the shell groups after default naming: builds
+// write <output>.ache-tmp and rename it over the output,
+// so a failed build never touches an existing output and
+// never leaves the temp file behind. These run in their
+// own directory, as the shell originals run in cli/, so
+// the bare file names in diagnostics match byte for
+// byte. Symlinks, the hard link and the fifo are made
+// with host tools, as the seed squat probe makes its
+// symlink; the compiler invocations themselves keep the
+// run_cli environment.
+
+fn out_run(argv: [string], out_name: string) -> int {
+    return cli_run_dir(under_test, argv, out_name,
+        cli_dir)
+}
+
+fn expect_out_cli(label: string, argv: [string],
+    want_rc: int, want_out: string, want_err: string) {
+    let rc = out_run(argv, "cli.log")
+    expect_rc(label, want_rc, rc)
+    if read_file(scratch + "/cli.log") != want_out {
+        fail("FAIL " + label + " stdout")
+    }
+    if read_file(scratch + "/cli.log.err") != want_err {
+        fail("FAIL " + label + " stderr")
+    }
+}
+
+fn host_run(label: string, argv: [string]) {
+    let rc = run_child(argv, scratch + "/host.log",
+        scratch + "/host.log.err", cli_dir, [], 0)
+    expect_rc(label, 0, rc)
+}
+
+fn expect_content(label: string, path: string,
+    want: string) {
+    if read_file(path) != want {
+        fail("FAIL " + label + " content")
+    }
+}
+
+fn expect_executable(label: string, path: string) {
+    if (file_mode(path) & 64) == 0 {
+        fail("FAIL " + label + " not executable")
+    }
+}
+
+fn setup_cli_output() {
+    cli_dir = scratch + "/cli-out"
+    if!mkdir_all(cli_dir) {
+        fail("FAIL cannot create scratch " + cli_dir)
+    }
+    write_file(cli_dir + "/hello.ache",
+        "fn main() {\n    print(\"hello\")\n}\n")
+}
+
+fn check_cli_unreadable_input() {
+    // Missing input, missing input with the default
+    // output name, and a directory as input: rc 2, exact
+    // stderr, and no output or temp file created.
+    expect_out_cli("native cli build missing",
+        ["build", "nope.ache", "-o", "nope.bin"], 2, "",
+        "ache: cannot read nope.ache\n")
+    expect_absent("native cli build missing output",
+        cli_dir + "/nope.bin")
+    expect_absent("native cli build missing tmp",
+        cli_dir + "/nope.bin.ache-tmp")
+    expect_out_cli("native cli build missing default",
+        ["build", "ghost.ache"], 2, "",
+        "ache: cannot read ghost.ache\n")
+    expect_absent("native cli build missing default out",
+        cli_dir + "/ghost")
+    expect_absent("native cli build missing default tmp",
+        cli_dir + "/ghost.ache-tmp")
+    if!mkdir_all(cli_dir + "/indir") {
+        fail("FAIL cannot create scratch indir")
+    }
+    expect_out_cli("native cli build directory input",
+        ["build", "indir", "-o", "indir.bin"], 2, "",
+        "ache: cannot read indir\n")
+    expect_absent("native cli directory input output",
+        cli_dir + "/indir.bin")
+    expect_absent("native cli directory input tmp",
+        cli_dir + "/indir.bin.ache-tmp")
+    print("PASS native CLI unreadable input (proc_run)")
+}
+
+fn check_cli_bad_source() {
+    // Bad source: rc 1 with the checker's diagnostic
+    // (exact bytes, as the seed reports it), empty
+    // stdout, a pre-existing output left byte for byte
+    // untouched, and no temp file left behind.
+    write_file(cli_dir + "/bad.ache",
+        "fn main() {\n"
+        + "    print(sort_strings([\"b\", \"a\"]))\n}\n")
+    write_file(cli_dir + "/bad.bin", "sentinel\n")
+    let rc = out_run(["build", "bad.ache", "-o",
+        "bad.bin"], "cli.log")
+    expect_rc("native cli build bad source", 1, rc)
+    expect_empty("native cli build bad source stdout",
+        scratch + "/cli.log")
+    expect_absent("native cli build bad source tmp",
+        cli_dir + "/bad.bin.ache-tmp")
+    let seed_rc = cli_run_dir(seed, ["check", "bad.ache"],
+        "bad-seed.log", cli_dir)
+    expect_rc("native cli check bad source seed", 1,
+        seed_rc)
+    if read_file(scratch + "/bad-seed.log")
+        + read_file(scratch + "/bad-seed.log.err")
+        != read_file(scratch + "/cli.log.err") {
+        fail("FAIL native cli bad source diagnostic")
+    }
+    expect_content("native cli bad source sentinel",
+        cli_dir + "/bad.bin", "sentinel\n")
+    let rc2 = out_run(["build", "bad.ache", "-o",
+        "bad2.bin"], "cli.log")
+    expect_rc("native cli build bad source fresh", 1, rc2)
+    expect_absent("native cli bad source fresh output",
+        cli_dir + "/bad2.bin")
+    expect_absent("native cli bad source fresh tmp",
+        cli_dir + "/bad2.bin.ache-tmp")
+    print("PASS native CLI bad source keeps existing output (proc_run)")
+}
+
+fn expect_self_refused(label: string, input: string,
+    output: string, want: string) {
+    expect_out_cli(label, ["build", input, "-o", output],
+        2, "", "ache: output is the input file\n")
+    expect_content(label + " input", cli_dir + "/self.ache",
+        want)
+}
+
+fn check_cli_output_onto_input() {
+    // -o onto the input file itself, however it is
+    // spelled or reached: rc 2, exact stderr, input byte
+    // for byte unchanged.
+    let hello = read_file(cli_dir + "/hello.ache")
+    write_file(cli_dir + "/self.ache", hello)
+    expect_self_refused("native cli output onto input",
+        "self.ache", "self.ache", hello)
+    expect_absent("native cli output onto input tmp",
+        cli_dir + "/self.ache.ache-tmp")
+    expect_self_refused("native cli output onto ./input",
+        "self.ache", "./self.ache", hello)
+    expect_absent("native cli output onto ./input tmp",
+        cli_dir + "/self.ache.ache-tmp")
+    expect_self_refused("native cli ./input onto output",
+        "./self.ache", "self.ache", hello)
+    host_run("native cli link symlink",
+        ["ln", "-s", "self.ache", "link.ache"])
+    expect_self_refused("native cli output onto symlink",
+        "self.ache", "link.ache", hello)
+    if!is_symlink(cli_dir + "/link.ache") {
+        fail("FAIL native cli output onto symlink link")
+    }
+    expect_absent("native cli output onto symlink tmp",
+        cli_dir + "/link.ache.ache-tmp")
+    expect_self_refused("native cli symlink onto output",
+        "link.ache", "self.ache", hello)
+    if!is_symlink(cli_dir + "/link.ache") {
+        fail("FAIL native cli symlink onto output link")
+    }
+    host_run("native cli hard link",
+        ["ln", "self.ache", "hard.ache"])
+    expect_self_refused("native cli output onto hard link",
+        "self.ache", "hard.ache", hello)
+    // The temp name must not be the input either:
+    // building prog.ache-tmp to prog would otherwise
+    // delete the source.
+    write_file(cli_dir + "/prog.ache-tmp", hello)
+    expect_out_cli("native cli temp name is input",
+        ["build", "prog.ache-tmp", "-o", "prog"], 0, "",
+        "")
+    expect_content("native cli temp name input kept",
+        cli_dir + "/prog.ache-tmp", hello)
+    run_built("cliprog", cli_dir + "/prog", "hello\n")
+    expect_absent("native cli temp name next suffix",
+        cli_dir + "/prog.ache-tmp1")
+    // A pre-existing file at the temp name is left
+    // alone; the build takes the next suffix and cleans
+    // it up by renaming.
+    write_file(cli_dir + "/keep.bin.ache-tmp", "keep\n")
+    expect_out_cli("native cli temp name occupied",
+        ["build", "hello.ache", "-o", "keep.bin"], 0, "",
+        "")
+    expect_content("native cli temp name kept",
+        cli_dir + "/keep.bin.ache-tmp", "keep\n")
+    expect_executable("native cli temp occupied output",
+        cli_dir + "/keep.bin")
+    expect_absent("native cli temp occupied next suffix",
+        cli_dir + "/keep.bin.ache-tmp1")
+    // A fifo as input is refused promptly, never opened.
+    host_run("native cli fifo", ["mkfifo", "in.fifo"])
+    expect_out_cli("native cli fifo input",
+        ["build", "in.fifo", "-o", "fifo.bin"], 2, "",
+        "ache: cannot read in.fifo\n")
+    expect_absent("native cli fifo output",
+        cli_dir + "/fifo.bin")
+    // Paths echoed in diagnostics are escaped: no raw
+    // control bytes reach the terminal.
+    expect_out_cli("native cli escaped path",
+        ["build", "miss" + chr(27) + "[31m.ache", "-o",
+        "evil.bin"], 2, "",
+        "ache: cannot read miss\\x1b[31m.ache\n")
+    expect_absent("native cli escaped path output",
+        cli_dir + "/evil.bin")
+    print("PASS native CLI refuses output onto input (proc_run)")
+}
+
+fn check_cli_temp_and_mode() {
+    // A broken symlink squatting on the temp name must
+    // not block the build: file_exists cannot see it, the
+    // exclusive create refuses it, and the build takes
+    // the next suffix, leaving the symlink untouched.
+    host_run("native cli broken temp symlink",
+        ["ln", "-s", "no-such-target",
+        "broken.bin.ache-tmp"])
+    expect_out_cli("native cli broken temp",
+        ["build", "hello.ache", "-o", "broken.bin"], 0,
+        "", "")
+    if!is_symlink(cli_dir + "/broken.bin.ache-tmp") {
+        fail("FAIL native cli broken temp symlink harmed")
+    }
+    expect_absent("native cli broken temp next suffix",
+        cli_dir + "/broken.bin.ache-tmp1")
+    expect_executable("native cli broken temp output",
+        cli_dir + "/broken.bin")
+    run_built("clibroken", cli_dir + "/broken.bin",
+        "hello\n")
+    // An input that exists but is unreadable: rc 2
+    // cannot-read, probed before read_file, no output
+    // created. Root reads regardless of mode bits, so
+    // skip there, as the shell does.
+    let uid_rc = run_child(["id", "-u"],
+        scratch + "/uid.log", scratch + "/uid.log.err",
+        cli_dir, [], 0)
+    expect_rc("native cli id", 0, uid_rc)
+    if read_file(scratch + "/uid.log") != "0\n" {
+        write_file(cli_dir + "/noperm.ache",
+            read_file(cli_dir + "/hello.ache"))
+        if!set_file_mode(cli_dir + "/noperm.ache", 0) {
+            fail("FAIL native cli noperm chmod")
+        }
+        expect_out_cli("native cli unreadable file",
+            ["build", "noperm.ache", "-o", "noperm.bin"],
+            2, "", "ache: cannot read noperm.ache\n")
+        expect_absent("native cli unreadable output",
+            cli_dir + "/noperm.bin")
+        expect_absent("native cli unreadable tmp",
+            cli_dir + "/noperm.bin.ache-tmp")
+        if!set_file_mode(cli_dir + "/noperm.ache", 420) {
+            fail("FAIL native cli noperm restore")
+        }
+    }
+    // A 250-byte output basename leaves no room for the
+    // .ache-tmp suffix within the 255-byte name limit:
+    // the temp file falls back to a plain .ache-tmp
+    // beside it and is renamed away, so the build still
+    // succeeds.
+    let long = repeat("a", 250)
+    expect_out_cli("native cli long output name",
+        ["build", "hello.ache", "-o", long], 0, "", "")
+    expect_executable("native cli long output",
+        cli_dir + "/" + long)
+    expect_absent("native cli long output fallback tmp",
+        cli_dir + "/.ache-tmp")
+    run_built("clilong", cli_dir + "/" + long, "hello\n")
+    // Output mode 0711 (457 decimal): temp created 0600,
+    // execute bits added. The umask variant itself stays
+    // shell-only, as in the seed contract probe: there
+    // is no umask builtin, so this probes the resulting
+    // mode under the inherited umask.
+    expect_out_cli("native cli output mode build",
+        ["build", "hello.ache", "-o", "mode.bin"], 0, "",
+        "")
+    if file_mode(cli_dir + "/mode.bin") != 457 {
+        fail("FAIL native cli output mode")
+    }
+    print("PASS native CLI broken-symlink temp, unreadable input, long name, mode (proc_run)")
+}
+
+fn check_cli_rebuild_unwritable() {
+    // A successful rebuild replaces an existing output
+    // (and makes it executable), leaving no temp file.
+    write_file(cli_dir + "/rebuild.bin", "sentinel\n")
+    expect_out_cli("native cli rebuild",
+        ["build", "hello.ache", "-o", "rebuild.bin"], 0,
+        "", "")
+    expect_executable("native cli rebuild output",
+        cli_dir + "/rebuild.bin")
+    expect_absent("native cli rebuild tmp",
+        cli_dir + "/rebuild.bin.ache-tmp")
+    run_built("clirebuild", cli_dir + "/rebuild.bin",
+        "hello\n")
+    // -o into a missing directory and -o onto an
+    // existing directory: rc 2, exact stderr, nothing
+    // created or harmed, no temp file left behind.
+    expect_out_cli("native cli output missing dir",
+        ["build", "hello.ache", "-o", "nodir/out.bin"], 2,
+        "", "ache: cannot write nodir/out.bin\n")
+    expect_absent("native cli missing dir not created",
+        cli_dir + "/nodir")
+    if!mkdir_all(cli_dir + "/outdir") {
+        fail("FAIL cannot create scratch outdir")
+    }
+    write_file(cli_dir + "/outdir/keep", "keep\n")
+    expect_out_cli("native cli output is directory",
+        ["build", "hello.ache", "-o", "outdir"], 2, "",
+        "ache: cannot write outdir\n")
+    if!is_dir(cli_dir + "/outdir") {
+        fail("FAIL native cli output directory harmed")
+    }
+    expect_absent("native cli output directory tmp",
+        cli_dir + "/outdir.ache-tmp")
+    expect_content("native cli output directory keep",
+        cli_dir + "/outdir/keep", "keep\n")
+    print("PASS native CLI rebuild and unwritable output (proc_run)")
+}
+
 fn check_no_toolchain() {
     // Empty environment, PATH=/none: no C toolchain can
     // leak into the build, and the product still runs.
@@ -712,6 +1059,109 @@ fn check_no_toolchain() {
     expect_absent("native rejected build tmp",
         scratch + "/bad.bin.ache-tmp")
     print("PASS native build with no C toolchain (proc_run)")
+}
+
+fn check_output_path_guard() {
+    // A non-regular output (fifo, device, directory), a
+    // standard-stream name, or the input itself is
+    // refused before anything is read or written:
+    // without the guard a fifo output would hang,
+    // /dev/null would report success, the ELF image
+    // would dump to /dev/stdout, and input == output
+    // would replace the source. All are IO errors
+    // (exit 2) with no binary on stdout, and the source
+    // survives. An existing regular output is replaced
+    // atomically (the rebuild rule), and a new output
+    // compiles and runs.
+    let src = "fn main() -> int {\n    print(\"guard\")\n    return 0\n}\n"
+    write_file(scratch + "/outguard.ache", src)
+    let frc = run_child(["mkfifo",
+        scratch + "/outguard.fifo"], scratch + "/mkfifo.log",
+        scratch + "/mkfifo.log.err", scratch, [], 0)
+    expect_rc("native output guard mkfifo", 0, frc)
+    if!mkdir_all(scratch + "/outguard.dir") {
+        fail("FAIL cannot create scratch outguard.dir")
+    }
+    write_file(scratch + "/outguard.old", "old\n")
+    for out in ["outguard.fifo", "/dev/null",
+        "/dev/stdout", "/dev/stderr", "outguard.dir"] {
+        let rc = bin_run(["build", "outguard.ache", "-o",
+            out], "outguard.log")
+        expect_rc("native output guard " + out, 2, rc)
+        expect_empty("native output guard " + out
+            + " stdout", scratch + "/outguard.log")
+        if read_file(scratch + "/outguard.log.err")
+            != "ache: cannot write " + out + "\n" {
+            fail("FAIL native output guard " + out
+                + " stderr")
+        }
+    }
+    if!file_exists(scratch + "/outguard.fifo")
+    || is_file(scratch + "/outguard.fifo")
+    || is_dir(scratch + "/outguard.fifo")
+    || !is_dir(scratch + "/outguard.dir") {
+        fail("FAIL native output guard harmed fifo or dir")
+    }
+    expect_absent("native output guard fifo tmp",
+        scratch + "/outguard.fifo.ache-tmp")
+    expect_absent("native output guard dir tmp",
+        scratch + "/outguard.dir.ache-tmp")
+    if read_file(scratch + "/outguard.old") != "old\n" {
+        fail("FAIL native output guard harmed old output")
+    }
+    // The rebuild rule: an existing regular output is
+    // replaced and runs.
+    let rc2 = bin_run(["build", "outguard.ache", "-o",
+        "outguard.old"], "outguard-old.log")
+    expect_rc("native output guard rebuild", 0, rc2)
+    expect_empty("native output guard rebuild stdout",
+        scratch + "/outguard-old.log")
+    expect_empty("native output guard rebuild stderr",
+        scratch + "/outguard-old.log.err")
+    expect_absent("native output guard rebuild tmp",
+        scratch + "/outguard.old.ache-tmp")
+    run_built("outguardold", scratch + "/outguard.old",
+        "guard\n")
+    // The input itself as output is refused and the
+    // source survives byte for byte.
+    let rc3 = bin_run(["build", "outguard.ache", "-o",
+        "outguard.ache"], "outguard-self.log")
+    expect_rc("native output guard self", 2, rc3)
+    expect_empty("native output guard self stdout",
+        scratch + "/outguard-self.log")
+    if read_file(scratch + "/outguard-self.log.err")
+        != "ache: output is the input file\n" {
+        fail("FAIL native output guard self stderr")
+    }
+    if read_file(scratch + "/outguard.ache") != src {
+        fail("FAIL native output guard self harmed source")
+    }
+    expect_absent("native output guard self tmp",
+        scratch + "/outguard.ache.ache-tmp")
+    // Paths echoed in the refusal are escaped: no raw
+    // control bytes reach the terminal. String literals
+    // have no hex escape, so the ESC byte is built.
+    let esc_dir = "outguard" + from_bytes([27]) + "[31m.dir"
+    if!mkdir_all(scratch + "/" + esc_dir) {
+        fail("FAIL cannot create scratch esc dir")
+    }
+    let rc4 = bin_run(["build", "outguard.ache", "-o",
+        esc_dir], "outguard-esc.log")
+    expect_rc("native output guard esc dir", 2, rc4)
+    expect_empty("native output guard esc stdout",
+        scratch + "/outguard-esc.log")
+    if read_file(scratch + "/outguard-esc.log.err")
+        != "ache: cannot write outguard\\x1b[31m.dir\n" {
+        fail("FAIL native output guard esc stderr")
+    }
+    if!is_dir(scratch + "/" + esc_dir) {
+        fail("FAIL native output guard esc dir harmed")
+    }
+    expect_absent("native output guard esc tmp",
+        scratch + "/" + esc_dir + ".ache-tmp")
+    // A new output compiles and runs.
+    build_and_run("outguard", "outguard.ache", "guard\n")
+    print("PASS native output path guard (proc_run)")
 }
 
 fn elf_u64(bytes: [int], off: int) -> int {
@@ -902,7 +1352,14 @@ fn main() {
     check_against_seed()
     check_builds()
     check_default_naming()
+    setup_cli_output()
+    check_cli_unreadable_input()
+    check_cli_bad_source()
+    check_cli_output_onto_input()
+    check_cli_temp_and_mode()
+    check_cli_rebuild_unwritable()
     check_no_toolchain()
+    check_output_path_guard()
     check_selective_runtime_sizes()
     check_closure_probes()
     print("PASS tests/native.ache shadow checks")

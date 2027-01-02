@@ -19,8 +19,8 @@ wrong machine.
 | Target | Output | Subset |
 | --- | --- | --- |
 | `linux-x86_64` | ELF64 executable | full native subset |
-| `windows-x86_64` | PE32+ executable | int/float/string/array/map/struct/enum/match/proc_run |
-| `macos-arm64` | Mach-O executable, ad-hoc signed | int/float/string/array/map/struct/enum/match/proc_run |
+| `windows-x86_64` | PE32+ executable | int/float/string/array/map/struct/enum/match/proc_run/arg/arg_count |
+| `macos-arm64` | Mach-O executable, ad-hoc signed | int/float/string/array/map/struct/enum/match/proc_run/host builtins (arg, env_get, file probes) |
 | `linux-arm64` | ELF64 executable | int/string/array/map/proc_run |
 | `wasm32-wasi` | WebAssembly module (WASI preview1) | int/string/array/map |
 | `linux-riscv64` | ELF64 executable | int/string/array/map |
@@ -104,7 +104,12 @@ six-argument call, a large stack frame, and `proc_run`
 timeout) -- passed on
 real Windows x86_64 hardware (Windows 11, build
 26100, MSYS2/Git Bash host, 2027-01-02), proving loader
-acceptance for those probe binaries. That run does not
+acceptance for those probe binaries. The
+`arg`/`arg_count` probes added later -- a `proc_run`
+round trip whose child reads back a spaced, empty,
+quoted, backslashed and tabbed argv byte-identically,
+plus the past-the-end trap -- were likewise executed
+on that machine (2027-01-02). That run does not
 prove distribution readiness: the PE is unsigned (no
 Authenticode signature or publisher identity), and
 SmartScreen behaviour for a downloaded copy, installer
@@ -185,22 +190,36 @@ See the bootstrap contract below.)
   three-generation fixed point, seed output
   mode/symlink contract, size and cold self-compile,
   the CLI contract, `check` against the seed, plain
-  builds, default output naming, building with no C
+  builds, default output naming, the CLI output
+  contract (unreadable input, bad source keeping an
+  existing output, refusing output onto the input,
+  broken-symlink temp with long-name and mode, rebuild
+  and unwritable output), building with no C
   toolchain on `PATH`, and the selective-runtime ELF
   format and runtime closure probes. The
   builtin-by-builtin native corpus is still shell
   only.
+  builds, default output naming, building with no C
+  toolchain on `PATH`, the output path guard, and the
+  selective-runtime ELF format and runtime closure
+  probes. The builtin-by-builtin native corpus is
+  still shell only.
 - `tests/platform-real.ache` shadows
   `tests/platform-real.sh`'s host detection, target
-  selection, and probe generation: non-matching
-  hosts report `SKIP`, naming a target explicitly
-  makes a host mismatch fail, and the first three
-  probes (recursion/arrays/maps, stderr with
-  non-ASCII output, deep recursion) cross-build for
-  `macos-arm64`, `windows-x86_64`, and
-  `linux-arm64`. It does not execute any probe on
-  real hardware; that stays with
-  `tests/platform-real.sh`, as described above.
+  selection, probe generation, and probe execution:
+  non-matching hosts report `SKIP`, naming a target
+  explicitly makes a host mismatch fail, and the
+  first three probes (recursion/arrays/maps, stderr
+  with non-ASCII output, deep recursion) cross-build
+  for `macos-arm64`, `windows-x86_64`, and
+  `linux-arm64`. On a host matching a requested
+  target it also executes those probes through
+  `proc_run`, checking stdout, stderr, and the exit
+  code exactly; that path is live on macOS arm64,
+  where the driver dispatches everything the shadow
+  uses. The wider probe set (trap, closed pipe,
+  aggregates, the `proc_run` corpus, codesign) stays
+  with `tests/platform-real.sh`, as described above.
 
 The shadows drive child processes through the
 `proc_run` builtin, dispatched on five targets:
@@ -213,12 +232,15 @@ The shadows drive child processes through the
 The remaining subset drivers keep `proc_run` in
 their reserved name list, so a program calling it
 is rejected cleanly with that driver's subset
-diagnostic rather than miscompiled. `env_get` and
-`arg_count`, which the shadows also use, are not
-yet dispatched on every `proc_run` target, so a
-shadow cannot yet be built for every Mac, Windows,
-or arm64 host `platform-real.sh` targets, and
-real-hardware probe execution stays in shell.
+diagnostic rather than miscompiled. `env_get`,
+`arg`/`arg_count`, and the other host builtins the
+shadows use (`pid`, `clear`, `read_file`/`write_file`,
+`is_file`/`file_size`, `mkdir_all`, array parameters)
+are dispatched on `macos-arm64`, so
+`platform-real.ache` builds and runs on a real Mac;
+they are not yet dispatched on the Windows or
+Linux arm64 subset drivers, so the shadow cannot yet
+run on those hosts `platform-real.sh` targets.
 `proc_run` also postdates the stage0 seed, so the
 shadows are built with a current compiler --
 `run.ache` and `platform-real.ache` with the unified

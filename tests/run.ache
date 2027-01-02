@@ -4,12 +4,13 @@
 // pack/dump round trip, the full reject corpus, accept and
 // CLI cases), reimplemented on shared runtime helpers
 // (run_child / expect_seed / reject_one and friends) so the
-// shell blocks can eventually be deleted. For now run.sh
-// builds and runs this in addition to the shell originals,
-// which remain authoritative; nothing here replaces them
-// yet. Building
-// this file needs a current compiler (proc_run postdates the
-// stage0 seed): run.sh builds it with the unified binary.
+// shell blocks can eventually be deleted. The pure checks
+// below are authoritative now: run.sh builds and runs this
+// and their shell originals are deleted, so a mismatch
+// fails the suite. The proc_run corpus still runs in
+// addition to its shell originals. Building this file
+// needs a current compiler (proc_run postdates the stage0
+// seed): run.sh builds it with the unified binary.
 //
 // Usage: run [repo-root] [seed] [scratch-dir]
 //   repo-root defaults to "."; seed defaults to the stage0
@@ -43,13 +44,27 @@
 //     run.sh follows with check_diff also hold the
 //     self-hosted checker to the seed on stdout, stderr and
 //     exit code, byte for byte.
-//   - check_diff differential, first portion: seed check vs
-//     the self-hosted checker (compiler/check.ache built by
+//   - check_diff differential: seed check vs the
+//     self-hosted checker (compiler/check.ache built by
 //     the seed) on examples/*.ache, the vision fixture and
 //     compiler/*.ache, plus the type-name, diagnostic
+//     position, diverging-body and minint/neg corpora that
+//     follow them in run.sh, and the tail corpus below.
+//     Exit code, stdout and stderr must match exactly, and
+//     the exit code must be 0 or 1.
 //     position and diverging-body corpora that follow them
-//     in run.sh. Exit code, stdout and stderr must match
+//     in run.sh, and a middle slice (the map_keys /
+//     map_values / map_remove through equality-condition
+//     fixtures). Exit code, stdout and stderr must match
 //     exactly, and the exit code must be 0 or 1.
+//   - emit_diff differential, first portion: the
+//     self-hosted emitter (compiler/emit.ache built by
+//     the seed) against seed check on the named fixtures
+//     of the first emit blocks in run.sh, the CR fixtures,
+//     and the separator/greediness corpora (with their
+//     check_diff assertions). Exit code
+//     and stderr must match exactly, output non-empty
+//     exactly on accept, verdicts pinned.
 //
 // Extraction follows the shell originals: the function body
 // runs from the line holding the marker to the first line
@@ -1824,43 +1839,357 @@ fn check_diff_diverging() {
     print("PASS check_diff diverging corpus (proc_run)")
 }
 
+// The smallest int is spellable only directly under a
+// unary minus (minint1-7), then the neg1-63 list with
+// manyparams and the 600-deep expression between neg29
+// and neg30, in run.sh list order. Shell runs both
+// blocks through check_diff only; verdicts pinned here
+// from the seed (manyparams and neg48 accept).
+fn check_diff_minint_neg() {
+    let labels = [
+        "minint1", "minint2", "minint3", "minint4", "minint5", "minint6",
+        "minint7", "neg1", "neg2", "neg3", "neg4", "neg5",
+        "neg6", "neg7", "neg8", "neg9", "neg10", "neg11",
+        "neg12", "neg13", "neg14", "neg15", "neg16", "neg17",
+        "neg18", "neg19", "neg20", "neg21", "neg22", "neg23",
+        "neg24", "neg25", "neg26", "neg27", "neg28", "neg29",
+        "manyparams", "deep", "neg30", "neg31", "neg32", "neg33",
+        "neg34", "neg35", "neg36", "neg37", "neg38", "neg39",
+        "neg40", "neg41", "neg42", "neg43", "neg44", "neg45",
+        "neg46", "neg47", "neg48", "neg49", "neg50", "neg51",
+        "neg52", "neg53", "neg54", "neg55", "neg56", "neg57",
+        "neg58", "neg59", "neg60", "neg61", "neg62", "neg63"]
+    let sources = [
+        "fn main() { print(-9223372036854775808); "
+            + "print(-0x8000000000000000) }\n",
+        "fn main() { print(9223372036854775808) }\n",
+        "fn main() { print(-9223372036854775809) }\n",
+        "fn main() { print(-0x8000000000000001) }\n",
+        "fn main() { print(0 - 9223372036854775808) }\n",
+        "fn main() { let x = -9223372036854775808; "
+            + "print(match x { -0x8000000000000000 => 7, _ => "
+            + "8 }) }\n",
+        "fn main() { let x = 0; print(match x { "
+            + "-9223372036854775808 => 1, -0x8000000000000000 "
+            + "=> 2, _ => 3 }) }\n",
+        "fn main() { print(nope) }\n",
+        "fn f(a: int) -> int { return a }\nfn main() { "
+            + "print(f(\"s\")) }\n",
+        "fn main() { let xs = [1, \"a\"] }\n",
+        "fn main() { continue }\n",
+        "enum E { A, B(int) }\nfn main() { let e = E.C(1) }\n",
+        "fn f() { print(1) } fn main() { let x = f(); print(x) }\n",
+        "fn f() -> string { return \"s\" } fn g(x: int) -> "
+            + "int { return x } fn main() { print(g(f())) }\n",
+        "fn f(a: int, a: int) -> int { return a } fn "
+            + "main() { print(f(1, 2)) }\n",
+        "fn main() { print(main()) }\n",
+        "fn f() { print(1) } fn main() { print(f()) }\n",
+        "enum E { A, B } fn main() { print(E.A) }\n",
+        "fn f() { print(1) } let x = f(); fn main() { print(1) }\n",
+        "let x = 1; let x = 2; fn main() { print(x) }\n",
+        "let print = 1; fn main() { print(1) }\n",
+        "fn f() -> int { return 1 } let f = 2; fn main() "
+            + "{ print(f) }\n",
+        "let x = nope; fn main() { print(x) }\n",
+        "fn main() { if 1 { print(1) } }\n",
+        "fn main() { while \"s\" { break } }\n",
+        "fn main() { for x in 5 { print(x) } }\n",
+        "enum S { A } enum C { R } fn f() -> S { return "
+            + "C.R } fn main() { print(1) }\n",
+        "enum E { A(int), B } fn main() { let e = E.A(\"s\") }\n",
+        "enum E { A(int), B } fn main() { let e = E.B() }\n",
+        "fn f() -> int { return 1 } fn main() { let f = "
+            + "2; print(f()) }\n",
+        "fn main() { print(!1) }\n",
+        "fn main() { let x = 1; print(x.y) }\n",
+        "fn main() { let mut b = true; b += true }\n",
+        "fn main() { eprint([1, 2]) }\n",
+        "enum S { A } enum C { R } struct P { s: S } fn "
+            + "main() { let p = P(C.R) }\n",
+        "fn main() { p.x = 1 }\n",
+        "fn f(a0: int, a1: int, a2: int, a3: int, a4: "
+            + "int, a5: int, a6: int, a7: int, a8: int, a9: "
+            + "int, a10: int, a11: int, a12: int, a13: int, "
+            + "a14: int, a15: int, a16: int, a17: int, a18: "
+            + "int, a19: int) -> int { return a19 } fn main() "
+            + "{ print(f(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, "
+            + "12, 13, 14, 15, 16, 17, 18, 19)) }\n",
+        "fn main() { print(1" + repeat("+1", 600)
+            + ") }\n",
+        "enum E { A(int), B } fn main() { let e = E.B; "
+            + "print(match e { E.A(v) => v }) }\n",
+        "fn main() { print(match 1 { 1 => 10, _ => \"s\" }) }\n",
+        "fn main() { print(match 1 { _ => 1, 1 => 2 }) }\n",
+        "struct P { x: int } struct P { y: int } fn "
+            + "main() { print(1) }\n",
+        "struct P { x: int, x: string } fn main() { print(1) }\n",
+        "enum E { A, A } fn main() { print(1) }\n",
+        "fn f() -> int { let x = 1 } fn main() { print(f()) }\n",
+        "fn f(a) -> int { return a } fn main() { print(f(1)) }\n",
+        "fn main() -> string { return \"s\" }\n",
+        "struct P { x: int } enum E { A(P) } fn main() { print(1) }\n",
+        "struct P { x: int } fn P() -> int { return 1 } "
+            + "fn main() { print(1) }\n",
+        "fn main() { print(match [1] { _ => 1 }) }\n",
+        "fn main() { print(match 1 { }) }\n",
+        "enum E { A, B } fn main() { let e = E.A; "
+            + "print(match e { E.A => 1, E.A => 2, _ => 0 }) }\n",
+        "fn main() { print(match 1 { x => x, _ => 0 }) }\n",
+        "fn main() { print(match 1 { \"a\" => 1, _ => 0 }) }\n",
+        "fn main() { print(match 1 { 1 => 1, 1 => 2, _ => 0 }) }\n",
+        "fn f() -> int { return b }\nlet a = f()\nlet b = "
+            + "42\nfn main() { print(a) }\n",
+        "fn f(b: int) -> int { return b }\nlet a = "
+            + "f(7)\nlet b = 42\nfn main() { print(a) }\n",
+        "fn g() -> int { return b }\nfn f() -> int { "
+            + "return g() }\nlet a = f()\nlet b = 42\nfn main() { "
+            + "print(a) }\n",
+        "fn f(s: string) -> string { return s } fn "
+            + "main() { print(len(f(nil))) }\n",
+        "fn main() { let x = nil; print(x) }\n",
+        "let x = nil; fn main() { print(x) }\n",
+        "fn main() { print(nil) }\n",
+        "fn main() { print(len(nil)) }\n",
+        "fn main() { let mut s = \"a\"; s += nil; print(s) }\n",
+        "fn main() { let xs = [\"a\", nil]; print(xs[0]) }\n",
+        "fn f() -> string { return nil } fn main() { print(f()) }\n",
+        "fn main() { let x = 1..5; print(x) }\n",
+        "fn main() { for i in (1..3)..9 { print(i) } }\n",
+        "struct A { a: A } fn main() { print(1) }\n",
+        "struct A { b: B } struct B { a: A } fn main() { print(1) }\n",
+        "fn main() { for i in [1..3] { print(i) } }\n",
+        "fn f(x: int) -> int { return x } fn main() { "
+            + "for i in [f(1..3)] { print(i) } }\n"]
+    let wants = [
+        0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+    let mut i = 0
+    while i < len(labels) {
+        let rc = check_diff_source(labels[i],
+            sources[i])
+        expect_rc(labels[i], wants[i], rc)
+        i += 1
+    }
+    print("PASS check_diff minint/neg corpus (proc_run)")
+}
+// Middle check_diff slice (run.sh lines 3524-3766):
+// the map_keys / map_values / map_remove fixtures,
+// match array/map results, join, argument and binary
+// evaluation order, concat chains, literal xor,
+// self-comparison and the equality condition. Sources
+// are the shell printf fixtures verbatim, in shell
+// order, verdicts pinned (mapkeysty and
+// mapkeysarity reject, the rest accept). The eight
+// reject-file check_diff sites inside this range
+// (map_values and map_remove rejects) are already
+// ported by the reject corpus above with diff=true,
+// so they are not duplicated here.
+fn check_diff_map_eval() {
+    let labels = [
+        "mapkeys", "mapkeysty", "mapkeysarity", "mapvalues",
+        "maplongkey", "wordhash", "mapcopy", "mapremove",
+        "matcharr", "join", "argorder", "binorder",
+        "concatchain", "concatmany", "xorlit", "selfcmp",
+        "eqcond"]
+    let sources = [
+        "fn main() { let mut counts = map_new(); "
+            + "map_set(counts, \"banana\", 2); "
+            + "map_set(counts, \"apple\", 5); "
+            + "map_set(counts, \"cherry\", 1); "
+            + "map_set(counts, \"apple\", 7); "
+            + "print(join(map_keys(counts), \",\")); "
+            + "for k in map_keys(counts) { print(k + \"=\" + "
+            + "str(map_get(counts, k))) } "
+            + "print(len(map_keys(map_new()))) }\n",
+        "fn main() { print(map_keys(1)) }\n",
+        "fn main() { let mut m = map_new(); "
+            + "print(map_keys(m, m)) }\n",
+        "fn main() { let mut counts = map_new(); "
+            + "map_set(counts, \"banana\", 2); "
+            + "map_set(counts, \"apple\", 5); "
+            + "map_set(counts, \"cherry\", 1); "
+            + "map_set(counts, \"apple\", 7); let ks = map_keys(counts); "
+            + "let vs = map_values(counts); print(len(vs)); "
+            + "for i in 0..len(ks) { print(ks[i] + \"=\" + str(vs[i])) } "
+            + "print(len(map_values(map_new()))); let mut m = map_new(); "
+            + "map_set(m, \"b\", 0); map_set(m, \"a\", -3); "
+            + "let snap = map_values(m); print(snap[0]); print(snap[1]); "
+            + "map_set(m, \"a\", 99); map_set(m, \"c\", 4); print(snap[0]); "
+            + "print(len(snap)); print(map_values(m)[0]); "
+            + "print(len(map_values(m))) }\n",
+        "fn main() { let mut m = map_new(); "
+            + "let k = repeat(\"k\", 1000); map_set(m, k, 7); "
+            + "print(map_get(m, k)); print(map_get(m, repeat(\"k\", "
+            + "1000))); map_set(m, repeat(\"k\", 1000), 9); "
+            + "print(map_get(m, k)); print(map_len(m)); "
+            + "print(map_has(m, k)); print(map_has(m, repeat(\"k\", "
+            + "999))); let pad = repeat(\"x\", 200); "
+            + "for i in 0..2000 { map_set(m, pad + str(i), i) } "
+            + "let mut sum = 0; for i in 0..2000 { sum = sum + "
+            + "map_get(m, pad + str(i)) } print(sum); print(map_len(m)); "
+            + "print(len(map_keys(m))) }\n",
+        "fn k(i: int) -> string { return "
+            + "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            + "aaaaaaa\" + chr(97 + i % 26) + chr(97 + (i / 26) % 26) + "
+            + "str(i) } fn main() { let mut m = map_new(); "
+            + "for i in 0..2000 { map_set(m, k(i), i) } let mut s = 0; "
+            + "for i in 0..2000 { s += map_get(m, k(i)) } print(s); "
+            + "let mut xs = split(\"\", \",\"); "
+            + "for i in 0..2000 { push(xs, k((i * 7919) % 2000)) } "
+            + "sort_strings(xs); let mut bad = 0; "
+            + "for i in 1..2000 { let a = xs[i - 1]; let b = xs[i]; "
+            + "let mut j = 0; let mut gt = 0; "
+            + "while j < len(a) && j < len(b) { if byte_at(a, j) > "
+            + "byte_at(b, j) { gt = 1 } "
+            + "if byte_at(a, j) != byte_at(b, j) { j = len(a) } j += 1 } "
+            + "if gt == 1 { bad += 1 } } print(bad); "
+            + "print(len(map_keys(m))) }\n",
+        "fn main() { let mut m = map_new(); "
+            + "map_set(m, \"alpha\", 1); map_set(m, \"beta\", 2); "
+            + "let mut c = copy(m); print(map_get(c, \"alp\" + \"ha\")); "
+            + "print(map_has(c, \"be\" + \"ta\")); "
+            + "map_set(c, \"alp\" + \"ha\", 10); print(map_get(c, \"alpha\")); "
+            + "print(map_get(m, \"alpha\")); "
+            + "for i in 0..2000 { map_set(c, \"k\" + str(i), i) } "
+            + "let mut sum = 0; for i in 0..2000 { sum = sum + "
+            + "map_get(c, \"k\" + str(i)) } print(sum); print(map_len(c)); "
+            + "print(len(map_keys(c))); print(map_len(m)) }\n",
+        "fn main() { let mut m = map_new(); map_set(m, \"a\", 1); "
+            + "map_set(m, \"b\", 2); print(map_remove(m, \"a\")); "
+            + "print(map_has(m, \"a\")); print(map_get(m, \"b\")); "
+            + "print(map_len(m)); print(map_remove(m, \"a\")); "
+            + "print(map_remove(m, \"zz\")); map_set(m, \"a\", 9); "
+            + "print(map_get(m, \"a\")); print(map_len(m)); "
+            + "let mut big = map_new(); "
+            + "for i in 0..5000 { map_set(big, \"k\" + str(i), i) } "
+            + "for i in 0..5000 { if i % 2 == 0 { map_remove(big, \"k\" + "
+            + "str(i)) } } print(map_len(big)); let mut sum = 0; "
+            + "let mut missing = 0; for i in 0..5000 { if i % 2 == 0 { "
+            + "if map_has(big, \"k\" + str(i)) { missing += 1 } } "
+            + "else { sum = sum + map_get(big, \"k\" + str(i)) } } "
+            + "print(sum); print(missing); "
+            + "for i in 0..5000 { map_remove(big, \"k\" + str(i)) } "
+            + "print(map_len(big)); print(map_remove(big, \"k1\")); "
+            + "map_set(big, \"k1\", 42); print(map_get(big, \"k1\")); "
+            + "let mut small = map_new(); "
+            + "for i in 0..11 { map_set(small, \"s\" + str(i), i) } "
+            + "for i in 0..11 { map_remove(small, \"s\" + str(i)); "
+            + "let mut left = 0; for j in i + 1..11 { left = left + "
+            + "map_get(small, \"s\" + str(j)) } print(left) } "
+            + "print(map_len(small)) }",
+        "fn main() { let x = 2; "
+            + "let ys = match x { 1 => [10, 20], _ => [30, 40, 50] } "
+            + "print(len(ys)); print(ys[2]); "
+            + "let ss = match x { 2 => [\"a\", \"b\"], _ => [\"c\"] } "
+            + "print(join(ss, \"-\")); let mut m = match x { 2 => "
+            + "map_new(), _ => map_new() } map_set(m, \"k\", 9); "
+            + "print(map_get(m, \"k\")) }\n",
+        "fn main() { let mut parts = split(\"\", \",\"); "
+            + "for i in 0..1000 { push(parts, \"ab\") } "
+            + "let s = join(parts, \"-\"); print(len(s)); "
+            + "print(slice(s, 0, 8)); "
+            + "print(slice(s, len(s) - 5, len(s))); "
+            + "print(join(split(\"\", \",\"), \"-\") == \"\") }\n",
+        "struct P { x: int, y: int }\nlet mut n = 0\nlet mut x = "
+            + "10\nlet mut xs = [10, 20]\nfn next() -> int { n = n + 1; "
+            + "return n }\nfn pair(a: int, b: int) -> int { return a * 10 "
+            + "+ b }\nfn bump() -> int { x = 99; "
+            + "return 1 }\nfn reseat() -> int { xs = [99, 99]; "
+            + "return 0 }\nfn key() -> string { n = n + 1; "
+            + "return \"k\" + str(n) }\nfn main() { print(pair(next(), "
+            + "next())); let ys = [next(), next(), next()]; "
+            + "print(ys[0] * 100 + ys[1] * 10 + ys[2]); "
+            + "print(pair(x, bump())); print(x); "
+            + "let p = P(next(), next()); print(p.x * 10 + p.y); "
+            + "print(pair(pair(next(), next()), next())); "
+            + "print(xs[reseat()]); let mut m = map_new(); "
+            + "map_set(m, key(), next()); print(join(map_keys(m), \",\")); "
+            + "print(map_get(m, \"k11\")); "
+            + "print(slice(\"abcdef\", next() - 13, next() - 10)) }\n",
+        "let mut n = 0\nlet mut x = 10\nfn next() -> int { n = n + "
+            + "1; return n }\nfn bump() -> int { x = 99; "
+            + "return 1 }\nfn word() -> string { n = n + 1; "
+            + "return str(n) }\nfn main() { print(x + bump()); "
+            + "print(next() * 10 + next()); print(word() + word()); "
+            + "print(next() < next()); print(x == bump()); "
+            + "print(next() / next()); print(true || bump() == 1); "
+            + "print(x) }\n",
+        "let mut n = 0\nfn word() -> string { n = n + 1; "
+            + "return str(n) }\nfn main() { print(word() + \"-\" + word() + "
+            + "\"-\" + word()); let a = repeat(\"a\", 100); "
+            + "let b = repeat(\"b\", 100); "
+            + "print(len(a + b + a + b + a + b + a + b)); "
+            + "print(a + \"x\" + b == a + \"x\" + b); "
+            + "print(\"lit\" + \"eral\" + str(42) + \"!\"); "
+            + "let mut s = \"start\"; s += \"-\" + word() + \"-\" + word(); "
+            + "print(s); print((\"p\" + word()) + (\"q\" + word() + \"r\")); "
+            + "let ws = [\"x\", \"y\"]; print(ws[0] + ws[1] + ws[0]); "
+            + "print(\"\" + \"a\" + \"\" + \"b\" + \"\"); "
+            + "print(len(\"1\" + \"2\" + \"3\" + \"4\" + \"5\" + \"6\" + \"7\" + \"8\" + "
+            + "\"9\" + \"0\" + \"1\" + \"2\" + \"3\" + \"4\" + \"5\" + \"6\" + \"7\" + \"8\" "
+            + "+ \"9\" + \"0\")) }\n",
+        "let mut n = 0\nfn word() -> string { n = n + 1; "
+            + "return str(n) }\nfn main() { let a = \"a\"; "
+            + "print(a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a); "
+            + "print(\"-\" + word() + \"-\" + word()); "
+            + "let mut ws = [\"x\", \"y\"]; ws[0] += word() + \"-\" + word(); "
+            + "print(ws[0]) }\n",
+        "let g = 2 ^ 1\nlet mut n = 0\nfn next() -> int { n = n + 1; "
+            + "return n }\nfn main() { print(2 ^ 1); print(5 ^ 3); "
+            + "print(g); print(-5 ^ 3); print(next() ^ next()) }\n",
+        "fn f(n: int) -> int { return f(n + 1) }\nfn main() { let "
+            + "mut x = 5; let b = true; x = x; print(x == x); "
+            + "print(x < x); print(b == b); print(x); print(1) }\n",
+        "fn main() { let mut i = 0; while i == 0 { i = 1 }; "
+            + "if i == 1 { print(i) }; let f = 1.5; "
+            + "if f == 1.5 { print(f) }; let b = true; "
+            + "if b == true { print(b) } }\n"]
+    let wants = [0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    if len(labels) != len(sources)
+    || len(labels) != len(wants) {
+        fail("FAIL check_diff map/eval length drift")
+    }
+    let mut i = 0
+    while i < len(labels) {
+        let rc = check_diff_source("map/eval "
+            + labels[i], sources[i])
+        expect_rc("map/eval " + labels[i],
+            wants[i], rc)
+        i += 1
+    }
+    print("PASS check_diff map/eval corpus (proc_run)")
+}
+
 fn check_check_diff_corpus() {
     build_ache_check()
     check_diff_tree_files()
     check_diff_type_names()
     check_diff_positions()
     check_diff_diverging()
+    check_diff_minint_neg()
+    check_diff_map_eval()
 }
-// check_diff audit (run.sh at the time of porting): 622
-// mentions = 1 definition (line 937) + 1 comment (982) +
-// 620 call sites. By argument: 328 on the shared reject
-// file ($T/ache-reject.ache, rewritten by each reject()),
-// 271 on a named $T fixture, 10 with a loop variable in
-// the $T name, 3 on a $f loop variable (the examples/
-// compiler glob, the neg list, the shadow list), 7 on a
-// checked-in examples/ file, and 1 on "$1" inside the
-// deep_reject helper. Call sites undercount executions:
-// the glob, list and helper sites each expand to many
-// files.
-//
-// Ported here: the last 37 call sites (run.sh lines
-// 16646-16903, the array-search through bitwise2
-// regression blocks): 11 named fixtures and 26 reject
-// fixtures, sources verbatim and in order. The shell
-// originals stay authoritative; this is a shadow.
-//
-// Remaining 583 call sites, by blocker: 302 reject-file
-// sites are mechanical (the source sits in the preceding
-// reject() call) but belong to earlier sections; 260
-// named-$T sites need their fixture generation ported
-// with them (printf/heredoc/awk/cat earlier in the file,
-// often reused or mutated between checks and interleaved
-// with build/run/emit_diff assertions; 15 are std/*
-// drivers built by concatenating a std file with a main,
-// 2 are module-test entries needing sibling files); the
-// 10 var-in-name, 3 $f and 1 helper sites need their
-// loop/helper fixture generation; the 7 examples sites
-// are checked in and easy, but also earlier-section.
+// check_diff audit (run.sh at 998600b): 620 call sites.
+// Shadowed before this slice: 349 sites -- the examples/
+// compiler glob, type-name, position and diverging loops
+// (5 sites, many fixtures), 327 reject-file sites via the
+// reject corpus diff flags, 6 checked-in examples sites
+// already covered by the glob, and the 37-site tail corpus
+// below (its 26 reject fixtures duplicate reject-corpus
+// parity). Remaining was 271 sites, not 583: the earlier
+// 583 figure subtracted only the tail from 620 and missed
+// the corpora above. This slice ports the next 2 sites in
+// shell order (minint loop, neg list; 72 fixtures), leaving
+// 269: 260 named-$T, 5 var-in-name, 1 $f list, 1 examples
+// (modules/main), 1 deep_reject helper, 1 reject-file
+// (line 6793). Named-$T sites need their fixture generation
+// ported with them, often interleaved with build/run and
+// emit_diff assertions; 15 are std/* drivers built by
+// concatenating a std file with a main, 2 are module-test
+// entries needing sibling files.
 fn check_checker_agrees(label: string, path: string,
     self_bin: string, want_reject: bool) {
     let seed_rc = seed_run("check-diff seed " + label,
@@ -2056,6 +2385,271 @@ fn check_check_diff_tail() {
     print("PASS check_diff tail corpus (proc_run)")
 }
 
+// emit_diff differential, first portion of run.sh: the
+// emitter written in Ache must agree with the seed check
+// command on exit code (0 accept / 1 reject only) and
+// stderr byte for byte, write non-empty output exactly
+// when the seed accepts, and write nothing on rejection.
+// The check_diff tail above was already ported, so this
+// ports the emit_diff gap beside it: the named fixtures
+// of the first two emit blocks in run.sh (the second
+// block repeats the first; its unique falltrap, div8,
+// shadowctor and shadowbare fixtures are included once),
+// the CR line-ending fixtures, and the separator and
+// greediness corpora, whose check_diff assertions are
+// ported with their emit_diff ones (their parse-diff
+// assertions stay shell-only for now).
+// Fixture sources are verbatim from run.sh, in shell
+// order, with the accept/reject verdict pinned where
+// run.sh pins it by building, running or rejecting the
+// fixture. The examples/compiler emit glob stays
+// unported: emitting every compiler source would add
+// several seconds to a shadow runner that already runs
+// under the suite timeout. Shell originals stay
+// authoritative; this is a shadow.
+let mut ache_emit = ""
+
+fn build_ache_emit() {
+    ache_emit = scratch + "/ache-emit"
+    let rc = seed_run("build ache-emit",
+        ["build", "compiler/emit.ache", "-o", ache_emit],
+        "build-ache-emit.log")
+    expect_rc("build compiler/emit.ache", 0, rc)
+}
+
+// Mirror of run.sh emit_diff. Returns the shared exit
+// code so callers can pin the expected verdict.
+fn emit_diff(label: string, path: string) -> int {
+    let se = seed_run("emit check " + label,
+        ["check", path], "emit-seed.log")
+    let ee = run_child([ache_emit, path],
+        scratch + "/emit-self.log",
+        scratch + "/emit-self.log.err", root)
+    if se != ee {
+        fail("FAIL emit exit differs: " + label
+            + " seed=" + str(se) + " self=" + str(ee))
+    }
+    if se < 0 || se > 1 {
+        fail("FAIL emit exit not clean: " + label
+            + " (rc=" + str(se) + ")")
+    }
+    if read_file(scratch + "/emit-seed.log.err")
+        != read_file(scratch + "/emit-self.log.err") {
+        print("FAIL emit stderr differs: " + label)
+        print("--- seed")
+        print(read_file(scratch + "/emit-seed.log.err"))
+        print("--- self")
+        print(read_file(scratch + "/emit-self.log.err"))
+        exit(1)
+    }
+    if se == 0 && len(read_file(scratch
+        + "/emit-self.log")) == 0 {
+        fail("FAIL emit wrote nothing: " + label)
+    }
+    if se == 1 && len(read_file(scratch
+        + "/emit-self.log")) != 0 {
+        fail("FAIL emit wrote partial output: " + label)
+    }
+    return se
+}
+
+// One fixture through check_diff (when run.sh does) and
+// emit_diff, verdict pinned.
+fn check_emit_one(label: string, source: string,
+    want: int, with_check: bool) {
+    let path = scratch + "/emitdiff.ache"
+    write_file(path, source)
+    if with_check {
+        let crc = check_diff(label, path)
+        expect_rc("check " + label, want, crc)
+    }
+    let erc = emit_diff(label, path)
+    expect_rc("emit " + label, want, erc)
+}
+
+fn check_emit_fixtures() {
+    let labels = [
+        "emit1",
+        "emit2",
+        "cyclic",
+        "neg50",
+        "shadowcoll1",
+        "shadowcoll2",
+        "shadowcoll3",
+        "shadow",
+        "fieldowner",
+        "enumshadow",
+        "typename",
+        "forshadow",
+        "shadowty",
+        "voidarm",
+        "boolmatch",
+        "badcallee",
+        "lambda",
+        "exprstmt",
+        "exprtrap",
+        "badesc",
+        "escapes",
+        "falltrap",
+        "div8",
+        "shadowctor",
+        "shadowbare"
+    ]
+    let sources = [
+        "fn add(a: int, b: int) -> int { return a + b }\nfn greet(name: string) -> string { return \"hi \" + name }\nfn ratio(x: float) -> float { return x / 2.0 }\nfn neg(b: bool) -> bool { return !b }\nfn main() { print(add(1_000, 010)); print(greet(\"ache\")); print(ratio(3.0)); print(neg(true)); print(\"a\" == \"a\"); print(\"a\" != \"b\"); print(7 % 3); print(1 << 4); print(256 >> 2); print(-5); print(len(\"hello\")); eprint(true); eprint(1.5); print(str(42) + chr(33)) }\n",
+        "fn f() { return print(1) } fn main() { f(); return print(2) }\n",
+        "struct Node { next: Node }\nfn main() { print(1) }\n",
+        "fn f(s: string) -> string { return s } fn main() { print(len(f(nil))) }\n",
+        "enum E { A(int), B }\nlet mut x = 100\nlet mut x_1 = 200\nfn main() { print(match E.A(7) { E.A(x) => x + x_1, E.B => 0 }) }\n",
+        "fn main() { let x_1 = 10; let x = 1; if true { let x = 2; print(x + x_1) } }\n",
+        "fn main() { let x = 1; if true { let x = 2; let x_1 = 10; print(x + x_1) } }\n",
+        "fn main() { let x = 10; if true { let x = x + 1; print(x) } }\n",
+        "struct Other { v: int } struct Inner { v: string } struct Outer { inner: Inner } fn f() -> Inner { return Inner(\"s\") } fn main() { let o = Outer(Inner(\"t\")); print(o.inner.v); print(f().v) }\n",
+        "struct P { x: int } enum E { A, B } fn main() { let E = P(7); print(E.x) }\n",
+        "enum E { A, B } fn f(E: E) -> int { return match E { E.A => 1, E.B => 2 } } fn main() { let E = E.B; print(f(E)); print(match E { E.A => 10, E.B => 20 }) }\n",
+        "enum E { A, B } fn main() { for E in 0..match E.B { E.A => 1, E.B => 2 } { print(E) } }\n",
+        "let x = 1\nfn main() { if true { let x = \"s\"; print(x + \"!\") } print(x + 1); for x in [\"a\"] { print(x + \"b\") } print(x + 2) }\n",
+        "fn main() { let mut xs = [1]; match 1 { 1 => push(xs, 42), _ => push(xs, 0) } print(xs[0]) }\n",
+        "fn main() { print(match true { true => \"yes\", false => \"no\" }); print(match false { false => \"no\", true => \"yes\" }) }\n",
+        "fn main() { print((1)(nope)) }\n",
+        "fn main() { let f = |x| x + 1; print(f(1)) }\n",
+        "struct P { x: int }\nfn main() { [1, 2]; let mut x = 1; 1; x; P(1); \"s\"; 1.5; true; match 1 { 1 => 10, _ => 20 } x = 2; print(x) }\n",
+        "fn main() { 1 / 0; print(1) }\n",
+        "fn main() { print(\"a\\qb\") }\n",
+        "fn main() { print(\"a\\tb\\rc\") }\n",
+        "struct P { x: int } enum E { A(int), B } fn p() -> P { return P(1) } fn e() -> E { return E.A(2) } fn v() { print(3) } fn f() -> int { while true { } } fn main() { print(p().x); v() }\n",
+        "fn f() -> int { while true { } } fn main() { print(f()) }\n",
+        "enum E { A(int), B } fn main() { let E = 100; print(E); print(match E.A(7) { E.A(x) => x, E.B => 0 }) }\n",
+        "enum E { A(int), B } fn main() { let E = 5; let v = E.B; print(E) }\n"
+    ]
+    let wants = [0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 1]
+    let checks = [0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 1, 1]
+    let mut i = 0
+    while i < len(labels) {
+        check_emit_one(labels[i], sources[i], wants[i],
+            checks[i] == 1)
+        i += 1
+    }
+    print("PASS emit_diff fixture corpus (proc_run)")
+}
+
+// The checker and emitter mirrors scan CR line
+// endings the same way (run.sh CR loop).
+fn check_emit_cr() {
+    let labels = [
+        "crcomment",
+        "cronly",
+        "crlf",
+        "crdiag",
+        "crstring"
+    ]
+    let sources = [
+        "// comment\r fn main() { print(42) }\r",
+        "fn main() {\r print(42)\r}\r",
+        "fn main() {\r\n print(42)\r\n}\r\n",
+        "fn main() {\r print(@)\r}\r",
+        "fn main() { print(\"a\rb\") }\r"
+    ]
+    let wants = [0, 0, 0, 1, 0]
+    let mut i = 0
+    while i < len(labels) {
+        check_emit_one(labels[i], sources[i], wants[i],
+            true)
+        i += 1
+    }
+    print("PASS emit_diff CR corpus (proc_run)")
+}
+
+// Separator discipline: check_diff and emit_diff
+// per fixture, verdict pinned to
+// the accept/reject lists in run.sh.
+fn check_emit_sep() {
+    let sources = [
+        "fn f() -> int {\n return\n 5\n}\nfn main() { print(f()) }\n",
+        "fn g() {\n return\n print(99)\n}\nfn main() { g(); print(2) }\n",
+        "fn f() -> int { return 5 }\nfn main() { print(f()) }\n",
+        "fn main() { let x = 1 let y = 2; print(x) }\n",
+        "fn main() { print(1) print(2) }\n",
+        "fn main() { print(1); print(2); }\n",
+        "fn a() {} fn main() { if true { print(1) } print(2) }\n",
+        "fn main() { if true { print(1) }; print(2) }\n",
+        "fn main() { print(1);; print(2) }\n",
+        "fn main() { if false { print(1) }; else { print(2) } }\n",
+        "fn main() {\n if false { print(1) }\n else { print(2) }\n}\n",
+        "let x = 1 fn main() { print(x) }\n",
+        "let x = 1; fn main() { print(x) }\n",
+        "fn main() { let x = match 1 { 1 => 10 2 => 20, _ => 30 }\n print(x) }\n",
+        "fn main() { let x = match 1 { 1 => 10, 2 => 20, _ => 30 }\n print(x) }\n",
+        "struct P { x: int y: int }\nfn main() { print(1) }\n",
+        "enum E { A(int) B }\nfn main() { print(1) }\n",
+        "fn main() { while true { break print(1) } }\n",
+        "fn g() {\n return\n let x = 5\n print(x)\n}\nfn main() { g() }\n",
+        "fn main() { print(1) // hi\n print(2) }\n",
+        "fn main() { return"
+    ]
+    let wants = [1, 0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 0, 1]
+    let mut i = 0
+    while i < len(sources) {
+        check_emit_one("sep" + str(i + 1),
+            sources[i], wants[i], true)
+        i += 1
+    }
+    print("PASS emit_diff sep corpus (proc_run)")
+}
+
+// Greediness guards: check_diff and emit_diff
+// per fixture, verdict pinned to
+// the accept/reject lists in run.sh.
+fn check_emit_greedy() {
+    let sources = [
+        "fn main() {\n let x = 1\n -2\n print(x)\n}\n",
+        "fn main() {\n let x = match 0 - 1 {\n  1 => 10\n  -1 => 20\n , _ => 30\n }\n print(x)\n}\n",
+        "fn main() {\n let x = match 2 {\n  1 => 10\n  (2) => 20\n , _ => 30\n }\n print(x)\n}\n",
+        "fn main() {\n let xs = [1, 2]\n let y = xs\n [0]\n print(xs[1])\n}\n",
+        "fn main() {\n let x = 1 +\n 2\n print(x)\n}\n",
+        "fn main() {\n let x = (1\n -2)\n print(x)\n}\n",
+        "fn main() {\n print(1\n -2)\n}\n",
+        "fn main() {\n if true\n  && false {\n  print(1)\n } else {\n  print(2)\n }\n}\n",
+        "fn main() {\n let x = match 1\n  + 1 {\n  2 => 20\n , _ => 30\n }\n print(x)\n}\n",
+        "fn main() {\n print(match 0 - 1 {\n  1 => 10\n  -1 => 20\n , _ => 30\n })\n}\n",
+        "fn main() {\n let x = match 1 {\n  1 => 10 +\n   5\n , _ => 30\n }\n print(x)\n}\n",
+        "fn f() -> int {\n return 1\n -2\n}\nfn main() { print(f()) }\n",
+        "fn main() {\n if false { print(1) }\n else { print(2) }\n}\n",
+        "fn main() {\n for i in 0\n  ..3 {\n  print(i)\n }\n}\n",
+        "fn main() {\n let a = 1\n (2)\n print(a)\n}\n",
+        "fn main() {\n let x = 1\n\n // hi\n -2\n print(x)\n}\n",
+        "fn main() { let x = 1 - 2; print(x) }\n",
+        "struct P { x: int }\nfn main() {\n let p = P(1)\n let y = p\n .x\n print(y)\n}\n",
+        "fn main() {\n let x = 1\n +2\n print(x)\n}\n",
+        "fn main() {\n let mut x = 1\n x\n = 2\n print(x)\n}\n",
+        "fn main() {\n let x = match 1 {\n  1 => 10\n  + 5\n , _ => 30\n }\n print(x)\n}\n",
+        "fn main() {\n let xs = 0\n ..3\n print(1)\n}\n",
+        "fn main() {\n let x = 1\n ?\n print(x)\n}\n",
+        "let x = 1\n-2\nfn main() { print(x) }\n",
+        "struct P { x: int }\nfn main() {\n let p = P(1)\n let y = p\n ?.x\n print(y)\n}\n",
+        "fn main() {\n let mut i = 0\n while i < 1\n  && true {\n  i += 1\n }\n print(i)\n}\n"
+    ]
+    let wants = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0]
+    let mut i = 0
+    while i < len(sources) {
+        check_emit_one("greedy" + str(i + 1),
+            sources[i], wants[i], true)
+        i += 1
+    }
+    print("PASS emit_diff greedy corpus (proc_run)")
+}
+
+fn check_emit_corpus() {
+    // check_check_diff_tail, run just before this, built
+    // the self-hosted checker at this path.
+    ache_check = scratch + "/ache-check"
+    build_ache_emit()
+    check_emit_fixtures()
+    check_emit_cr()
+    check_emit_sep()
+    check_emit_greedy()
+}
+
 fn check_proc_corpus() {
     if seed == "" {
         seed = join_path("bootstrap/ache-linux-x86_64")
@@ -2081,6 +2675,7 @@ fn check_proc_corpus() {
     check_reject_corpus()
     check_accept_corpus()
     check_check_diff_tail()
+    check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
 }

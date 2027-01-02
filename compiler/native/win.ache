@@ -35,7 +35,11 @@
 // equality) and match over int/string/bool/float/enum with
 // literal, variant-binder and wildcard arms, checked
 // exhaustive here; proc_run (see
-// emit_rt_proc for the Windows mapping).
+// emit_rt_proc for the Windows mapping) and
+// arg/arg_count (see emit_rt_arg_init: the
+// GetCommandLineA string parsed with the standard
+// Windows quoting rules, so arguments proc_run quoted
+// for a child come back byte-identical in that child).
 // Arrays are locals only and maps locals or
 // map_new-initialized globals (the language has no
 // array or map type annotation, so neither can be a
@@ -170,6 +174,13 @@ let mut rt_map_keys_label = -1
 let mut rt_map_copy_label = -1
 let mut rt_proc_label = -1
 let mut proc_used = 0
+let mut rt_arg_label = -1
+let mut arg_used = 0
+let mut arg_iat_off = -1
+let mut arg_count_label = -1
+let mut arg_vec_label = -1
+let mut arg_empty_label = -1
+let mut trap_arg = -1
 let mut proc_path_label = -1
 let mut proc_nul_label = -1
 let mut proc_devnull_label = -1
@@ -3860,6 +3871,216 @@ fn emit_rt_proc() {
 }
 
 
+// ---- arg/arg_count runtime ----
+//
+// Entry-time parse of GetCommandLineA into an arena
+// vector of NUL-terminated strings; arg_count_label and
+// arg_vec_label hold the result for the dispatch in
+// call_win. The grammar is the standard Windows one
+// (the rules proc_run's quote_write encodes, so a
+// child launched through proc_run reads back exactly
+// the argv it was given): space and tab separate
+// arguments outside quotes; a quote toggles quoted
+// state and is not copied; a doubled quote inside
+// quoted state is one literal quote; a run of
+// backslashes before a quote halves, and an odd run
+// makes that quote literal instead of toggling; any
+// other backslash is literal. The first argument gets
+// no special program-name grammar, which keeps the
+// proc_run round trip exact. An empty command line is
+// one empty argument, so arg_count is never zero.
+// Bytes cross as ANSI, like proc_run's CreateProcessA
+// strings, so non-ASCII arguments follow the system
+// code page. Only programs calling arg or arg_count
+// import GetCommandLineA or run this; every other
+// image is unchanged.
+
+fn emit_rt_arg_init() {
+    label_define(rt_arg_label)
+    let have_src = label_new()
+    let skip_ws = label_new()
+    let skip_adv = label_new()
+    let skip_done = label_new()
+    let arg_start = label_new()
+    let arg_loop = label_new()
+    let check_bs = label_new()
+    let quote = label_new()
+    let toggle = label_new()
+    let backslash = label_new()
+    let bs_count = label_new()
+    let bs_done = label_new()
+    let bs_emit = label_new()
+    let bs_adv = label_new()
+    let bs_quote = label_new()
+    let bs_q_emit = label_new()
+    let bs_q_rest = label_new()
+    let bs_toggle = label_new()
+    let arg_end_ws = label_new()
+    let arg_end_all = label_new()
+    let finish = label_new()
+    // 5 pushes: rsp % 16 == 0; sub 48 keeps it there,
+    // with shadow space in [rsp, rsp+32) and the length
+    // slot at [rsp+32]. rbx = source cursor, r12 =
+    // destination cursor, r13 = vector, r14 = count,
+    // r15 = in-quote flag.
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_push(r14)
+    emit_push(r15)
+    emit_sub_rsp(48)
+    emit_call_iat(iat_label, arg_iat_off)
+    emit_alu_rr(0x85, rax, rax)
+    emit_jcc(5, have_src)
+    emit_lea_data(rax, arg_empty_label)
+    label_define(have_src)
+    emit_mov_rr(rbx, rax)
+    emit_mov_rr(rcx, rbx)
+    emit_call_rel(rt_strlen_label)
+    emit_mov_store_mem(rsp, 32, rax)
+    // Vector capacity len/2 + 2 entries (the densest
+    // packing is one-character arguments separated by
+    // one space), as (4 * len + 16) bytes.
+    emit_xor_rr(rdx, rdx)
+    emit_lea_indexed(rcx, rdx, rax, 2, 16)
+    emit_call_rel(rt_alloc_label)
+    emit_mov_rr(r13, rax)
+    emit_store_data(arg_vec_label, 0, rax)
+    // Parsed bytes plus one NUL per argument never
+    // exceed len + 1; two spare bytes keep the bound
+    // obvious.
+    emit_mov_load_mem(rcx, rsp, 32)
+    emit_alu_imm(0, rcx, 2)
+    emit_call_rel(rt_alloc_label)
+    emit_mov_rr(r12, rax)
+    emit_xor_rr(r14, r14)
+    label_define(skip_ws)
+    pr_load_byte(rax, rbx, 0)
+    emit_alu_imm(7, rax, 32)
+    emit_jcc(4, skip_adv)
+    emit_alu_imm(7, rax, 9)
+    emit_jcc(5, skip_done)
+    label_define(skip_adv)
+    emit_alu_imm(0, rbx, 1)
+    emit_jmp_rel(skip_ws)
+    label_define(skip_done)
+    emit_alu_rr(0x85, rax, rax)
+    emit_jcc(5, arg_start)
+    emit_alu_rr(0x85, r14, r14)
+    emit_jcc(5, finish)
+    emit_mov_store_mem(r13, 0, r12)
+    emit_mov_store_byte(r12, 0)
+    emit_alu_imm(0, r14, 1)
+    emit_jmp_rel(finish)
+    label_define(arg_start)
+    emit_mov_store_indexed(r13, r14, 3, 0, r12)
+    emit_alu_imm(0, r14, 1)
+    emit_xor_rr(r15, r15)
+    label_define(arg_loop)
+    pr_load_byte(rax, rbx, 0)
+    emit_alu_rr(0x85, rax, rax)
+    emit_jcc(4, arg_end_all)
+    emit_alu_rr(0x85, r15, r15)
+    emit_jcc(5, check_bs)
+    emit_alu_imm(7, rax, 32)
+    emit_jcc(4, arg_end_ws)
+    emit_alu_imm(7, rax, 9)
+    emit_jcc(4, arg_end_ws)
+    label_define(check_bs)
+    emit_alu_imm(7, rax, 92)
+    emit_jcc(4, backslash)
+    emit_alu_imm(7, rax, 34)
+    emit_jcc(4, quote)
+    emit_mov_store_byte(r12, 0)
+    emit_alu_imm(0, r12, 1)
+    emit_alu_imm(0, rbx, 1)
+    emit_jmp_rel(arg_loop)
+    label_define(quote)
+    emit_alu_rr(0x85, r15, r15)
+    emit_jcc(4, toggle)
+    pr_load_byte(rax, rbx, 1)
+    emit_alu_imm(7, rax, 34)
+    emit_jcc(5, toggle)
+    emit_mov_imm32(rax, 34)
+    emit_mov_store_byte(r12, 0)
+    emit_alu_imm(0, r12, 1)
+    emit_alu_imm(0, rbx, 2)
+    emit_jmp_rel(arg_loop)
+    label_define(toggle)
+    emit_alu_imm(6, r15, 1)
+    emit_alu_imm(0, rbx, 1)
+    emit_jmp_rel(arg_loop)
+    label_define(backslash)
+    // r8 = run length, r9 = the same for the advance
+    // after the emit loops consume r8.
+    emit_xor_rr(r8, r8)
+    label_define(bs_count)
+    // movzx eax, byte [rbx + r8]
+    emit_rex(false, false, true, false)
+    emit_u8(0x0F)
+    emit_u8(0xB6)
+    emit_modrm(0, rax, 4)
+    emit_sib(0, r8, rbx)
+    emit_alu_imm(7, rax, 92)
+    emit_jcc(5, bs_done)
+    emit_alu_imm(0, r8, 1)
+    emit_jmp_rel(bs_count)
+    label_define(bs_done)
+    emit_mov_rr(r9, r8)
+    emit_alu_imm(7, rax, 34)
+    emit_jcc(4, bs_quote)
+    label_define(bs_emit)
+    emit_alu_rr(0x85, r8, r8)
+    emit_jcc(4, bs_adv)
+    emit_mov_imm32(rax, 92)
+    emit_mov_store_byte(r12, 0)
+    emit_alu_imm(0, r12, 1)
+    emit_alu_imm(5, r8, 1)
+    emit_jmp_rel(bs_emit)
+    label_define(bs_adv)
+    emit_alu_rr(0x01, rbx, r9)
+    emit_jmp_rel(arg_loop)
+    label_define(bs_quote)
+    label_define(bs_q_emit)
+    emit_alu_imm(7, r8, 2)
+    emit_jcc(2, bs_q_rest)
+    emit_mov_imm32(rax, 92)
+    emit_mov_store_byte(r12, 0)
+    emit_alu_imm(0, r12, 1)
+    emit_alu_imm(5, r8, 2)
+    emit_jmp_rel(bs_q_emit)
+    label_define(bs_q_rest)
+    emit_alu_rr(0x01, rbx, r9)
+    emit_alu_imm(0, rbx, 1)
+    emit_alu_rr(0x85, r8, r8)
+    emit_jcc(4, bs_toggle)
+    emit_mov_imm32(rax, 34)
+    emit_mov_store_byte(r12, 0)
+    emit_alu_imm(0, r12, 1)
+    emit_jmp_rel(arg_loop)
+    label_define(bs_toggle)
+    emit_alu_imm(6, r15, 1)
+    emit_jmp_rel(arg_loop)
+    label_define(arg_end_ws)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_byte(r12, 0)
+    emit_alu_imm(0, r12, 1)
+    emit_jmp_rel(skip_ws)
+    label_define(arg_end_all)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_byte(r12, 0)
+    emit_alu_imm(0, r12, 1)
+    label_define(finish)
+    emit_store_data(arg_count_label, 0, r14)
+    emit_add_rsp(48)
+    emit_pop(r15)
+    emit_pop(r14)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
 fn emit_trap_call(msg: int, length: int) {
     if push_depth % 2 != 0 {
         emit_sub_rsp(8)
@@ -5365,6 +5586,33 @@ fn call_win(i: int, stmt_pos: bool) -> int {
         lower_pop(rcx)
         return 7
     }
+    if name == "arg_count" {
+        if nargs != 0 {
+            fail_win("arity arg_count")
+        }
+        emit_load_data(rax, arg_count_label, 0)
+        return 1
+    }
+    if name == "arg" {
+        if nargs != 1 {
+            fail_win("arity arg")
+        }
+        let t = expr_win(first_arg)
+        if t != 1 {
+            fail_win("argument type arg")
+        }
+        // Unsigned bound check, so a negative index
+        // traps with the same message as the seed.
+        emit_load_data(rcx, arg_count_label, 0)
+        emit_alu_rr(0x39, rax, rcx)
+        let ok = label_new()
+        emit_jcc(2, ok)
+        emit_trap_call(trap_arg, 24)
+        label_define(ok)
+        emit_load_data(rcx, arg_vec_label, 0)
+        emit_mov_load_indexed(rax, rcx, rax, 3, 0)
+        return 2
+    }
     if name == "proc_run" {
         if nargs != 8 {
             fail_win("arity proc_run")
@@ -6291,6 +6539,25 @@ fn needs_proc_win() -> bool {
     return false
 }
 
+// Same scan for arg/arg_count: GetCommandLineA, the
+// entry-time parse and its data slots only enter
+// programs that call either builtin.
+fn needs_arg_win() -> bool {
+    let mut i = 1
+    while i < len(nkind) {
+        if nkind[i] == "call" {
+            let f = nchild[i]
+            if f >= 0 && nkind[f] == "ident" &&
+               (ntext[f] == "arg" ||
+                ntext[f] == "arg_count") {
+                return true
+            }
+        }
+        i += 1
+    }
+    return false
+}
+
 fn lower_program_win(prog: int) {
     if needs_float_win(prog) {
         splice_float_runtime_win(prog)
@@ -6323,6 +6590,15 @@ fn lower_program_win(prog: int) {
             }
         }
     }
+    if needs_arg_win() {
+        arg_used = 1
+        // Appended after the proc_run set, whose IAT
+        // offsets are fixed from slot 3; the offset is
+        // recorded so arg-only and arg+proc_run images
+        // both call the right slot.
+        push(import_names, "GetCommandLineA")
+        arg_iat_off = 8 * (len(import_names) - 1)
+    }
     // .data layout: IAT, handle slots, trap messages,
     // globals, then string pool entries as lowering meets
     // them. String globals get a slot here and their pointer
@@ -6337,6 +6613,14 @@ fn lower_program_win(prog: int) {
     arena_off_label = dlabel_new()
     dlabel_define(arena_off_label)
     data_u64(0)
+    if arg_used == 1 {
+        arg_count_label = dlabel_new()
+        dlabel_define(arg_count_label)
+        data_u64(0)
+        arg_vec_label = dlabel_new()
+        dlabel_define(arg_vec_label)
+        data_u64(0)
+    }
     arena_base_label = dlabel_new()
     nl_label = pool_string("\n")
     trap_div0 = pool_trap("division by zero\n")
@@ -6357,6 +6641,10 @@ fn lower_program_win(prog: int) {
         proc_path_label = pool_string("PATH")
         proc_nul_label = pool_string("NUL")
         proc_devnull_label = pool_string("/dev/null")
+    }
+    if arg_used == 1 {
+        trap_arg = pool_trap("arg index out of bounds\n")
+        arg_empty_label = pool_string("")
     }
     let mut gi = 1
     while gi < len(glob_names) {
@@ -6406,6 +6694,7 @@ fn lower_program_win(prog: int) {
     rt_map_keys_label = label_new()
     rt_map_copy_label = label_new()
     rt_proc_label = label_new()
+    rt_arg_label = label_new()
     // Entry stub: rsp % 16 == 8 from the loader. A
     // frame register and a 48-byte frame (32 shadow
     // space plus alignment) make rsp % 16 == 0 before
@@ -6420,6 +6709,11 @@ fn lower_program_win(prog: int) {
     emit_mov_imm32(rcx, -12)
     emit_call_iat(iat_label, 0)
     emit_store_data(stderr_label, 0, rax)
+    if arg_used == 1 {
+        // Before global initializers, which may read
+        // arg/arg_count through expr_win.
+        emit_call_rel(rt_arg_label)
+    }
     gi = 1
     while gi < len(glob_names) {
         if glob_kinds[gi] == 2 {
@@ -6561,6 +6855,11 @@ fn lower_program_win(prog: int) {
     if proc_used == 1 {
         rt_begin = len(code)
         emit_rt_proc()
+        record_rt_unwind(rt_begin, len(code))
+    }
+    if arg_used == 1 {
+        rt_begin = len(code)
+        emit_rt_arg_init()
         record_rt_unwind(rt_begin, len(code))
     }
     let mut i = nchild[prog]

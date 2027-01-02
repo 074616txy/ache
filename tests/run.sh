@@ -60,15 +60,15 @@ stage0_hash=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' bootstrap/manife
 cp "$stage0_file" "$SEED"
 chmod 755 "$SEED"
 # Shadow test runner: tests/run.ache reimplements the pure
-# checks below and later in this file (sync guards, builtin
-# documentation, VS Code files, no C sources) plus a proc_run
-# corpus (examples, fixtures, pack/dump, the full reject
-# corpus with check_diff parity, accept and CLI cases) in
-# Ache, on shared runtime helpers. It runs in addition to
-# the shell originals, which stay
-# authoritative until the shadow has proven itself; delete
-# nothing yet. proc_run postdates the stage0 seed, so the
-# runner is built with the unified current compiler.
+# checks (sync guards, builtin documentation, VS Code files,
+# no C sources) plus a proc_run corpus (examples, fixtures,
+# pack/dump, the full reject corpus with check_diff parity,
+# accept and CLI cases) in Ache, on shared runtime helpers.
+# The pure checks are authoritative there now: their shell
+# originals are deleted, so a mismatch fails the suite here.
+# The proc_run corpus still runs in addition to its shell
+# originals below. proc_run postdates the stage0 seed, so
+# the runner is built with the unified current compiler.
 "$SEED" build tools/assemble-build.ache -o "$T/assemble-build" \
     || { echo "FAIL assemble-build build"; exit 1; }
 $TO "$T/assemble-build" > "$T/ache-build.ache" \
@@ -86,11 +86,14 @@ cat "$T/ache-test-runner.out"
 grep -Fxq 'PASS tests/run.ache shadow checks' "$T/ache-test-runner.out" \
     || { echo "FAIL tests/run.ache (no PASS line)"; exit 1; }
 # Shadow platform-real suite: tests/platform-real.ache
-# reimplements host detection, target selection and
-# probe cross-builds from tests/platform-real.sh. Real
-# hardware execution stays with the shell script until
-# subset drivers dispatch everything the shadow uses;
-# delete nothing yet.
+# reimplements host detection, target selection, probe
+# cross-builds and, on a matching host, probe execution
+# from tests/platform-real.sh. On this Linux host no
+# target matches, so execution reports SKIP; on macOS
+# arm64 the shadow builds for the Mac and executes the
+# macos-arm64 probes there. The shell script remains
+# authoritative for the wider probe set; delete
+# nothing yet.
 "$T/ache-unified" build --target linux-x86_64 \
     tests/platform-real.ache -o "$T/platform-real-runner" \
     || { echo "FAIL tests/platform-real.ache build"; exit 1; }
@@ -102,49 +105,6 @@ cat "$T/platform-real.out"
 grep -Fxq 'PASS tests/platform-real.ache shadow checks' \
     "$T/platform-real.out" \
     || { echo "FAIL tests/platform-real.ache (no PASS line)"; exit 1; }
-# Sync guard: the builtin name set is written in is_reserved in
-# check.ache and emit.ache, plus each subset driver. The native
-# compiler runs the checker, so lower.ache keeps no copy. Adding
-# a builtin to fewer than all copies must fail here.
-awk '/fn is_reserved\(name: string\)/,/^}/' compiler/check.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-check.txt"
-awk '/fn is_reserved\(name: string\)/,/^}/' compiler/emit.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-emit.txt"
-diff "$T/ache-names-check.txt" "$T/ache-names-emit.txt" || { echo "FAIL builtin names drift: check vs emit.ache"; exit 1; }
-out=$(uniq -d "$T/ache-names-check.txt") || { echo "FAIL duplicate builtin name (rc=$?)"; exit 1; }
-[ -z "$out" ] || { echo "FAIL duplicate builtin name"; exit 1; }
-# The subset target drivers each keep their own is_reserved
-# copy (builtin names plus the reserved type words): a name
-# the checker reserves must reject on every target too, even
-# where the driver does not dispatch that builtin.
-for d in win mac linux wasi riscv freebsd android; do
-    awk '/fn is_reserved/,/^}/' "compiler/native/$d.ache" | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort -u | grep -vx -e array -e bool -e float -e int -e map -e never -e string -e void > "$T/ache-names-$d.txt"
-    diff "$T/ache-names-check.txt" "$T/ache-names-$d.txt" || { echo "FAIL builtin names drift: check vs $d.ache"; exit 1; }
-done
-# Same drift guard for the reserved words held for the type
-# foundation (seed, check.ache, emit.ache, native lower) and
-# the reserved type names (seed, check.ache, emit.ache): a
-# name reserved in fewer than all of them is a front end that
-# accepts a declaration the others reject.
-awk '/fn is_reserved_word/,/^}/' compiler/check.ache | grep -o '"[A-Za-z_][A-Za-z0-9_]*"' | tr -d '"' | sort > "$T/ache-words-check.txt"
-awk '/fn is_reserved_word/,/^}/' compiler/emit.ache | grep -o '"[A-Za-z_][A-Za-z0-9_]*"' | tr -d '"' | sort > "$T/ache-words-emit.txt"
-awk '/fn check_reserved_word/,/^}/' compiler/native/lower.ache | grep -o '"[A-Za-z_][A-Za-z0-9_]*"' | tr -d '"' | sort > "$T/ache-words-lower.txt"
-for f in check emit lower; do
-    diff "$T/ache-words-check.txt" "$T/ache-words-"$f.txt || { echo "FAIL reserved words drift: check vs $f"; exit 1; }
-done
-awk '/fn is_reserved_type_name/,/^}/' compiler/check.ache | grep -o '"[A-Za-z_][A-Za-z0-9_]*"' | tr -d '"' | sort > "$T/ache-types-check.txt"
-awk '/fn is_reserved_type_name/,/^}/' compiler/emit.ache | grep -o '"[A-Za-z_][A-Za-z0-9_]*"' | tr -d '"' | sort > "$T/ache-types-emit.txt"
-for f in check emit; do
-    diff "$T/ache-types-check.txt" "$T/ache-types-"$f.txt || { echo "FAIL reserved type names drift: check vs $f"; exit 1; }
-done
-# Same drift guard for the global-initializer walk depth limit, which
-# is also written three times (seed, check.ache, emit.ache): a long
-# call chain from a global initializer must hit the same limit in all
-# three, or emit rejects programs check accepts.
-for f in compiler/check.ache compiler/emit.ache; do
-    grep -Eo 'init_depth > [0-9]+' "$f"
-done > "$T/ache-init-depth.txt"
-out=$(sort -u "$T/ache-init-depth.txt" | wc -l) || { echo "FAIL init_depth limit drift (rc=$?)"; exit 1; }
-out2=$(wc -l < "$T/ache-init-depth.txt") || { echo "FAIL init_depth limit drift (rc=$?)"; exit 1; }
-[ "$out" -eq 1 ] && [ "$out2" -eq 2 ] || { echo "FAIL init_depth limit drift"; cat "$T/ache-init-depth.txt"; exit 1; }
 # Same drift guard for the .acheb format constants: FORMAT.md is
 # the specification independent readers are written from, so its
 # kind table, magic, version, CRC/FNV parameters and caps must
@@ -13392,12 +13352,6 @@ with open(os.path.join(out, "manifest"), "w") as f:
     f.write("\n".join(manifest) + "\n")
 print("docs snippets: %d extracted" % len(manifest))
 PYEOF
-# The builtin list in docs/language.md must name every builtin:
-# a new builtin that is not documented fails here.
-while read -r docs_name; do
-    grep -q "\`$docs_name(" docs/language.md \
-        || { echo "FAIL builtin $docs_name not documented in docs/language.md"; exit 1; }
-done < "$T/ache-names-check.txt"
 mkdir -p "$T/docs-sh/bootstrap" "$T/docs-sh/examples"
 cp "$stage0_file" "$T/docs-sh/bootstrap/"
 chmod 755 "$T/docs-sh/bootstrap/ache-linux-x86_64"
@@ -13897,7 +13851,11 @@ for src in \
     'fn main() { print(proc_run("x", "", "", "", "", [], 0, 0)) }' \
     'fn main() { print(proc_run(["x"], 1, "", "", "", [], 0, 0)) }' \
     'fn main() { print(proc_run(["x"], "", "", "", "", [1], 0, 0)) }' \
-    'fn main() { print(proc_run(["x"], "", "", "", "", [], "0", 0)) }'; do
+    'fn main() { print(proc_run(["x"], "", "", "", "", [], "0", 0)) }' \
+    'fn main() { print(arg()) }' \
+    'fn main() { print(arg(1, 2)) }' \
+    'fn main() { print(arg("x")) }' \
+    'fn main() { print(arg_count(1)) }'; do
     printf '%s\n' "$src" > "$T/ache-win-bad.ache"
     rc=0; "$T/ache-win" build --target windows-x86_64 \
         "$T/ache-win-bad.ache" -o "$T/ache-win-keep.exe" \
@@ -14342,6 +14300,100 @@ PYEOF
 else
     echo "SKIP win proc_run structural (python3 not found)"
 fi
+# arg/arg_count widen the subset the same opt-in way: a
+# program using them imports GetCommandLineA after the
+# base three (IAT 40 bytes) and carries the trap
+# message; combined with proc_run it appends after the
+# CreateProcessA set (18 names, IAT 152 bytes), so a
+# proc_run-only image keeps its exact imports above.
+cat > "$T/ache-win-args.ache" <<'EOF'
+fn main() -> int {
+    print(arg_count())
+    print(arg(0))
+    return 0
+}
+EOF
+$TO "$T/ache-win" build --target windows-x86_64 \
+    "$T/ache-win-args.ache" -o "$T/ache-win-args.exe"
+$TO "$T/ache-win" build --target windows-x86_64 \
+    "$T/ache-win-args.ache" -o "$T/ache-win-args2.exe"
+cmp "$T/ache-win-args.exe" "$T/ache-win-args2.exe"
+cat > "$T/ache-win-args-proc.ache" <<'EOF'
+fn main() -> int {
+    print(proc_run([arg(1), "hello world"], "", "", "",
+        "", [], 0, 0))
+    return 0
+}
+EOF
+$TO "$T/ache-win" build --target windows-x86_64 \
+    "$T/ache-win-args-proc.ache" \
+    -o "$T/ache-win-args-proc.exe"
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-win-args.exe" \
+    "$T/ache-win-args-proc.exe" <<'PYEOF' || { echo "FAIL win arg structure"; exit 1; }
+import struct, sys
+def imports(path):
+    d = open(path, "rb").read()
+    def u32(o): return struct.unpack_from("<I", d, o)[0]
+    def u64(o): return struct.unpack_from("<Q", d, o)[0]
+    pe = u32(0x3C); opt = pe + 24
+    dirs = [(u32(opt + 112 + 8*i), u32(opt + 116 + 8*i))
+            for i in range(16)]
+    secs = []
+    for i in range(4):
+        so = opt + 240 + 40 * i
+        secs.append((u32(so + 8), u32(so + 12),
+                     u32(so + 16), u32(so + 20)))
+    def rva_off(rva):
+        for vsize, va, raw, ptr in secs:
+            if va <= rva < va + max(vsize, raw):
+                return ptr + (rva - va)
+        raise SystemExit(f"{path}: RVA {rva:#x} unmapped")
+    def cstr(rva):
+        off = rva_off(rva)
+        end = d.find(b"\0", off, off + 256)
+        return d[off:end].decode("ascii", "strict")
+    off = rva_off(dirs[1][0])
+    oft, stamp, fwd, name_rva, ft = \
+        struct.unpack_from("<IIIII", d, off)
+    if cstr(name_rva) != "kernel32.dll":
+        raise SystemExit(f"{path}: DLL name")
+    names = []
+    ilt, iat = rva_off(oft), rva_off(ft)
+    for j in range(32):
+        v, w = u64(ilt + 8*j), u64(iat + 8*j)
+        if w != v:
+            raise SystemExit(f"{path}: ILT/IAT disagree")
+        if v == 0: break
+        names.append(cstr((v & 0x7FFFFFFF) + 2))
+    return d, dirs[12][1], names
+d, iat_size, names = imports(sys.argv[1])
+want = ["GetStdHandle", "WriteFile", "ExitProcess",
+        "GetCommandLineA"]
+if names != want:
+    raise SystemExit(f"arg imports {names}")
+if iat_size != 40:
+    raise SystemExit(f"arg IAT size {iat_size}, want 40")
+if b"arg index out of bounds\n" not in d:
+    raise SystemExit("arg trap message not in image")
+d, iat_size, names = imports(sys.argv[2])
+want = ["GetStdHandle", "WriteFile", "ExitProcess",
+        "CreateProcessA", "CreateFileA", "CloseHandle",
+        "GetLastError", "GetEnvironmentStringsA",
+        "FreeEnvironmentStringsA", "WaitForSingleObject",
+        "GetExitCodeProcess", "TerminateProcess",
+        "SetHandleInformation", "CreateJobObjectA",
+        "AssignProcessToJobObject", "TerminateJobObject",
+        "ResumeThread", "GetCommandLineA"]
+if names != want:
+    raise SystemExit(f"arg+proc imports {names}")
+if iat_size != 152:
+    raise SystemExit(
+        f"arg+proc IAT size {iat_size}, want 152")
+PYEOF
+else
+    echo "SKIP win arg structural (python3 not found)"
+fi
 echo "PASS windows target driver"
 # Mach-O writer: compiler/native/macho.ache lays out an arm64
 # macOS executable (LC_MAIN, dyld and libSystem declared, raw
@@ -14718,6 +14770,54 @@ $TO "$T/ache-mac" "$T/ache-mac-proc.ache" \
 cmp "$T/ache-mac-proc" "$T/ache-mac-proc2"
 grep -aq 'PATH' "$T/ache-mac-proc" || {
     echo "FAIL mac proc_run runtime not emitted"; exit 1; }
+# Host builtins lower on macos-arm64 too: arg/arg_count,
+# env_get, pid, clear, read_file/write_file,
+# is_file/file_size, mkdir_all and array parameters --
+# everything tests/platform-real.ache uses, so the
+# shadow builds for a real Mac and executes its probes
+# there. Here it only cross-builds (deterministically);
+# the trap and stream-name strings prove the runtime
+# was emitted. Real execution is platform-real's job.
+cat > "$T/ache-mac-host.ache" <<'EOF'
+fn shout(xs: [string]) -> int {
+    let mut n = 0
+    for x in xs {
+        print(x)
+        n += 1
+    }
+    return n
+}
+fn main() -> int {
+    print(arg_count())
+    print(arg(1))
+    print(env_get("ACHE_HOST_TEST"))
+    print(pid() > 0)
+    let mut xs = ["a", "b"]
+    print(shout(xs))
+    clear(xs)
+    print(len(xs))
+    print(mkdir_all("/tmp/ache-mac-host/a"))
+    print(write_file("/tmp/ache-mac-host/a/f.txt", "x"))
+    print(is_file("/tmp/ache-mac-host/a/f.txt"))
+    print(file_size("/tmp/ache-mac-host/a/f.txt"))
+    print(read_file("/tmp/ache-mac-host/a/f.txt"))
+    return 0
+}
+EOF
+$TO "$T/ache-mac" build --target macos-arm64 \
+    "$T/ache-mac-host.ache" -o "$T/ache-mac-host"
+$TO "$T/ache-mac" "$T/ache-mac-host.ache" \
+    "$T/ache-mac-host2"
+cmp "$T/ache-mac-host" "$T/ache-mac-host2"
+grep -aq 'arg index out of bounds' "$T/ache-mac-host" || {
+    echo "FAIL mac host runtime not emitted"; exit 1; }
+grep -aq '/dev/stdout' "$T/ache-mac-host" || {
+    echo "FAIL mac host std names not emitted"; exit 1; }
+# The platform-real shadow itself cross-builds for
+# macos-arm64 with the unified compiler.
+$TO "$T/ache-unified" build --target macos-arm64 \
+    tests/platform-real.ache -o "$T/platform-real-mac" \
+    || { echo "FAIL platform-real.ache macos build"; exit 1; }
 rc=0; "$T/ache-mac" "$T/ache-mac-fib.ache" \
     "$T/ache-mac-fib" > /dev/null 2> "$T/ache-cli.err" || rc=$?
 [ $rc -eq 2 ] || { echo "FAIL mac overwrite rc=$rc"; exit 1; }
@@ -14819,6 +14919,20 @@ for src in \
     'fn main() { print(len(1)) }' \
     'fn main() { for i in 0..3 { print(i) } }' \
     'fn main() { print(nope) }' \
+    'fn main() { print(arg("x")) }' \
+    'fn main() { print(arg_count(1)) }' \
+    'fn main() { print(env_get(1)) }' \
+    'fn main() { print(read_file(1)) }' \
+    'fn main() { print(write_file("a")) }' \
+    'fn main() { print(write_file("a", 1)) }' \
+    'fn main() { print(is_file(1)) }' \
+    'fn main() { print(file_size("a", "b")) }' \
+    'fn main() { print(mkdir_all(1)) }' \
+    'fn main() { print(pid(1)) }' \
+    'fn main() { let xs = [1]; clear(xs) }' \
+    'fn main() { let mut xs = [1]; print(clear(xs)) }' \
+    'fn f(xs: [float]) -> int { return len(xs) } fn main() { print(1) }' \
+    'fn f(xs: [string]) -> int { return len(xs) } fn main() { print(f([1])) }' \
     'fn main() { print(9223372036854775808) }' \
     'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
     'fn main(x: int) { print(x) }' \
@@ -16716,7 +16830,8 @@ for src in \
 done
 # A declaration type whose node text is empty (fn, array and
 # builtin container types) is named in every subset driver's
-# diagnostic, never left blank after "type ".
+# diagnostic, never left blank after "type ". macos-arm64
+# accepts [int] parameters, so it skips the array case.
 for spec in \
   "windows-x86_64|windows" "macos-arm64|macos" \
   "linux-arm64|linux" "wasm32-wasi|wasm" \
@@ -16728,6 +16843,7 @@ for spec in \
       "type [int]|fn take(xs: [int]) -> int { return len(xs) } fn main() { print(0) }" \
       "type map|fn take(m: map[string,int]) -> int { return map_len(m) } fn main() { print(0) }"; do
         want="$prefix subset: ${pair%%|*}"; src=${pair#*|}
+        if [ "$target" = macos-arm64 ] && [ "${pair%%|*}" = "type [int]" ]; then continue; fi
         printf '%s\n' "$src" > "$T/ache-typename-bad.ache"
         rc=0; "$T/ache-unified" build --target "$target" \
             "$T/ache-typename-bad.ache" -o "$T/ache-typename.out" \
@@ -17914,21 +18030,10 @@ else
     python3 tests/pkg_driver.py "$SEED" "$T" \
         || { echo "FAIL pkg driver"; exit 1; }
 fi
-# VS Code extension: manifest paths exist, JSON is strict, and the
-# TextMate grammar tokenizes its fixtures to the asserted scopes.
-# python3/node checks are guarded like the pty check above; the
-# file checks run everywhere.
-for f in editors/vscode/package.json \
-         editors/vscode/extension.js \
-         editors/vscode/language-configuration.json \
-         editors/vscode/syntaxes/ache.tmLanguage.json \
-         editors/vscode/snippets/ache.json; do
-    [ -f "$f" ] || { echo "FAIL vscode extension missing $f"; exit 1; }
-done
-grep -Fq '"id": "ache"' editors/vscode/package.json \
-    || { echo "FAIL vscode extension language id"; exit 1; }
-grep -Fq '"path": "./syntaxes/ache.tmLanguage.json"' editors/vscode/package.json \
-    || { echo "FAIL vscode extension grammar path"; exit 1; }
+# VS Code extension: JSON is strict, and the TextMate grammar
+# tokenizes its fixtures to the asserted scopes. The manifest
+# file/id/path checks live in tests/run.ache. python3/node
+# checks are guarded like the pty check above.
 if command -v python3 > /dev/null 2>&1; then
     $TO python3 editors/vscode/test/check_grammar.py \
         || { echo "FAIL vscode grammar"; exit 1; }
@@ -17948,13 +18053,9 @@ if command -v python3 > /dev/null 2>&1 && command -v bwrap > /dev/null 2>&1; the
 else
     echo "SKIP mcp server (needs python3 and bubblewrap)"
 fi
-# Segment 2 goals: no C sources remain, the compiler stays
-# within the size budget, and a cold self-compile finishes
-# inside the time budget on this machine.
-c_left=$(find . \( -name '*.c' -o -name '*.h' \) ! -path './.git/*' ! -path './tools/ache-mcp/samples/*' || true)
-[ -z "$c_left" ] || { echo "FAIL C sources remain:"; echo "$c_left"; exit 1; }
-[ ! -e seed/ache.c ] && [ ! -e seed/native_build.c ] || { echo "FAIL seed C remains"; exit 1; }
-echo "PASS no C sources outside tools/ache-mcp/samples"
+# Segment 2 goals: the compiler stays within the size budget,
+# and a cold self-compile finishes inside the time budget on
+# this machine. (No C sources is checked in tests/run.ache.)
 {
     awk '/^fn main\(\)/{exit} {print}' compiler/check.ache
     awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/elf.ache
