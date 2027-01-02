@@ -7229,6 +7229,24 @@ bcd
 1" ] || { echo "FAIL slice array"; "$T/ache-slicearray"; exit 1; }
 check_diff "$T/ache-slicearray.ache"
 emit_diff "$T/ache-slicearray.ache"
+# slice takes [float] and [bool] arrays too: the element slots
+# are copied like [int]/[string]. The stage0 seed still rejects
+# these, so this runs the self-hosted checker/emitter directly
+# instead of check_diff/emit_diff.
+printf 'fn main() { let xs: [float] = [1.5, 2.5, 3.5]; let mut mid = slice(xs, 1, 3); print(len(mid)); print(mid[0]); print(mid[1]); mid[0] = 9.5; push(mid, 4.5); print(xs[1]); print(len(xs)); print(len(slice(xs, 3, 3))); let bs: [bool] = [true, false, true]; let cs = slice(bs, 0, 2); print(len(cs)); print(cs[0]); print(cs[1]); print(len(slice(bs, 1, 1))) }\n' > "$T/ache-slicefloatbool.ache"
+"$T/ache-check" "$T/ache-slicefloatbool.ache" > /dev/null
+"$T/ache-emit" "$T/ache-slicefloatbool.ache" > "$T/ache-slicefloatbool.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-slicefloatbool" "$T/ache-slicefloatbool.c"
+[ "$("$T/ache-slicefloatbool")" = "2
+2.5
+3.5
+2.5
+3
+0
+2
+1
+0
+0" ] || { echo "FAIL slice float/bool array"; "$T/ache-slicefloatbool"; exit 1; }
 # out-of-range array bounds trap at runtime with string slice's
 # message, constant bounds included
 for bad_slice in 'slice([1, 2], 0, 5)' 'slice([1, 2], -1, 1)' 'slice([1, 2], 2, 1)' 'slice(["a"], 0, 2)' 'slice("ab", 0, 5)'; do

@@ -3447,7 +3447,7 @@ fn infer_compute(idx: int) -> int {
             }
             if ntext[f] == "slice" && nnext[f] >= 0 {
                 let st = infer(nnext[f])
-                if st == 6 || st == 9 {
+                if is_array_ty(st) {
                     return st
                 }
                 return 3
@@ -7083,7 +7083,7 @@ fn check_call(idx: int) {
         }
         let a0 = nnext[f]
         let t = infer(a0)
-        if t != 3 && t != 6 && t != 9 && t != 5 {
+        if t != 3 && !is_array_ty(t) && t != 5 {
             check_die("slice needs a string or array:", name)
         }
         let at = infer(nnext[a0])
@@ -11956,7 +11956,7 @@ fn gen_call(idx: int) {
         let a0 = nnext[f]
         let ty = infer(a0)
         let mut fn_name = "ache_slice"
-        if ty == 6 || ty == 9 {
+        if is_array_ty(ty) {
             fn_name = "ache_slice_array"
         }
         let seq = gen_arg_temps(a0)
