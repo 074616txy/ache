@@ -2177,6 +2177,7 @@ fn check_check_diff_corpus() {
     check_diff_named_traits()
     check_diff_patterns()
     check_diff_named_defer()
+    check_diff_named_async()
     check_diag_golden()
     check_diff_interp()
 }
@@ -2629,6 +2630,207 @@ fn check_diff_named_defer() {
     expect_rc("defer-order", 0,
         check_diff_source("defer-order", "fn fail() -> Option[int] {\n    defer print(\"fail defer\")\n    let none: Option[int] = None\n    let v = none?\n    return Some(v)\n}\nfn snap() -> int {\n    let mut x = 10\n    defer { x = 99; print(x) }\n    return x\n}\nfn nested() {\n    defer {\n        print(\"outer body\")\n        defer print(\"inner defer\")\n        print(\"outer end\")\n    }\n    print(\"nested main\")\n}\nfn lam() -> int {\n    let f = |y: int| -> int {\n        defer print(\"lam defer\")\n        return y + 1\n    }\n    defer print(\"fn defer\")\n    return f(41)\n}\nfn main() {\n    print(match fail() { Some(v) => v, None => -1 })\n    print(snap())\n    nested()\n    print(lam())\n}\n"))
     print("PASS check_diff named defer corpus (proc_run)")
+fn check_diff_named_async() {
+    // Async, Future, channel and timer fixtures from
+    // run.sh, in shell order, with the async and chan
+    // diag_golden rows. Their emit_diff, build/run,
+    // pack and trap assertions stay in the shell; the
+    // check_diff lines move here and the verdict is
+    // pinned as the shell pins it (bad loops reject,
+    // trap fixtures accept and trap at run time).
+    // examples/async.ache and examples/channels.ache
+    // are already covered by the examples glob above.
+    diag_golden("async", "1:47",
+        "fn f() -> int { return 1 }; fn main() { print(await f()) }\n")
+    expect_rc("async-bad 1", 1,
+        check_diff_source("async-bad 1", "async fn f() -> int { return 1 }; fn g() -> int { return await f() }; fn main() { print(g()) }\n"))
+    expect_rc("async-bad 2", 1,
+        check_diff_source("async-bad 2", "async fn f() -> int { return 1 }; fn main() { print(f()) }\n"))
+    expect_rc("async-bad 3", 1,
+        check_diff_source("async-bad 3", "fn f() -> int { return 1 }; fn main() { spawn f() }\n"))
+    expect_rc("async-bad 4", 1,
+        check_diff_source("async-bad 4", "fn main() { yield }\n"))
+    expect_rc("async-bad 5", 1,
+        check_diff_source("async-bad 5", "async fn main() { print(1) }\n"))
+    expect_rc("async-bad 6", 1,
+        check_diff_source("async-bad 6", "async fn id[T](x: T) -> T { return x }; fn main() { print(1) }\n"))
+    expect_rc("async-bad 7", 1,
+        check_diff_source("async-bad 7", "async fn f() -> int { defer { yield } return 1 }; fn main() { print(await f()) }\n"))
+    expect_rc("async-bad 8", 1,
+        check_diff_source("async-bad 8", "async fn f() -> int { return 1 }; async fn g() -> int { defer { print(await f()) } return 2 }; fn main() { print(await g()) }\n"))
+    expect_rc("async-bad 9", 1,
+        check_diff_source("async-bad 9", "async fn f() -> int { return 1 }; async fn g() -> int { let h = |x: int| -> int { return await f() } return h(1) }; fn main() { print(await g()) }\n"))
+    expect_rc("async-bad 10", 1,
+        check_diff_source("async-bad 10", "fn main() { let async = 1 }\n"))
+    expect_rc("async-bad 11", 1,
+        check_diff_source("async-bad 11", "fn main() { let await = 1 }\n"))
+    expect_rc("async-bad 12", 1,
+        check_diff_source("async-bad 12", "fn main() { let spawn = 1 }\n"))
+    expect_rc("async-bad 13", 1,
+        check_diff_source("async-bad 13", "fn main() { let yield = 1 }\n"))
+    expect_rc("async-drain", 0,
+        check_diff_source("async-drain", "async fn tick(n: int) -> int {\n    if n == 0 { return 0 }\n    yield\n    print(n)\n    return await tick(n - 1)\n}\nasync fn bg() {\n    yield\n    print(\"bg\")\n}\nfn main() -> int {\n    spawn bg()\n    print(await tick(2))\n    return 0\n}\n"))
+    expect_rc("future", 0,
+        check_diff_source("future", "struct Box { f: Future[int] }\nasync fn work(n: int) -> int { yield; return n * 10 }\nasync fn greet() -> string { yield; return \"hi\" }\nasync fn bg() { yield; print(\"bg\") }\nasync fn waiter(f: Future[int], tag: string) -> int {\n    let v = await f\n    print(tag)\n    return v\n}\nasync fn outer() -> Future[int] {\n    let f = spawn work(7)\n    return f\n}\nfn id[T](x: Future[T]) -> Future[T] { return x }\nfn main() {\n    let f: Future[int] = spawn work(4)\n    let g = spawn greet()\n    let b = Box(id(f))\n    let a = spawn waiter(b.f, \"a\")\n    let c = spawn waiter(f, \"c\")\n    print(\"spawned\")\n    print(await g)\n    print(await a)\n    print(await c)\n    print(await f)\n    let v = spawn bg()\n    await v\n    let h = await outer()\n    print(await h)\n    print(await spawn work(1))\n}\n"))
+    expect_rc("future-match", 0,
+        check_diff_source("future-match", "async fn a() -> int { return 1 }\nasync fn b() -> int { return 2 }\nfn main() {\n    let f = match 2 { 1 => spawn a(), _ => spawn b() }\n    print(await f)\n    let c = match 1 { 1 => chan[int](1), _ => chan[int](2) }\n    send(c, 9)\n    print(match recv(c) { Some(n) => n, None => 0 })\n}\n"))
+    expect_rc("future-bad 1", 1,
+        check_diff_source("future-bad 1", "async fn f() -> int { return 1 }; fn main() { print(await 1) }\n"))
+    expect_rc("future-bad 2", 1,
+        check_diff_source("future-bad 2", "fn f() -> int { return 1 }; fn main() { let x = spawn f(); print(await x) }\n"))
+    expect_rc("future-bad 3", 1,
+        check_diff_source("future-bad 3", "struct P { x: int }; async fn f() -> P { return P(1) }; fn main() { let x = spawn f(); print(1) }\n"))
+    expect_rc("future-bad 4", 1,
+        check_diff_source("future-bad 4", "async fn f() -> [int] { return [1] }; fn main() { let x = spawn f(); print(1) }\n"))
+    expect_rc("future-bad 5", 1,
+        check_diff_source("future-bad 5", "async fn f() -> int { return 1 }; fn main() { let x: Future[string] = spawn f(); print(await x) }\n"))
+    expect_rc("future-bad 6", 1,
+        check_diff_source("future-bad 6", "async fn f() -> int { return 1 }; fn g() -> int { let x = spawn f(); return 1 }; fn main() { print(g()) }\n"))
+    expect_rc("future-bad 7", 1,
+        check_diff_source("future-bad 7", "async fn f() -> int { return 1 }; async fn g() -> int { defer { let x = spawn f() } return 2 }; fn main() { print(await g()) }\n"))
+    expect_rc("future-bad 8", 1,
+        check_diff_source("future-bad 8", "fn main() { let Future = 1 }\n"))
+    expect_rc("future-bad 9", 1,
+        check_diff_source("future-bad 9", "struct Future { x: int }; fn main() { print(1) }\n"))
+    expect_rc("future-bad 10", 1,
+        check_diff_source("future-bad 10", "async fn f() -> int { return 1 }; fn main() { let x = spawn f(); print(x) }\n"))
+    expect_rc("future-bad 11", 1,
+        check_diff_source("future-bad 11", "async fn f() -> int { return 1 }; fn main() { let x = spawn f(); print(x == x) }\n"))
+    expect_rc("future-bad 12", 1,
+        check_diff_source("future-bad 12", "fn main() { let x: Future[int] = 1; print(1) }\n"))
+    expect_rc("future-bad 13", 1,
+        check_diff_source("future-bad 13", "fn main() { let x: Future[Future[int]] = 1; print(1) }\n"))
+    expect_rc("future-bad 14", 1,
+        check_diff_source("future-bad 14", "enum E { A(Future[int]) }; fn main() { print(1) }\n"))
+    expect_rc("future-bad 15", 1,
+        check_diff_source("future-bad 15", "async fn a() -> int { return 1 }; async fn b() -> string { return \"x\" }; fn main() { let f = match 1 { 1 => spawn a(), _ => spawn b() }; print(await f) }\n"))
+    expect_rc("future-bad 16", 1,
+        check_diff_source("future-bad 16", "async fn a() -> int { return 1 }; fn main() { let c = chan[int](1); select { send(c, await a()) => { print(1) } default => { print(2) } } }\n"))
+    expect_rc("future-bad 17", 1,
+        check_diff_source("future-bad 17", "async fn a() -> int { return 1 }; fn main() { let c = chan[int](1); select { send(c, spawn a()) => { print(1) } default => { print(2) } } }\n"))
+    expect_rc("future-dead", 0,
+        check_diff_source("future-dead", "async fn stuck(c: chan[int]) -> int {\n    return match recv(c) { Some(n) => n, None => 0 }\n}\nfn main() {\n    let c = chan[int](0)\n    let f = spawn stuck(c)\n    print(await f)\n}\n"))
+    diag_golden("chan", "1:22",
+        "fn f(c: chan[int]) { send(c, 1) }; fn main() { print(1) }\n")
+    expect_rc("chan-bad 1", 1,
+        check_diff_source("chan-bad 1", "fn main() { let c = chan[int](1); send(c, \"x\") }\n"))
+    expect_rc("chan-bad 2", 1,
+        check_diff_source("chan-bad 2", "fn main() { let c = chan[int](1); send(1, 1) }\n"))
+    expect_rc("chan-bad 3", 1,
+        check_diff_source("chan-bad 3", "fn main() { let c = chan[int](1); send(c) }\n"))
+    expect_rc("chan-bad 4", 1,
+        check_diff_source("chan-bad 4", "struct P { x: int }; fn main() { let c = chan[P](1); print(1) }\n"))
+    expect_rc("chan-bad 5", 1,
+        check_diff_source("chan-bad 5", "fn main() { let c = chan[int,string](1); print(1) }\n"))
+    expect_rc("chan-bad 6", 1,
+        check_diff_source("chan-bad 6", "fn f(c: chan[string]) { close(c) }; fn main() { f(chan[int](1)) }\n"))
+    expect_rc("chan-bad 7", 1,
+        check_diff_source("chan-bad 7", "fn f() -> chan[string] { return chan[int](1) }; fn main() { print(1) }\n"))
+    expect_rc("chan-bad 8", 1,
+        check_diff_source("chan-bad 8", "fn main() { let c: chan[string] = chan[int](1); print(1) }\n"))
+    expect_rc("chan-bad 9", 1,
+        check_diff_source("chan-bad 9", "fn main() { let c = chan[int](1); print(c) }\n"))
+    expect_rc("chan-bad 10", 1,
+        check_diff_source("chan-bad 10", "fn main() { let c = chan[int](1); print(c == c) }\n"))
+    expect_rc("chan-bad 11", 1,
+        check_diff_source("chan-bad 11", "enum E { C(chan[int]) }; fn main() { print(1) }\n"))
+    expect_rc("chan-bad 12", 1,
+        check_diff_source("chan-bad 12", "fn main() { let f: fn(chan[int]) -> int = |x: int| -> int { return x } print(1) }\n"))
+    expect_rc("chan-bad 13", 1,
+        check_diff_source("chan-bad 13", "fn main() { let c = chan[int](1); let f = |x: int| -> int { close(c); return x } print(f(1)) }\n"))
+    expect_rc("chan-bad 14", 1,
+        check_diff_source("chan-bad 14", "fn f(c: chan[int]) { send(c, 1) }; fn main() { print(1) }\n"))
+    expect_rc("chan-bad 15", 1,
+        check_diff_source("chan-bad 15", "async fn f(c: chan[int]) { defer { send(c, 1) } yield }; fn main() { print(1) }\n"))
+    expect_rc("chan-bad 16", 1,
+        check_diff_source("chan-bad 16", "fn f(c: chan[int]) { select { recv(c) => { print(1) } } }; fn main() { print(1) }\n"))
+    expect_rc("chan-bad 17", 1,
+        check_diff_source("chan-bad 17", "async fn f(c: chan[int]) { defer { select { recv(c) => { print(1) } } } yield }; fn main() { print(1) }\n"))
+    expect_rc("chan-bad 18", 1,
+        check_diff_source("chan-bad 18", "fn f(c: chan[int]) -> int { return match recv(c) { Some(n) => n, None => 0 } }; fn main() { print(1) }\n"))
+    expect_rc("chan-bad 19", 1,
+        check_diff_source("chan-bad 19", "fn main() { let c = chan[int](1.5); print(1) }\n"))
+    expect_rc("chan-bad 20", 1,
+        check_diff_source("chan-bad 20", "fn main() { let a = chan[int](1); let b = chan[int](1); select { v = recv(a) => { print(1) } send(b, match recv(a) { Some(n) => n, None => 0 }) => { print(2) } } }\n"))
+    expect_rc("chan-bad 21", 1,
+        check_diff_source("chan-bad 21", "fn main() { select { } }\n"))
+    expect_rc("chan-bad 22", 1,
+        check_diff_source("chan-bad 22", "fn main() { select { default => { print(1) } } }\n"))
+    expect_rc("chan-bad 23", 1,
+        check_diff_source("chan-bad 23", "fn main() { let c = chan[int](1); select { recv(c) => { print(1) } default => { print(2) } default => { print(3) } } }\n"))
+    expect_rc("chan-bad 24", 1,
+        check_diff_source("chan-bad 24", "fn main() { let c = chan[int](1); select { default => { print(2) } recv(c) => { print(1) } } }\n"))
+    expect_rc("chan-bad 25", 1,
+        check_diff_source("chan-bad 25", "fn main() { let c = chan[int](1); select { chan = recv(c) => { print(1) } } }\n"))
+    expect_rc("chan-bad 26", 1,
+        check_diff_source("chan-bad 26", "fn main() { let chan = 1 }\n"))
+    expect_rc("chan-bad 27", 1,
+        check_diff_source("chan-bad 27", "fn main() { let select = 1 }\n"))
+    expect_rc("chan-bad 28", 1,
+        check_diff_source("chan-bad 28", "fn main() { let send = 1 }\n"))
+    expect_rc("chan-bad 29", 1,
+        check_diff_source("chan-bad 29", "fn main() { let recv = 1 }\n"))
+    expect_rc("chan-bad 30", 1,
+        check_diff_source("chan-bad 30", "fn main() { let close = 1 }\n"))
+    expect_rc("chan-bad 31", 1,
+        check_diff_source("chan-bad 31", "fn main() { let c = chan[int](1); print(len(c)) }\n"))
+    expect_rc("chan-bad 32", 1,
+        check_diff_source("chan-bad 32", "fn main() { let c = chan[int](1); let d = copy(c) print(1) }\n"))
+    expect_rc("chan-bad 33", 1,
+        check_diff_source("chan-bad 33", "struct P { c: chan[int] }; fn main() { let p = P(chan[string](1)) print(1) }\n"))
+    expect_rc("chan-flow", 0,
+        check_diff_source("chan-flow", "struct Box { c: chan[int] }\nlet g = chan[string](1)\nfn make() -> chan[bool] { return chan[bool](1) }\nfn shut[T](c: chan[T]) { close(c) }\nasync fn sender(c: chan[int]) {\n    send(c, 1)\n    send(c, 2)\n    send(c, 3)\n    close(c)\n}\nasync fn sinkf(c: chan[float]) {\n    print(match recv(c) { Some(x) => x + 1.5, None => -1.0 })\n}\nasync fn sinks(c: chan[string]) {\n    print(match recv(c) { Some(s) => len(s), None => -1 })\n}\nasync fn compute() -> float { return 2.5 }\nasync fn showf(f: Future[float]) {\n    let v = await f\n    print(v + 1.5)\n}\nfn main() {\n    let c = chan[int](2)\n    spawn sender(c)\n    print(match recv(c) { Some(n) => n, None => -1 })\n    print(match recv(c) { Some(n) => n, None => -1 })\n    print(match recv(c) { Some(n) => n, None => -1 })\n    print(match recv(c) { Some(n) => n, None => -1 })\n    print(match recv(c) { Some(n) => n, None => -1 })\n    let b = Box(chan[int](1))\n    send(b.c, 7)\n    print(match recv(b.c) { Some(n) => n, None => -1 })\n    shut(b.c)\n    send(g, \"g\")\n    print(match recv(g) { Some(s) => s, None => \"none\" })\n    let f = chan[float](1)\n    send(f, 1.5)\n    print(match recv(f) { Some(x) => x, None => 0.0 })\n    let bo = make()\n    defer close(bo)\n    send(bo, true)\n    print(match recv(bo) { Some(x) => x, None => false })\n    let pf = chan[float](1)\n    send(pf, 2.5)\n    spawn sinkf(pf)\n    let ps = chan[string](1)\n    send(ps, \"hello\")\n    spawn sinks(ps)\n    spawn showf(spawn compute())\n}\n"))
+    expect_rc("chan-select", 0,
+        check_diff_source("chan-select", "async fn feeder(c: chan[int], v: int) { send(c, v); print(\"fed\") }\nfn main() {\n    let a = chan[int](1)\n    let b = chan[int](1)\n    send(a, 1)\n    send(b, 2)\n    select {\n        v = recv(a) => { print(match v { Some(n) => n, None => -1 }) }\n        v = recv(b) => { print(match v { Some(n) => n, None => -1 }) }\n        default => { print(\"none\") }\n    }\n    print(match recv(b) { Some(n) => n, None => -1 })\n    select {\n        v = recv(a) => { print(\"got\") }\n        default => { print(\"default\") }\n    }\n    spawn feeder(a, 3)\n    select {\n        v = recv(a) => { print(match v { Some(n) => n, None => -1 }) }\n        v = recv(b) => { print(\"b\") }\n    }\n    send(b, 4)\n    print(match recv(b) { Some(n) => n, None => -1 })\n    let mut i = 0\n    while i < 3 {\n        select {\n            send(a, i) => { print(\"sent\"); break }\n            default => { print(\"full\") }\n        }\n        i += 1\n    }\n    print(i)\n    print(match recv(a) { Some(n) => n, None => -1 })\n    while true {\n        select {\n            v = recv(a) => { print(\"got\"); break }\n            default => { print(\"default\"); break }\n        }\n    }\n}\n"))
+    expect_rc("chan-claim", 0,
+        check_diff_source("chan-claim", "async fn feeder(c: chan[int], v: int) { send(c, v) }\nasync fn receiver(c: chan[int], name: string) {\n    let v = recv(c)\n    print(name + str(match v { Some(n) => n, None => -1 }))\n}\nasync fn closer(c: chan[int]) { yield; close(c); print(\"closed\") }\nfn main() {\n    let a = chan[int](0)\n    let b = chan[int](0)\n    spawn feeder(b, 2)\n    select {\n        v = recv(a) => { print(\"a\") }\n        v = recv(b) => { print(match v { Some(n) => n, None => -1 }) }\n    }\n    spawn feeder(a, 1)\n    print(match recv(a) { Some(n) => n, None => -1 })\n    let c = chan[int](0)\n    spawn receiver(c, \"r\")\n    spawn receiver(c, \"s\")\n    send(c, 1)\n    send(c, 2)\n    let d = chan[int](0)\n    spawn closer(d)\n    select {\n        send(d, 9) => { print(\"sent\") }\n        v = recv(d) => { print(match v { Some(n) => n, None => -1 }) }\n    }\n}\n"))
+    expect_rc("chan-trap 1", 0,
+        check_diff_source("chan-trap 1", "fn main() { let c = chan[int](1); close(c); send(c, 1) }\n"))
+    expect_rc("chan-trap 2", 0,
+        check_diff_source("chan-trap 2", "fn main() { let c = chan[int](0); close(c); close(c) }\n"))
+    expect_rc("chan-trap 3", 0,
+        check_diff_source("chan-trap 3", "fn main() { let c = chan[int](0); print(match recv(c) { Some(n) => n, None => -1 }) }\n"))
+    expect_rc("chan-trap 4", 0,
+        check_diff_source("chan-trap 4", "fn main() { let c = chan[int](-1); print(1) }\n"))
+    expect_rc("chan-trap-blocked", 0,
+        check_diff_source("chan-trap-blocked", "async fn sender(c: chan[int]) { send(c, 1); print(\"sent\") }\nasync fn closer(c: chan[int]) { yield; close(c); print(\"closed\") }\nfn main() {\n    let c = chan[int](0)\n    spawn sender(c)\n    spawn closer(c)\n    print(\"main\")\n}\n"))
+    expect_rc("timers", 0,
+        check_diff_source("timers", "async fn sleeper(c: chan[string], name: string, ms: int) {\n    sleep_ms(ms)\n    send(c, name)\n}\nasync fn ticker(c: chan[int]) {\n    sleep_ms(30)\n    send(c, 1)\n    sleep_ms(30)\n    send(c, 2)\n}\nasync fn peer() { print(\"peer\") }\nasync fn deferred() {\n    defer { sleep_ms(20); print(\"deferred woke\") }\n    print(\"deferred body\")\n}\nfn main() {\n    let c = chan[string](2)\n    spawn sleeper(c, \"long\", 300)\n    spawn sleeper(c, \"short\", 30)\n    print(\"spawned\")\n    print(match recv(c) { Some(s) => s, None => \"none\" })\n    print(match recv(c) { Some(s) => s, None => \"none\" })\n    let eq = chan[string](2)\n    spawn sleeper(eq, \"first\", 40)\n    spawn sleeper(eq, \"second\", 40)\n    print(match recv(eq) { Some(s) => s, None => \"none\" })\n    print(match recv(eq) { Some(s) => s, None => \"none\" })\n    let slow = chan[int](1)\n    spawn ticker(slow)\n    select {\n        v = recv(slow) => { print(\"early\") }\n        timeout(10) => { print(\"timed out\") }\n    }\n    print(match recv(slow) { Some(n) => n, None => -1 })\n    select {\n        v = recv(slow) => { print(match v { Some(n) => n, None => -1 }) }\n        timeout(1000) => { print(\"late timeout\") }\n    }\n    let ready = chan[int](1)\n    send(ready, 7)\n    select {\n        timeout(0) => { print(\"timeout0\") }\n        v = recv(ready) => { print(match v { Some(n) => n, None => -1 }) }\n    }\n    select {\n        timeout(9223372036854775807) => { print(\"huge timeout\") }\n        v = recv(ready) => { print(\"empty\") }\n        send(ready, 8) => { print(\"sent8\") }\n    }\n    spawn peer()\n    sleep_ms(0)\n    print(\"main after 0\")\n    spawn deferred()\n    print(\"main done\")\n}\n"))
+    expect_rc("timers-drain", 0,
+        check_diff_source("timers-drain", "async fn napper() { sleep_ms(30); print(\"napper woke\") }\nfn main() { spawn napper(); print(\"main\") }\n"))
+    expect_rc("timers-yield", 0,
+        check_diff_source("timers-yield", "let mut done = false\nasync fn yielder() {\n    while !done { yield }\n    print(\"yielder done\")\n}\nasync fn setter() {\n    sleep_ms(30)\n    done = true\n    print(\"setter woke\")\n}\nfn main() {\n    spawn yielder()\n    spawn setter()\n    print(\"main\")\n}\n"))
+    expect_rc("timers-bad 1", 1,
+        check_diff_source("timers-bad 1", "fn main() { let c = chan[int](1); select { recv(c) => { print(1) } timeout(5) => { print(2) } timeout(6) => { print(3) } } }\n"))
+    expect_rc("timers-bad 2", 1,
+        check_diff_source("timers-bad 2", "fn main() { let c = chan[int](1); select { recv(c) => { print(1) } timeout(5) => { print(2) } default => { print(3) } } }\n"))
+    expect_rc("timers-bad 3", 1,
+        check_diff_source("timers-bad 3", "fn main() { let c = chan[int](1); select { recv(c) => { print(1) } default => { print(3) } timeout(5) => { print(2) } } }\n"))
+    expect_rc("timers-bad 4", 1,
+        check_diff_source("timers-bad 4", "fn main() { let c = chan[int](1); select { recv(c) => { print(1) } timeout() => { print(2) } } }\n"))
+    expect_rc("timers-bad 5", 1,
+        check_diff_source("timers-bad 5", "fn main() { let c = chan[int](1); select { recv(c) => { print(1) } timeout(5, 6) => { print(2) } } }\n"))
+    expect_rc("timers-bad 6", 1,
+        check_diff_source("timers-bad 6", "fn main() { let c = chan[int](1); select { recv(c) => { print(1) } timeout(\"x\") => { print(2) } } }\n"))
+    expect_rc("timers-bad 7", 1,
+        check_diff_source("timers-bad 7", "fn main() { let c = chan[int](1); select { recv(c) => { print(1) } timeout(1.5) => { print(2) } } }\n"))
+    expect_rc("timers-bad 8", 1,
+        check_diff_source("timers-bad 8", "fn main() { let c = chan[int](1); select { recv(c) => { print(1) } x = timeout(5) => { print(2) } } }\n"))
+    expect_rc("timers-bad 9", 1,
+        check_diff_source("timers-bad 9", "fn main() { select { timeout(5) => { print(2) } } }\n"))
+    expect_rc("timers-bad 10", 1,
+        check_diff_source("timers-bad 10", "fn main() { let c = chan[int](1); select { recv(c) => { print(1) } timeout(match recv(c) { Some(n) => n, None => 0 }) => { print(2) } } }\n"))
+    expect_rc("timers-bad 11", 1,
+        check_diff_source("timers-bad 11", "async fn f(c: chan[int]) { select { recv(c) => { print(1) } timeout(await g()) => { print(2) } } }; async fn g() -> int { return 5 }; fn main() { print(1) }\n"))
+    expect_rc("timers-bad 12", 1,
+        check_diff_source("timers-bad 12", "fn main() { let c = chan[int](1); select { send(c, sleep_ms(1)) => { print(1) } timeout(5) => { print(2) } } }\n"))
+    expect_rc("timers-bad 13", 1,
+        check_diff_source("timers-bad 13", "fn main() { let c = chan[int](1); select { recv(c) => { print(1) } timeout(sleep_ms(1)) => { print(2) } } }\n"))
+    expect_rc("timers-trap 1", 0,
+        check_diff_source("timers-trap 1", "async fn f() { sleep_ms(-1) } fn main() { spawn f() }\n"))
+    expect_rc("timers-trap 2", 0,
+        check_diff_source("timers-trap 2", "fn main() { let c = chan[int](0); select { recv(c) => { print(1) } timeout(-1) => { print(2) } } }\n"))
+    print("PASS check_diff named async corpus (proc_run)")
 }
 
 fn diag_golden(label: string, pos: string,
