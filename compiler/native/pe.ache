@@ -4,7 +4,12 @@
 // the encoded code and the import directory for kernel32.dll
 // (GetStdHandle, WriteFile, ExitProcess), a read+write .data
 // section holding the IAT, handle slots, strings and globals,
-// and an empty base-relocation block. No linker, no import
+// and an empty base-relocation block. When the driver records
+// unwind entries (win.ache does; the demo does not), a
+// read-only .pdata section sits between .text and .data
+// holding the RUNTIME_FUNCTION table the exception directory
+// points at, followed by the UNWIND_INFO blobs (.xdata
+// content) those entries reference. No linker, no import
 // library: every byte is laid out here and written with
 // write_bytes.
 //
@@ -21,9 +26,11 @@
 //
 // Layout: headers fill the first 0x200 file bytes (DOS header
 // and stub, PE signature at 0x80, COFF header, 240-byte PE32+
-// optional header, two section headers), then .text raw data
-// at file offset 0x200 mapped at RVA 0x1000, then .data raw
-// data mapped at the next section-aligned RVA. Timestamps,
+// optional header, two or three section headers -- three
+// exactly fill the header page), then .text raw data
+// at file offset 0x200 mapped at RVA 0x1000, then the
+// optional .pdata and .data raw data, each mapped at the
+// next section-aligned RVA. Timestamps,
 // checksum and every padding byte are zero, so two runs write
 // identical bytes.
 
@@ -522,6 +529,47 @@ fn emit_add_rsp(imm: int) {
     emit_alu_imm(0, rsp, imm)
 }
 
+// sub rsp, imm with stack probing when imm exceeds one
+// page: the Win64 ABI requires every page of a large
+// stack allocation to be touched in descending order,
+// or the allocation can jump over the guard page into
+// uncommitted stack and fault on first use. The probe
+// loop touches rsp-4096, rsp-8192, ... while above the
+// target, then the target itself; it clobbers only the
+// volatile rax and r11, so argument registers and any
+// expression pushes already on the stack survive. The
+// sequence is 39 bytes; unwind prolog sizes count it.
+// Allocations of one page or less need no probe: the
+// next push or call touches the guard page itself.
+fn emit_sub_rsp_probed(imm: int) {
+    if imm > 4096 {
+        let loop_top = label_new()
+        let final = label_new()
+        // lea r11, [rsp - imm]  (probe target)
+        emit_lea_mem(r11, rsp, -imm)
+        // mov rax, rsp
+        emit_mov_rr(rax, rsp)
+        label_define(loop_top)
+        // sub rax, 4096
+        emit_alu_imm(5, rax, 4096)
+        // cmp rax, r11; jbe final
+        emit_alu_rr(0x39, rax, r11)
+        emit_jcc(6, final)
+        // cmp byte [rax], 0  (read-touch the page)
+        emit_u8(0x80)
+        emit_modrm(0, 7, rax)
+        emit_u8(0)
+        emit_jmp_rel(loop_top)
+        label_define(final)
+        // cmp byte [r11], 0  (touch the target page)
+        emit_rex(false, false, false, true)
+        emit_u8(0x80)
+        emit_modrm(0, 7, r11)
+        emit_u8(0)
+    }
+    emit_sub_rsp(imm)
+}
+
 // F7 group: not=2 neg=3 div=6 idiv=7.
 fn emit_unary(n: int, reg: int) {
     emit_rex(true, false, false, reg >= 8)
@@ -710,16 +758,214 @@ fn push_section(name: string, vsize: int, rva: int,
     push_u32(chars)
 }
 
+
+// ---- unwind tables (.pdata / .xdata) ----
+//
+// The driver records one entry per non-leaf function:
+// code offsets of its first and one-past-last byte, its
+// prolog size in bytes, its fixed frame allocation, and
+// the nonvolatile registers its prolog pushes (packed
+// four bits per register, first push in the low nibble,
+// x86 encoding numbers). Frame-register facts travel in
+// the uw_cur_* globals, set by the caller before
+// uw_record and reset by it: uw_cur_fpreg is the frame
+// register number or 0, uw_cur_frame_off its offset
+// from the final rsp in 16-byte units (the UNWIND_INFO
+// field, so at most 15), and uw_cur_alloc_off /
+// uw_cur_fpreg_off the prolog offsets at which the
+// allocation and the frame-register setup complete
+// (the CodeOffset of their unwind codes). Entries must
+// be recorded in ascending code order, which emission
+// order already is. With no entries recorded the image
+// keeps its two-section shape and an empty exception
+// directory, as the standalone demo does.
+let mut uw_begin = []
+let mut uw_end = []
+let mut uw_prolog = []
+let mut uw_frame = []
+let mut uw_push_pack = []
+let mut uw_push_n = []
+let mut uw_fpreg = []
+let mut uw_frame_off = []
+let mut uw_alloc_off = []
+let mut uw_fpreg_off = []
+let mut uw_cur_fpreg = 0
+let mut uw_cur_frame_off = 0
+let mut uw_cur_alloc_off = 0
+let mut uw_cur_fpreg_off = 0
+
+fn uw_record(begin: int, end: int, prolog: int,
+             frame: int, push_pack: int, push_n: int) {
+    push(uw_begin, begin)
+    push(uw_end, end)
+    push(uw_prolog, prolog)
+    push(uw_frame, frame)
+    push(uw_push_pack, push_pack)
+    push(uw_push_n, push_n)
+    push(uw_fpreg, uw_cur_fpreg)
+    push(uw_frame_off, uw_cur_frame_off)
+    push(uw_alloc_off, uw_cur_alloc_off)
+    push(uw_fpreg_off, uw_cur_fpreg_off)
+    uw_cur_fpreg = 0
+    uw_cur_frame_off = 0
+    uw_cur_alloc_off = 0
+    uw_cur_fpreg_off = 0
+}
+
+// Unwind code slots the frame allocation takes:
+// UWOP_ALLOC_SMALL up to 128 bytes, UWOP_ALLOC_LARGE
+// with a scaled 16-bit size up to 512 KiB, and the
+// 32-bit form past that.
+fn uw_alloc_slots(frame: int) -> int {
+    if frame == 0 {
+        return 0
+    }
+    if frame <= 128 {
+        return 1
+    }
+    if frame / 8 <= 65535 {
+        return 2
+    }
+    return 3
+}
+
+fn uw_code_count(i: int) -> int {
+    let mut n = uw_alloc_slots(uw_frame[i]) + uw_push_n[i]
+    if uw_fpreg[i] != 0 {
+        n += 1
+    }
+    return n
+}
+
+// One UNWIND_INFO blob: 4-byte header plus the code
+// slots, padded to an even slot count.
+fn uw_blob_size(i: int) -> int {
+    let n = uw_code_count(i)
+    return 4 + 2 * ((n + 1) / 2 * 2)
+}
+
+fn uw_pdata_size() -> int {
+    let mut total = 12 * len(uw_begin)
+    let mut i = 0
+    while i < len(uw_begin) {
+        total += uw_blob_size(i)
+        i += 1
+    }
+    return total
+}
+
+fn uw_push_reg(i: int, j: int) -> int {
+    return (uw_push_pack[i] >> (4 * j)) & 15
+}
+
+// Prolog offset at which push j completes. Pushes are
+// the first prolog instructions; r8-r15 pushes take a
+// REX byte, the rest are one byte.
+fn uw_push_off(i: int, j: int) -> int {
+    let mut off = 0
+    let mut k = 0
+    while k <= j {
+        if uw_push_reg(i, k) >= 8 {
+            off += 2
+        } else {
+            off += 1
+        }
+        k += 1
+    }
+    return off
+}
+
+// Serialize the RUNTIME_FUNCTION table and the
+// UNWIND_INFO blobs into the file image at the current
+// position. Codes are written in descending prolog
+// offset order, as the format requires: allocation,
+// frame-register setup, then pushes in reverse order.
+fn push_unwind_tables(pdata_rva: int) {
+    let n = len(uw_begin)
+    let mut blob_off = 12 * n
+    let mut i = 0
+    while i < n {
+        push_u32(text_rva + uw_begin[i])
+        push_u32(text_rva + uw_end[i])
+        push_u32(pdata_rva + blob_off)
+        blob_off += uw_blob_size(i)
+        i += 1
+    }
+    i = 0
+    while i < n {
+        // Version 1, no handler flags; prolog size; code
+        // count; frame register and its scaled offset.
+        push_u8(1)
+        push_u8(uw_prolog[i])
+        push_u8(uw_code_count(i))
+        push_u8((uw_frame_off[i] << 4) | uw_fpreg[i])
+        let frame = uw_frame[i]
+        if frame > 0 && frame <= 128 {
+            // UWOP_ALLOC_SMALL, info = (size - 8) / 8.
+            push_u16(uw_alloc_off[i] | (2 << 8) |
+                (((frame - 8) / 8) << 12))
+        } else if frame > 128 && frame / 8 <= 65535 {
+            // UWOP_ALLOC_LARGE info 0: next slot is the
+            // allocation size divided by 8.
+            push_u16(uw_alloc_off[i] | (1 << 8))
+            push_u16(frame / 8)
+        } else if frame > 128 {
+            // UWOP_ALLOC_LARGE info 1: next two slots
+            // are the unscaled 32-bit size.
+            push_u16(uw_alloc_off[i] | (1 << 8) |
+                (1 << 12))
+            push_u16(frame)
+            push_u16(frame >> 16)
+        }
+        if uw_fpreg[i] != 0 {
+            // UWOP_SET_FPREG.
+            push_u16(uw_fpreg_off[i] | (3 << 8))
+        }
+        let mut j = uw_push_n[i] - 1
+        while j >= 0 {
+            // UWOP_PUSH_NONVOL, info = register number.
+            push_u16(uw_push_off(i, j) |
+                (uw_push_reg(i, j) << 12))
+            j -= 1
+        }
+        if uw_code_count(i) % 2 != 0 {
+            push_u16(0)
+        }
+        i += 1
+    }
+}
+
 // Lay out the whole image in bytes. Returns false when a
 // label is undefined, duplicated, or out of rel32 range.
 fn build() -> bool {
     let file_align = 0x200
     let text_vsize = len(code)
     let text_raw = align_up(text_vsize, file_align)
-    data_rva = text_rva + align_up(text_vsize, 0x1000)
+    // The .pdata section, when unwind entries exist,
+    // sits between .text and .data; its size depends
+    // only on the recorded metadata, so data_rva is
+    // known before label patching needs it.
+    let uw_n = len(uw_begin)
+    let pdata_vsize = uw_pdata_size()
+    let pdata_raw = align_up(pdata_vsize, file_align)
+    let mut pdata_rva = 0
+    let mut pdata_ptr = 0
+    if uw_n > 0 {
+        pdata_rva = text_rva +
+            align_up(text_vsize, 0x1000)
+        pdata_ptr = file_align + text_raw
+        data_rva = pdata_rva +
+            align_up(pdata_vsize, 0x1000)
+    } else {
+        data_rva = text_rva +
+            align_up(text_vsize, 0x1000)
+    }
     let data_vsize = len(data) + arena_bytes
     let data_raw = align_up(len(data), file_align)
-    let data_ptr = file_align + text_raw
+    let mut data_ptr = file_align + text_raw
+    if uw_n > 0 {
+        data_ptr = pdata_ptr + pdata_raw
+    }
     if !patch_labels() {
         return false
     }
@@ -773,7 +1019,11 @@ fn build() -> bool {
     push_u16(0)
     // COFF header.
     push_u16(0x8664)
-    push_u16(2)
+    if uw_n > 0 {
+        push_u16(3)
+    } else {
+        push_u16(2)
+    }
     push_u32(0)
     push_u32(0)
     push_u32(0)
@@ -784,7 +1034,7 @@ fn build() -> bool {
     push_u8(0)
     push_u8(0)
     push_u32(text_raw)
-    push_u32(data_raw)
+    push_u32(data_raw + pdata_raw)
     push_u32(arena_bytes)
     push_u32(text_rva)
     push_u32(text_rva)
@@ -809,12 +1059,19 @@ fn build() -> bool {
     push_u64(0x1000)
     push_u32(0)
     push_u32(16)
-    // Data directories: import, base reloc and IAT are the
-    // only ones this image has.
+    // Data directories: import, exception (when unwind
+    // entries exist), base reloc and IAT are the only
+    // ones this image has. The exception directory
+    // covers the RUNTIME_FUNCTION table only, not the
+    // UNWIND_INFO blobs after it.
     push_dir(0, 0)
     push_dir(text_rva + import_dir_off, 40)
     push_dir(0, 0)
-    push_dir(0, 0)
+    if uw_n > 0 {
+        push_dir(pdata_rva, 12 * uw_n)
+    } else {
+        push_dir(0, 0)
+    }
     push_dir(0, 0)
     push_dir(text_rva + reloc_off, 10)
     push_dir(0, 0)
@@ -827,9 +1084,14 @@ fn build() -> bool {
     push_dir(0, 0)
     push_dir(0, 0)
     push_dir(0, 0)
-    // Section table: RX .text, RW .data, ascending RVA.
+    // Section table: RX .text, read-only .pdata when
+    // present, RW .data, ascending RVA.
     push_section(".text", text_vsize, text_rva, text_raw,
         file_align, 0x60000020)
+    if uw_n > 0 {
+        push_section(".pdata", pdata_vsize, pdata_rva,
+            pdata_raw, pdata_ptr, 0x40000040)
+    }
     push_section(".data", data_vsize, data_rva, data_raw,
         data_ptr, 0xC0000040)
     push_pad_to(file_align)
@@ -837,6 +1099,10 @@ fn build() -> bool {
     while i < len(code) {
         push_u8(code[i])
         i += 1
+    }
+    if uw_n > 0 {
+        push_pad_to(pdata_ptr)
+        push_unwind_tables(pdata_rva)
     }
     push_pad_to(data_ptr)
     i = 0

@@ -69,9 +69,14 @@
 // never CRLF, so redirected output is byte-identical across
 // platforms. A console may stair-step; that is cosmetic and
 // documented, not translated away. Write failures exit 2
-// after a stderr message, never silently succeed. Loader
-// acceptance is not proven by structural tests: no Windows
-// machine ran this yet.
+// after a stderr message, never silently succeed. Stack
+// allocations over one page are probed page by page, and
+// every non-leaf function (entry stub, runtime helpers,
+// user functions) gets a .pdata/.xdata unwind entry with
+// rbp as frame register, kept within the 240 bytes of the
+// final rsp the UNWIND_INFO frame offset can express.
+// Loader acceptance is not proven by structural tests: no
+// Windows machine ran this yet.
 
 fn fail_win(msg: string) {
     eprint("windows subset: " + msg)
@@ -100,6 +105,12 @@ let mut local_mut = [0]
 let mut local_slots = [0]
 let mut cur_ret = 7
 let mut cur_frame = 0
+// rbp sits at most 240 bytes above the final rsp (the
+// UNWIND_INFO frame-offset limit); local slot k lives
+// at [rbp + cur_bias - 8 * k], where cur_bias is the
+// part of the frame above that window.
+let mut cur_bias = 0
+let mut rt_begin = 0
 let mut next_slot = 0
 let mut epilogue = -1
 let mut loop_break = [0]
@@ -914,6 +925,9 @@ fn emit_rt_alloc() {
     // to 16 and zero still takes a slot, so no allocation
     // returns null or one-past-the-end.
     label_define(rt_alloc_label)
+    // Fixed prolog frame so the unwind entry describes
+    // the oom call too; the fast path restores it.
+    emit_sub_rsp(8)
     let oom = label_new()
     let nonzero = label_new()
     emit_alu_imm(7, rcx, 16777216)
@@ -933,9 +947,9 @@ fn emit_rt_alloc() {
     emit_store_data(arena_off_label, 0, rdx)
     emit_lea_data(rax, arena_base_label)
     emit_alu_rr(0x01, rax, r9)
+    emit_add_rsp(8)
     emit_ret()
     label_define(oom)
-    emit_sub_rsp(8)
     emit_lea_data(rcx, trap_oom)
     emit_mov_imm32(rdx, 14)
     emit_call_rel(rt_trap_label)
@@ -1106,19 +1120,24 @@ fn emit_rt_arr_elem() {
     // out: rax = element address. One unsigned compare
     // covers negative and past-the-end indices.
     label_define(rt_arr_elem_label)
+    // Fixed prolog frame, restored on the fast path, so
+    // the unwind entry covers the trap path as well.
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_sub_rsp(48)
     emit_mov_load_mem(rax, rcx, 0)
     emit_alu_rr(0x39, rdx, rax)
     let bad = label_new()
     emit_jcc(3, bad)
     emit_mov_load_mem(rax, rcx, 16)
     emit_lea_indexed(rax, rax, rdx, 3, 0)
+    emit_add_rsp(48)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
     emit_ret()
     label_define(bad)
-    emit_push(rbx)
-    emit_push(r12)
-    emit_push(r13)
-    // 3 pushes: rsp % 16 == 0; sub 48 -> 0.
-    emit_sub_rsp(48)
     emit_mov_rr(rbx, rdx)
     emit_mov_load_mem(r12, rcx, 0)
     emit_mov_rr(r13, r8)
@@ -2463,7 +2482,7 @@ fn expr_win(i: int) -> int {
     if k == "ident" {
         let li = find_local(s)
         if li >= 0 {
-            emit_mov_load_mem(rax, rbp, -8 * local_slots[li])
+            emit_mov_load_mem(rax, rbp, cur_bias - 8 * local_slots[li])
             return local_kinds[li]
         }
         let gi = find_glob(s)
@@ -2787,7 +2806,7 @@ fn match_win(i: int) -> int {
                 binder_kind = pk
                 emit_mov_load_mem(rax, rsp, 0)
                 emit_mov_load_mem(rax, rax, 8)
-                emit_mov_store_mem(rbp, -8 * binder_slot,
+                emit_mov_store_mem(rbp, cur_bias - 8 * binder_slot,
                     rax)
             } else {
                 binder = ""
@@ -3011,7 +3030,7 @@ fn store_ident(name: string, kind: int) {
         if local_kinds[li] != kind {
             fail_win("assignment type")
         }
-        emit_mov_store_mem(rbp, -8 * local_slots[li], rax)
+        emit_mov_store_mem(rbp, cur_bias - 8 * local_slots[li], rax)
         return
     }
     let gi = find_glob(name)
@@ -3031,7 +3050,7 @@ fn store_ident(name: string, kind: int) {
 fn load_ident_kind(name: string) -> int {
     let li = find_local(name)
     if li >= 0 {
-        emit_mov_load_mem(rax, rbp, -8 * local_slots[li])
+        emit_mov_load_mem(rax, rbp, cur_bias - 8 * local_slots[li])
         return local_kinds[li]
     }
     let gi = find_glob(name)
@@ -4017,7 +4036,10 @@ fn call_win(i: int, stmt_pos: bool) -> int {
     if (push_depth + out / 8) % 2 != 0 {
         out += 8
     }
-    emit_sub_rsp(out)
+    // Probed: a call with hundreds of stack arguments
+    // allocates over a page here. The probe clobbers
+    // rax/r11 only; arguments are already pushed.
+    emit_sub_rsp_probed(out)
     // Stack arguments first (rax is free), then registers.
     if nargs > 4 {
         let mut si = 4
@@ -4077,7 +4099,7 @@ fn stmt_win(i: int) {
         push(local_kinds, t)
         push(local_mut, nflag[i])
         push(local_slots, next_slot)
-        emit_mov_store_mem(rbp, -8 * next_slot, rax)
+        emit_mov_store_mem(rbp, cur_bias - 8 * next_slot, rax)
         return
     }
     if k == "expr" {
@@ -4148,24 +4170,24 @@ fn stmt_win(i: int) {
         next_slot += 1
         let index_slot = next_slot
         emit_mov_load_mem(rcx, rax, 0)
-        emit_mov_store_mem(rbp, -8 * limit_slot, rcx)
+        emit_mov_store_mem(rbp, cur_bias - 8 * limit_slot, rcx)
         emit_alu_rr(0x01, rcx, rcx)
         emit_alu_rr(0x01, rcx, rcx)
         emit_alu_rr(0x01, rcx, rcx)
         lower_push(rax)
         emit_rt_call(rt_alloc_label)
-        emit_mov_store_mem(rbp, -8 * snap_slot, rax)
+        emit_mov_store_mem(rbp, cur_bias - 8 * snap_slot, rax)
         emit_mov_rr(rcx, rax)
         emit_mov_load_mem(rdx, rsp, 0)
         emit_mov_load_mem(rdx, rdx, 16)
-        emit_mov_load_mem(r8, rbp, -8 * limit_slot)
+        emit_mov_load_mem(r8, rbp, cur_bias - 8 * limit_slot)
         emit_alu_rr(0x01, r8, r8)
         emit_alu_rr(0x01, r8, r8)
         emit_alu_rr(0x01, r8, r8)
         emit_rt_call(rt_memcpy_label)
         lower_pop(rcx)
         emit_xor_rr(rax, rax)
-        emit_mov_store_mem(rbp, -8 * index_slot, rax)
+        emit_mov_store_mem(rbp, cur_bias - 8 * index_slot, rax)
         next_slot += 1
         let saved = len(local_names)
         push(local_names, ntext[i])
@@ -4176,22 +4198,22 @@ fn stmt_win(i: int) {
         let cont = label_new()
         let done = label_new()
         label_define(top)
-        emit_mov_load_mem(rax, rbp, -8 * index_slot)
-        emit_mov_load_mem(rcx, rbp, -8 * limit_slot)
+        emit_mov_load_mem(rax, rbp, cur_bias - 8 * index_slot)
+        emit_mov_load_mem(rcx, rbp, cur_bias - 8 * limit_slot)
         emit_alu_rr(0x39, rax, rcx)
         emit_jcc(13, done)
-        emit_mov_load_mem(rcx, rbp, -8 * snap_slot)
+        emit_mov_load_mem(rcx, rbp, cur_bias - 8 * snap_slot)
         emit_mov_load_indexed(rax, rcx, rax, 3, 0)
-        emit_mov_store_mem(rbp, -8 * next_slot, rax)
+        emit_mov_store_mem(rbp, cur_bias - 8 * next_slot, rax)
         push(loop_break, done)
         push(loop_cont, cont)
         stmt_win(nnext[a])
         truncate(loop_break, len(loop_break) - 1)
         truncate(loop_cont, len(loop_cont) - 1)
         label_define(cont)
-        emit_mov_load_mem(rax, rbp, -8 * index_slot)
+        emit_mov_load_mem(rax, rbp, cur_bias - 8 * index_slot)
         emit_alu_imm(0, rax, 1)
-        emit_mov_store_mem(rbp, -8 * index_slot, rax)
+        emit_mov_store_mem(rbp, cur_bias - 8 * index_slot, rax)
         emit_jmp_rel(top)
         label_define(done)
         truncate(local_names, saved)
@@ -4290,7 +4312,57 @@ fn count_lets(i: int) -> int {
     return n
 }
 
+
+// Record an unwind entry for a runtime helper by
+// parsing its emitted prolog: a run of nonvolatile
+// pushes, then an optional sub rsp. Helpers with
+// neither are leaf functions and need no entry. Every
+// helper keeps a fixed frame after its prolog, so the
+// entry describes the whole body.
+fn record_rt_unwind(begin: int, end: int) {
+    let mut i = begin
+    let mut pack = 0
+    let mut npush = 0
+    let mut scanning = true
+    while scanning && i < end {
+        let b = code[i]
+        if b == 0x53 || b == 0x55 || b == 0x56 ||
+           b == 0x57 {
+            pack += (b - 0x50) << (4 * npush)
+            npush += 1
+            i += 1
+        } else if b == 0x41 && i + 1 < end &&
+                  code[i + 1] >= 0x54 &&
+                  code[i + 1] <= 0x57 {
+            pack += (code[i + 1] - 0x50 + 8) <<
+                (4 * npush)
+            npush += 1
+            i += 2
+        } else {
+            scanning = false
+        }
+    }
+    let mut frame = 0
+    if i + 3 < end && code[i] == 0x48 &&
+       code[i + 1] == 0x83 && code[i + 2] == 0xEC {
+        frame = code[i + 3]
+        i += 4
+    } else if i + 6 < end && code[i] == 0x48 &&
+              code[i + 1] == 0x81 &&
+              code[i + 2] == 0xEC {
+        frame = code[i + 3] | (code[i + 4] << 8) |
+            (code[i + 5] << 16) | (code[i + 6] << 24)
+        i += 7
+    }
+    if npush == 0 && frame == 0 {
+        return
+    }
+    uw_cur_alloc_off = i - begin
+    uw_record(begin, end, i - begin, frame, pack, npush)
+}
+
 fn lower_fn(node: int, id: int) {
+    let begin = len(code)
     label_define(fn_labels[id])
     cur_ret = fn_ret[id]
     epilogue = label_new()
@@ -4303,8 +4375,6 @@ fn lower_fn(node: int, id: int) {
     let mut p = nchild[node]
     let mut pi = 0
     let arg_regs = [rcx, rdx, r8, r9]
-    emit_push(rbp)
-    emit_mov_rr(rbp, rsp)
     let mut body = -1
     let mut q = p
     while q >= 0 {
@@ -4315,9 +4385,29 @@ fn lower_fn(node: int, id: int) {
     }
     let slots = fn_nparam[id] + count_lets(body)
     cur_frame = ((8 * slots + 15) / 16) * 16
-    if cur_frame > 0 {
-        emit_sub_rsp(cur_frame)
+    // rbp is the frame register. UNWIND_INFO expresses
+    // its offset from the final rsp in 16-byte units
+    // capped at 15, so for frames over 240 bytes rbp
+    // is set to rsp + 240 after the allocation and
+    // cur_bias shifts every slot displacement; smaller
+    // frames keep the classic push/mov/sub shape. The
+    // allocation itself is probed when over one page.
+    if cur_frame > 240 {
+        cur_bias = cur_frame - 240
+    } else {
+        cur_bias = 0
     }
+    emit_push(rbp)
+    if cur_frame <= 240 {
+        emit_mov_rr(rbp, rsp)
+    }
+    if cur_frame > 0 {
+        emit_sub_rsp_probed(cur_frame)
+    }
+    if cur_frame > 240 {
+        emit_lea_mem(rbp, rsp, 240)
+    }
+    let prolog = len(code) - begin
     while p >= 0 && nkind[p] == "param" &&
           ntext[p] != "->" {
         next_slot += 1
@@ -4327,13 +4417,15 @@ fn lower_fn(node: int, id: int) {
         push(local_mut, 0)
         push(local_slots, next_slot)
         if pi < 4 {
-            emit_mov_store_mem(rbp, -8 * next_slot,
+            emit_mov_store_mem(rbp, cur_bias - 8 * next_slot,
                 arg_regs[pi])
         } else {
             // Stack args sit above shadow space and the
-            // return address: [rbp + 48 + 8 * (pi - 4)].
-            emit_mov_load_mem(rax, rbp, 48 + 8 * (pi - 4))
-            emit_mov_store_mem(rbp, -8 * next_slot, rax)
+            // return address, past the saved rbp:
+            // [rbp + cur_bias + 48 + 8 * (pi - 4)].
+            emit_mov_load_mem(rax, rbp,
+                cur_bias + 48 + 8 * (pi - 4))
+            emit_mov_store_mem(rbp, cur_bias - 8 * next_slot, rax)
         }
         pi += 1
         p = nnext[p]
@@ -4349,6 +4441,20 @@ fn lower_fn(node: int, id: int) {
     }
     emit_pop(rbp)
     emit_ret()
+    uw_cur_fpreg = rbp
+    if cur_frame > 240 {
+        uw_cur_frame_off = 15
+        // The lea rbp completes the prolog; the alloc
+        // completed 8 bytes earlier.
+        uw_cur_alloc_off = prolog - 8
+        uw_cur_fpreg_off = prolog
+    } else {
+        uw_cur_frame_off = cur_frame / 16
+        uw_cur_alloc_off = prolog
+        uw_cur_fpreg_off = 4
+    }
+    uw_record(begin, len(code), prolog, cur_frame,
+        rbp, 1)
 }
 
 // ---- collection and program layout ----
@@ -4757,9 +4863,14 @@ fn lower_program_win(prog: int) {
     rt_map_has_label = label_new()
     rt_map_keys_label = label_new()
     rt_map_copy_label = label_new()
-    // Entry stub: rsp % 16 == 8 from the loader; sub 40
-    // makes rsp % 16 == 0 with shadow space for imports.
-    emit_sub_rsp(40)
+    // Entry stub: rsp % 16 == 8 from the loader. A
+    // frame register and a 48-byte frame (32 shadow
+    // space plus alignment) make rsp % 16 == 0 before
+    // calls and give the stub an unwind entry like any
+    // other function; it never returns.
+    emit_push(rbp)
+    emit_mov_rr(rbp, rsp)
+    emit_sub_rsp(48)
     emit_mov_imm32(rcx, -11)
     emit_call_iat(iat_label, 0)
     emit_store_data(stdout_label, 0, rax)
@@ -4797,40 +4908,113 @@ fn lower_program_win(prog: int) {
     emit_mov_rr(rcx, rax)
     emit_call_iat(iat_label, 16)
     emit_u8(0xCC)
+    uw_cur_fpreg = rbp
+    uw_cur_frame_off = 3
+    uw_cur_alloc_off = 8
+    uw_cur_fpreg_off = 4
+    uw_record(0, len(code), 8, 48, rbp, 1)
+    rt_begin = len(code)
     emit_rt_write()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_strlen()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_strcmp()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_print_str()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_print_int()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_trap()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_alloc()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_memcpy()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_arr_new()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_arr_push()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_write_int()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_arr_elem()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_strcat()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_slice()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_byte_at()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_chr()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_str_int()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_case()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_trim()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_find()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_starts()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_ends()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_repeat()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_split()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_join()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_map_hash()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_map_slot()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_map_new()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_map_grow()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_map_set()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_map_get()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_map_has()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_map_keys()
+    record_rt_unwind(rt_begin, len(code))
+    rt_begin = len(code)
     emit_rt_map_copy()
+    record_rt_unwind(rt_begin, len(code))
     let mut i = nchild[prog]
     while i >= 0 {
         if nkind[i] == "fn" {
