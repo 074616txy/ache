@@ -3764,7 +3764,9 @@ class Converter:
             return self.norm("(~%s)" % code, promoted), promoted
         if op in ("-", "+"):
             if ty == "double":
-                return ("(0.0 - %s)" % code if op == "-"
+                # Multiplication, not 0.0 - x: negation must
+                # flip the sign of zero (-0.0 stays -0.0).
+                return ("(-1.0 * %s)" % code if op == "-"
                         else code), "double"
             if ty in INT_TYPES or ty == "bool":
                 promoted = "i32s" if bits_of(ty) < 32 else ty
@@ -4401,9 +4403,12 @@ class Converter:
                 tmp = self.fresh()
                 self.hoist(indent, "let %s = %s" % (tmp, v))
                 v = tmp
-            # abs(INT_MIN) wraps instead of trapping
-            return ("c_b2i(%s < 0) * (0 - %s) + "
-                    "c_b2i(%s >= 0) * %s") % (v, v, v, v), ty
+            # abs(INT_MIN) wraps instead of trapping; the
+            # norm brings 2147483648 back to INT_MIN, matching
+            # the -fwrapv profile.
+            return self.norm(
+                "c_b2i(%s < 0) * (0 - %s) + "
+                "c_b2i(%s >= 0) * %s" % (v, v, v, v), ty), ty
         if name == "exit":
             args = self._args(e, indent, 1)
             v = self.convert(args[0][0], args[0][1], "i64s",

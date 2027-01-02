@@ -930,6 +930,17 @@ def main():
          "return x; }\n"
          "int main(void) { printf(\"%d %d\\n\", f(3), x); "
          "return 0; }\n", "9 3 5\n"),
+        ("neg-zero",
+         "#include <stdio.h>\n"
+         "int main(void) { double z = 0.0; "
+         "printf(\"%f %f\\n\", -z, -0.0); return 0; }\n",
+         "-0.000000 -0.000000\n"),
+        ("abs-int-min",
+         "#include <stdio.h>\n#include <stdlib.h>\n"
+         "#include <limits.h>\n"
+         "int main(void) { printf(\"%d %d\\n\", "
+         "abs(INT_MIN), abs(-5)); return 0; }\n",
+         "-2147483648 5\n"),
         ("switch-shadow",
          "#include <stdio.h>\n"
          "int main(void) { int x = 1; switch (2) { "
