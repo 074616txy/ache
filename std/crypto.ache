@@ -1,0 +1,795 @@
+// crypto.ache -- ChaCha20-Poly1305 AEAD, HMAC-SHA256, HKDF-SHA256,
+// constant-time compare, and key generation in pure Ache.
+//
+// WARNING: unaudited cryptography. This file has not been
+// independently audited and makes no constant-time, side-channel,
+// or compliance guarantees. It provides authenticated encryption
+// with a shared secret key -- nothing more: no password-based
+// encryption, no signatures, no replay protection, no forward
+// secrecy. If compromise would cause serious harm, use a vetted
+// library (libsodium, age, Tink) instead.
+//
+// Use is by concatenation, like the other std files: put this
+// file's contents above your own code in one .ache file. It
+// defines no main. The crypto_ prefix is reserved by this file.
+//
+// Binary data is [int] byte arrays (values 0..255), because Ache
+// strings cannot contain a NUL byte and most keys, nonces, and
+// ciphertexts do. Convert text with to_bytes, and encode bytes for
+// storage or transport with the hex helpers here or std/hash.
+//
+// What is here:
+// - crypto_generate_key() -> [int]: 32 fresh bytes from the
+//   operating system CSPRNG (the random_bytes builtin). Generate
+//   keys this way; never invent one, derive one from a password
+//   with a hash, or reuse one for another purpose. Store keys in
+//   a secret manager, an environment variable, or a 0600 file
+//   outside the repository -- never in source or logs. Anyone
+//   with the key can read and forge everything sealed with it,
+//   and losing it is unrecoverable data loss.
+// - crypto_seal(key, plaintext, aad) -> [int] and
+//   crypto_open(key, blob, aad) -> [int]: the misuse-resistant
+//   pair. Seal picks a fresh random 24-byte nonce itself
+//   (XChaCha20-Poly1305) and returns
+//   version || nonce || ciphertext || tag. There is deliberately
+//   no nonce parameter to get wrong. Open verifies the tag
+//   before releasing any plaintext and traps with one generic
+//   message on any failure. aad is authenticated but not
+//   encrypted; pass the same aad to open, or an empty array.
+// - crypto_chacha20poly1305_encrypt(key, nonce, plaintext, aad)
+//   and crypto_chacha20poly1305_decrypt(key, nonce, sealed, aad):
+//   the RFC 8439 construction with an explicit 12-byte nonce,
+//   for protocols that mandate it. The caller owns nonce
+//   uniqueness: never encrypt two messages with the same key and
+//   nonce. Prefer seal/open unless a protocol says otherwise.
+// - crypto_hmac_sha256(key, message) -> [int]: RFC 2104 HMAC.
+// - crypto_hkdf_sha256(ikm, salt, info, length) -> [int]:
+//   RFC 5869 HKDF; an empty salt means 32 zero bytes.
+// - crypto_sha256(data) -> [int]: the digest as bytes (std/hash
+//   has the hex-string form).
+// - crypto_equal(a, b) -> bool: compares every byte with no
+//   early exit. Best effort only; see the warning above.
+// - crypto_hex_encode / crypto_hex_decode for byte arrays.
+//
+// Portability: the C backend and the linux-x86_64 native
+// backend build this file; the other native targets do not
+// support [int] parameters yet and reject it cleanly.
+//
+// Errors: wrong key or nonce lengths, out-of-range bytes, bad
+// hex, an HKDF length outside 0..8160, and any authentication
+// failure trap with a message on stderr and exit 1, like other
+// std files. Authentication failure is deliberately
+// undifferentiated. There is no streaming: a message is one
+// array in memory, and its length is not hidden.
+
+fn crypto_trap(message: string) -> [int] {
+    eprint(message)
+    exit(1)
+    return [0]
+}
+
+fn crypto_check_bytes(xs: [int], what: string) {
+    let mut i = 0
+    while i < len(xs) {
+        if xs[i] < 0 || xs[i] > 255 {
+            eprint("crypto: " + what + " byte out of range")
+            exit(1)
+        }
+        i += 1
+    }
+}
+
+fn crypto_check_len(xs: [int], want: int, what: string) {
+    if len(xs) != want {
+        eprint("crypto: " + what + " must be " + str(want) +
+            " bytes")
+        exit(1)
+    }
+    crypto_check_bytes(xs, what)
+}
+
+fn crypto_zeros(n: int) -> [int] {
+    let mut out = [0]
+    let mut i = 1
+    while i < n {
+        push(out, 0)
+        i += 1
+    }
+    if n == 0 {
+        pop(out)
+    }
+    return out
+}
+
+fn crypto_concat(a: [int], b: [int]) -> [int] {
+    let mut out = copy(crypto_zeros(len(a) + len(b)))
+    let mut i = 0
+    while i < len(a) {
+        out[i] = a[i]
+        i += 1
+    }
+    let mut j = 0
+    while j < len(b) {
+        out[len(a) + j] = b[j]
+        j += 1
+    }
+    return out
+}
+
+fn crypto_slice(xs: [int], lo: int, hi: int) -> [int] {
+    let mut out = copy(crypto_zeros(hi - lo))
+    let mut i = lo
+    while i < hi {
+        out[i - lo] = xs[i]
+        i += 1
+    }
+    return out
+}
+
+// Every byte is examined; the length difference is folded into
+// the accumulator instead of returning early. Best effort: the
+// compiler and runtime make no timing guarantee.
+fn crypto_equal(a: [int], b: [int]) -> bool {
+    let mut acc = len(a) ^ len(b)
+    let mut n = len(a)
+    if len(b) > n {
+        n = len(b)
+    }
+    let mut i = 0
+    while i < n {
+        let mut x = 0
+        let mut y = 0
+        if i < len(a) {
+            x = a[i]
+        }
+        if i < len(b) {
+            y = b[i]
+        }
+        acc = acc | (x ^ y)
+        i += 1
+    }
+    return acc == 0
+}
+
+fn crypto_hex_encode(xs: [int]) -> string {
+    crypto_check_bytes(xs, "hex input")
+    let digits = "0123456789abcdef"
+    let mut out = ""
+    let mut i = 0
+    while i < len(xs) {
+        out += slice(digits, xs[i] >> 4, (xs[i] >> 4) + 1)
+        out += slice(digits, xs[i] & 15, (xs[i] & 15) + 1)
+        i += 1
+    }
+    return out
+}
+
+fn crypto_hex_value(c: int) -> int {
+    if c >= 48 && c <= 57 {
+        return c - 48
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55
+    }
+    eprint("crypto: invalid hex")
+    exit(1)
+    return 0
+}
+
+fn crypto_hex_decode(s: string) -> [int] {
+    if len(s) % 2 != 0 {
+        return crypto_trap("crypto: invalid hex")
+    }
+    let mut out = copy(crypto_zeros(len(s) / 2))
+    let mut i = 0
+    while i < len(out) {
+        out[i] = (crypto_hex_value(byte_at(s, i * 2)) << 4) |
+            crypto_hex_value(byte_at(s, i * 2 + 1))
+        i += 1
+    }
+    return out
+}
+
+// ---- SHA-256 over byte arrays (FIPS 180-4) ----
+
+fn crypto_rotr32(x: int, n: int) -> int {
+    return ((x >> n) | (x << (32 - n))) & 4294967295
+}
+
+fn crypto_sha256(data: [int]) -> [int] {
+    crypto_check_bytes(data, "sha256 input")
+    let k = [
+        1116352408, 1899447441, 3049323471, 3921009573,
+        961987163, 1508970993, 2453635748, 2870763221,
+        3624381080, 310598401, 607225278, 1426881987,
+        1925078388, 2162078206, 2614888103, 3248222580,
+        3835390401, 4022224774, 264347078, 604807628,
+        770255983, 1249150122, 1555081692, 1996064986,
+        2554220882, 2821834349, 2952996808, 3210313671,
+        3336571891, 3584528711, 113926993, 338241895,
+        666307205, 773529912, 1294757372, 1396182291,
+        1695183700, 1986661051, 2177026350, 2456956037,
+        2730485921, 2820302411, 3259730800, 3345764771,
+        3516065817, 3600352804, 4094571909, 275423344,
+        430227734, 506948616, 659060556, 883997877,
+        958139571, 1322822218, 1537002063, 1747873779,
+        1955562222, 2024104815, 2227730452, 2361852424,
+        2428436474, 2756734187, 3204031479, 3329325298
+        ]
+    let mut h = [1779033703, 3144134277, 1013904242, 2773480762,
+        1359893119, 2600822924, 528734635, 1541459225]
+    let n = len(data)
+    let mut total = n + 9
+    let rem = total % 64
+    if rem != 0 {
+        total += 64 - rem
+    }
+    let mut w = copy(crypto_zeros(64))
+    let mut block = 0
+    while block < total {
+        let mut t = 0
+        while t < 16 {
+            let mut word = 0
+            let mut j = 0
+            while j < 4 {
+                let idx = block + t * 4 + j
+                let mut byte = 0
+                if idx < n {
+                    byte = data[idx]
+                } else {
+                    if idx == n {
+                        byte = 128
+                    } else {
+                        if idx >= total - 8 {
+                            byte = ((n * 8) >>
+                                ((total - 1 - idx) * 8)) & 255
+                        }
+                    }
+                }
+                word = (word << 8) | byte
+                j += 1
+            }
+            w[t] = word
+            t += 1
+        }
+        while t < 64 {
+            let x = w[t - 15]
+            let y = w[t - 2]
+            let s0 = crypto_rotr32(x, 7) ^ crypto_rotr32(x, 18) ^
+                (x >> 3)
+            let s1 = crypto_rotr32(y, 17) ^ crypto_rotr32(y, 19) ^
+                (y >> 10)
+            w[t] = (w[t - 16] + s0 + w[t - 7] + s1) & 4294967295
+            t += 1
+        }
+        let mut a = h[0]
+        let mut b = h[1]
+        let mut c = h[2]
+        let mut d = h[3]
+        let mut e = h[4]
+        let mut f = h[5]
+        let mut g = h[6]
+        let mut hh = h[7]
+        t = 0
+        while t < 64 {
+            let big_s1 = crypto_rotr32(e, 6) ^
+                crypto_rotr32(e, 11) ^ crypto_rotr32(e, 25)
+            let ch = (e & f) ^ ((~e) & g)
+            let temp1 = (hh + big_s1 + ch + k[t] + w[t]) &
+                4294967295
+            let big_s0 = crypto_rotr32(a, 2) ^
+                crypto_rotr32(a, 13) ^ crypto_rotr32(a, 22)
+            let maj = (a & b) ^ (a & c) ^ (b & c)
+            let temp2 = (big_s0 + maj) & 4294967295
+            hh = g
+            g = f
+            f = e
+            e = (d + temp1) & 4294967295
+            d = c
+            c = b
+            b = a
+            a = (temp1 + temp2) & 4294967295
+            t += 1
+        }
+        h[0] = (h[0] + a) & 4294967295
+        h[1] = (h[1] + b) & 4294967295
+        h[2] = (h[2] + c) & 4294967295
+        h[3] = (h[3] + d) & 4294967295
+        h[4] = (h[4] + e) & 4294967295
+        h[5] = (h[5] + f) & 4294967295
+        h[6] = (h[6] + g) & 4294967295
+        h[7] = (h[7] + hh) & 4294967295
+        block += 64
+    }
+    let mut out = copy(crypto_zeros(32))
+    let mut i = 0
+    while i < 8 {
+        out[i * 4] = (h[i] >> 24) & 255
+        out[i * 4 + 1] = (h[i] >> 16) & 255
+        out[i * 4 + 2] = (h[i] >> 8) & 255
+        out[i * 4 + 3] = h[i] & 255
+        i += 1
+    }
+    return out
+}
+
+// ---- HMAC-SHA256 (RFC 2104) and HKDF-SHA256 (RFC 5869) ----
+
+fn crypto_hmac_sha256(key: [int], message: [int]) -> [int] {
+    crypto_check_bytes(key, "hmac key")
+    crypto_check_bytes(message, "hmac message")
+    let mut k = copy(key)
+    if len(k) > 64 {
+        k = copy(crypto_sha256(k))
+    }
+    let mut inner = copy(crypto_zeros(64 + len(message)))
+    let mut outer_pad = copy(crypto_zeros(64))
+    let mut i = 0
+    while i < 64 {
+        let mut byte = 0
+        if i < len(k) {
+            byte = k[i]
+        }
+        inner[i] = byte ^ 54
+        outer_pad[i] = byte ^ 92
+        i += 1
+    }
+    i = 0
+    while i < len(message) {
+        inner[64 + i] = message[i]
+        i += 1
+    }
+    return crypto_sha256(crypto_concat(outer_pad,
+        crypto_sha256(inner)))
+}
+
+fn crypto_hkdf_sha256(ikm: [int], salt: [int], info: [int],
+    length: int) -> [int] {
+    if length < 0 || length > 8160 {
+        return crypto_trap("crypto: hkdf length out of range")
+    }
+    let mut real_salt = copy(salt)
+    if len(salt) == 0 {
+        real_salt = copy(crypto_zeros(32))
+    }
+    let prk = crypto_hmac_sha256(real_salt, ikm)
+    let mut out = copy(crypto_zeros(length))
+    let mut prev = copy(crypto_zeros(0))
+    let mut done = 0
+    let mut counter = 1
+    while done < length {
+        let mut block_input = copy(crypto_concat(prev, info))
+        block_input = copy(crypto_concat(block_input, [counter]))
+        prev = copy(crypto_hmac_sha256(prk, block_input))
+        let mut take = length - done
+        if take > 32 {
+            take = 32
+        }
+        let mut i = 0
+        while i < take {
+            out[done + i] = prev[i]
+            i += 1
+        }
+        done += take
+        counter += 1
+    }
+    return out
+}
+
+// ---- ChaCha20 (RFC 8439) ----
+
+fn crypto_load32(xs: [int], off: int) -> int {
+    return xs[off] | (xs[off + 1] << 8) | (xs[off + 2] << 16) |
+        (xs[off + 3] << 24)
+}
+
+// Array parameters are immutable in Ache, so the store helpers
+// return a modified copy instead of writing in place.
+fn crypto_store32(xs: [int], off: int, v: int) -> [int] {
+    let mut out = copy(xs)
+    out[off] = v & 255
+    out[off + 1] = (v >> 8) & 255
+    out[off + 2] = (v >> 16) & 255
+    out[off + 3] = (v >> 24) & 255
+    return out
+}
+
+fn crypto_rotl32(x: int, n: int) -> int {
+    return ((x << n) | (x >> (32 - n))) & 4294967295
+}
+
+fn crypto_quarter(input: [int], a: int, b: int, c: int,
+    d: int) -> [int] {
+    let mut st = copy(input)
+    st[a] = (st[a] + st[b]) & 4294967295
+    st[d] = crypto_rotl32(st[d] ^ st[a], 16)
+    st[c] = (st[c] + st[d]) & 4294967295
+    st[b] = crypto_rotl32(st[b] ^ st[c], 12)
+    st[a] = (st[a] + st[b]) & 4294967295
+    st[d] = crypto_rotl32(st[d] ^ st[a], 8)
+    st[c] = (st[c] + st[d]) & 4294967295
+    st[b] = crypto_rotl32(st[b] ^ st[c], 7)
+    return st
+}
+
+fn crypto_chacha_state(key: [int], nonce: [int],
+    counter: int) -> [int] {
+    let mut st = copy(crypto_zeros(16))
+    st[0] = 1634760805
+    st[1] = 857760878
+    st[2] = 2036477234
+    st[3] = 1797285236
+    let mut i = 0
+    while i < 8 {
+        st[4 + i] = crypto_load32(key, i * 4)
+        i += 1
+    }
+    st[12] = counter & 4294967295
+    i = 0
+    while i < 3 {
+        st[13 + i] = crypto_load32(nonce, i * 4)
+        i += 1
+    }
+    return st
+}
+
+fn crypto_chacha_rounds(input: [int]) -> [int] {
+    let mut st = copy(input)
+    let mut rnd = 0
+    while rnd < 10 {
+        st = copy(crypto_quarter(st, 0, 4, 8, 12))
+        st = copy(crypto_quarter(st, 1, 5, 9, 13))
+        st = copy(crypto_quarter(st, 2, 6, 10, 14))
+        st = copy(crypto_quarter(st, 3, 7, 11, 15))
+        st = copy(crypto_quarter(st, 0, 5, 10, 15))
+        st = copy(crypto_quarter(st, 1, 6, 11, 12))
+        st = copy(crypto_quarter(st, 2, 7, 8, 13))
+        st = copy(crypto_quarter(st, 3, 4, 9, 14))
+        rnd += 1
+    }
+    return st
+}
+
+// One 64-byte keystream block. The counter is a full int so the
+// caller can refuse overflow instead of wrapping into reuse.
+fn crypto_chacha_block(key: [int], nonce: [int],
+    counter: int) -> [int] {
+    let st = crypto_chacha_state(key, nonce, counter)
+    let mut work = copy(crypto_zeros(16))
+    let mut i = 0
+    while i < 16 {
+        work[i] = st[i]
+        i += 1
+    }
+    work = copy(crypto_chacha_rounds(work))
+    let mut out = copy(crypto_zeros(64))
+    i = 0
+    while i < 16 {
+        out = copy(crypto_store32(out, i * 4,
+            (work[i] + st[i]) & 4294967295))
+        i += 1
+    }
+    return out
+}
+
+fn crypto_chacha20_xor(key: [int], nonce: [int], counter: int,
+    data: [int]) -> [int] {
+    // 2^32 blocks of 64 bytes is the construction limit; refuse
+    // before the counter could wrap and repeat keystream.
+    if counter < 0 || len(data) > (4294967296 - counter) * 64 {
+        return crypto_trap("crypto: message too long")
+    }
+    let mut out = copy(crypto_zeros(len(data)))
+    let mut off = 0
+    let mut block_counter = counter
+    while off < len(data) {
+        let stream = crypto_chacha_block(key, nonce,
+            block_counter)
+        let mut take = len(data) - off
+        if take > 64 {
+            take = 64
+        }
+        let mut i = 0
+        while i < take {
+            out[off + i] = data[off + i] ^ stream[i]
+            i += 1
+        }
+        off += take
+        block_counter += 1
+    }
+    return out
+}
+
+// HChaCha20: derives the XChaCha subkey from a 24-byte nonce.
+fn crypto_hchacha20(key: [int], nonce24: [int]) -> [int] {
+    let mut st = copy(crypto_zeros(16))
+    st[0] = 1634760805
+    st[1] = 857760878
+    st[2] = 2036477234
+    st[3] = 1797285236
+    let mut i = 0
+    while i < 8 {
+        st[4 + i] = crypto_load32(key, i * 4)
+        i += 1
+    }
+    i = 0
+    while i < 4 {
+        st[12 + i] = crypto_load32(nonce24, i * 4)
+        i += 1
+    }
+    st = copy(crypto_chacha_rounds(st))
+    let mut out = copy(crypto_zeros(32))
+    let picks = [0, 1, 2, 3, 12, 13, 14, 15]
+    i = 0
+    while i < 8 {
+        out = copy(crypto_store32(out, i * 4, st[picks[i]]))
+        i += 1
+    }
+    return out
+}
+
+// ---- Poly1305 (RFC 8439), 26-bit limbs ----
+// Five limbs of 26 bits; products stay below 2^52 and the
+// five-term sums with the times-5 fold stay below 2^56, well
+// inside signed 64-bit range.
+
+fn crypto_poly1305_mac(key32: [int], message: [int]) -> [int] {
+    let mut t = copy(crypto_zeros(4))
+    let mut i = 0
+    while i < 4 {
+        t[i] = crypto_load32(key32, i * 4)
+        i += 1
+    }
+    // Clamp r.
+    t[0] = t[0] & 268435455
+    t[1] = t[1] & 268435452
+    t[2] = t[2] & 268435452
+    t[3] = t[3] & 268435452
+    let mut r = copy(crypto_zeros(5))
+    r[0] = t[0] & 67108863
+    r[1] = ((t[0] >> 26) | (t[1] << 6)) & 67108863
+    r[2] = ((t[1] >> 20) | (t[2] << 12)) & 67108863
+    r[3] = ((t[2] >> 14) | (t[3] << 18)) & 67108863
+    r[4] = (t[3] >> 8) & 67108863
+    let mut s = copy(crypto_zeros(5))
+    i = 1
+    while i < 5 {
+        s[i] = r[i] * 5
+        i += 1
+    }
+    let mut h = copy(crypto_zeros(5))
+    let mut off = 0
+    while off < len(message) {
+        let mut take = len(message) - off
+        if take > 16 {
+            take = 16
+        }
+        let mut block = copy(crypto_zeros(17))
+        i = 0
+        while i < take {
+            block[i] = message[off + i]
+            i += 1
+        }
+        block[take] = 1
+        let mut m = copy(crypto_zeros(5))
+        m[0] = crypto_load32(block, 0) & 67108863
+        m[1] = ((crypto_load32(block, 0) >> 26) |
+            (crypto_load32(block, 4) << 6)) & 67108863
+        m[2] = ((crypto_load32(block, 4) >> 20) |
+            (crypto_load32(block, 8) << 12)) & 67108863
+        m[3] = ((crypto_load32(block, 8) >> 14) |
+            (crypto_load32(block, 12) << 18)) & 67108863
+        m[4] = (crypto_load32(block, 12) >> 8) |
+            (block[16] << 24)
+        i = 0
+        while i < 5 {
+            h[i] = h[i] + m[i]
+            i += 1
+        }
+        let mut d = copy(crypto_zeros(5))
+        d[0] = h[0] * r[0] + h[1] * s[4] + h[2] * s[3] +
+            h[3] * s[2] + h[4] * s[1]
+        d[1] = h[0] * r[1] + h[1] * r[0] + h[2] * s[4] +
+            h[3] * s[3] + h[4] * s[2]
+        d[2] = h[0] * r[2] + h[1] * r[1] + h[2] * r[0] +
+            h[3] * s[4] + h[4] * s[3]
+        d[3] = h[0] * r[3] + h[1] * r[2] + h[2] * r[1] +
+            h[3] * r[0] + h[4] * s[4]
+        d[4] = h[0] * r[4] + h[1] * r[3] + h[2] * r[2] +
+            h[3] * r[1] + h[4] * r[0]
+        // Partial reduction: carry chain, top folds times 5.
+        let mut c = d[0] >> 26
+        h[0] = d[0] & 67108863
+        d[1] = d[1] + c
+        c = d[1] >> 26
+        h[1] = d[1] & 67108863
+        d[2] = d[2] + c
+        c = d[2] >> 26
+        h[2] = d[2] & 67108863
+        d[3] = d[3] + c
+        c = d[3] >> 26
+        h[3] = d[3] & 67108863
+        d[4] = d[4] + c
+        c = d[4] >> 26
+        h[4] = d[4] & 67108863
+        h[0] = h[0] + c * 5
+        c = h[0] >> 26
+        h[0] = h[0] & 67108863
+        h[1] = h[1] + c
+        off += take
+    }
+    // Full carry propagation.
+    let mut c = h[1] >> 26
+    h[1] = h[1] & 67108863
+    h[2] = h[2] + c
+    c = h[2] >> 26
+    h[2] = h[2] & 67108863
+    h[3] = h[3] + c
+    c = h[3] >> 26
+    h[3] = h[3] & 67108863
+    h[4] = h[4] + c
+    c = h[4] >> 26
+    h[4] = h[4] & 67108863
+    h[0] = h[0] + c * 5
+    c = h[0] >> 26
+    h[0] = h[0] & 67108863
+    h[1] = h[1] + c
+    // Compute h + -p and select h if h < p, else h - p,
+    // without a data-dependent branch on the choice itself.
+    let mut g = copy(crypto_zeros(5))
+    g[0] = h[0] + 5
+    c = g[0] >> 26
+    g[0] = g[0] & 67108863
+    g[1] = h[1] + c
+    c = g[1] >> 26
+    g[1] = g[1] & 67108863
+    g[2] = h[2] + c
+    c = g[2] >> 26
+    g[2] = g[2] & 67108863
+    g[3] = h[3] + c
+    c = g[3] >> 26
+    g[3] = g[3] & 67108863
+    g[4] = h[4] + c - 67108864
+    // g[4] >= 0 exactly when h >= p. mask is all ones then.
+    let mask = (g[4] >> 63) ^ -1
+    let nmask = ~mask
+    i = 0
+    while i < 5 {
+        h[i] = (h[i] & nmask) | (g[i] & mask)
+        i += 1
+    }
+    // Serialize h mod 2^128 and add the pad s (key's second half).
+    let mut words = copy(crypto_zeros(4))
+    words[0] = (h[0] | (h[1] << 26)) & 4294967295
+    words[1] = ((h[1] >> 6) | (h[2] << 20)) & 4294967295
+    words[2] = ((h[2] >> 12) | (h[3] << 14)) & 4294967295
+    words[3] = ((h[3] >> 18) | (h[4] << 8)) & 4294967295
+    let mut out = copy(crypto_zeros(16))
+    let mut carry = 0
+    i = 0
+    while i < 4 {
+        let sum = words[i] + crypto_load32(key32, 16 + i * 4) +
+            carry
+        out = copy(crypto_store32(out, i * 4, sum & 4294967295))
+        carry = sum >> 32
+        i += 1
+    }
+    return out
+}
+
+// ---- AEAD construction (RFC 8439 section 2.8) ----
+
+fn crypto_pad16_len(n: int) -> int {
+    let rem = n % 16
+    if rem == 0 {
+        return 0
+    }
+    return 16 - rem
+}
+
+fn crypto_store64le(xs: [int], off: int, v: int) -> [int] {
+    let mut out = copy(xs)
+    let mut i = 0
+    while i < 8 {
+        out[off + i] = (v >> (i * 8)) & 255
+        i += 1
+    }
+    return out
+}
+
+fn crypto_aead_tag(key: [int], nonce: [int], ciphertext: [int],
+    aad: [int]) -> [int] {
+    let poly_key = crypto_slice(
+        crypto_chacha_block(key, nonce, 0), 0, 32)
+    let mac_data = crypto_concat(aad,
+        crypto_zeros(crypto_pad16_len(len(aad))))
+    let with_ct = crypto_concat(mac_data, crypto_concat(
+        ciphertext, crypto_zeros(crypto_pad16_len(
+        len(ciphertext)))))
+    let mut lengths = copy(crypto_zeros(16))
+    lengths = copy(crypto_store64le(lengths, 0, len(aad)))
+    lengths = copy(crypto_store64le(lengths, 8, len(ciphertext)))
+    return crypto_poly1305_mac(poly_key,
+        crypto_concat(with_ct, lengths))
+}
+
+fn crypto_chacha20poly1305_encrypt(key: [int], nonce: [int],
+    plaintext: [int], aad: [int]) -> [int] {
+    crypto_check_len(key, 32, "key")
+    crypto_check_len(nonce, 12, "nonce")
+    crypto_check_bytes(plaintext, "plaintext")
+    crypto_check_bytes(aad, "aad")
+    let ciphertext = crypto_chacha20_xor(key, nonce, 1, plaintext)
+    let tag = crypto_aead_tag(key, nonce, ciphertext, aad)
+    return crypto_concat(ciphertext, tag)
+}
+
+fn crypto_chacha20poly1305_decrypt(key: [int], nonce: [int],
+    sealed: [int], aad: [int]) -> [int] {
+    crypto_check_len(key, 32, "key")
+    crypto_check_len(nonce, 12, "nonce")
+    crypto_check_bytes(sealed, "sealed")
+    crypto_check_bytes(aad, "aad")
+    if len(sealed) < 16 {
+        return crypto_trap("crypto: authentication failed")
+    }
+    let ciphertext = crypto_slice(sealed, 0, len(sealed) - 16)
+    let tag = crypto_slice(sealed, len(sealed) - 16, len(sealed))
+    let want = crypto_aead_tag(key, nonce, ciphertext, aad)
+    if!crypto_equal(tag, want) {
+        return crypto_trap("crypto: authentication failed")
+    }
+    return crypto_chacha20_xor(key, nonce, 1, ciphertext)
+}
+
+// ---- Seal/open: random-nonce XChaCha20-Poly1305 ----
+// Blob layout: version byte 1, 24-byte nonce, ciphertext, tag.
+// The version byte is bound into the AAD so it cannot be
+// stripped or swapped without failing authentication.
+
+fn crypto_generate_key() -> [int] {
+    return random_bytes(32)
+}
+
+fn crypto_seal(key: [int], plaintext: [int],
+    aad: [int]) -> [int] {
+    crypto_check_len(key, 32, "key")
+    crypto_check_bytes(plaintext, "plaintext")
+    crypto_check_bytes(aad, "aad")
+    let nonce24 = random_bytes(24)
+    let subkey = crypto_hchacha20(key, nonce24)
+    let mut nonce = copy(crypto_zeros(12))
+    let mut i = 0
+    while i < 8 {
+        nonce[4 + i] = nonce24[16 + i]
+        i += 1
+    }
+    let bound_aad = crypto_concat([1], aad)
+    let sealed = crypto_chacha20poly1305_encrypt(subkey, nonce,
+        plaintext, bound_aad)
+    return crypto_concat([1], crypto_concat(nonce24, sealed))
+}
+
+fn crypto_open(key: [int], blob: [int], aad: [int]) -> [int] {
+    crypto_check_len(key, 32, "key")
+    crypto_check_bytes(blob, "blob")
+    crypto_check_bytes(aad, "aad")
+    if len(blob) < 41 || blob[0] != 1 {
+        return crypto_trap("crypto: authentication failed")
+    }
+    let nonce24 = crypto_slice(blob, 1, 25)
+    let sealed = crypto_slice(blob, 25, len(blob))
+    let subkey = crypto_hchacha20(key, nonce24)
+    let mut nonce = copy(crypto_zeros(12))
+    let mut i = 0
+    while i < 8 {
+        nonce[4 + i] = nonce24[16 + i]
+        i += 1
+    }
+    let bound_aad = crypto_concat([1], aad)
+    return crypto_chacha20poly1305_decrypt(subkey, nonce, sealed,
+        bound_aad)
+}

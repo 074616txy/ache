@@ -6016,13 +6016,13 @@ awk '/^fn call_native/{on=1} /^\/\/ Bits of a float literal/{on=0} on' \
     "$root/compiler/native/lower.ache" \
     | grep -o 'name == "[a-z_]*"' | sed 's/name == "//;s/"//' \
     | sort -u >"$tmp/dispatch.txt"
-[[ $(wc -l <"$tmp/reserved.txt") == 123 ]]
-[[ $(wc -l <"$tmp/dispatch.txt") == 123 ]]
+[[ $(wc -l <"$tmp/reserved.txt") == 124 ]]
+[[ $(wc -l <"$tmp/dispatch.txt") == 124 ]]
 comm -23 "$tmp/reserved.txt" "$tmp/dispatch.txt" >"$tmp/undispatched.txt"
 : >"$tmp/undispatched.expected"
 cmp "$tmp/undispatched.expected" "$tmp/undispatched.txt"
 [[ -z $(comm -13 "$tmp/reserved.txt" "$tmp/dispatch.txt") ]]
-echo "PASS native builtin coverage: 123 of 123 reserved names dispatched"
+echo "PASS native builtin coverage: 124 of 124 reserved names dispatched"
 # The final twelve reserved builtins, differentially against
 # the C backend: trim sides, strip affixes, split_once pair,
 # lines, map_values, round/trunc; read_bytes/remove_dir in
@@ -6256,6 +6256,300 @@ for src in 'fn main() { print(capitalize(1)) }' \
     seed_reject nb123-reject.ache
 done
 echo "PASS native last-six builtin probes"
+# The last call argument travels in its register, except copy
+# and clamp, whose dispatch reloads the snapshot slots after
+# calls; a six-argument call, a copied array and float clamp
+# bounds all have to survive that split.
+cat >lastarg.ache <<'EOF'
+struct Point {
+    x: int,
+    y: int
+}
+fn six(a: int, b: int, c: int, d: int, e: int, f: int) -> int {
+    return a * 100000 + b * 10000 + c * 1000 + d * 100 + e * 10 + f
+}
+fn take(p: Point) -> int { return p.x * 10 + p.y }
+fn main() {
+    print(six(1, 2, 3, 4, 5, 6))
+    print(six(six(0, 0, 0, 0, 0, 1), 2, 3, 4, 5,
+              six(0, 0, 0, 0, 0, 7)))
+    let mut a = [10, 20, 30, 40]
+    let b = copy(a)
+    a[0] = 99
+    print(b[0] + b[1] + b[2] + b[3])
+    print(len(copy(a)))
+    print(clamp(50, 1, 10))
+    print(str_float(clamp(2.5, 1.0, 2.0)))
+    print(str_float(clamp(parse_float("nan"), 1.0, 2.0)))
+    print(str_float(clamp(1.5, parse_float("nan"), 2.0)))
+    let p = Point(3, 4)
+    print(take(p))
+    print(take(Point(5, 6)))
+    print(p.x)
+}
+EOF
+run_probe lastarg
+echo "PASS native last argument register probes"
+# A function that allocates no frame slot skips its frame
+# setup; every return, the fallthrough and calls made from
+# such a function still have to work.
+cat >frameless.ache <<'EOF'
+fn answer() -> int { return 42 }
+fn greet() { print("hi") }
+fn pick() -> int {
+    if true { return 1 }
+    return 2
+}
+fn nested() -> int { return answer() + pick() }
+fn with_local() -> int {
+    let x = 5
+    return x + answer()
+}
+fn main() {
+    greet()
+    print(answer())
+    print(pick())
+    print(nested())
+    print(with_local())
+}
+EOF
+run_probe frameless
+echo "PASS native frameless function probes"
+# Identifier load/store shortcuts: a plain identifier operand
+# loads straight into the combine registers and an identifier
+# destination stores directly, with a compound assignment's old
+# value loaded after a pure right side instead of spilled before
+# it. The probe pins the semantics those shortcuts must not
+# move: a call or assignment on the right still sees the old
+# value snapshot, a right identifier still reads after the left
+# side ran, strings, globals, float promotion, bool equality
+# and the bitwise/shift compounds behave, and struct/enum
+# copies still copy.
+cat >locals.ache <<'EOF'
+let mut g = 10
+let mut gs = "g"
+fn bump() -> int { g += 5 return g }
+fn side() -> string { gs += "!" return "s" }
+struct P { x: int, y: int }
+enum E { A(int), B }
+let mut ge = E.A(1)
+fn swap_e() -> E { ge = E.A(2) return E.A(2) }
+fn main() {
+    let mut x = 1
+    x += bump()
+    print(x)
+    print(g)
+    print(g + bump())
+    print(g)
+    g = g + 1
+    g += g
+    print(g)
+    print(bump() + g)
+    let mut a = 3
+    print(a + (a = 10))
+    a += (a = 100)
+    print(a)
+    print(a * a)
+    a += a * 2 + 1
+    print(a)
+    let mut s = "a"
+    s += "b" + s
+    print(s)
+    s = s + side()
+    print(s)
+    print(gs)
+    print(s == s)
+    gs += side()
+    print(gs)
+    let mut p = P(1, 2)
+    let mut q = p
+    q.x = 99
+    print(p.x)
+    p = p
+    p.y = 7
+    print(p.y)
+    print(ge == swap_e())
+    print(ge == ge)
+    let mut total = 0
+    let mut i = 1
+    while i <= 100 { total += i i += 1 }
+    print(total)
+    let mut f = 1.5
+    let two = 2
+    print(f + two)
+    print(two * f)
+    f += 1
+    f *= two
+    print(f)
+    let mut flag = true
+    let other = false
+    print(flag == other)
+    print(flag != flag)
+    flag = other
+    print(flag)
+    let mut bits = 12
+    bits &= 10
+    bits |= 3
+    bits ^= 5
+    bits <<= 2
+    bits >>= 1
+    print(bits)
+    print(bits & bits)
+    print(bits << 1)
+    let mut n = 7
+    n %= 4
+    n /= 2
+    print(n)
+}
+EOF
+run_probe locals
+echo "PASS native identifier load/store shortcuts"
+# Compare-and-branch conditions and constant right operands:
+# short-circuit order and side effects, string, enum and float
+# comparisons in conditions (NaN included), compound shifts,
+# and strength-reduced constants wrapping exactly as the
+# register forms do.
+cat >condprobe.ache <<'EOF'
+enum E { A(int), B(string), C }
+let mut calls = 0
+fn t(v: int) -> bool { calls += 1 return v != 0 }
+fn main() {
+    let mut i = 0
+    let mut sum = 0
+    while i < 100 && !(i == 57) { sum += i * 2 i += 1 }
+    print(sum)
+    print(i)
+    if t(0) && t(1) { print(1) }
+    if t(1) || t(1) { print(2) }
+    if !(t(0) || t(1)) { print(3) }
+    print(calls)
+    let s = "mid"
+    if s == "mid" && s != "a" { print(4) }
+    if E.A(1) == E.A(1) && E.B("x") != E.C { print(5) }
+    let x = 9223372036854775807
+    print(x + 1)
+    print(x * 8)
+    print(x << 63)
+    print((0 - 8) >> 2)
+    print(x < 0)
+    print(x >= 0)
+    let mut y = 5
+    y *= 0
+    print(y)
+    y += 100000
+    print(y)
+    y <<= 3
+    print(y)
+    y >>= 2
+    print(y)
+    y &= 12
+    y |= 3
+    y ^= 5
+    print(y)
+    let f = 1.5
+    if f < 2 { print(6) }
+    if f > 2.0 { print(7) } else { print(8) }
+    if 1 < f { print(9) }
+    let nan = parse_float("nan")
+    if nan == nan { print(10) } else { print(11) }
+    if nan != nan { print(12) }
+    if nan < 1.0 { print(13) } else { print(14) }
+    if nan >= 1.0 { print(15) } else { print(16) }
+    if !(nan <= 1.0) { print(17) }
+    if f == 1.5 && !(f != 1.5) { print(18) }
+    let mut j = 0
+    while j != 3 { j += 1 }
+    print(j)
+    if true && !false { print(19) }
+    print(f + 1)
+    print(1 + f)
+    print(f * 2)
+}
+EOF
+run_probe condprobe
+echo "PASS native branch conditions and constant operands"
+# Constant folding: literal trees fold at compile time, wrapping
+# exactly as the runtime arithmetic wraps, and a trapping
+# operation is never folded -- it still fires at runtime, in
+# evaluation order, after whatever the left side printed.
+cat >foldvals.ache <<'EOF'
+fn main() {
+    print(9223372036854775807 + 1)
+    print(-9223372036854775808 - 1)
+    print(9223372036854775807 * 2)
+    print(-9223372036854775808 * -1)
+    print(3037000500 * 3037000500)
+    print(1 << 63)
+    print(-1 << 63)
+    print(255 >> 4)
+    print(-255 >> 4)
+    print(100 / 7)
+    print(-100 / 7)
+    print(-100 % 7)
+    print(100 % -7)
+    print(-9223372036854775808 % -1)
+    print(~0)
+    print(!true)
+    print(!false)
+    print(true && false)
+    print(false && true)
+    print(true || false)
+    print(false || true)
+    print(6 & 3)
+    print(6 | 3)
+    print(6 ^ 3)
+    print(1 + 2 * 3 << 2)
+    print("ab" + "cd" + "ef")
+    print(len("hello") + len("a" + "bc"))
+    print("abc" != "abd")
+    print("b" == "aa")
+    print("x" == "x")
+    print(false && (1 / 0 == 0))
+    print(true || (1 / 0 == 0))
+    print(-9223372036854775808)
+    print(-(-9223372036854775808))
+    print(0x7fffffffffffffff + 1)
+    print(-0x8000000000000000)
+    print(1 == 1 && 2 < 3)
+    print(len(""))
+    if 1 + 1 == 2 { print(20) }
+    if "a" + "b" == "ab" { print(21) }
+}
+EOF
+run_probe foldvals
+echo "PASS native constant folding values"
+for spec in \
+    'fn side() -> int { print(111) return 5 } fn main() { print(side() + 1 / 0) }' \
+    'fn side() -> int { print(111) return 5 } fn main() { print(side() + 5 % 0) }' \
+    'fn side() -> int { print(111) return 5 } fn main() { print(side() + (1 << 64)) }' \
+    'fn side() -> int { print(111) return 5 } fn main() { print(side() + (8 >> -1)) }' \
+    'fn side() -> int { print(111) return 5 } fn main() { print(side() + (-9223372036854775808 / -1)) }' \
+    'fn main() { print(111) print(0 * (1 / 0)) }' \
+    'fn main() { print(111) print(true && (1 / 0 == 0)) }' \
+    'fn main() { print(111) let mut x = 5 x /= 0 print(x) }' \
+    'fn main() { print(111) let mut x = 5 x <<= 64 print(x) }' \
+    'fn main() { print(111) let mut x = -9223372036854775808 x /= -1 print(x) }'; do
+    printf '%s\n' "$spec" >foldtrap.ache
+    run_probe foldtrap 1
+done
+echo "PASS native constant folding keeps trap order"
+# A refused fold lowers as before, rejection included: folding
+# never turns a rejection into a program, and a bool/int or
+# float/int constant comparison keeps rejecting.
+for src in 'fn main() { print("a" - "b") }' \
+           'fn main() { print(1 + "a") }' \
+           'fn main() { print(len(5)) }' \
+           'fn main() { print(false && unknown_var) }' \
+           'fn main() { let x = 1 print(x == true) }' \
+           'fn main() { let f = true print(f == 1) }' \
+           'fn main() { let f = 1.5 print(f == 1) }' \
+           'fn main() { if 1 { print(1) } }' \
+           'fn main() { while 1 { print(1) } }' \
+           'fn main() { if true < false { print(1) } }'; do
+    printf '%s\n' "$src" >fold-reject.ache
+    seed_reject fold-reject.ache
+done
+echo "PASS native constant folding keeps rejections"
 # Float compound assignment promotes an int right side, as the
 # checker rules it, on locals and struct fields alike.
 cat >floatcompound.ache <<'EOF'
@@ -7222,6 +7516,48 @@ fn main() -> int {
 EOF
 run_probe envproc 0
 echo "PASS native env_set/env_unset/cwd/chdir/pid"
+# std/crypto natively: RFC 8439 vector, seal/open round-trip
+# with real randomness (properties only, so the seed/native
+# differential stays deterministic), and random_bytes shape.
+cat "$root/std/crypto.ache" >crypto.ache
+cat >>crypto.ache <<'EOF'
+
+fn main() -> int {
+    let key = crypto_hex_decode("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+    let nonce = crypto_hex_decode("070000004041424344454647")
+    let pt = to_bytes("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
+    let aad = crypto_hex_decode("50515253c0c1c2c3c4c5c6c7")
+    print(crypto_hex_encode(crypto_chacha20poly1305_encrypt(key, nonce, pt, aad)))
+    let k2 = crypto_generate_key()
+    print(len(k2))
+    let blob = crypto_seal(k2, to_bytes("hello ache"), to_bytes("ctx"))
+    print(len(blob))
+    print(from_bytes(crypto_open(k2, blob, to_bytes("ctx"))))
+    let xs = random_bytes(1000)
+    print(len(xs))
+    let mut bad = 0
+    let mut i = 0
+    while i < len(xs) {
+        if xs[i] < 0 || xs[i] > 255 {
+            bad += 1
+        }
+        i += 1
+    }
+    print(bad)
+    print(len(random_bytes(0)))
+    return 0
+}
+EOF
+run_probe crypto 0
+echo "PASS native crypto and random_bytes"
+cat >cryptobad.ache <<'EOF'
+fn main() -> int {
+    print(len(random_bytes(-1)))
+    return 0
+}
+EOF
+run_probe cryptobad 1
+echo "PASS native random_bytes length trap"
 # Finish semantics: SIGPIPE/SIGXFSZ are ignored and a failed
 # print/eprint never traps or stops the program; it surfaces
 # only when main or exit() ends with a low byte of 0, as exit 2

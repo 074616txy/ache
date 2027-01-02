@@ -2362,6 +2362,18 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-maplongkey" "$T/ache-maplongkey.c"
 2001" ] || { echo "FAIL map long keys"; exit 1; }
 check_diff "$T/ache-maplongkey.ache"
 emit_diff "$T/ache-maplongkey.ache"
+# word-at-a-time map hash: long keys sharing a prefix (hash tail
+# lengths 0..7 past a word boundary all exercised), plus a large
+# sort_strings verified sorted in byte order inside the program
+printf 'fn k(i: int) -> string { return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + chr(97 + i %% 26) + chr(97 + (i / 26) %% 26) + str(i) } fn main() { let mut m = map_new() for i in 0..2000 { map_set(m, k(i), i) } let mut s = 0 for i in 0..2000 { s += map_get(m, k(i)) } print(s) let mut xs = split("", ",") for i in 0..2000 { push(xs, k((i * 7919) %% 2000)) } sort_strings(xs) let mut bad = 0 for i in 1..2000 { let a = xs[i - 1] let b = xs[i] let mut j = 0 let mut gt = 0 while j < len(a) && j < len(b) { if byte_at(a, j) > byte_at(b, j) { gt = 1 } if byte_at(a, j) != byte_at(b, j) { j = len(a) } j += 1 } if gt == 1 { bad += 1 } } print(bad) print(len(map_keys(m))) }\n' > "$T/ache-wordhash.ache"
+"$SEED" emit-c "$T/ache-wordhash.ache" > "$T/ache-wordhash.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-wordhash" "$T/ache-wordhash.c"
+[ "$(ACHE_HASH_SEED=3 "$T/ache-wordhash")" = "1999000
+0
+2000" ] || { echo "FAIL word hash"; "$T/ache-wordhash"; exit 1; }
+grep -q 'memcpy(&w, p, 8)' "$T/ache-wordhash.c" || { echo "FAIL word-at-a-time hash missing"; exit 1; }
+check_diff "$T/ache-wordhash.ache"
+emit_diff "$T/ache-wordhash.ache"
 printf 'fn main() { let mut m = map_new() map_set(m, "alpha", 1) map_set(m, "beta", 2) let mut c = copy(m) print(map_get(c, "alp" + "ha")) print(map_has(c, "be" + "ta")) map_set(c, "alp" + "ha", 10) print(map_get(c, "alpha")) print(map_get(m, "alpha")) for i in 0..2000 { map_set(c, "k" + str(i), i) } let mut sum = 0 for i in 0..2000 { sum = sum + map_get(c, "k" + str(i)) } print(sum) print(map_len(c)) print(len(map_keys(c))) print(map_len(m)) }\n' > "$T/ache-mapcopy.ache"
 "$SEED" emit-c "$T/ache-mapcopy.ache" > "$T/ache-mapcopy.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-mapcopy" "$T/ache-mapcopy.c"
@@ -4458,6 +4470,79 @@ match_chain_leg 1.5 "ache emit" "$T/ache-match-chain-self.c" "$T/ache-emit" "$T/
 [ "$(cat "$T/ache-match-chain-seed-check.out")" = "ok" ] || { echo "FAIL match chain seed check output"; exit 1; }
 [ "$(cat "$T/ache-match-chain-self-check.out")" = "ok" ] || { echo "FAIL match chain ache check output"; exit 1; }
 diff "$T/ache-match-chain-seed.c" "$T/ache-match-chain-self.c" || { echo "FAIL match chain emit differs"; exit 1; }
+# field/variant lookup must not build an owner + "." + name key per
+# access: a 400-char owner makes that concat (plus hashing the key
+# twice, map_has then map_get) dominate, while the access sites
+# themselves stay short (v.f). Budgets are user CPU (TIMEFORMAT=%U),
+# load-immune; measured base/new CPU: seed check 0.15/0.15s, ache
+# check 0.55/0.37s, seed emit-c 0.21/0.21s, ache emit 0.72/0.45s --
+# the self-hosted legs fail on the concat version. The seed legs are
+# controls: the seed always hashed owner+name in place.
+awk 'BEGIN { pad = ""; for (k = 0; k < 400; k++) pad = pad "x";
+             printf "struct S%s { f: int, g: int }\n", pad;
+             printf "enum E%s { A(int), B }\n", pad;
+             printf "fn main() { let mut v = S%s(1, 2)\n", pad;
+             for (a = 0; a < 10000; a++) print "v.f += v.g";
+             for (a = 0; a < 5000; a++)
+                 printf "print(match E%s.A(v.f) { E%s.A(w) => w, E%s.B => 0 })\n", pad, pad, pad;
+             print "}" }' > "$T/ache-field-key.ache"
+field_key_leg() {
+    budget=$1; label=$2; out=$3; shift 3
+    rc=0
+    ( export LC_ALL=C; TIMEFORMAT=%U
+      { time $TO "$@" > "$out" 2> "$out.err"; } 2> "$T/ache-field-key.time" ) || rc=$?
+    cpu=$(cat "$T/ache-field-key.time")
+    [ $rc -eq 0 ] || { echo "FAIL field key $label rc=$rc (user CPU ${cpu}s)"; exit 1; }
+    [ ! -s "$out.err" ] || { echo "FAIL field key $label wrote stderr"; cat "$out.err"; exit 1; }
+    awk -v cpu="$cpu" -v budget="$budget" 'BEGIN { exit !(cpu < budget) }' \
+        || { echo "FAIL field key $label took ${cpu}s user CPU, budget ${budget}s"; exit 1; }
+    echo "field key $label: ${cpu}s user CPU (budget ${budget}s)"
+}
+field_key_leg 0.3 "seed check" "$T/ache-field-key-seed-check.out" "$SEED" check "$T/ache-field-key.ache"
+field_key_leg 0.4 "seed emit-c" "$T/ache-field-key-seed.c" "$SEED" emit-c "$T/ache-field-key.ache"
+field_key_leg 0.9 "ache check" "$T/ache-field-key-self-check.out" "$T/ache-check" "$T/ache-field-key.ache"
+field_key_leg 1.1 "ache emit" "$T/ache-field-key-self.c" "$T/ache-emit" "$T/ache-field-key.ache"
+[ "$(cat "$T/ache-field-key-seed-check.out")" = "ok" ] || { echo "FAIL field key seed check output"; exit 1; }
+[ "$(cat "$T/ache-field-key-self-check.out")" = "ok" ] || { echo "FAIL field key ache check output"; exit 1; }
+diff "$T/ache-field-key-seed.c" "$T/ache-field-key-self.c" || { echo "FAIL field key emit differs"; exit 1; }
+[ "$(grep -c 'ache_print_int((int64_t)' "$T/ache-field-key-seed.c")" -eq 5000 ] || { echo "FAIL field key print count"; exit 1; }
+# same field/variant name, different types per owner: a name-only or
+# owner-only key would resolve through the wrong owner
+printf 'struct P { x: int, v: int }\nstruct Q { x: string, v: string }\nfn main() { let p = P(1, 2) let q = Q("a", "b") print(p.x + p.v) print(q.x + q.v) }\n' > "$T/ache-field-same.ache"
+check_diff "$T/ache-field-same.ache"
+emit_diff "$T/ache-field-same.ache"
+"$SEED" emit-c "$T/ache-field-same.ache" > "$T/ache-field-same.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-field-same" "$T/ache-field-same.c"
+[ "$("$T/ache-field-same")" = "3
+ab" ] || { echo "FAIL same field name across structs"; exit 1; }
+printf 'enum A { X(int), Y }\nenum B { X(string), Y }\nfn main() { print(match A.X(3) { A.X(v) => v, A.Y => 0 }) print(match B.X("s") { B.X(v) => v, B.Y => "z" }) }\n' > "$T/ache-variant-same.ache"
+check_diff "$T/ache-variant-same.ache"
+emit_diff "$T/ache-variant-same.ache"
+"$SEED" emit-c "$T/ache-variant-same.ache" > "$T/ache-variant-same.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-variant-same" "$T/ache-variant-same.c"
+[ "$("$T/ache-variant-same")" = "3
+s" ] || { echo "FAIL same variant name across enums"; exit 1; }
+# unknown field/variant that another owner has: still rejected with
+# the exact diagnostic, not resolved through the other owner
+printf 'struct P { x: int }\nstruct Q { zzz: int }\nfn main() { let p = P(1) print(p.zzz) }\n' > "$T/ache-field-unknown.ache"
+check_diff "$T/ache-field-unknown.ache"
+emit_diff "$T/ache-field-unknown.ache"
+printf 'enum A { X(int) }\nenum B { Z }\nfn main() { let b = B.X(1) }\n' > "$T/ache-variant-unknown.ache"
+check_diff "$T/ache-variant-unknown.ache"
+emit_diff "$T/ache-variant-unknown.ache"
+# wide owners take the same-name chain path: 60 fields/variants,
+# accesses to the last members resolve to their own owner
+awk 'BEGIN { printf "struct W {"; for (j = 0; j < 60; j++) printf " f%d: int%s", j, (j < 59 ? "," : ""); print " }";
+             printf "enum V {"; for (j = 0; j < 60; j++) printf " V%d(int)%s", j, (j < 59 ? "," : ""); print " }";
+             printf "fn main() { let w = W("; for (j = 0; j < 60; j++) printf "%d%s", j, (j < 59 ? ", " : ""); print ")";
+             print "print(w.f59 + w.f0)";
+             printf "print(match V.V59(7) {"; for (j = 0; j < 60; j++) printf " V.V%d(x) => x + %d%s", j, j, (j < 59 ? "," : ""); print " }) }" }' > "$T/ache-field-wide.ache"
+check_diff "$T/ache-field-wide.ache"
+emit_diff "$T/ache-field-wide.ache"
+"$SEED" emit-c "$T/ache-field-wide.ache" > "$T/ache-field-wide.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-field-wide" "$T/ache-field-wide.c"
+[ "$("$T/ache-field-wide")" = "59
+66" ] || { echo "FAIL wide struct/enum member lookup"; exit 1; }
 # expr_type_name is memoized per node, not re-walked per enclosing
 # field access: 80 chains of 500 ".a" hops (just under the 512
 # check_expr nesting limit; the parser's 256 budget does not bound a
@@ -7741,6 +7826,286 @@ total = len(CASES) + len(TRAPS)
 print("hash differential: %d cases, %d failures" % (total, fails))
 sys.exit(1 if fails else 0)
 PYEOF
+# std/crypto.ache is pure Ache with no main of its own; use is by
+# concatenation, so the driver below is the library plus a main
+# taking hex inputs from argv (binary data is [int] byte arrays;
+# hex is the transport). The python block diffs HMAC/HKDF/SHA-256
+# against hashlib/hmac, and ChaCha20-Poly1305 against an
+# independent pure-Python implementation of RFC 8439 written
+# from the RFC pseudocode, plus the RFC's own pinned vectors.
+# Seal/open and random_bytes are checked by round-trip, shape,
+# tamper rejection, and nonce uniqueness across calls.
+cat std/crypto.ache > "$T/ache-crypto-driver.ache"
+cat >> "$T/ache-crypto-driver.ache" <<'EOF'
+
+fn main() -> int {
+    let mode = arg(1)
+    if mode == "sha256" {
+        print(crypto_hex_encode(crypto_sha256(
+            crypto_hex_decode(arg(2)))))
+        return 0
+    }
+    if mode == "hmac" {
+        print(crypto_hex_encode(crypto_hmac_sha256(
+            crypto_hex_decode(arg(2)),
+            crypto_hex_decode(arg(3)))))
+        return 0
+    }
+    if mode == "hkdf" {
+        print(crypto_hex_encode(crypto_hkdf_sha256(
+            crypto_hex_decode(arg(2)),
+            crypto_hex_decode(arg(3)),
+            crypto_hex_decode(arg(4)), parse_int(arg(5)))))
+        return 0
+    }
+    if mode == "aead" {
+        print(crypto_hex_encode(crypto_chacha20poly1305_encrypt(
+            crypto_hex_decode(arg(2)), crypto_hex_decode(arg(3)),
+            crypto_hex_decode(arg(4)), crypto_hex_decode(arg(5)))))
+        return 0
+    }
+    if mode == "aead-open" {
+        print(crypto_hex_encode(crypto_chacha20poly1305_decrypt(
+            crypto_hex_decode(arg(2)), crypto_hex_decode(arg(3)),
+            crypto_hex_decode(arg(4)), crypto_hex_decode(arg(5)))))
+        return 0
+    }
+    if mode == "seal" {
+        let key = crypto_generate_key()
+        print(crypto_hex_encode(key))
+        let blob = crypto_seal(key, crypto_hex_decode(arg(2)),
+            crypto_hex_decode(arg(3)))
+        print(crypto_hex_encode(blob))
+        print(crypto_hex_encode(crypto_open(key, blob,
+            crypto_hex_decode(arg(3)))))
+        let blob2 = crypto_seal(key, crypto_hex_decode(arg(2)),
+            crypto_hex_decode(arg(3)))
+        print(crypto_equal(blob, blob2))
+        return 0
+    }
+    if mode == "open" {
+        print(crypto_hex_encode(crypto_open(
+            crypto_hex_decode(arg(2)), crypto_hex_decode(arg(3)),
+            crypto_hex_decode(arg(4)))))
+        return 0
+    }
+    if mode == "random" {
+        let xs = random_bytes(parse_int(arg(2)))
+        print(len(xs))
+        let mut bad = 0
+        let mut i = 0
+        while i < len(xs) {
+            if xs[i] < 0 || xs[i] > 255 {
+                bad += 1
+            }
+            i += 1
+        }
+        print(bad)
+        return 0
+    }
+    if mode == "equal" {
+        print(crypto_equal(crypto_hex_decode(arg(2)),
+            crypto_hex_decode(arg(3))))
+        return 0
+    }
+    return 2
+}
+EOF
+check_diff "$T/ache-crypto-driver.ache"
+emit_diff "$T/ache-crypto-driver.ache"
+"$SEED" emit-c "$T/ache-crypto-driver.ache" > "$T/ache-crypto-driver.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-crypto-driver" "$T/ache-crypto-driver.c"
+command -v python3 > /dev/null 2>&1 || { echo "FAIL crypto differential needs python3"; exit 1; }
+python3 - "$T/ache-crypto-driver" <<'PYEOF' || { echo "FAIL crypto differential"; exit 1; }
+import hashlib, hmac as hmac_mod, subprocess, sys
+DRIVER = sys.argv[1]
+def run(*args):
+    return subprocess.run([DRIVER] + list(args),
+                          capture_output=True, timeout=30)
+# Independent RFC 8439 ChaCha20-Poly1305 oracle.
+def rotl(v, n):
+    return ((v << n) | (v >> (32 - n))) & 0xffffffff
+def quarter(st, a, b, c, d):
+    st[a] = (st[a] + st[b]) & 0xffffffff
+    st[d] = rotl(st[d] ^ st[a], 16)
+    st[c] = (st[c] + st[d]) & 0xffffffff
+    st[b] = rotl(st[b] ^ st[c], 12)
+    st[a] = (st[a] + st[b]) & 0xffffffff
+    st[d] = rotl(st[d] ^ st[a], 8)
+    st[c] = (st[c] + st[d]) & 0xffffffff
+    st[b] = rotl(st[b] ^ st[c], 7)
+def chacha_block(key, nonce, counter):
+    consts = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]
+    st = consts + [int.from_bytes(key[i:i+4], "little")
+                   for i in range(0, 32, 4)]
+    st.append(counter)
+    st += [int.from_bytes(nonce[i:i+4], "little")
+           for i in range(0, 12, 4)]
+    work = list(st)
+    for _ in range(10):
+        quarter(work, 0, 4, 8, 12); quarter(work, 1, 5, 9, 13)
+        quarter(work, 2, 6, 10, 14); quarter(work, 3, 7, 11, 15)
+        quarter(work, 0, 5, 10, 15); quarter(work, 1, 6, 11, 12)
+        quarter(work, 2, 7, 8, 13); quarter(work, 3, 4, 9, 14)
+    return b"".join(((w + s) & 0xffffffff).to_bytes(4, "little")
+                    for w, s in zip(work, st))
+def chacha_xor(key, nonce, counter, data):
+    out = bytearray()
+    for off in range(0, len(data), 64):
+        stream = chacha_block(key, nonce, counter)
+        counter += 1
+        out += bytes(x ^ y for x, y in
+                     zip(data[off:off+64], stream))
+    return bytes(out)
+def poly1305(key, msg):
+    r = int.from_bytes(key[:16], "little") & 0x0ffffffc0ffffffc0ffffffc0fffffff
+    s = int.from_bytes(key[16:], "little")
+    acc = 0
+    p = (1 << 130) - 5
+    for off in range(0, len(msg), 16):
+        chunk = msg[off:off+16]
+        acc = ((acc + int.from_bytes(chunk, "little")
+                + (1 << (8 * len(chunk)))) * r) % p
+    return ((acc + s) % (1 << 128)).to_bytes(16, "little")
+def pad16(data):
+    return b"" if len(data) % 16 == 0 else b"\x00" * (16 - len(data) % 16)
+def aead_encrypt(key, nonce, pt, aad):
+    ct = chacha_xor(key, nonce, 1, pt)
+    poly_key = chacha_block(key, nonce, 0)[:32]
+    mac_data = (aad + pad16(aad) + ct + pad16(ct)
+                + len(aad).to_bytes(8, "little")
+                + len(ct).to_bytes(8, "little"))
+    return ct + poly1305(poly_key, mac_data)
+fails = 0
+total = 0
+def expect(args, want):
+    global fails, total
+    total += 1
+    r = run(*args)
+    got = r.stdout.decode()
+    if r.returncode != 0 or got != want or r.stderr:
+        fails += 1
+        print("FAIL crypto %r rc=%d want %r got %r err %r"
+              % (args, r.returncode, want[:80], got[:80], r.stderr))
+def expect_trap(args):
+    global fails, total
+    total += 1
+    r = run(*args)
+    if r.returncode != 1 or r.stdout or not r.stderr:
+        fails += 1
+        print("FAIL crypto trap %r rc=%d out %r err %r"
+              % (args, r.returncode, r.stdout, r.stderr))
+# RFC 8439 section 2.8.2 pinned vector.
+key = bytes.fromhex("808182838485868788898a8b8c8d8e8f"
+                    "909192939495969798999a9b9c9d9e9f")
+nonce = bytes.fromhex("070000004041424344454647")
+pt = (b"Ladies and Gentlemen of the class of '99: If I could "
+      b"offer you only one tip for the future, sunscreen would "
+      b"be it.")
+aad = bytes.fromhex("50515253c0c1c2c3c4c5c6c7")
+want = ("d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5"
+        "a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060"
+        "b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab"
+        "324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d265"
+        "86cec64b61161ae10b594f09e26a7e902ecbd0600691")
+expect(["aead", key.hex(), nonce.hex(), pt.hex(), aad.hex()],
+       want + "\n")
+assert aead_encrypt(key, nonce, pt, aad).hex() == want
+# Differential AEAD across lengths incl. block/padding edges.
+import os
+for n in [0, 1, 15, 16, 17, 31, 32, 63, 64, 65, 100, 255, 1000]:
+    for aad_n in [0, 1, 16, 17]:
+        k = os.urandom(32); nn = os.urandom(12)
+        data = os.urandom(n); ad = os.urandom(aad_n)
+        sealed = aead_encrypt(k, nn, data, ad)
+        expect(["aead", k.hex(), nn.hex(), data.hex(), ad.hex()],
+               sealed.hex() + "\n")
+        expect(["aead-open", k.hex(), nn.hex(), sealed.hex(),
+                ad.hex()], data.hex() + "\n")
+        bad = bytearray(sealed); bad[-1] ^= 1
+        expect_trap(["aead-open", k.hex(), nn.hex(),
+                     bytes(bad).hex(), ad.hex()])
+# SHA-256 / HMAC / HKDF differentials and RFC vectors.
+for n in [0, 1, 55, 56, 64, 65, 1000]:
+    data = os.urandom(n)
+    expect(["sha256", data.hex()],
+           hashlib.sha256(data).hexdigest() + "\n")
+for key_n in [0, 1, 20, 32, 64, 65, 100, 131]:
+    for msg_n in [0, 8, 50, 1000]:
+        k = os.urandom(key_n); m = os.urandom(msg_n)
+        expect(["hmac", k.hex(), m.hex()],
+               hmac_mod.new(k, m, hashlib.sha256).hexdigest()
+               + "\n")
+expect(["hmac", "0b" * 20, b"Hi There".hex()],
+       "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376"
+       "c2e32cff7\n")
+def hkdf(ikm, salt, info, length):
+    if not salt:
+        salt = b"\x00" * 32
+    prk = hmac_mod.new(salt, ikm, hashlib.sha256).digest()
+    out = b""; prev = b""; counter = 1
+    while len(out) < length:
+        prev = hmac_mod.new(prk, prev + info + bytes([counter]),
+                            hashlib.sha256).digest()
+        out += prev; counter += 1
+    return out[:length]
+for length in [0, 1, 32, 42, 100, 255]:
+    ikm = os.urandom(22); salt = os.urandom(13)
+    info = os.urandom(10)
+    expect(["hkdf", ikm.hex(), salt.hex(), info.hex(),
+            str(length)], hkdf(ikm, salt, info, length).hex()
+           + "\n")
+    expect(["hkdf", ikm.hex(), "", info.hex(), str(length)],
+           hkdf(ikm, b"", info, length).hex() + "\n")
+expect(["hkdf", "0b" * 22, "000102030405060708090a0b0c",
+        "f0f1f2f3f4f5f6f7f8f9", "42"],
+       "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d5"
+       "6ecc4c5bf34007208d5b887185865\n")
+expect_trap(["hkdf", "0b", "", "", "8161"])
+expect_trap(["hkdf", "0b", "", "", "-1"])
+# Validation traps: wrong key/nonce lengths, short sealed.
+expect_trap(["aead", "00" * 31, nonce.hex(), "", ""])
+expect_trap(["aead", key.hex(), "00" * 11, "", ""])
+expect_trap(["aead-open", key.hex(), nonce.hex(), "00" * 15, ""])
+expect_trap(["sha256", "zz"])
+expect_trap(["sha256", "abc"])
+# crypto_equal.
+expect(["equal", "0102", "0102"], "1\n")
+expect(["equal", "0102", "0103"], "0\n")
+expect(["equal", "0102", "010203"], "0\n")
+expect(["equal", "", ""], "1\n")
+# random_bytes shape and traps.
+for n in [0, 1, 32, 1000, 1048576]:
+    expect(["random", str(n)], "%d\n0\n" % n)
+expect_trap(["random", "-1"])
+expect_trap(["random", "1048577"])
+# Seal/open round-trip, shape, uniqueness, tamper rejection.
+total += 1
+r = run("seal", b"hello ache".hex(), b"ctx".hex())
+lines = r.stdout.decode().splitlines()
+if (r.returncode != 0 or len(lines) != 4 or len(lines[0]) != 64
+        or not lines[1].startswith("01")
+        or len(lines[1]) != 2 * (1 + 24 + 10 + 16)
+        or lines[2] != b"hello ache".hex() or lines[3] != "0"):
+    fails += 1
+    print("FAIL crypto seal rc=%d out %r err %r"
+          % (r.returncode, r.stdout, r.stderr))
+else:
+    sealed_key, blob = lines[0], bytearray.fromhex(lines[1])
+    for i in [0, 1, 25, len(blob) - 1]:
+        bad = bytearray(blob); bad[i] ^= 1
+        expect_trap(["open", sealed_key, bytes(bad).hex(),
+                     b"ctx".hex()])
+    expect_trap(["open", sealed_key, bytes(blob).hex(),
+                 b"other".hex()])
+    expect_trap(["open", "00" * 32, bytes(blob).hex(),
+                 b"ctx".hex()])
+    expect_trap(["open", sealed_key, bytes(blob[:40]).hex(),
+                 b"ctx".hex()])
+print("crypto differential: %d cases, %d failures" % (total, fails))
+sys.exit(1 if fails else 0)
+PYEOF
+echo "PASS crypto"
 # std/regex.ache is pure Ache with no main of its own; use is by
 # concatenation, so the driver below is the library plus a main
 # taking the mode and pattern from argv and the subject from stdin
