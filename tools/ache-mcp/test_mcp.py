@@ -950,6 +950,17 @@ def main():
          "strcpy(p.buf, \"hi\"); f(p); "
          "printf(\"%d %s\\n\", p.x, p.buf); return 0; }\n",
          "10 Xi\n1 hi\n"),
+        ("buffer-past-nul-read",
+         "#include <stdio.h>\n"
+         "int main(void) { char buf[16] = \"hi\"; "
+         "printf(\"%d %d %d\\n\", buf[2], buf[10], buf[15]); "
+         "buf[10] = 0; printf(\"%d %s\\n\", buf[10], buf); "
+         "return 0; }\n", "0 0 0\n0 hi\n"),
+        ("buffer-append-then-past-nul",
+         "#include <stdio.h>\n"
+         "int main(void) { char buf[6] = \"hi\"; "
+         "buf[2] = 33; printf(\"%s %d\\n\", buf, buf[5]); "
+         "return 0; }\n", "hi! 0\n"),
         ("switch-shadow",
          "#include <stdio.h>\n"
          "int main(void) { int x = 1; switch (2) { "
@@ -1051,6 +1062,10 @@ def main():
         ("#include <stdio.h>\n"
          "int main(void) { printf(\"%d\\n\", X); "
          "return 0; }\n#define X 3\n", "unknown-name", 2),
+        ("#include <stdio.h>\n"
+         "int main(void) { char buf[6] = \"hi\"; "
+         "buf[3] = 'x'; printf(\"%s\\n\", buf); "
+         "return 0; }\n", "unsupported", 2),
         ("".join("#define A%d %s\n" % (
             i, "1" if i == 0 else "A%d A%d" % (i - 1, i - 1))
             for i in range(24))

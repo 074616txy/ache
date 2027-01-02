@@ -1296,6 +1296,19 @@ HELPERS = {
         "    if i == len(s) { return 0 }",
         "    return byte_at(s, i)",
         "}",
+        # Capacity-aware read, emitted only where the bytes
+        # past the terminating NUL are provably the zero fill
+        # of the initializer: within capacity they read 0.
+        "fn c_byte_cap(s: string, i: int, cap: int) -> int {",
+        "    if i < 0 || i >= cap {",
+        "        eprint(\"c: char buffer index out of range\")",
+        "        exit(1)",
+        "    }",
+        "    if i >= len(s) { return 0 }",
+        "    let b = byte_at(s, i)",
+        "    if b >= 128 { return b - 256 }",
+        "    return b",
+        "}",
         "",
     ],
     "c_setbyte": [
@@ -1305,12 +1318,18 @@ HELPERS = {
         "        eprint(\"c: char buffer index out of range\")",
         "        exit(1)",
         "    }",
+        "    let b = v & 255",
         "    if i > len(s) {",
+        # Writing zero past the NUL changes nothing the
+        # string representation carries; a nonzero byte
+        # there has nowhere to live (Ache strings cannot
+        # hold the NUL before it), so refuse at runtime
+        # when conversion could not prove it statically.
+        "        if b == 0 { return s }",
         "        eprint(\"c: write past the terminating NUL is"
         " not converted\")",
         "        exit(1)",
         "    }",
-        "    let b = v & 255",
         "    if b == 0 { return slice(s, 0, i) }",
         "    if i == len(s) { return s + chr(b) }",
         "    return slice(s, 0, i) + chr(b)"
@@ -1833,7 +1852,8 @@ class Converter:
             "main", "c_write", "c_ewrite", "c_bool", "c_b2i",
             "c_s8", "c_s16", "c_s32", "c_u8", "c_u16", "c_u32",
             "c_div", "c_rem", "c_div32", "c_shl", "c_shr",
-            "c_f2i", "c_byte", "c_ubyte", "c_setbyte",
+            "c_f2i", "c_byte", "c_ubyte", "c_byte_cap",
+            "c_setbyte",
             "c_checkcap", "c_strfrom", "c_strcmp", "c_atoi",
             "c_atof", "c_pad", "c_fmt_int", "c_fmt_uint",
             "c_fmt_str", "c_fmt_chr", "c_digits", "c_round_sig",
@@ -1853,6 +1873,14 @@ class Converter:
         self.buffer_mutations = []
         self.event_seq = 0
         self.loop_depth = 0
+        # Char-buffer tail state by Ache name:
+        # [known strlen or None, bytes past the NUL are
+        # provably the initializer's zero fill]. Ache
+        # strings cannot hold a NUL, so trailing buffer
+        # bytes exist only as this proof; anything that
+        # could change them invalidates it.
+        self._buf_state = {}
+        self._mutated_buf_aches = set()
         self._enum_defs = set()   # id(items) already seen
         self._enum_tags = set()
         self._struct_defs = set()  # id(fields) already seen
@@ -2008,6 +2036,128 @@ class Converter:
             self.buffer_mutations.append(
                 (ident, self.event_seq, line, self.cur_func,
                  self.loop_depth > 0))
+
+    @staticmethod
+    def _root_name(node):
+        while isinstance(node, dict) and node.get(
+                "kind") in ("field", "index"):
+            node = node["base"]
+        if isinstance(node, dict) and node.get(
+                "kind") == "ident":
+            return node["name"]
+        return None
+
+    def _buf_init_state(self, ache, init):
+        """Record tail state for a char buffer declaration.
+        Only a literal/brace/no initializer zero-fills the
+        rest of the capacity in a way the string value plus
+        this proof can reproduce."""
+        if init is None:
+            self._buf_state[ache] = [0, True]
+        elif init["kind"] == "strlit":
+            self._buf_state[ache] = [
+                byte_len(init["text"]), True]
+        elif init["kind"] == "initlist":
+            by_pos = {}
+            pos = 0
+            for desig, sub in init["items"]:
+                if desig and desig[0] == "index":
+                    pos = self.const_eval(desig[1])
+                    if pos is None:
+                        break
+                v = self.const_eval(sub)
+                if v is None:
+                    break
+                by_pos[pos] = v & 0xFF
+                pos += 1
+            else:
+                i = 0
+                while by_pos.get(i, 0) != 0:
+                    i += 1
+                self._buf_state[ache] = [i, True]
+                return
+            self._buf_state[ache] = [None, False]
+        else:
+            self._buf_state[ache] = [None, False]
+
+    def _buf_invalidate(self, ache=None):
+        if ache is None:
+            for state in self._buf_state.values():
+                state[0] = None
+                state[1] = False
+        elif ache in self._buf_state:
+            self._buf_state[ache] = [None, False]
+
+    def _buf_read_code(self, ache, ty, icode):
+        self.helper("c_byte")
+        cap = int(ty.split(":")[1]) \
+            if ty.startswith("charbuf:") else 0
+        state = self._buf_state.get(ache)
+        if cap > 0 and state is not None and state[1]:
+            return "c_byte_cap(%s, %s, %d)" % (ache, icode, cap)
+        return "c_byte(%s, %s)" % (ache, icode)
+
+    def _scan_buf_mutations(self, nodes):
+        names = set()
+        user_call = False
+        stack = list(nodes)
+        while stack:
+            e = stack.pop()
+            if isinstance(e, dict):
+                k = e.get("kind")
+                if k == "assign":
+                    name = self._root_name(e["target"])
+                    if name is not None:
+                        names.add(name)
+                elif k in ("unary", "postfix") and e.get(
+                        "op") in ("++", "--"):
+                    name = self._root_name(e["operand"])
+                    if name is not None:
+                        names.add(name)
+                elif k == "call":
+                    fname = e["func"].get("name")
+                    if fname in (
+                            "strcpy", "strcat", "strncpy",
+                            "strncat", "sprintf", "snprintf") \
+                            and e["args"]:
+                        name = self._root_name(e["args"][0])
+                        if name is not None:
+                            names.add(name)
+                    elif fname in self.funcs:
+                        user_call = True
+                stack.extend(e.values())
+            elif isinstance(e, (list, tuple)):
+                stack.extend(e)
+        return names, user_call
+
+    def _invalidate_loop_buffers(self, *nodes):
+        """A mutation later in a loop body reaches reads
+        earlier in the body on the next iteration, so tail
+        proofs for mutated buffers (and, across a user
+        call, every buffer) die at loop entry."""
+        names, user_call = self._scan_buf_mutations(nodes)
+        if user_call:
+            self._buf_invalidate()
+        for name in names:
+            found = self.lookup(name)
+            if found is not None:
+                self._buf_invalidate(found[1])
+
+    def _prescan_mutated_buffers(self):
+        names = set()
+        for kind, payload in self.items:
+            if kind == "func":
+                found, _call = self._scan_buf_mutations(
+                    [self.funcs[payload]["body"]])
+                names |= found
+        for name in names:
+            if name in self.globals:
+                self._mutated_buf_aches.add(
+                    self.globals[name][1])
+            for sname, _ty, ache, _code, _line in \
+                    self.static_locals:
+                if sname == name:
+                    self._mutated_buf_aches.add(ache)
 
     def _check_aliases(self):
         for ident, seq, line, func, in_loop in \
@@ -2603,6 +2753,7 @@ class Converter:
             if kind == "global":
                 self.emit_global(*payload)
         self._prescan_statics()
+        self._prescan_mutated_buffers()
         for name, ty, ache, init, line in self.static_locals:
             self.out.append("let mut %s = %s" % (ache, init))
         if self.static_locals:
@@ -2874,6 +3025,8 @@ class Converter:
                                     ty, init, decl["line"])
                             finally:
                                 self._leave_conditional()
+                            if ty.startswith("charbuf:"):
+                                self._buf_init_state(ache, init)
                             self.static_locals.append(
                                 (decl["name"], ty, ache, code,
                                  decl["line"]))
@@ -2896,6 +3049,8 @@ class Converter:
         finally:
             self._leave_conditional()
         ache = self.globals[name][1]
+        if ty.startswith("charbuf:"):
+            self._buf_init_state(ache, init)
         mut = "" if const else "mut "
         self.out.append("let %s%s = %s" % (mut, ache, code))
         self.out.append("")
@@ -2980,6 +3135,10 @@ class Converter:
         return False
 
     def emit_func(self, name):
+        # A global/static buffer mutated anywhere may hold
+        # anything by the time this function runs.
+        for ache in self._mutated_buf_aches:
+            self._buf_invalidate(ache)
         entry = self.funcs[name]
         self.cur_func = name
         self.cur_params = {p for p, _t in entry["params"]}
@@ -3106,6 +3265,8 @@ class Converter:
                 self.emit_stmt_scoped(stmt["els"], indent + 1)
             self.emit_line(indent, "}")
         elif k == "while":
+            self._invalidate_loop_buffers(stmt["cond"],
+                                          stmt["body"])
             self._check_loop_cond(stmt["cond"], stmt["line"])
             self._conditional(
                 stmt["line"],
@@ -3126,6 +3287,8 @@ class Converter:
             self.ctx.pop()
             self.emit_line(indent, "}")
         elif k == "dowhile":
+            self._invalidate_loop_buffers(stmt["body"],
+                                          stmt["cond"])
             self._check_loop_cond(stmt["cond"], stmt["line"])
             flag = self.fresh("c_first")
             self.emit_line(indent, "let mut %s = true" % flag)
@@ -3152,6 +3315,9 @@ class Converter:
             self.scopes.append({})
             if stmt["init"] is not None:
                 self.emit_stmt(stmt["init"], indent)
+            self._invalidate_loop_buffers(stmt["cond"],
+                                          stmt["body"],
+                                          stmt["inc"])
             if stmt["cond"] is not None:
                 self._check_loop_cond(stmt["cond"], stmt["line"])
                 self._conditional(
@@ -3292,6 +3458,8 @@ class Converter:
                         self.scopes[-1][decl["name"]] = (
                             ty2, ache, const2)
                         if "static" not in s["spec"]["flags"]:
+                            if ty2.startswith("charbuf:"):
+                                self._buf_state[ache] = [0, True]
                             self.emit_line(
                                 indent, "let mut %s = %s" % (
                                     ache, self.init_code(
@@ -3439,12 +3607,16 @@ class Converter:
                     self._record_alias_escape(init, ty, line)
                     self.emit_line(indent, "%s = %s" % (ache,
                                                         code))
+                    if ty.startswith("charbuf:"):
+                        self._buf_init_state(ache, init)
                 continue
             code = self.init_code(ty, init, line, indent)
             self._record_alias_escape(init, ty, line)
             mut = "" if const else "mut "
             self.emit_line(indent,
                            "let %s%s = %s" % (mut, ache, code))
+            if ty.startswith("charbuf:"):
+                self._buf_init_state(ache, init)
 
     def emit_expr_stmt(self, expr, indent):
         if expr["kind"] == "comma":
@@ -3731,9 +3903,8 @@ class Converter:
                 if ty.startswith("strarray:"):
                     return "%s[%s]" % (ache, icode), "string"
                 if ty.startswith("charbuf") or ty == "string":
-                    self.helper("c_byte")
-                    return "c_byte(%s, %s)" % (ache, icode), \
-                        "i8s"
+                    return self._buf_read_code(ache, ty,
+                                               icode), "i8s"
                 if ty == "argv":
                     return "arg(%s)" % icode, "string"
         code, ty = self.emit_expr(base, indent)
@@ -4103,9 +4274,9 @@ class Converter:
                                 "writing through a char * "
                                 "parameter is not converted; "
                                 "return the string instead")
-                        self.helper("c_byte")
                         self.helper("c_setbyte")
-                        read = "c_byte(%s, %s)" % (ache, icode)
+                        read = self._buf_read_code(ache, ty,
+                                                   icode)
                         cap = int(ty.split(":")[1])
 
                         def write(code, ache=ache, icode=icode,
@@ -4164,12 +4335,70 @@ class Converter:
         self.diag(target["line"], "unsupported",
                   "assignment target is not converted")
 
+    def _buf_write_transition(self, target, op, value, line):
+        """Tail-state transition for buf[i] writes, refusing
+        a provably past-the-NUL nonzero write at conversion
+        time (the byte has nowhere to live in an Ache
+        string). Returns (ache, new state or None to
+        invalidate); value is None for ++/--."""
+        if target["kind"] != "index" \
+                or target["base"]["kind"] != "ident":
+            return None, None
+        found = self.lookup(target["base"]["name"])
+        if found is None or not found[0].startswith(
+                "charbuf:"):
+            return None, None
+        ache = found[1]
+        state = self._buf_state.get(ache)
+        if state is None or state[0] is None:
+            return ache, None
+        idx = self.const_eval(target["index"])
+        if idx is None:
+            return ache, None
+        length, trailing = state
+        if idx > length:
+            if op == "=" and value is not None and \
+                    self.const_eval(value) is not None and \
+                    self.const_eval(value) & 255 == 0:
+                return ache, [length, trailing]
+            self.diag(line, "unsupported",
+                      "writing past the terminating NUL of "
+                      "%s is not converted; the trailing "
+                      "buffer bytes cannot be represented"
+                      % target["base"]["name"])
+        if op != "=":
+            if value is None and idx == length:
+                return ache, [length + 1, trailing]
+            return ache, None
+        v = self.const_eval(value)
+        if v is None:
+            return ache, None
+        if idx == length:
+            if v & 255 == 0:
+                return ache, [length, trailing]
+            return ache, [length + 1, trailing]
+        if v & 255 == 0:
+            # Truncation exposes the old bytes as trailing
+            # contents, which are no longer provably zero.
+            return ache, [idx, False]
+        return ache, [length, trailing]
+
+    def _buf_apply_transition(self, ache, state):
+        if ache is None:
+            return
+        if state is None:
+            self._buf_invalidate(ache)
+        else:
+            self._buf_state[ache] = state
+
     def emit_assign(self, e, indent, want_value):
         op = e["op"]
         read, ty, write = self.place(e["target"], indent)
         if e["target"]["kind"] == "index":
             self._record_buffer_mutation(e["target"]["base"],
                                          e["line"])
+        buf_ache, buf_state = self._buf_write_transition(
+            e["target"], op, e["value"], e["line"])
         if op == "=":
             code, ety = self.emit_expr(e["value"], indent)
             self._record_alias_escape(e["value"], ty, e["line"])
@@ -4185,6 +4414,11 @@ class Converter:
                                   indent, e["line"])
             code = self.convert(code[0], code[1], ty, e["line"])
         stmt = write(code)
+        if buf_ache is not None and \
+                self.has_side_effect(e["value"]):
+            self._buf_invalidate(buf_ache)
+        else:
+            self._buf_apply_transition(buf_ache, buf_state)
         if want_value:
             self.hoist(indent, stmt)
             return read, ty
@@ -4220,8 +4454,14 @@ class Converter:
         if e["operand"]["kind"] == "index":
             self._record_buffer_mutation(e["operand"]["base"],
                                          e["line"])
+        buf_ache, buf_state = self._buf_write_transition(
+            e["operand"], e["op"], None, e["line"])
         delta = "1" if e["op"] == "++" else "-1"
         if ty == "string" or ty.startswith("charbuf"):
+            if e["operand"]["kind"] == "ident":
+                found = self.lookup(e["operand"]["name"])
+                if found is not None:
+                    self._buf_invalidate(found[1])
             if e["op"] == "++":
                 code = "slice(%s, 1, len(%s))" % (read, read)
             else:
@@ -4237,6 +4477,7 @@ class Converter:
             self.diag(e["line"], "type-mismatch",
                       "%s needs a number" % e["op"])
         self.emit_line(indent, write(code))
+        self._buf_apply_transition(buf_ache, buf_state)
 
     # ----- calls -----
     def emit_call(self, e, indent):
@@ -4275,6 +4516,8 @@ class Converter:
                 self.hoist(indent, "let %s = %s" % (tmp, code))
                 code = tmp
             codes.append(code)
+        # The callee may mutate any global/static buffer.
+        self._buf_invalidate()
         return "%s(%s)" % (entry["ache"], ", ".join(codes)), \
             entry["ret"]
 
@@ -4539,6 +4782,10 @@ class Converter:
         cap = int(ty.split(":")[1])
         self.hoist(indent, write(
             "c_checkcap(%s, %d)" % (new, cap)))
+        if dst["kind"] == "ident":
+            found = self.lookup(dst["name"])
+            if found is not None:
+                self._buf_invalidate(found[1])
         return read, "string"
 
 
@@ -4730,6 +4977,10 @@ class Converter:
             else:
                 self.hoist(indent, write(
                     "c_checkcap(%s, %d)" % (tmp, cap)))
+            if dst["kind"] == "ident":
+                found = self.lookup(dst["name"])
+                if found is not None:
+                    self._buf_invalidate(found[1])
             return "len(%s)" % tmp, "i32s"
         self.helper("c_ewrite" if stream_err else "c_write")
         fn = "c_ewrite" if stream_err else "c_write"
