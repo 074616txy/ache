@@ -9,7 +9,8 @@
 // newline after the value. Scalars are rendered by std/json.ache's
 // json_stringify, so numbers keep their shortest round-trip form.
 //
-// There is no module system yet, so build by concatenation --
+// The std file is not an importable module (no pub
+// exports), so build by concatenation --
 // std/json.ache first, then this file:
 //
 //   cat std/json.ache examples/json-pretty.ache > json-pretty-full.ache

@@ -11,7 +11,8 @@
 // is an error: a message to stderr and exit 1. A missing column or
 // a usage error exits 2.
 //
-// There is no module system yet, so build by concatenation --
+// The std file is not an importable module (no pub
+// exports), so build by concatenation --
 // std/csv.ache first, then this file:
 //
 //   cat std/csv.ache examples/csv-sum.ache > csv-sum-full.ache
