@@ -13748,6 +13748,9 @@ for spec in 'let s = f"abc' 'let s = f"{1' \
     [ ! -s "$T/ache-fmt-badfstr.out" ] || { echo "FAIL fmt invalid f-string wrote stdout: $spec"; exit 1; }
 done
 printf 'fn main() { print(f"abc\ndef") }\n' > "$T/ache-fmt-badfstr.ache"
+printf 'fn main() { print(f"{1\r}") }\n' > "$T/ache-fmt-badfstr.ache"
+expect_fail 1 "fmt CR in f-string hole" "$T/ache-fmt" "$T/ache-fmt-badfstr.ache" > "$T/ache-fmt-badfstr.out" 2>/dev/null
+[ ! -s "$T/ache-fmt-badfstr.out" ] || { echo "FAIL fmt CR in f-string hole wrote stdout"; exit 1; }
 expect_fail 1 "fmt newline in f-string" "$T/ache-fmt" "$T/ache-fmt-badfstr.ache" > "$T/ache-fmt-badfstr.out" 2>/dev/null
 [ ! -s "$T/ache-fmt-badfstr.out" ] || { echo "FAIL fmt newline in f-string wrote stdout"; exit 1; }
 printf 'fn main() {\n    let x = 1\n    print(f"a{{b}} {x + 1} {f"inner {x}"} {"}"}")\n}\n' > "$T/ache-fmt-goodfstr.ache"
