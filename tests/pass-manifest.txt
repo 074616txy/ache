@@ -329,7 +329,7 @@ skip	tests/run.sh	1	SKIP native suite
 skip	tests/run.sh	1	SKIP sanitizer
 skip	tests/native.sh	1	SKIP native: Linux x86-64 required
 skip	tests/platform-real.ache	3	SKIP
-count	tests/run.ache	406	^[[:space:]]*add_reject\(
+count	tests/run.ache	408	^[[:space:]]*add_reject\(
 count	tests/run.ache	70	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )?check_diff_source\(
 count	tests/run.ache	22	^[[:space:]]*expect_seed\(
 count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
@@ -338,7 +338,7 @@ count	tests/native.ache	352	^[[:space:]]*seed_reject\(
 count	tests/native.ache	25	^[[:space:]]*subset_reject\(
 count	tests/native.ache	191	^[[:space:]]*probe_out\(
 count	tests/native.ache	194	^[[:space:]]*probe_err\(
-count	tests/run.sh	393	^reject[[:space:]]
+count	tests/run.sh	394	^reject[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	88	^[[:space:]]*diag_golden\(

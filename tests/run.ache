@@ -813,9 +813,9 @@ fn check_reject_corpus() {
     // Exact size, so a dropped reject_cases group or
     // case fails here instead of shrinking the corpus.
     // Bump when adding cases.
-    if len(reject_labels) != 406 {
+    if len(reject_labels) != 408 {
         fail("FAIL reject corpus size "
-            + str(len(reject_labels)) + " want 406")
+            + str(len(reject_labels)) + " want 408")
     }
     let mut i = 0
     while i < len(reject_labels) {
@@ -876,6 +876,8 @@ fn reject_cases_1() {
         "let x = 1; let x = 2; fn main() { print(x) }", false)
     add_reject("global forward reference",
         "let a = b; let b = 1; fn main() { print(a) }", false)
+    add_reject("global init lambda touches later global",
+        "let a = f()\nlet b = 42\nfn f() -> int { let g = |x: int| -> int { return b }; return g(1) }\nfn main() { print(a) }", true)
     add_reject("void match arm",
         "fn main() { let mut xs = [1]; match 1 { 1 => push(xs, 42), _ => push(xs, 0) } print(xs[0]) }", false)
     add_reject("print match arm",
@@ -1357,6 +1359,8 @@ fn reject_cases_4() {
         "fn main() { while true { let m = arena_mark(); break } }", true)
     add_reject("arena return while live",
         "fn f() -> int { let m = arena_mark(); return 1 } fn main() { print(f()) }", true)
+    add_reject("arena try while live",
+        "fn f() -> Option[int] { let m = arena_mark(); let v = Some(1)?; arena_reset(m); return Some(v) } fn main() { print(match f() { Some(v) => v, None => 0 }) }", true)
     add_reject("arena lambda while live",
         "fn main() { let m = arena_mark(); let f = |x| x + 1; arena_reset(m); print(f(1)) }", true)
     add_reject("arena escape to older binding",
@@ -4405,6 +4409,16 @@ fn check_diff_named_async() {
         check_emit_diff_source("future-bad 16", "async fn a() -> int { return 1 }; fn main() { let c = chan[int](1); select { send(c, await a()) => { print(1) } default => { print(2) } } }\n"))
     expect_rc("future-bad 17", 1,
         check_emit_diff_source("future-bad 17", "async fn a() -> int { return 1 }; fn main() { let c = chan[int](1); select { send(c, spawn a()) => { print(1) } default => { print(2) } } }\n"))
+    expect_rc("future-bad 18", 1,
+        check_emit_diff_source("future-bad 18", "async fn bg() { yield }; fn main() { let f: Future[int] = spawn bg(); print(await f) }\n"))
+    expect_rc("future-bad 19", 1,
+        check_emit_diff_source("future-bad 19", "async fn bg() { yield }; fn take(f: Future[int]) -> int { return 1 }; fn main() { print(take(spawn bg())) }\n"))
+    expect_rc("future-bad 20", 1,
+        check_emit_diff_source("future-bad 20", "struct Box { f: Future[int] }; async fn bg() { yield }; fn main() { let b = Box(spawn bg()); print(await b.f) }\n"))
+    expect_rc("future-bad 21", 1,
+        check_emit_diff_source("future-bad 21", "async fn bg() { yield }; fn main() { let f = spawn bg(); print(await f) }\n"))
+    expect_rc("future-void", 0,
+        check_emit_diff_source("future-void", "async fn bg() { yield }; fn main() { let f: Future[void] = spawn bg(); await f; print(1) }\n"))
     expect_rc("future-dead", 0,
         check_emit_diff_source("future-dead", "async fn stuck(c: chan[int]) -> int {\n    return match recv(c) { Some(n) => n, None => 0 }\n}\nfn main() {\n    let c = chan[int](0)\n    let f = spawn stuck(c)\n    print(await f)\n}\n"))
     expect_rc("emit examples/channels", 0,
@@ -6309,11 +6323,11 @@ fn check_proc_corpus() {
     check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
-    if check_diff_count != 836
-    || emit_diff_count != 708 {
+    if check_diff_count != 841
+    || emit_diff_count != 713 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 836/708")
+            + str(emit_diff_count) + " want 841/713")
     }
 }
 
