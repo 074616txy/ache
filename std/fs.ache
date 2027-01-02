@@ -50,8 +50,11 @@
 // - fs_write_atomic(p, text) -> bool: writes a sibling temporary
 //   file and renames it over p, so a reader sees the old file or
 //   the new one, never a half-written one. The temporary name is
-//   p plus a timestamp suffix; if that name already exists the
-//   call fails rather than clobbering it.
+//   p plus a timestamp suffix; if that name already exists --
+//   including as a dangling symlink, which file_exists cannot
+//   see -- the call fails rather than clobbering or following
+//   it. The temporary is created exclusively (write_bytes), so
+//   a name planted or grabbed after the probe is refused too.
 // - fs_copy_text(src, dst) -> bool: copies a regular file's text.
 //   Copying a path onto itself is true and changes nothing.
 // - fs_move(src, dst) -> bool: rename_file, falling back to copy
@@ -90,7 +93,9 @@
 //   (which is never a valid answer). The result is the
 //   normalized spelling, so fs_join_under("a/b", "c/../d") is
 //   "a/b/d", fs_join_under("a/b", "../c") is "" because a/c is
-//   not under a/b, and fs_join_under("a", "") is "a".
+//   not under a/b, fs_join_under("..", "../c") is "" because
+//   ../.. is above the .. root even though it starts with
+//   "../", and fs_join_under("a", "") is "a".
 // - fs_home() -> string: $HOME, or "" when unset or empty.
 // - fs_temp_dir() -> string: $TMPDIR when set and non-empty,
 //   else "/tmp".
@@ -149,11 +154,13 @@
 //   permission, or not-a-directory; fs_kind before the call is
 //   the only diagnosis available.
 // - fs_write_atomic replaces a symlink destination itself
-//   instead of writing through it, the new file gets default
-//   permissions rather than the old file's, and there is no
-//   fsync, so a crash can still lose the new contents. The
-//   temporary name is timestamped, not reserved: a collision
-//   fails the call instead of clobbering, by design.
+//   instead of writing through it, the new file is mode 0600
+//   (write_bytes' exclusive create) rather than the old file's
+//   permissions, and there is no fsync, so a crash can still
+//   lose the new contents. The temporary name is timestamped,
+//   not reserved: a collision -- a regular file, a dangling
+//   symlink squatting on the name, or a racer -- fails the call
+//   instead of clobbering or following it, by design.
 // - Metadata stops at kind and size. There is no modification
 //   time, mode, owner or inode builtin, so "newer than", real
 //   touch, and deduplication by identity cannot be written.
@@ -291,11 +298,20 @@ fn fs_write_mkdirs(p: string, text: string) -> bool {
 fn fs_write_atomic(p: string, text: string) -> bool {
     let tmp = p + ".tmp" + str(now_ms()) + "-" +
               str(monotonic_ms())
-    if file_exists(tmp) {
+    // file_exists follows links, so a dangling symlink on
+    // the predictable temporary name is invisible to it and
+    // write_file would follow it, creating the link target
+    // outside the destination directory and then renaming
+    // the link itself over p. Probe with is_symlink too, and
+    // create exclusively with write_bytes (O_EXCL) so a name
+    // planted or grabbed after the probe is refused as well.
+    // A failed exclusive create leaves nothing of ours to
+    // remove -- write_bytes unlinks its own partial file --
+    // and the squatter, whatever it is, stays untouched.
+    if file_exists(tmp) || is_symlink(tmp) {
         return false
     }
-    if !write_file(tmp, text) {
-        remove_file(tmp)
+    if !write_bytes(tmp, to_bytes(text)) {
         return false
     }
     if !rename_file(tmp, p) {
@@ -539,12 +555,31 @@ fn fs_lexical_normalize(p: string) -> string {
     return join(stack, "/")
 }
 
+// Leading ".." components of a normalized path. A result
+// with more of them than the root has climbed above the
+// root, whatever its spelling: "../../c" starts with the
+// "../" prefix of a ".." root but is not under it.
+fn fs_leading_dotdots(normalized: string) -> int {
+    if normalized == "." || normalized == "/" {
+        return 0
+    }
+    let parts = split(normalized, "/")
+    let mut n = 0
+    while n < len(parts) && parts[n] == ".." {
+        n += 1
+    }
+    return n
+}
+
 fn fs_join_under(root: string, rel: string) -> string {
     if root == "" || starts_with(rel, "/") {
         return ""
     }
     let nr = fs_lexical_normalize(root)
     let joined = fs_lexical_normalize(path_join(root, rel))
+    if fs_leading_dotdots(joined) > fs_leading_dotdots(nr) {
+        return ""
+    }
     if nr == "/" {
         return joined
     }
