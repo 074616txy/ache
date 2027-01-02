@@ -55,6 +55,7 @@ pass	tests/native.sh	PASS native file builtins against stage0 reference
 pass	tests/native.sh	PASS native try epilogue restores callee-saved registers
 pass	tests/native.sh	PASS native struct kinds do not collide with Option/Result
 pass	tests/native.sh	PASS native is_symlink/file_mode/set_file_mode
+pass	tests/native.sh	PASS native rlimit_get/rlimit_set
 pass	tests/native.sh	PASS native stat probes against stage0 reference
 pass	tests/native.sh	PASS native write_bytes and make_executable against stage0 reference
 pass	tests/native.sh	PASS native lex/parse differential against seed

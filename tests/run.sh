@@ -13428,6 +13428,8 @@ for src in \
     'fn main() { print(arg()) }' \
     'fn main() { print(arg(1, 2)) }' \
     'fn main() { print(arg("x")) }' \
+    'fn main() { print(rlimit_get("cpu")) }' \
+    'fn main() { print(rlimit_set("cpu", 1)) }' \
     'fn main() { print(arg_count(1)) }'; do
     printf '%s\n' "$src" > "$T/ache-win-bad.ache"
     rc=0; "$T/ache-win" build --target windows-x86_64 \
@@ -14582,6 +14584,8 @@ for src in \
     'fn main() { print(9223372036854775808) }' \
     'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
     'fn main(x: int) { print(x) }' \
+    'fn main() { print(rlimit_get("cpu")) }' \
+    'fn main() { print(rlimit_set("cpu", 1)) }' \
     'fn f() -> int { print(1) } fn main() { print(f()) }'; do
     printf '%s\n' "$src" > "$T/ache-mac-bad.ache"
     rc=0; "$T/ache-mac" build --target macos-arm64 \
@@ -14957,6 +14961,8 @@ for src in \
     'fn main() { print(proc_run(["/bin/true"], "", "", "", "", "A=1", 0, 0)) }' \
     'fn main() { print(proc_run(["/bin/true"], "", "", "", "", [], "0", 0)) }' \
     'fn proc_run() { print(1) } fn main() { print(1) }' \
+    'fn main() { print(rlimit_get("cpu")) }' \
+    'fn main() { print(rlimit_set("cpu", 1)) }' \
     'fn f() -> int { print(1) } fn main() { print(f()) }'; do
     printf '%s\n' "$src" > "$T/ache-linux-bad.ache"
     rc=0; "$T/ache-linux" build --target linux-arm64 \
@@ -15562,6 +15568,8 @@ for src in \
     'fn main() { print(9223372036854775808) }' \
     'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
     'fn main(x: int) { print(x) }' \
+    'fn main() { print(rlimit_get("cpu")) }' \
+    'fn main() { print(rlimit_set("cpu", 1)) }' \
     'fn f() -> int { print(1) } fn main() { print(f()) }'; do
     printf '%s\n' "$src" > "$T/ache-wasm-bad.ache"
     rc=0; "$T/ache-wasi" build --target wasm32-wasi \
@@ -15905,6 +15913,8 @@ for src in \
     'fn main() { print(9223372036854775808) }' \
     'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
     'fn main(x: int) { print(x) }' \
+    'fn main() { print(rlimit_get("cpu")) }' \
+    'fn main() { print(rlimit_set("cpu", 1)) }' \
     'fn f() -> int { print(1) } fn main() { print(f()) }'; do
     printf '%s\n' "$src" > "$T/ache-riscv-bad.ache"
     rc=0; "$T/ache-riscv" build --target linux-riscv64 \
@@ -16176,6 +16186,8 @@ for src in \
     'fn main() { print(9223372036854775808) }' \
     'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
     'fn main(x: int) { print(x) }' \
+    'fn main() { print(rlimit_get("cpu")) }' \
+    'fn main() { print(rlimit_set("cpu", 1)) }' \
     'fn f() -> int { print(1) } fn main() { print(f()) }'; do
     printf '%s\n' "$src" > "$T/ache-freebsd-bad.ache"
     rc=0; "$T/ache-freebsd" build --target freebsd-x86_64 \
@@ -16465,6 +16477,8 @@ for src in \
     'fn main() { print(proc_run(["/bin/true"], "", "", "", "", "A=1", 0, 0)) }' \
     'fn main() { print(proc_run(["/bin/true"], "", "", "", "", [], "0", 0)) }' \
     'fn proc_run() { print(1) } fn main() { print(1) }' \
+    'fn main() { print(rlimit_get("cpu")) }' \
+    'fn main() { print(rlimit_set("cpu", 1)) }' \
     'fn f() -> int { print(1) } fn main() { print(f()) }'; do
     printf '%s\n' "$src" > "$T/ache-android-bad.ache"
     rc=0; "$T/ache-android" build --target android-arm64 \

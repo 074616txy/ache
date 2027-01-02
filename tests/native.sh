@@ -377,6 +377,73 @@ printf '0\n1\n0\n1\n384\n-1\n' >"$tmp/linkprobe.expected"
 cmp "$tmp/linkprobe.expected" "$tmp/actual.out"
 [[ ! -s "$tmp/actual.err" ]]
 echo "PASS native is_symlink/file_mode/set_file_mode"
+# rlimit_get/rlimit_set postdate the stage0 seed, so this
+# probe is native-only (no seed reference). It pins the
+# allowlist (cpu/fsize/nofile/as only), the -1 unlimited
+# spelling, a soft-limit lower-and-restore round trip,
+# and that a value past the hard limit either lands
+# exactly (hard limit unlimited) or is refused with the
+# soft limit unchanged -- the hard limit itself is never
+# raised. Inherited limits vary by host, so the probe
+# prints invariants, not the limits themselves, and it
+# restores the nofile soft limit it found.
+cat >rlimitprobe.ache <<'EOF'
+fn main() {
+    print(rlimit_get("stack"))
+    print(rlimit_get("nope"))
+    print(rlimit_get(""))
+    print(rlimit_get("cpux"))
+    print(rlimit_set("stack", 1))
+    print(rlimit_set("cpu", -2))
+    print(rlimit_set("nope", 1))
+    let cpu = rlimit_get("cpu")
+    print(rlimit_set("cpu", cpu))
+    print(rlimit_get("cpu") == cpu)
+    let fsize = rlimit_get("fsize")
+    print(rlimit_set("fsize", fsize))
+    print(rlimit_get("fsize") == fsize)
+    let as = rlimit_get("as")
+    print(rlimit_set("as", as))
+    print(rlimit_get("as") == as)
+    let cur = rlimit_get("nofile")
+    let mut target = cur
+    if cur == -1 || cur > 4096 {
+        target = 4096
+    }
+    print(rlimit_set("nofile", target))
+    print(rlimit_get("nofile") == target)
+    print(rlimit_set("nofile", cur))
+    print(rlimit_get("nofile") == cur)
+    let huge = 9223372036854775807
+    let ok = rlimit_set("nofile", huge)
+    print(ok == (rlimit_get("nofile") == huge))
+    print(rlimit_set("nofile", cur))
+    print(rlimit_get("nofile") == cur)
+}
+EOF
+timeout 30 env -i PATH=/none "$w/N3" build rlimitprobe.ache -o rlimitprobe.bin
+timeout 30 env -i PATH=/none ./rlimitprobe.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
+printf -- '-1\n-1\n-1\n-1\n0\n0\n0\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n' >"$tmp/rlimitprobe.expected"
+cmp "$tmp/rlimitprobe.expected" "$tmp/actual.out"
+[[ ! -s "$tmp/actual.err" ]]
+for src in 'fn main() { print(rlimit_get()) }' \
+           'fn main() { print(rlimit_get(1)) }' \
+           'fn main() { print(rlimit_get("cpu", 1)) }' \
+           'fn main() { print(rlimit_set("cpu")) }' \
+           'fn main() { print(rlimit_set("cpu", "x")) }' \
+           'fn main() { print(rlimit_set(1, 2)) }' \
+           'fn rlimit_get() { print(1) } fn main() { print(1) }' \
+           'fn main() { let rlimit_set = 1 print(rlimit_set) }'; do
+    printf '%s\n' "$src" >rlimit-reject.ache
+    rm -f rlimit-reject.bin rlimit-reject.bin.ache-tmp
+    status=0
+    timeout 30 env -i PATH=/none "$w/N3" build rlimit-reject.ache \
+        -o rlimit-reject.bin >"$tmp/actual.out" 2>"$tmp/actual.err" \
+        || status=$?
+    [[ $status == 1 && ! -e rlimit-reject.bin &&
+       ! -e rlimit-reject.bin.ache-tmp && -s "$tmp/actual.err" ]]
+done
+echo "PASS native rlimit_get/rlimit_set"
 
 cd "$w"
 # The checker decides what is legal: a program the seed rejects must
