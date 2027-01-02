@@ -13,8 +13,9 @@
 // directory/byte, stdin-arity and bool/void rejection
 // groups, plus fib, float rejection, defer, join
 // empty, int literal range, string match dedupe,
-// copy/alias, array slice and split/join groups, and
-// the no-toolchain cc-shim/strace group); the
+// copy/alias, array slice and split/join groups, the
+// no-toolchain cc-shim/strace group and the
+// closed-pipe finish group); the
 // fixed-point group also remains in shell
 // as scaffolding, and the umask and
 // trap-only groups stay shell-only. Building this file
@@ -3498,6 +3499,208 @@ fn check_moved_probe_groups() {
     pass("PASS native general split and join (proc_run)")
 }
 
+// ---- finish semantics on closed pipes ----
+// Port of the shell pipe/epipe half of the finish
+// group (the /dev/full, closed-fd and size-limit
+// halves stay in shell): SIGPIPE is ignored by an
+// Ache program and a failed print/eprint surfaces
+// only at finish, as exit 2 plus the write-failure
+// message for stdout. proc_run flag bits 3/4 give
+// the child a closed pipe for stdout/stderr, so
+// each probe runs differentially against the seed
+// build exactly as the shell python driver ran it,
+// and the flag semantics themselves are pinned:
+// a child that does not ignore SIGPIPE dies by it
+// (141 = 128+13, the reset in the child, not the
+// parent's ignore), the parent survives, and
+// conflicting or unknown bits are a clean -1.
+fn fin_pipe_run(dir: string, bin: string,
+    mode: string) -> int {
+    remove_file(dir + "/fin-marker.txt")
+    if mode == "pipe" {
+        return proc_run([bin], "/dev/null", "",
+            dir + "/fin.err", dir, ["PATH=/none"],
+            60000, 9)
+    }
+    return proc_run([bin], "/dev/null",
+        dir + "/fin.out", "", dir, ["PATH=/none"],
+        60000, 17)
+}
+
+fn fin_pipe_case(dir: string, name: string,
+    mode: string) {
+    let ref_rc = fin_pipe_run(dir,
+        dir + "/" + name + ".ref", mode)
+    let ref_marker = file_exists(
+        dir + "/fin-marker.txt")
+    let mut ref_cap = ""
+    if mode == "pipe" {
+        ref_cap = read_file(dir + "/fin.err")
+    } else {
+        ref_cap = read_file(dir + "/fin.out")
+    }
+    let rc = fin_pipe_run(dir,
+        dir + "/" + name + ".bin", mode)
+    let marker = file_exists(dir + "/fin-marker.txt")
+    let mut cap = ""
+    if mode == "pipe" {
+        cap = read_file(dir + "/fin.err")
+    } else {
+        cap = read_file(dir + "/fin.out")
+    }
+    if rc != ref_rc || marker != ref_marker
+        || cap != ref_cap {
+        fail("FAIL native closed pipe " + name + " "
+            + mode + " rc=" + str(rc) + " ref="
+            + str(ref_rc) + " cap=[" + cap
+            + "] refcap=[" + ref_cap + "]")
+    }
+}
+
+fn check_closed_pipe() {
+    let dir = scratch + "/finpipe"
+    if!mkdir_all(dir) {
+        fail("FAIL cannot create scratch " + dir)
+    }
+    let names = ["fin-small", "fin-big", "fin-many",
+        "fin-boundary-in", "fin-boundary-over",
+        "fin-both", "fin-pep", "fin-cont",
+        "fin-econt", "fin-esmall", "fin-noprint",
+        "fin-exit0", "fin-exit256", "fin-exit3",
+        "fin-ret256", "fin-ret3"]
+    let srcs = [
+        "fn main() { print(\"hello\") }\n",
+        "fn main() {\n    let mut s = \"0123456789\"\n"
+            + "    while len(s) < 80000 { s += s }\n"
+            + "    print(s)\n}\n",
+        "fn main() {\n    let mut s = \"0123456789\"\n"
+            + "    while len(s) < 1000 { s += s }\n"
+            + "    let mut i = 0\n"
+            + "    while i < 60 { print(s); i += 1 }\n}\n",
+        "fn main() {\n    let mut s = \"x\"\n"
+            + "    while len(s) < 4095 { s += s }\n"
+            + "    print(slice(s, 0, 4095))\n}\n",
+        "fn main() {\n    let mut s = \"x\"\n"
+            + "    while len(s) < 4096 { s += s }\n"
+            + "    print(slice(s, 0, 4096))\n}\n",
+        "fn main() { print(\"hello\"); eprint(\"oops\") }\n",
+        "fn main() { print(\"hello\"); eprint(\"oops\"); print(\"again\") }\n",
+        "fn main() {\n    print(\"hello\")\n"
+            + "    let ok = write_file(\"fin-marker.txt\", \"ran\")\n"
+            + "    print(ok)\n}\n",
+        "fn main() {\n    eprint(\"oops\")\n"
+            + "    let ok = write_file(\"fin-marker.txt\", \"ran\")\n}\n",
+        "fn main() { eprint(\"oops\") }\n",
+        "fn main() { }\n",
+        "fn main() { print(\"hello\"); exit(0) }\n",
+        "fn main() { print(\"hello\"); exit(256) }\n",
+        "fn main() { print(\"hello\"); exit(3) }\n",
+        "fn main() -> int { print(\"hello\"); return 256 }\n",
+        "fn main() -> int { print(\"hello\"); return 3 }\n"]
+    let mut i = 0
+    while i < len(names) {
+        let src = dir + "/" + names[i] + ".ache"
+        write_or_fail(src, srcs[i])
+        let rc = run_child([under_test, "build", src,
+            "-o", dir + "/" + names[i] + ".bin"],
+            dir + "/build.log", dir + "/build.err",
+            dir, ["PATH=/none"], 1)
+        expect_rc("closed pipe build " + names[i],
+            0, rc)
+        let rc2 = run_child([seed, "build", src,
+            "-o", dir + "/" + names[i] + ".ref"],
+            dir + "/build.log", dir + "/build.err",
+            dir, ["PATH=/none"], 1)
+        expect_rc("closed pipe seed build "
+            + names[i], 0, rc2)
+        i += 1
+    }
+    let pipe_names = ["fin-small", "fin-big",
+        "fin-many", "fin-boundary-in",
+        "fin-boundary-over", "fin-both", "fin-pep",
+        "fin-cont", "fin-exit0", "fin-exit256",
+        "fin-exit3", "fin-ret256", "fin-ret3",
+        "fin-noprint"]
+    for name in pipe_names {
+        fin_pipe_case(dir, name, "pipe")
+    }
+    let epipe_names = ["fin-esmall", "fin-econt",
+        "fin-both", "fin-pep"]
+    for name in epipe_names {
+        fin_pipe_case(dir, name, "epipe")
+    }
+    // Exact pins the shell group carried.
+    let rc = fin_pipe_run(dir, dir + "/fin-small.bin",
+        "pipe")
+    expect_rc("closed pipe fin-small", 2, rc)
+    if read_file(dir + "/fin.err")
+        != "stdout: write failed: Broken pipe\n" {
+        fail("FAIL closed pipe fin-small stderr ["
+            + read_file(dir + "/fin.err") + "]")
+    }
+    let rc_big = fin_pipe_run(dir,
+        dir + "/fin-big.bin", "pipe")
+    expect_rc("closed pipe fin-big", 2, rc_big)
+    if read_file(dir + "/fin.err")
+        != "stdout: write failed: Input/output error\n" {
+        fail("FAIL closed pipe fin-big stderr ["
+            + read_file(dir + "/fin.err") + "]")
+    }
+    // The flag semantics: SIGPIPE reset in the child
+    // (141, not the parent's ignore), no deadlock on
+    // a writer with no reader, clean -1 conflicts,
+    // and the parent alive and able to run more.
+    expect_rc("closed pipe echo 141", 141,
+        proc_run(["/bin/echo", "hi"], "/dev/null", "",
+            dir + "/echo.err", dir, ["PATH=/none"],
+            60000, 9))
+    expect_empty("closed pipe echo stderr",
+        dir + "/echo.err")
+    expect_rc("closed pipe sh stderr 141", 141,
+        proc_run(["/bin/sh", "-c",
+            "echo o; echo e >&2"], "/dev/null",
+            dir + "/sh.out", "", dir, ["PATH=/none"],
+            60000, 17))
+    if read_file(dir + "/sh.out") != "o\n" {
+        fail("FAIL closed pipe sh stdout ["
+            + read_file(dir + "/sh.out") + "]")
+    }
+    expect_rc("closed pipe both 141", 141,
+        proc_run(["/bin/sh", "-c",
+            "echo o; echo e >&2"], "/dev/null", "",
+            "", dir, ["PATH=/none"], 60000, 25))
+    expect_rc("closed pipe true", 0,
+        proc_run(["/bin/true"], "/dev/null", "", "",
+            dir, ["PATH=/none"], 60000, 25))
+    expect_rc("closed pipe path conflict", 0 - 1,
+        proc_run(["/bin/echo", "hi"], "/dev/null",
+            dir + "/keep.txt", "", dir,
+            ["PATH=/none"], 60000, 9))
+    expect_absent("closed pipe conflict file",
+        dir + "/keep.txt")
+    expect_rc("closed pipe append conflict", 0 - 1,
+        proc_run(["/bin/echo", "hi"], "/dev/null", "",
+            "", dir, ["PATH=/none"], 60000, 11))
+    expect_rc("closed pipe err append conflict",
+        0 - 1,
+        proc_run(["/bin/echo", "hi"], "/dev/null", "",
+            "", dir, ["PATH=/none"], 60000, 21))
+    expect_rc("closed pipe unknown bit", 0 - 1,
+        proc_run(["/bin/true"], "/dev/null", "", "",
+            dir, ["PATH=/none"], 60000, 33))
+    expect_rc("closed pipe empty argv", 127,
+        proc_run([], "/dev/null", "", "", dir,
+            ["PATH=/none"], 60000, 9))
+    expect_rc("closed pipe parent alive", 0,
+        proc_run(["/bin/echo", "alive"], "/dev/null",
+            dir + "/alive.txt", "", dir,
+            ["PATH=/none"], 60000, 1))
+    if read_file(dir + "/alive.txt") != "alive\n" {
+        fail("FAIL closed pipe parent alive output")
+    }
+    pass("PASS native finish semantics on closed pipes (proc_run)")
+}
+
 fn main() {
     if arg_count() > 4 {
         eprint("usage: native [repo-root] [seed] [scratch]")
@@ -3565,6 +3768,7 @@ fn main() {
     check_string_path_env_groups()
     check_seed_reject_groups()
     check_moved_probe_groups()
+    check_closed_pipe()
     // Exact size, so a dropped case or group fails
     // here instead of shrinking the corpus. Bump when
     // adding cases.
@@ -3572,9 +3776,9 @@ fn main() {
         fail("FAIL seed_reject corpus size "
             + str(seed_reject_count) + " want 295")
     }
-    if pass_count != 46 {
+    if pass_count != 47 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 46")
+            + " want 47")
     }
     print("PASS tests/native.ache shadow checks")
 }

@@ -166,7 +166,7 @@ pass	tests/native.sh	PASS native scoped arena
 pass	tests/native.sh	PASS native arena reuse after reset
 pass	tests/native.sh	PASS native arena reset keeps stdin state
 pass	tests/native.sh	PASS native finish semantics on /dev/full and closed fds
-pass	tests/native.sh	PASS native finish semantics on closed pipes and size limit
+pass	tests/native.sh	PASS native finish semantics on size limit
 pass	tests/native.sh	PASS native simd dot short-array trap
 pass	tests/native.sh	PASS native simd dead function and huge start
 pass	tests/native.sh	PASS native for-range past scan budget keeps slot limit
@@ -262,6 +262,7 @@ pass	tests/native.ache	PASS native string match arm dedupe (proc_run)
 pass	tests/native.ache	PASS native copy and immutable alias rejections (proc_run)
 pass	tests/native.ache	PASS native array slice (proc_run)
 pass	tests/native.ache	PASS native general split and join (proc_run)
+pass	tests/native.ache	PASS native finish semantics on closed pipes (proc_run)
 pass	tests/native.ache	PASS tests/native.ache shadow checks
 pass	tests/platform-real.ache	PASS platform-real probe builds
 conditional	tests/platform-real.ache	PASS platform-real execution (recursion, array, map, exit code)

@@ -6590,8 +6590,10 @@ echo "PASS native arena reset keeps stdin state"
 # plus "stdout: write failed: <strerror>" for stdout (silent
 # for stderr), while a nonzero low byte is kept as-is with no
 # message. Each probe runs differentially against stage0 with
-# stdout or stderr on /dev/full, closed, a pipe with no reader,
-# and a file under a 1024-byte size limit.
+# stdout or stderr on /dev/full or closed, and stdout on a
+# file under a 1024-byte size limit. The closed-pipe half
+# (stdout/stderr on a pipe with no reader) lives in
+# tests/native.ache, through proc_run flag bits 3/4.
 fin_build() {
     timeout 30 env -i PATH=/none ./N3 build "$1.ache" -o "$1.bin"
     "$tmp/seed" build "$1.ache" -o "$1.ref"
@@ -6704,7 +6706,7 @@ fin_run() {
             >"$tmp/fin.out" 2>&- || fin_status=$?
         : >"$tmp/fin.err"
         ;;
-    pipe|epipe|fsize)
+    fsize)
         timeout 30 env -i PATH=/none "$fin_python" \
             "$tmp/fin-drive.py" "$bin" "$mode" \
             "$tmp/fin.out" "$tmp/fin.err" "$tmp/fin.limited" \
@@ -6764,57 +6766,23 @@ echo "PASS native finish semantics on /dev/full and closed fds"
 if command -v python3 >/dev/null; then
     fin_python=$(command -v python3)
     cat >"$tmp/fin-drive.py" <<'PYEOF'
-import os, resource, subprocess, sys
+import resource, subprocess, sys
 prog, mode, out_path, err_path, limited_path = sys.argv[1:6]
-if mode == "fsize":
-    def limit():
-        resource.setrlimit(resource.RLIMIT_FSIZE, (1024, 1024))
-    with open(limited_path, "wb") as sink, \
-            open(err_path, "wb") as err:
-        p = subprocess.run([prog], stdin=subprocess.DEVNULL,
-                           stdout=sink, stderr=err,
-                           preexec_fn=limit)
-    open(out_path, "wb").close()
-else:
-    stream = "stdout" if mode == "pipe" else "stderr"
-    read_end, write_end = os.pipe()
-    os.close(read_end)
-    kw = {stream: write_end,
-          "stdin": subprocess.DEVNULL}
-    kw["stderr" if stream == "stdout" else "stdout"] = \
-        subprocess.PIPE
-    p = subprocess.run([prog], **kw)
-    os.close(write_end)
-    captured = p.stderr if stream == "stdout" else p.stdout
-    with open(err_path if stream == "stdout" else out_path,
-              "wb") as f:
-        f.write(captured or b"")
-    open(out_path if stream == "stdout" else err_path,
-         "wb").close()
+def limit():
+    resource.setrlimit(resource.RLIMIT_FSIZE, (1024, 1024))
+with open(limited_path, "wb") as sink, \
+        open(err_path, "wb") as err:
+    p = subprocess.run([prog], stdin=subprocess.DEVNULL,
+                       stdout=sink, stderr=err,
+                       preexec_fn=limit)
+open(out_path, "wb").close()
 sys.exit(128 - p.returncode if p.returncode < 0
          else p.returncode)
 PYEOF
-    for name in fin-small fin-big fin-many fin-boundary-in \
-                fin-boundary-over fin-both fin-pep fin-cont \
-                fin-exit0 fin-exit256 fin-exit3 fin-ret256 \
-                fin-ret3 fin-noprint; do
-        fin_case "$name" pipe
-    done
-    for name in fin-esmall fin-econt fin-both fin-pep; do
-        fin_case "$name" epipe
-    done
     for name in fin-small fin-big fin-many fin-cont; do
         fin_case "$name" fsize
     done
-    fin_run ./fin-small.bin pipe
-    [[ $fin_status == 2 ]]
-    printf 'stdout: write failed: Broken pipe\n' \
-        | cmp - "$tmp/fin.err"
-    fin_run ./fin-big.bin pipe
-    [[ $fin_status == 2 ]]
-    printf 'stdout: write failed: Input/output error\n' \
-        | cmp - "$tmp/fin.err"
-    echo "PASS native finish semantics on closed pipes and size limit"
+    echo "PASS native finish semantics on size limit"
 fi
 # SIMD dot with a short second array traps exactly like the
 # scalar loop: same index, same length, prior stdout kept.
