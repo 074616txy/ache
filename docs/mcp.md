@@ -270,6 +270,7 @@ array `.length`, `.push`, `.pop`, `.join` (string arrays),
 | Float/bool arrays | Refused; Ache arrays hold int or string elements today |
 | String index out of bounds | Converts via `js_char_at`, returning `""` where JS yields `undefined` |
 | Out-of-bounds array index / `pop()` on empty | Converts, but Ache **traps** where JS yields `undefined` — guard indices |
+| Index assignment | `xs[xs.length] = v` appends, as in JS; a sparse index (`i > length`) **traps** where JS would create holes, and a negative literal index is refused (JS sets a property, not an element) |
 | `parseInt`/`parseFloat` with no digits | Converts, but the helper **traps** (exit 1) where JS yields `NaN` |
 | String indexing/length | Byte semantics; ASCII exact, non-ASCII differs from JS UTF-16 code units |
 | Number formatting | `js_num_str` implements ECMAScript formatting (plain 1e-6 ≤ \|x\| < 1e21, exponent outside, `-0` → `0`) |
