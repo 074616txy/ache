@@ -16597,9 +16597,17 @@ if printf 'int main(void){return 0;}\n' > $T/ache-san-probe.c && \
     done
     # leak gate on seed success paths (check/emit exercise the
     # duplicate sets, pack the section buffers, info/dump the
-    # loader validation sets and pattern-key cache)
+    # loader validation sets and pattern-key cache). The
+    # Option/Result program exercises the interned type
+    # spellings a match merge allocates.
+    printf '%s\n' \
+        'fn f(o: Option[int]) -> Option[int] { return match o { Some(v) => Some(v), None => None } }' \
+        'fn g(r: Result[int,string]) -> Result[int,string] { return match r { Ok(v) => Ok(v), Err(e) => Err(e) } }' \
+        'fn main() { print(0) }' > $T/ache-san-option.ache
     for spec in "check examples/match.ache" "check compiler/emit.ache" \
                 "emit-c compiler/emit.ache" \
+                "check $T/ache-san-option.ache" \
+                "emit-c $T/ache-san-option.ache" \
                 "pack compiler/emit.ache $T/ache-san-emit.acheb" \
                 "info $T/ache-san-emit.acheb" \
                 "dump $T/ache-san-emit.acheb"; do

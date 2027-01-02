@@ -1605,12 +1605,39 @@ static const char *scalar_ty_name(int ty) {
 static int is_ctor_name(const char *s, size_t n, const char *want) {
     return strlen(want) == n && !strncmp(s, want, n);
 }
+/* Type spellings are borrowed pointers: they are cached per
+   node, stored in symbol tname slots, and handed out with no
+   owner to free them, and a cache entry is overwritten when
+   its generation moves on. Intern every heap spelling here
+   instead: equal spellings share one allocation (the Option
+   and Result families have only a handful of distinct
+   spellings, annotations only as many as the program writes),
+   duplicates are freed at once, and the keep list stays
+   reachable for the life of the process, so a successful
+   check or emit-c leaks nothing. */
+static char **spelling_keep; static int nspelling_keep, spelling_keep_cap;
+static char *spelling_intern(char *buf) {
+    for (int i = 0; i < nspelling_keep; i++) {
+        if (!strcmp(spelling_keep[i], buf)) {
+            free(buf);
+            return spelling_keep[i];
+        }
+    }
+    if (nspelling_keep == spelling_keep_cap) {
+        spelling_keep_cap = spelling_keep_cap * 2 + 16;
+        spelling_keep = realloc(spelling_keep,
+                                sizeof(char*) * spelling_keep_cap);
+        if (!spelling_keep) { fprintf(stderr, "error: out of memory\n"); exit(1); }
+    }
+    spelling_keep[nspelling_keep++] = buf;
+    return buf;
+}
 static char *opt_spelling(int is_result, const char *a, const char *b) {
     char *buf = malloc(strlen(a) + (b ? strlen(b) : 0) + 16);
     if (!buf) { fprintf(stderr, "error: out of memory\n"); exit(1); }
     if (is_result) sprintf(buf, "Result[%s,%s]", a, b);
     else sprintf(buf, "Option[%s]", a);
-    return buf;
+    return spelling_intern(buf);
 }
 /* Payload type of an Option/Result spelling: which 0 is the
    Option payload or the Ok type, which 1 the Err type. TY_UNKNOWN
@@ -4055,7 +4082,6 @@ static char *annotation_write(int annot, char *o) {
     *o++ = ']';
     return o;
 }
-static char **spelling_keep; static int nspelling_keep, spelling_keep_cap;
 static void annotation_spelling(int annot, const char **out_s, size_t *out_n) {
     if (nodes[annot].kind == N_IDENT) {
         *out_s = nodes[annot].s; *out_n = nodes[annot].n; return;
@@ -4065,14 +4091,8 @@ static void annotation_spelling(int annot, const char **out_s, size_t *out_n) {
     if (!buf) { fprintf(stderr, "error: out of memory\n"); exit(1); }
     char *end = annotation_write(annot, buf);
     *end = 0;
-    if (nspelling_keep == spelling_keep_cap) {
-        spelling_keep_cap = spelling_keep_cap * 2 + 16;
-        spelling_keep = realloc(spelling_keep,
-                                sizeof(char*) * spelling_keep_cap);
-        if (!spelling_keep) { fprintf(stderr, "error: out of memory\n"); exit(1); }
-    }
-    spelling_keep[nspelling_keep++] = buf;
-    *out_s = buf; *out_n = (size_t)(end - buf);
+    *out_n = (size_t)(end - buf);
+    *out_s = spelling_intern(buf);
 }
 /* The annotation's type, or -1 for no annotation. An unknown
    spelling dies here, before the initializer is checked, like an
