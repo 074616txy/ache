@@ -108,7 +108,9 @@ echo "PASS native fixed point: three identical generations"
 # empty, int literal range, string match dedupe,
 # copy/alias, array slice and split/join, the early
 # file/try/kind/link/stat/write/lex-parse/bitwise/
-# deferred/register probe groups, and the
+# deferred/register, env/cwd, evaluation-order,
+# builtin-arity, crypto, env-marker, scoped-arena,
+# arena-reuse and SIMD probe groups, and the
 # no-toolchain cc-shim/strace group (the shim is an
 # Ache program on PATH, strace runs through proc_run).
 # It also re-proves the fixed point, whose shell
@@ -5795,31 +5797,6 @@ cmp "$tmp/reference.out" "$tmp/actual.out"
 cmp "$tmp/reference.err" "$tmp/actual.err"
 printf '11\n' | cmp - "$tmp/actual.out"
 echo "PASS native read_file matches stage0 reference"
-cat >envproc.ache <<'EOF'
-fn main() -> int {
-    print(env_get("ACHE_TEST_NEW"))
-    print(env_set("ACHE_TEST_NEW", "one"))
-    let before = env_get("ACHE_TEST_NEW")
-    print(env_set("ACHE_TEST_NEW", "second"))
-    print(before)
-    print(env_get("ACHE_TEST_NEW"))
-    print(env_set("", "x"))
-    print(env_set("A=B", "x"))
-    print(env_unset("ACHE_TEST_NEW"))
-    print(env_has("ACHE_TEST_NEW"))
-    print(env_unset("ACHE_TEST_NEW"))
-    print(pid() > 0)
-    print(pid() == pid())
-    print(len(cwd()) > 0)
-    print(chdir("/"))
-    print(cwd())
-    print(chdir("/no-such-dir-xyz"))
-    print(cwd())
-    return 0
-}
-EOF
-run_probe envproc 0
-echo "PASS native env_set/env_unset/cwd/chdir/pid"
 
 # Source budget: the native read cap matches the seed default
 # (4 MiB), endless input rejects cleanly, and env_get/env_has
@@ -5868,91 +5845,6 @@ timeout 30 env -i PATH=/none ACHE_MAX_SOURCE_BYTES=1024 ./lex.bin "$pe_big" \
 grep -Fxq 'pe-big\x1b.ache: source too large (limit 1024 bytes)' "$tmp/err"
 rm -f "$pe_nul" "$pe_big"
 echo "PASS native path escaping"
-# Evaluation order is left to right in the native subset too:
-# call arguments, binary operands, array elements and index
-# operands stage into slots in source order, short-circuit
-# skips the right side, compound assignment reads the old
-# value before the right side, and a target captured before
-# a reseating argument keeps the old array. Plain index
-# assignment bounds-checks after the right side (it may grow
-# the array); compound reads the old element first and traps
-# before the right side runs.
-cat >evalorder.ache <<'EOF'
-let mut n = 0
-let mut x = 10
-let mut xs = [10, 20]
-fn next() -> int { n = n + 1; return n }
-fn pair(a: int, b: int) -> int { return a * 10 + b }
-fn bump() -> int { x = 99; return 1 }
-fn reseat() -> int { xs = [99, 99]; return 0 }
-fn main() {
-    print(pair(next(), next()))
-    let ys = [next(), next(), next()]
-    print(ys[0] * 100 + ys[1] * 10 + ys[2])
-    print(pair(x, bump()))
-    print(x + bump())
-    print(next() * 10 + next())
-    print(true || bump() == 1)
-    print(xs[reseat()])
-    let mut zs = [1]
-    push(zs, reseat())
-    print(len(zs))
-    print(zs[1])
-    let mut ws = [10, 20]
-    ws[0] += bump()
-    print(ws[0])
-    print(slice("abcdef", next() - 7, next() - 4))
-    for i in x..x + 2 { print(i) }
-    print("out")
-    eprint("err")
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build evalorder.ache -o evalorder.bin
-timeout 30 env -i PATH=/none ./evalorder.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
-printf '12\n345\n101\n100\n67\n1\n10\n2\n0\n11\nbcde\n99\n100\nout\n' | cmp - "$tmp/actual.out"
-printf 'err\n' | cmp - "$tmp/actual.err"
-cat >evalgrow.ache <<'EOF'
-let mut xs = [1]
-fn grow() -> int { push(xs, 2); return 7 }
-fn main() { xs[1] = grow(); print(xs[1]) }
-EOF
-timeout 30 env -i PATH=/none ./N3 build evalgrow.ache -o evalgrow.bin
-timeout 30 env -i PATH=/none ./evalgrow.bin >"$tmp/actual.out"
-printf '7\n' | cmp - "$tmp/actual.out"
-cat >evaltrap.ache <<'EOF'
-fn t(v: int) -> int { print(v); return v }
-fn main() { let mut xs = [1, 2]; xs[5] += t(7); print(99) }
-EOF
-timeout 30 env -i PATH=/none ./N3 build evaltrap.ache -o evaltrap.bin
-status=0
-timeout 30 env -i PATH=/none ./evaltrap.bin >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
-[[ $status == 1 && ! -s "$tmp/actual.out" ]]
-cat >evaltrap.ache <<'EOF'
-fn t(v: int) -> int { print(v); return v }
-fn main() { let mut xs = [1, 2]; xs[5] = t(7); print(99) }
-EOF
-timeout 30 env -i PATH=/none ./N3 build evaltrap.ache -o evaltrap2.bin
-status=0
-timeout 30 env -i PATH=/none ./evaltrap2.bin >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
-[[ $status == 1 ]]
-printf '7\n' | cmp - "$tmp/actual.out"
-echo "PASS native evaluation order"
-# Wrong-arity builtin calls reject at compile time instead of
-# staging garbage registers or dropping arguments.
-arity_reject() {
-    printf '%s\n' "$2" >arityprobe.ache
-    status=0
-    timeout 30 env -i PATH=/none ./N3 build arityprobe.ache -o arityprobe.unsupported \
-        >"$tmp/out" 2>"$tmp/err" || status=$?
-    [[ $status == 1 && ! -e arityprobe.unsupported && ! -s "$tmp/out" ]]
-    grep -q "wrong argument count for '$1'" "$tmp/err"
-}
-arity_reject push 'fn main() { let mut xs = [1, 2]; push(xs); print(len(xs)) }'
-arity_reject print 'fn main() { print(1, 2) }'
-arity_reject slice 'fn main() { print(slice("abcdef", 1)) }'
-arity_reject arg_count 'fn main() { print(arg_count(1)) }'
-arity_reject exit 'fn main() { exit() }'
-echo "PASS native builtin arity"
 # Bounded deterministic differential fuzz over generated
 # native-subset programs: native-compiled output and exit code
 # must match the seed emit-c + cc reference, trap stderr aside
@@ -5967,48 +5859,6 @@ elif [[ -n ${ACHE_REQUIRE_PYTHON3:-} ]]; then
 else
     echo "SKIP native differential fuzz: python3 not found"
 fi
-# std/crypto natively: RFC 8439 vector, seal/open round-trip
-# with real randomness (properties only, so the seed/native
-# differential stays deterministic), and random_bytes shape.
-cat "$root/std/crypto.ache" >crypto.ache
-cat >>crypto.ache <<'EOF'
-
-fn main() -> int {
-    let key = crypto_hex_decode("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
-    let nonce = crypto_hex_decode("070000004041424344454647")
-    let pt = to_bytes("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
-    let aad = crypto_hex_decode("50515253c0c1c2c3c4c5c6c7")
-    print(crypto_hex_encode(crypto_chacha20poly1305_encrypt(key, nonce, pt, aad)))
-    let k2 = crypto_generate_key()
-    print(len(k2))
-    let blob = crypto_seal(k2, to_bytes("hello ache"), to_bytes("ctx"))
-    print(len(blob))
-    print(from_bytes(crypto_open(k2, blob, to_bytes("ctx"))))
-    let xs = random_bytes(1000)
-    print(len(xs))
-    let mut bad = 0
-    let mut i = 0
-    while i < len(xs) {
-        if xs[i] < 0 || xs[i] > 255 {
-            bad += 1
-        }
-        i += 1
-    }
-    print(bad)
-    print(len(random_bytes(0)))
-    return 0
-}
-EOF
-run_probe crypto 0
-echo "PASS native crypto and random_bytes"
-cat >cryptobad.ache <<'EOF'
-fn main() -> int {
-    print(len(random_bytes(-1)))
-    return 0
-}
-EOF
-run_probe cryptobad 1
-echo "PASS native random_bytes length trap"
 # peak_rss_bytes/cpu_time_ms: postdate the stage0 seed, so no
 # seed reference; properties only, since both readings are
 # process state. The peak is a high-water mark in whole KiB
@@ -6061,92 +5911,6 @@ for src in 'fn main() { print(peak_rss_bytes(1)) }' \
     [[ $status == 1 && ! -e resource-reject.bin ]]
 done
 echo "PASS native peak_rss_bytes and cpu_time_ms"
-# A name containing the overlay's \x01 unset marker byte must
-# not unset (or hide) its prefix variable.
-cat >envmarker.ache <<'PROBE_EOF'
-fn main() -> int {
-    let weird = "ACHE_MARK" + chr(1) + "B"
-    print(env_set("ACHE_MARK", "real"))
-    print(env_unset(weird))
-    print(env_has("ACHE_MARK"))
-    print(env_get("ACHE_MARK"))
-    print(env_set(weird, "odd"))
-    print(env_get("ACHE_MARK"))
-    print(env_get(weird))
-    print(env_unset("ACHE_MARK"))
-    print(env_get(weird))
-    return 0
-}
-PROBE_EOF
-run_probe envmarker 0
-echo "PASS native env overlay marker byte"
-# Scoped arena differentially: mark/reset/promote, nested
-# marks, containers born in a region, and a promoted string
-# surviving resets in a loop. The mark value itself is never
-# printed: it is a bump pointer here and a registry count in
-# the C backend.
-cat >arena.ache <<'EOF'
-fn main() {
-    let mut keep = ""
-    let mut total = 0
-    let mut i = 0
-    while i < 100 {
-        let m = arena_mark()
-        let buf = repeat("x", 4096)
-        total += byte_at(buf, 4095)
-        if i == 42 {
-            keep = arena_promote("kept-" + str(i))
-        }
-        arena_reset(m)
-        i += 1
-    }
-    print(keep)
-    print(total)
-    let outer = arena_mark()
-    let a = repeat("a", 100)
-    let inner = arena_mark()
-    let b = repeat("b", 100)
-    print(len(a) + len(b))
-    arena_reset(inner)
-    print(len(a))
-    arena_reset(outer)
-    let m2 = arena_mark()
-    let mut xs = [1, 2, 3]
-    push(xs, 4)
-    let mut mp = map_new()
-    map_set(mp, "k" + str(7), 9)
-    print(xs[3] + map_get(mp, "k7"))
-    arena_reset(m2)
-    print("done")
-}
-EOF
-run_probe arena 0
-echo "PASS native scoped arena"
-# A map created after a reset reuses dirty arena memory; its
-# key slots must still read as empty, and a string allocated
-# at a recycled address must not inherit a stale cached
-# length or hash.
-cat >arenareuse.ache <<'EOF'
-fn main() {
-    let mut i = 0
-    while i < 50 {
-        let m = arena_mark()
-        let s = repeat("y", 100 + i)
-        print(len(s))
-        arena_reset(m)
-        let m2 = arena_mark()
-        let mut mp = map_new()
-        map_set(mp, "key" + str(i), i)
-        print(map_get(mp, "key" + str(i)) + map_len(mp))
-        let t = repeat("z", 7)
-        print(len(t))
-        arena_reset(m2)
-        i += 1
-    }
-}
-EOF
-run_probe arenareuse 0
-echo "PASS native arena reuse after reset"
 # The stdin reader state lives in permanent storage: buffered
 # input survives a reset between read_line calls.
 cat >arenastdin.ache <<'EOF'
@@ -6377,40 +6141,6 @@ PYEOF
     done
     echo "PASS native finish semantics on size limit"
 fi
-# SIMD dot with a short second array traps exactly like the
-# scalar loop: same index, same length, prior stdout kept.
-cat >simddottrap.ache <<'PROBE_EOF'
-fn main() -> int {
-    let xs = [1, 2, 3, 4, 5]
-    let ys = [10, 20]
-    let mut s = 0
-    print("before")
-    for j in 0..len(xs) { s += xs[j] * ys[j] }
-    print(s)
-    return 0
-}
-PROBE_EOF
-run_probe simddottrap 1
-echo "PASS native simd dot short-array trap"
-# A SIMD loop in a dead function must not leave the helpers
-# half-needed, and a huge range start keeps the scalar loop
-# instead of truncating into the imm32/disp32 forms.
-cat >simddead.ache <<'PROBE_EOF'
-fn dead(xs: [int]) -> int {
-    let mut s = 0
-    for j in 0..len(xs) { s += xs[j] * xs[j] }
-    return s
-}
-fn main() -> int {
-    let xs = [1, 2, 3]
-    let mut s = 9
-    for j in 4294967296..len(xs) { s += xs[j] }
-    print(s)
-    return 0
-}
-PROBE_EOF
-run_probe simddead 0
-echo "PASS native simd dead function and huge start"
 # A for-range loop past the register scan budget must not
 # take a callee-saved limit register: no push placeholder was
 # reserved for this frame, so patching one in would overwrite

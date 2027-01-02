@@ -143,22 +143,12 @@ pass	tests/native.sh	PASS native long-number compile is not quadratic
 pass	tests/native.sh	PASS native split runtime is not quadratic (
 conditional	tests/native.sh	PASS native arena loop RSS
 pass	tests/native.sh	PASS native read_file matches stage0 reference
-pass	tests/native.sh	PASS native env_set/env_unset/cwd/chdir/pid
 pass	tests/native.sh	PASS native source budget and env
 pass	tests/native.sh	PASS native path escaping
-pass	tests/native.sh	PASS native evaluation order
-pass	tests/native.sh	PASS native builtin arity
-pass	tests/native.sh	PASS native crypto and random_bytes
-pass	tests/native.sh	PASS native random_bytes length trap
 pass	tests/native.sh	PASS native peak_rss_bytes and cpu_time_ms
-pass	tests/native.sh	PASS native env overlay marker byte
-pass	tests/native.sh	PASS native scoped arena
-pass	tests/native.sh	PASS native arena reuse after reset
 pass	tests/native.sh	PASS native arena reset keeps stdin state
 pass	tests/native.sh	PASS native finish semantics on /dev/full and closed fds
 pass	tests/native.sh	PASS native finish semantics on size limit
-pass	tests/native.sh	PASS native simd dot short-array trap
-pass	tests/native.sh	PASS native simd dead function and huge start
 pass	tests/native.sh	PASS native for-range past scan budget keeps slot limit
 pass	tests/native.sh	PASS native proc_run
 pass	tests/native.sh	PASS native umask_set file mode
@@ -301,7 +291,7 @@ count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	406	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	208	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	79	^[[:space:]]*diag_golden\(
-count	tests/native.sh	47	^run_probe[[:space:]]
-count	tests/native.sh	99	^[a-z_]+_(probe|reject|trap)[[:space:]]
+count	tests/native.sh	39	^run_probe[[:space:]]
+count	tests/native.sh	86	^[a-z_]+_(probe|reject|trap)[[:space:]]
 count	tests/native.sh	11	^[[:space:]]*seed_reject[[:space:]]
 count	tests/native-reject.cases	271	^===[[:space:]]
