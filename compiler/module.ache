@@ -1132,16 +1132,18 @@ fn mod_cover_ctor(ctor: string, bind: int, guarded: int) {
     }
     // Alternatives of one arm duplicate each other even when
     // the arm is guarded and registers no cover for later arms.
-    let mut ai = 1
-    while ai < len(mod_arm_keys) {
-        if mod_arm_keys[ai] == ctor ||
-           starts_with(mod_arm_keys[ai], ctor + "#") {
-            mod_ctx("duplicate match arm")
-        }
-        ai += 1
-    }
-    push(mod_arm_keys, ctor)
     if full == 1 {
+        let mut ai = 1
+        while ai < len(mod_arm_keys) {
+            if mod_arm_keys[ai] == ctor ||
+               starts_with(mod_arm_keys[ai], ctor + "#") {
+                mod_ctx("duplicate match arm")
+            }
+            ai += 1
+        }
+    }
+    if full == 1 {
+        push(mod_arm_keys, ctor)
         if guarded == 0 {
             map_set(mod_seen_pairs, ctor, 1)
         }
