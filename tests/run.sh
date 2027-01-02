@@ -6418,6 +6418,27 @@ reject "arena env via helper" 'fn stash(s: string) { print(env_set("K", s)) } fn
 check_diff "$T/ache-reject.ache"
 reject "arena float print via helper" 'fn show(x: float) { print(x) } fn main() { let m = arena_mark(); show(1.5); arena_reset(m) }'
 check_diff "$T/ache-reject.ache"
+reject "arena env via late generic instance" 'fn safe(s: string) { print(len(s)) } fn evil[T](x: T) { print(env_set("K", "v")) } fn warm() { let m = arena_mark(); safe(repeat("x", 2)); arena_reset(m) } fn main() { warm(); let m = arena_mark(); evil(repeat("A", 8)); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena env via generic forwarding" 'fn inner[T](x: T) { print(env_set("K", "v")) } fn outer[T](x: T) { inner(x) } fn main() { let m = arena_mark(); outer(repeat("A", 8)); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena env via wrapper to generic" 'fn evil[T](x: T) { print(env_set("K", "v")) } fn wrapper(s: string) { evil(s) } fn main() { let m = arena_mark(); wrapper(repeat("A", 8)); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena env via later wrapper to generic" 'fn main() { let m = arena_mark(); wrapper(); arena_reset(m) } fn wrapper() { evil("x") } fn evil[T](x: T) { print(env_set("K", "v")) }'
+check_diff "$T/ache-reject.ache"
+reject "arena float print via generic container" 'struct Box[T] { v: T } fn show[T](b: Box[T]) { print(b.v) } fn main() { let m = arena_mark(); let b = Box(1.5); show(b); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena float print via generic array" 'fn show[T](xs: [T]) { print(xs[0]) } fn main() { let m = arena_mark(); let xs = [1.5]; show(xs); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena float print via generic local" 'fn show[T](x: T) { let y = x; print(y) } fn main() { let m = arena_mark(); show(1.5); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena float interp via generic container" 'struct Box[T] { v: T } fn show[T](b: Box[T]) -> string { return f"{b.v}" } fn main() { let m = arena_mark(); let b = Box(1.5); print(show(b)); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+# The same generic shapes at a safe instantiation stay accepted:
+# unsafety is per instance, not per template.
+printf '%s\n' 'struct Box[T] { v: T } fn show[T](b: Box[T]) { print(b.v) } fn main() { let m = arena_mark(); let b = Box(repeat("A", 3)); show(b); arena_reset(m); print("done") }' > "$T/ache-arena-generic-ok.ache"
+check_diff "$T/ache-arena-generic-ok.ache"
+emit_diff "$T/ache-arena-generic-ok.ache"
 reject "arena shadowed mark reset" 'fn main() { let m = arena_mark(); let s = repeat("A", 3); let n = arena_mark(); let n = 0; arena_reset(n); arena_reset(m); print(s) }'
 check_diff "$T/ache-reject.ache"
 reject "arena forged mark reset" 'fn main() { let m = arena_mark(); let s = repeat("A", 3); let m2 = arena_mark(); let m3 = 0; arena_reset(m3); arena_reset(m); print(s) }'

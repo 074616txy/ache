@@ -2861,9 +2861,12 @@ let mut arena_poison = [0]
 let mut arena_safe = [0]
 let mut arena_syms = [0]
 let mut arena_unsafe_fns = map_new()
-let mut arena_unsafe_ready = 0
-let mut arena_rev_callee = [0]
-let mut arena_rev_caller = [0]
+let mut arena_unsafe_names = [""]
+let mut arena_edge_caller = [""]
+let mut arena_edge_callee = [""]
+let mut arena_site_name = [""]
+let mut arena_site_node = [0]
+let mut arena_cur_fn = ""
 let mut arena_alias_sym = [0]
 let mut arena_alias_of = [0]
 let mut loop_depth = 0
@@ -3272,8 +3275,23 @@ fn arena_unsafe_sym(sym: int) {
 // rejected under a live mark because they retain or grow
 // runtime state. Calling a helper that reaches one of them
 // is the same escape one frame removed, so the checker
-// computes the transitive set of such functions once and
-// rejects calls to them while a mark is live.
+// records, while checking each body, which functions reach
+// such an operation directly and the resolved call edges
+// between functions, then validates every call made under a
+// live mark once all bodies are checked. Recording during
+// body checking (instead of a syntactic pre-scan) is what
+// makes this sound for monomorphized functions: a generic
+// instance is registered only when a call site instantiates
+// it, which may be after an earlier mark-live call, inside
+// another instance checked after its caller, or not at all
+// until a later-defined wrapper is checked, and a call to a
+// template resolves to its instance spelling only at the
+// call site. It also sees the instance's concrete types, so
+// printing a float out of a generic container (Box[float],
+// [float]) or through a local is the float conversion it is.
+// An indirect call is recorded as reaching such state too:
+// its body is not known here, exactly as a direct indirect
+// call under a live mark is rejected.
 fn arena_seed_builtin(name: string) -> bool {
     return name == "env_set" || name == "env_unset" ||
            name == "proc_run" || name == "sleep_ms" ||
@@ -3281,152 +3299,66 @@ fn arena_seed_builtin(name: string) -> bool {
            name == "parse_float_or" || name == "str_float"
 }
 
-fn arena_arg_float(idx: int, fi: int, depth: int) -> bool {
-    if idx < 0 || depth > 64 {
-        return false
-    }
-    if nkind[idx] == "float" {
-        return true
-    }
-    if nkind[idx] == "ident" {
-        let mut p = nchild[fn_node[fi]]
-        let mut pi = 0
-        while p >= 0 {
-            if nkind[p] == "param" && ntext[p] != "->" {
-                if ntext[p] == ntext[idx] &&
-                   fn_params[fn_param_start[fi] + pi] == 1 {
-                    return true
-                }
-                pi += 1
-            }
-            p = nnext[p]
-        }
-        return false
-    }
-    if nkind[idx] == "call" && nkind[nchild[idx]] == "ident" {
-        let ci = fn_find(ntext[nchild[idx]])
-        if ci > 0 && fn_ret[ci] == 1 {
-            return true
-        }
-    }
-    let mut c = nchild[idx]
-    while c >= 0 {
-        if arena_arg_float(c, fi, depth + 1) {
-            return true
-        }
-        c = nnext[c]
-    }
-    return false
-}
-
-fn arena_scan_calls(idx: int, fi: int, depth: int) {
-    if idx < 0 {
+fn arena_record_direct() {
+    if arena_program == 0 || arena_cur_fn == "" {
         return
     }
-    if depth > 400 {
-        map_set(arena_unsafe_fns, fn_name[fi], 1)
-        return
-    }
-    if nkind[idx] == "call" {
-        let f = nchild[idx]
-        if nkind[f] == "ident" {
-            if (ntext[f] == "print" || ntext[f] == "eprint") &&
-               nnext[f] >= 0 &&
-               arena_arg_float(nnext[f], fi, 0) {
-                map_set(arena_unsafe_fns, fn_name[fi], 1)
-            } else if arena_seed_builtin(ntext[f]) {
-                map_set(arena_unsafe_fns, fn_name[fi], 1)
-            } else {
-                let ci = fn_find(ntext[f])
-                if ci > 0 {
-                    push(arena_rev_callee, ci)
-                    push(arena_rev_caller, fi)
-                }
-            }
-        } else if nkind[f] == "field" {
-            // A method call: the owner type is not known in
-            // this syntactic scan, so edge from every impl
-            // of that method name.
-            let suffix = "@" + ntext[f]
-            let mut mi = 1
-            while mi < len(fn_name) {
-                let nm = fn_name[mi]
-                if len(nm) > len(suffix) &&
-                   slice(nm, len(nm) - len(suffix),
-                         len(nm)) == suffix {
-                    push(arena_rev_callee, mi)
-                    push(arena_rev_caller, fi)
-                }
-                mi += 1
-            }
-        }
-    }
-    let mut c = nchild[idx]
-    while c >= 0 {
-        arena_scan_calls(c, fi, depth + 1)
-        c = nnext[c]
+    if !map_has(arena_unsafe_fns, arena_cur_fn) {
+        map_set(arena_unsafe_fns, arena_cur_fn, 1)
+        push(arena_unsafe_names, arena_cur_fn)
     }
 }
 
-fn arena_compute_unsafe() {
-    if arena_unsafe_ready != 0 {
+// A resolved user or method call: record the edge from the
+// function being checked, and, when a mark is live at the
+// call site, the site itself for validation after every
+// body (including instances this call just created, and
+// wrappers defined below the caller) has been checked.
+fn arena_check_callee(name: string, node: int) {
+    if arena_program == 0 {
         return
     }
-    arena_unsafe_ready = 1
-    truncate(arena_rev_callee, 1)
-    truncate(arena_rev_caller, 1)
-    let mut fi = 1
-    while fi < len(fn_name) {
-        if fn_node[fi] >= 0 {
-            arena_scan_calls(fn_node[fi], fi, 0)
-        }
-        fi += 1
+    if arena_cur_fn != "" {
+        push(arena_edge_caller, arena_cur_fn)
+        push(arena_edge_callee, name)
     }
-    let mut queue = [0]
-    fi = 1
-    while fi < len(fn_name) {
-        if map_has(arena_unsafe_fns, fn_name[fi]) {
-            push(queue, fi)
-        }
-        fi += 1
+    if arena_depth > 0 {
+        push(arena_site_name, name)
+        push(arena_site_node, node)
     }
+}
+
+fn arena_validate_callees() {
+    if arena_program == 0 {
+        return
+    }
+    // Propagate unsafety backwards along the recorded edges:
+    // a caller of an unsafe function is unsafe itself.
     let mut q = 1
-    while q < len(queue) {
-        let cur = queue[q]
+    while q < len(arena_unsafe_names) {
+        let cur = arena_unsafe_names[q]
         q += 1
         let mut e = 1
-        while e < len(arena_rev_callee) {
-            if arena_rev_callee[e] == cur {
-                let caller = arena_rev_caller[e]
-                if !map_has(arena_unsafe_fns, fn_name[caller]) {
-                    map_set(arena_unsafe_fns, fn_name[caller], 1)
-                    push(queue, caller)
+        while e < len(arena_edge_callee) {
+            if arena_edge_callee[e] == cur {
+                let caller = arena_edge_caller[e]
+                if !map_has(arena_unsafe_fns, caller) {
+                    map_set(arena_unsafe_fns, caller, 1)
+                    push(arena_unsafe_names, caller)
                 }
             }
             e += 1
         }
     }
-}
-
-fn arena_check_callee(name: string, node: int) {
-    if arena_depth == 0 {
-        return
-    }
-    arena_compute_unsafe()
-    let mut hit = map_has(arena_unsafe_fns, name)
-    if !hit {
-        // A generic instance name carries its template name
-        // before the first @; the template body is what the
-        // scan saw.
-        let at = index_of(name, "@")
-        if at > 0 {
-            hit = map_has(arena_unsafe_fns, slice(name, 0, at))
+    let mut i = 1
+    while i < len(arena_site_name) {
+        if map_has(arena_unsafe_fns, arena_site_name[i]) {
+            check_node = arena_site_node[i]
+            check_die("call may reach env, proc or float state " +
+                      "while an arena mark is live in",
+                      arena_site_name[i])
         }
-    }
-    if hit {
-        check_node = node
-        check_die("call may reach env, proc or float state " +
-                  "while an arena mark is live in", name)
+        i += 1
     }
 }
 
@@ -7454,6 +7386,12 @@ fn check_call(idx: int) {
             // registration rejects it), so the fallback never
             // shadows a method.
             if owner != "" && infer(f) == 16 {
+                arena_record_direct()
+                if arena_depth > 0 {
+                    check_node = idx
+                    check_die("indirect call while an arena mark " +
+                              "is live in", "call")
+                }
                 let sp = expr_type_name(f)
                 if fn_spelling_arity(sp) != nargs {
                     check_die("wrong argument count for", ntext[f])
@@ -7515,6 +7453,7 @@ fn check_call(idx: int) {
     if nkind[f] != "ident" && nkind[f] != "typeapp" {
         // An indirect call's body is not known here; it could
         // store into a captured container or reach env state.
+        arena_record_direct()
         if arena_depth > 0 {
             check_node = idx
             check_die("indirect call while an arena mark " +
@@ -7640,13 +7579,11 @@ fn check_call(idx: int) {
                   name)
     }
     if infer(f) == 16 {
-        // A fn-typed binding (a lambda made before the mark,
-        // or a fn parameter) has no body the unsafe scan can
-        // see; it could reach env, proc, sleep or float state.
+        arena_record_direct()
         if arena_depth > 0 {
-            check_node = f
+            check_node = idx
             check_die("indirect call while an arena mark " +
-                      "is live in", name)
+                      "is live in", "call")
         }
         let sp = expr_type_name(f)
         if fn_spelling_arity(sp) != nargs {
@@ -7714,6 +7651,9 @@ fn check_call(idx: int) {
         arena_on_reset()
         return
     }
+    if arena_seed_builtin(name) {
+        arena_record_direct()
+    }
     if arena_depth > 0 && (name == "parse_float" ||
        name == "parse_float_or" || name == "str_float") {
         check_die("float conversion while an arena mark is live in",
@@ -7749,10 +7689,13 @@ fn check_call(idx: int) {
         check_die("channel operation while an arena mark " +
                   "is live in", name)
     }
-    if arena_depth > 0 && name == "eprint" && nargs == 1 &&
+    if name == "eprint" && nargs == 1 &&
        infer(nnext[f]) == 1 {
-        check_die("float conversion while an arena mark is live in",
-                  name)
+        arena_record_direct()
+        if arena_depth > 0 {
+            check_die("float conversion while an arena mark " +
+                      "is live in", name)
+        }
     }
     if name == "push" || name == "insert" || name == "clear" ||
        name == "truncate" || name == "swap" || name == "sort" ||
@@ -7764,10 +7707,12 @@ fn check_call(idx: int) {
         }
     }
     if name == "print" {
-        if arena_depth > 0 && nargs == 1 &&
-           infer(nnext[f]) == 1 {
-            check_die("float conversion while an arena mark is live in",
-                      name)
+        if nargs == 1 && infer(nnext[f]) == 1 {
+            arena_record_direct()
+            if arena_depth > 0 {
+                check_die("float conversion while an arena mark " +
+                          "is live in", name)
+            }
         }
         if nargs != 1 {
             check_node = f
@@ -8505,10 +8450,13 @@ fn check_expr_inner(idx: int) {
         let hole = nchild[idx]
         check_expr(hole)
         let ty = infer(hole)
-        if arena_depth > 0 && ty == 1 {
-            check_node = hole
-            check_die("float conversion while an arena mark " +
-                      "is live in", "f-string")
+        if ty == 1 {
+            arena_record_direct()
+            if arena_depth > 0 {
+                check_node = hole
+                check_die("float conversion while an arena mark " +
+                          "is live in", "f-string")
+            }
         }
         if ty != 0 && ty != 1 && ty != 2 && ty != 3 {
             let mut word = expr_type_name(hole)
@@ -10204,8 +10152,13 @@ fn check_global_init_reach(init: int, gi: int) {
 fn check_program(prog: int) {
     arena_program = 0
     arena_depth = 0
-    arena_unsafe_ready = 0
+    arena_cur_fn = ""
     arena_unsafe_fns = map_new()
+    truncate(arena_unsafe_names, 1)
+    truncate(arena_edge_caller, 1)
+    truncate(arena_edge_callee, 1)
+    truncate(arena_site_name, 1)
+    truncate(arena_site_node, 1)
     truncate(arena_poison, 1)
     truncate(arena_safe, 1)
     truncate(arena_alias_sym, 1)
@@ -10470,6 +10423,7 @@ fn check_program(prog: int) {
     while c >= 0 {
         // Template bodies check per instance.
         if nkind[c] == "fn" && !has_tparams(c) {
+            arena_cur_fn = ntext[c]
             locals_truncate(0)
             globals_visible = len(g_name) - 1
             if nflag[c] % 2 == 1 {
@@ -10520,6 +10474,8 @@ fn check_program(prog: int) {
         c = nnext[c]
     }
     check_type_cycles()
+    arena_cur_fn = ""
+    arena_validate_callees()
     locals_truncate(0)
 }
 
