@@ -472,7 +472,9 @@ fn scan_hot(i: int, depth: int) {
         return
     }
     if k == "bin" && (ntext[i] == "+=" || ntext[i] == "-=" ||
-       ntext[i] == "*=" || ntext[i] == "/=" || ntext[i] == "%=") &&
+       ntext[i] == "*=" || ntext[i] == "/=" || ntext[i] == "%=" ||
+       ntext[i] == "&=" || ntext[i] == "|=" || ntext[i] == "^=" ||
+       ntext[i] == "<<=" || ntext[i] == ">>=") &&
        nkind[nchild[i]] == "ident" {
         scan_add(ntext[nchild[i]], w)
     }
@@ -496,7 +498,7 @@ fn prepare_regs(fnode: int) {
     ra_visits = 0
     let mut p = nchild[fnode]
     while p >= 0 && nkind[p] == "param" {
-        if ntext[p] != "->" { scan_add(ntext[p], 4) }
+        if ntext[p] != "->" { scan_add(ntext[p], 0) }
         p = nnext[p]
     }
     if p >= 0 { scan_hot(p, 0) }
@@ -523,16 +525,45 @@ fn prepare_regs(fnode: int) {
         picked += 1
     }
     if picked > 0 { cur_hot = 1 }
+    // Dynamic candidates need the push placeholder too.
+    let mut j = 1
+    while j < len(hot_names) {
+        if hot_scores[j] >= 10 { cur_hot = 1 }
+        j += 1
+    }
 }
 
 fn alloc_reg(name: string, k: int) -> int {
-    if cur_hot == 0 || k <= 0 || k >= 100 || k == 7 {
+    if k != 1 && k != 2 && k != 3 && k != 4 && k != 5 &&
+       k != 6 && k != 8 {
         return 0 }
     let mut i = 1
     let mut reg = 0
+    let mut score = 0
     while i < len(hot_names) {
-        if hot_names[i] == name { reg = hot_regs[i] }
+        if hot_names[i] == name {
+            reg = hot_regs[i]
+            score = hot_scores[i]
+        }
         i += 1
+    }
+    // Dynamic candidates: a loop-hot binding may borrow any
+    // register no live binding holds, even without a top-five
+    // reservation, so disjoint scopes reuse registers. A later
+    // reservation holder that finds its register taken spills.
+    if reg == 0 && score >= 10 {
+        let mut cand = 0
+        while cand < 5 && reg == 0 {
+            let r = reg_of_idx(cand)
+            let mut taken = 0
+            i = 1
+            while i <= live {
+                if local_regs[i] == r { taken = 1 }
+                i += 1
+            }
+            if taken == 0 { reg = r }
+            cand += 1
+        }
     }
     if reg == 0 {
         return 0 }
@@ -542,6 +573,7 @@ fn alloc_reg(name: string, k: int) -> int {
         return 0 }
         i += 1
     }
+    cur_hot = 1
     let mut bit = 1
     i = 0
     while i < 5 {
