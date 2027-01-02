@@ -6868,6 +6868,40 @@ run_probe loopnamessr
 } >loopnamesvar.ache
 run_probe loopnamesvar
 echo "PASS native loop optimizer name table overflow abandons transform"
+# Split scans with Knuth-Morris-Pratt over one prefix table:
+# a long run of the separator's own prefix stays linear
+# instead of comparing the separator from every start, and
+# hits never overlap, so a full match restarts after the
+# whole separator rather than falling back through the table.
+cat >splitkmp.ache <<'EOF'
+fn show(parts: [string]) {
+    print(len(parts))
+    let mut i = 0
+    while i < len(parts) {
+        print("[" + parts[i] + "]")
+        i += 1
+    }
+}
+fn main() {
+    show(split("aaa", "aa"))
+    show(split("aaaa", "aa"))
+    show(split("ababab", "abab"))
+    show(split("mississippi", "issi"))
+    show(split("aaaaaaaaab", "aaab"))
+    let s = repeat("a", 200000)
+    let sep = repeat("a", 2000) + "b"
+    let parts = split(s, sep)
+    print(len(parts))
+    print(len(parts[0]))
+    let p2 = split(s, repeat("a", 999))
+    print(len(p2))
+    print(len(p2[len(p2) - 1]))
+    let t = repeat("ab", 50000)
+    print(len(split(t, "ab")))
+}
+EOF
+run_probe splitkmp
+echo "PASS native split KMP scan"
 # A refused fold lowers as before, rejection included: folding
 # never turns a rejection into a program, and a bool/int or
 # float/int constant comparison keeps rejecting.
