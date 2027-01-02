@@ -228,6 +228,39 @@ fn main() {
         "\"character\": 1}}}")
     input += frame("{\"jsonrpc\": \"2.0\", \"id\": 13, " +
         "\"method\": [\"hover\"], \"params\": {}}")
+    // Declaration buffer: pub let/fn, trait and impl
+    // methods, an indented top-level fn.
+    let decl_uri = "file://" + proj + "/decl.ache"
+    input += frame("{\"jsonrpc\": \"2.0\", " +
+        "\"method\": \"textDocument/didOpen\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        decl_uri + "\", \"version\": 1, \"text\": \"" +
+        "pub let answer2 = 1\\n" +
+        "pub fn add(a: int) -> int { return a }\\n" +
+        "trait Area {\\n" +
+        "    fn area(self: Self) -> int\\n" +
+        "}\\n" +
+        "struct Point { x: int }\\n" +
+        "impl Area for Point {\\n" +
+        "    fn area(self: Point) -> int { return self.x }\\n" +
+        "}\\n" +
+        "  fn indented() -> int { return 1 }\\n" +
+        "fn main() { print(add(1)) }\\n" +
+        "\"}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 20, " +
+        "\"method\": \"textDocument/documentSymbol\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        decl_uri + "\"}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 21, " +
+        "\"method\": \"textDocument/hover\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        decl_uri + "\"}, \"position\": {\"line\": 7, " +
+        "\"character\": 8}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 22, " +
+        "\"method\": \"textDocument/hover\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        decl_uri + "\"}, \"position\": {\"line\": 3, " +
+        "\"character\": 8}}}")
     input += frame("{\"jsonrpc\": \"2.0\", \"id\": 8, " +
         "\"method\": \"shutdown\", \"params\": null}")
     input += frame("{\"jsonrpc\": \"2.0\", \"id\": 14, " +
@@ -271,7 +304,7 @@ fn main() {
             body_start + n))
         pos = body_start + n
     }
-    check(len(frames) == 31, "reply frame count",
+    check(len(frames) == 35, "reply frame count",
         str(len(frames)))
 
     // initialize: capabilities pinned field by field.
@@ -463,12 +496,31 @@ fn main() {
     r = frames[28]
     has(r, "\"error\": {\"code\": -32600", "non-string method")
 
+    // Declaration symbols: methods are kind 6, the
+    // indented fn is a symbol, nine in all.
+    r = frames[30]
+    has(r, "\"id\": 20", "decl symbols id")
+    check(count(r, "\"name\":") == 9,
+        "nine decl symbols", r)
+    check(count(r, "\"name\": \"area\", \"kind\": 6") == 2,
+        "trait and impl methods", r)
+    has(r, "\"name\": \"indented\", \"kind\": 12",
+        "indented fn symbol")
+    has(r, "\"name\": \"answer2\", \"kind\": 14",
+        "pub let symbol")
+    // Hover on a declaration line shows that declaration,
+    // not the same-named trait/impl twin.
+    r = frames[31]
+    has(r, "fn area(self: Point)", "impl method hover")
+    r = frames[32]
+    has(r, "fn area(self: Self)", "trait method hover")
+
     // Shutdown replies null; exit already proved rc 0. A
     // request after shutdown is an error, not served.
-    r = frames[29]
+    r = frames[33]
     check(r == "{\"jsonrpc\": \"2.0\", \"id\": 8, " +
         "\"result\": null}", "shutdown null", r)
-    r = frames[30]
+    r = frames[34]
     has(r, "\"id\": 14", "after shutdown id")
     has(r, "\"error\": {\"code\": -32600", "after shutdown error")
     print("PASS lsp framing, diagnostics, hover, symbols, formatting")
