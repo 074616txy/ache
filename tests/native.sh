@@ -6936,7 +6936,7 @@ status=0
 timeout 30 env -i PATH=/none ./N3 build chanbad.ache -o chanbad.unsupported \
     </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
 [[ $status == 1 && ! -e chanbad.unsupported && ! -s "$tmp/out" ]]
-grep -q '^native subset: ' "$tmp/err"
+grep -Fxq 'native subset: channel creation' "$tmp/err"
 printf '%s\n' 'fn main() -> int { let c = chan[int](1); select { recv(c) => { print(1) } default => { print(2) } }; return 0 }' >selbad.ache
 "$tmp/seed" check selbad.ache >/dev/null
 status=0
@@ -6952,6 +6952,13 @@ timeout 30 env -i PATH=/none ./N3 build selto.ache -o selto.unsupported \
 [[ $status == 1 && ! -e selto.unsupported && ! -s "$tmp/out" ]]
 grep -q '^native subset: ' "$tmp/err"
 echo "PASS native channel rejection"
+# join of an empty array literal fits [string] natively, as at
+# any typed boundary.
+printf '%s\n' 'fn main() { print(join([], ",")); print("done") }' >joinempty.ache
+timeout 30 env -i PATH=/none ./N3 build joinempty.ache -o joinempty.bin
+chmod 700 joinempty.bin
+[[ $(timeout 30 env -i PATH=/none ./joinempty.bin) == $'\ndone' ]]
+echo "PASS native join empty"
 # Futures have no native lowering yet either: an async fn
 # spawning one names the async fn, and a Future parameter on
 # a plain fn names the type. Clean rejection, rc 1, no

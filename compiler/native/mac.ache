@@ -5188,6 +5188,9 @@ fn bin_mac(i: int) -> int {
 
 fn call_mac(i: int, stmt_pos: bool) -> int {
     let f = nchild[i]
+    if nkind[f] == "typeapp" && ntext[f] == "chan" {
+        fail_mac("channel creation")
+    }
     if nkind[f] != "ident" && nkind[f] != "field" {
         fail_mac("indirect call")
     }

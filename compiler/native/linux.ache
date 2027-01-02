@@ -3618,6 +3618,9 @@ fn bin_linux(i: int) -> int {
 
 fn call_linux(i: int, stmt_pos: bool) -> int {
     let f = nchild[i]
+    if nkind[f] == "typeapp" && ntext[f] == "chan" {
+        fail_linux("channel creation")
+    }
     if nkind[f] != "ident" {
         fail_linux("indirect call")
     }

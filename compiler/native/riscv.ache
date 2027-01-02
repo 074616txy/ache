@@ -2417,6 +2417,9 @@ fn bin_riscv(i: int) -> int {
 
 fn call_riscv(i: int, stmt_pos: bool) -> int {
     let f = nchild[i]
+    if nkind[f] == "typeapp" && ntext[f] == "chan" {
+        fail_riscv("channel creation")
+    }
     if nkind[f] != "ident" {
         fail_riscv("indirect call")
     }

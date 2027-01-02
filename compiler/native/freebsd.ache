@@ -2527,6 +2527,9 @@ fn lower_pop(reg: int) {
 
 fn call_freebsd(i: int, stmt_pos: bool) -> int {
     let f = nchild[i]
+    if nkind[f] == "typeapp" && ntext[f] == "chan" {
+        fail_freebsd("channel creation")
+    }
     if nkind[f] != "ident" {
         fail_freebsd("indirect call")
     }

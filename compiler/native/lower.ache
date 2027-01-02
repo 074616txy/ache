@@ -3655,6 +3655,8 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     let f = nchild[i]
     if nkind[f] == "field" {
         return enum_ctor_native(i) }
+    if nkind[f] == "typeapp" && ntext[f] == "chan" {
+        fail_native("channel creation") }
     if nkind[f] != "ident" { fail_native("indirect call") }
     let name = ntext[f]
     if name == "Some" || name == "Ok" || name == "Err" {
@@ -4725,7 +4727,8 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         return 4
     } else if name == "join" {
         check_arity(name, nargs, 2)
-        if k != 4 || kinds[1] != 2 { fail_native("join type") }
+        if (k != 4 && !expr_empty_array_native(nnext[f])) ||
+           kinds[1] != 2 { fail_native("join type") }
         call_rt(25)
         return 2
     } else if name == "proc_run" {

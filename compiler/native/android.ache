@@ -3624,6 +3624,9 @@ fn bin_android(i: int) -> int {
 
 fn call_android(i: int, stmt_pos: bool) -> int {
     let f = nchild[i]
+    if nkind[f] == "typeapp" && ntext[f] == "chan" {
+        fail_android("channel creation")
+    }
     if nkind[f] != "ident" {
         fail_android("indirect call")
     }

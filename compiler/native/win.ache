@@ -5559,6 +5559,9 @@ fn lower_pop(reg: int) {
 
 fn call_win(i: int, stmt_pos: bool) -> int {
     let f = nchild[i]
+    if nkind[f] == "typeapp" && ntext[f] == "chan" {
+        fail_win("channel creation")
+    }
     if nkind[f] != "ident" && nkind[f] != "field" {
         fail_win("indirect call")
     }
