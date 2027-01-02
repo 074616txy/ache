@@ -391,6 +391,10 @@ def main():
          "unsupported"),
         ("package main\nfunc main() { fmt.Println(1) }\n",
          "unsupported-import"),
+        ("package main\nimport \"fmt\"\n"
+         "func main() { xs := make([]int, 2, 4)\n"
+         " ys := append(xs, 3); fmt.Println(ys[2]) }\n",
+         "unsupported"),
     ]
     for code, want_code in go_bad2:
         r = tool("convert_library",
