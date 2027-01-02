@@ -137,7 +137,7 @@ BUILTINS = {
     "pid": ("pid() -> int", "process id"),
     "peak_rss_bytes": ("peak_rss_bytes() -> int", "peak resident set size in bytes, a high-water mark"),
     "cpu_time_ms": ("cpu_time_ms() -> int", "user plus system CPU time consumed, in milliseconds"),
-    "proc_run": ("proc_run(argv: [string], stdin_path: string, stdout_path: string, stderr_path: string, cwd: string, env: [string], timeout_ms: int, flags: int) -> int", "run a child process without a shell; exit code, 128+signal, 127/126 start failure, 124 timeout"),
+    "proc_run": ("proc_run(argv: [string], stdin_path: string, stdout_path: string, stderr_path: string, cwd: string, env: [string], timeout_ms: int, flags: int) -> int", "run a child process without a shell; exit code, 128+signal, 127/126 start failure, 124 timeout; flag bit 5 runs it on a pty (bit 6 keeps echo)"),
     "is_symlink": ("is_symlink(path: string) -> bool", "symlink test (lstat)"),
     "file_mode": ("file_mode(path: string) -> int", "permission bits, or -1"),
     "set_file_mode": ("set_file_mode(path: string, mode: int) -> bool", "chmod"),
