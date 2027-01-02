@@ -113,14 +113,14 @@ pass_manifest_runtime . tests/run.ache "$T/ache-test-runner.out" \
 # proc_run/codesign checks and the Windows aggregate/
 # large-frame/deep/arg-trap/proc_run/arg checks.
 # tests/platform-real.sh is only a thin launcher that
-# builds and runs it on a real Mac or Windows host.
-# On this Linux host no target matches, so execution
-# reports SKIP and only the cross-builds run. The
-# suite also cross-builds for macos-arm64 and
-# windows-x86_64 below; it cannot build for
-# linux-arm64, whose driver dispatches none of the
-# host builtins, so real Linux arm64 execution stays
-# uncovered and the launcher fails loudly there.
+# builds and runs it on a real Mac, Windows or Linux
+# arm64 host. On this Linux host no target matches,
+# so execution reports SKIP and only the cross-builds
+# run. The suite cross-builds for macos-arm64,
+# windows-x86_64 and linux-arm64 below (the arm64
+# driver dispatches the host builtins it uses); real
+# Linux arm64 execution stays uncovered until a
+# unified compiler binary exists for that host.
 "$T/ache-unified" build --target linux-x86_64 \
     tests/platform-real.ache -o "$T/platform-real-runner" \
     || { echo "FAIL tests/platform-real.ache build"; exit 1; }
@@ -11640,6 +11640,17 @@ for src in \
     'fn main() { print(proc_run(["/bin/true"], "", "", "", "", "A=1", 0, 0)) }' \
     'fn main() { print(proc_run(["/bin/true"], "", "", "", "", [], "0", 0)) }' \
     'fn proc_run() { print(1) } fn main() { print(1) }' \
+    'fn main() { print(arg()) }' \
+    'fn main() { print(arg("x")) }' \
+    'fn main() { print(arg_count(1)) }' \
+    'fn main() { print(env_get(1)) }' \
+    'fn main() { print(env_has()) }' \
+    'fn main() { print(read_file(1)) }' \
+    'fn main() { print(write_file("x")) }' \
+    'fn main() { print(write_file("x", 1)) }' \
+    'fn main() { print(is_file()) }' \
+    'fn main() { print(file_size("x", "y")) }' \
+    'fn read_file() { print(1) } fn main() { print(1) }' \
     'fn main() { print(rlimit_get("cpu")) }' \
     'fn main() { print(rlimit_set("cpu", 1)) }' \
     'fn f() -> int { print(1) } fn main() { print(f()) }'; do
@@ -11673,6 +11684,52 @@ if [ -n "$LLVM_OBJDUMP" ]; then
 else
     echo "SKIP linux objdump (llvm-objdump not found)"
 fi
+# Host builtins: arg/arg_count, env_get/env_has and
+# read_file/write_file/is_file/file_size dispatch in
+# this subset (what tests/platform-real.ache needs to
+# build for linux-arm64); execution is proven under
+# qemu below when it is installed.
+cat > "$T/ache-linux-host.ache" <<'EOF'
+fn main() -> int {
+    print(arg_count())
+    print(arg(1))
+    print(arg(2))
+    print(env_get("ACHE_LINUX_HOST"))
+    print(env_has("ACHE_LINUX_HOST"))
+    print(env_has("ACHE_LINUX_HOST_EMPTY"))
+    print("[" + env_get("ACHE_LINUX_HOST_EMPTY") + "]")
+    print(env_has("ACHE_LINUX_HOST_MISSING"))
+    print(env_has(""))
+    print(write_file("ache-linux-host.txt", "hello file\n"))
+    print(read_file("ache-linux-host.txt"))
+    print(is_file("ache-linux-host.txt"))
+    print(file_size("ache-linux-host.txt"))
+    print(is_file("ache-linux-host-missing.txt"))
+    print(file_size("ache-linux-host-missing.txt"))
+    print(is_file("."))
+    print(file_size("."))
+    print(write_file("/dev/stdout", "to-stdout\n"))
+    print(write_file("/dev/stdin", "nope"))
+    print(len(read_file("/dev/null")))
+    return 7
+}
+EOF
+$TO "$T/ache-linux" build --target linux-arm64 \
+    "$T/ache-linux-host.ache" -o "$T/ache-linux-host"
+grep -aq 'arg index out of bounds' "$T/ache-linux-host" || {
+    echo "FAIL linux host runtime not emitted"; exit 1; }
+# The platform-real suite itself cross-builds for
+# linux-arm64 with the unified compiler, byte-identical
+# to the standalone driver. Structural only here;
+# execution on real arm64 hardware is platform-real's
+# job, and still needs a unified compiler binary for
+# that host.
+$TO "$T/ache-unified" build --target linux-arm64 \
+    tests/platform-real.ache -o "$T/platform-real-linux" \
+    || { echo "FAIL platform-real.ache linux-arm64 build"; exit 1; }
+$TO "$T/ache-linux" build --target linux-arm64 \
+    tests/platform-real.ache -o "$T/platform-real-linux2"
+cmp "$T/platform-real-linux" "$T/platform-real-linux2"
 QEMU_ARM64=""
 if command -v qemu-aarch64 > /dev/null 2>&1; then
     QEMU_ARM64=qemu-aarch64
@@ -11952,6 +12009,71 @@ EOF
         cmp - "$T/ache-linux-proc-fd.txt" || {
         echo "FAIL linux proc closed fds output"; exit 1; }
     echo "PASS linux proc_run qemu execution"
+    # Host builtins under qemu: argv and the inherited
+    # environment pass through qemu to the guest, and
+    # file IO lands in $T (the subshell cwd). The
+    # past-the-end arg trap and the read_file failure
+    # contract match the native backend exactly.
+    rc=0; (cd "$T" && env ACHE_LINUX_HOST=probe-value \
+        ACHE_LINUX_HOST_EMPTY= \
+        $TO "$QEMU_ARM64" "$T/ache-linux-host" \
+        alpha "beta gamma" \
+        > "$T/ache-linux-host.out" \
+        2> "$T/ache-linux-host.err") || rc=$?
+    [ $rc -eq 7 ] || { echo "FAIL linux host qemu rc=$rc"; cat "$T/ache-linux-host.err"; exit 1; }
+    cat > "$T/ache-linux-host.expected" <<'EOF'
+3
+alpha
+beta gamma
+probe-value
+1
+1
+[]
+0
+0
+1
+hello file
+
+1
+11
+0
+-1
+0
+-1
+to-stdout
+1
+0
+0
+EOF
+    diff "$T/ache-linux-host.expected" \
+        "$T/ache-linux-host.out" || {
+        echo "FAIL linux host qemu output"; exit 1; }
+    [ ! -s "$T/ache-linux-host.err" ] || {
+        echo "FAIL linux host qemu stderr"; cat "$T/ache-linux-host.err"; exit 1; }
+    printf 'hello file\n' | \
+        cmp - "$T/ache-linux-host.txt" || {
+        echo "FAIL linux host write_file bytes"; exit 1; }
+    for spec in \
+        'fn main() -> int { print("before"); print(arg(arg_count())); return 0 }|1|arg index out of bounds' \
+        'fn main() -> int { print(read_file("ache-linux-no-such.txt")); return 0 }|2|cannot open ache-linux-no-such.txt' \
+        'fn main() -> int { print(read_file(".")); return 0 }|2|cannot read .' \
+        'fn main() -> int { print(read_file("/dev/stdout")); return 0 }|2|cannot open /dev/stdout'; do
+        src=${spec%%|*}; rest=${spec#*|}
+        wantrc=${rest%%|*}; want=${rest#*|}
+        printf '%s\n' "$src" > "$T/ache-linux-host-fail.ache"
+        $TO "$T/ache-linux" build --target linux-arm64 \
+            "$T/ache-linux-host-fail.ache" \
+            -o "$T/ache-linux-host-fail" --force
+        rc=0; (cd "$T" && $TO "$QEMU_ARM64" \
+            "$T/ache-linux-host-fail" \
+            > "$T/ache-linux-host.out" \
+            2> "$T/ache-linux-host.err") || rc=$?
+        [ $rc -eq "$wantrc" ] || {
+            echo "FAIL linux host fail [$src] rc=$rc"; exit 1; }
+        [ "$(cat "$T/ache-linux-host.err")" = "$want" ] || {
+            echo "FAIL linux host fail [$src] message"; cat "$T/ache-linux-host.err"; exit 1; }
+    done
+    echo "PASS linux host builtins qemu execution"
     echo "PASS linux qemu execution"
 else
     echo "SKIP linux qemu execution (qemu-aarch64 not found)"

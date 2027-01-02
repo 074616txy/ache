@@ -32,6 +32,7 @@ pass	tests/run.sh	PASS docs snippets
 pass	tests/run.sh	PASS windows target driver
 pass	tests/run.sh	PASS macos target driver
 conditional	tests/run.sh	PASS linux proc_run qemu execution	SKIP linux qemu execution
+conditional	tests/run.sh	PASS linux host builtins qemu execution	SKIP linux qemu execution
 conditional	tests/run.sh	PASS linux qemu execution	SKIP linux qemu execution
 pass	tests/run.sh	PASS linux-arm64 target driver
 conditional	tests/run.sh	PASS wasm node execution	SKIP wasm node execution
