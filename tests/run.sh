@@ -2477,7 +2477,7 @@ for src in \
     emit_diff "$T/ache-traits-bad.ache"
 done
 printf 'trait Area { fn area(self: Self) -> int }\nstruct Other { x: int }\nfn show[T: Area](v: T) -> int { return v.area() }\nfn main() {\n    print(show(Other(1)))\n}\n' > "$T/ache-diag-traits.ache"
-diag_golden traits 5:11 "$T/ache-diag-traits.ache"
+diag_golden traits 5:15 "$T/ache-diag-traits.ache"
 
 # source modules: use "path.ache" as alias, pub visibility,
 # alias.member access, transitive and diamond imports flattened
