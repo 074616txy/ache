@@ -700,6 +700,14 @@ fn emit_cqo() {
     emit_u8(0x99)
 }
 
+// mul r64: unsigned rdx:rax = rax * reg; the high half in rdx
+// is the reciprocal-multiplication quotient estimate.
+fn emit_mul_rr(reg: int) {
+    emit_rex(true, false, false, reg >= 8)
+    emit_u8(0xF7)
+    emit_modrm(3, 4, reg)
+}
+
 // idiv r64: signed rdx:rax / reg, quotient rax, remainder rdx
 // (remainder takes the dividend's sign, matching C and Ache)
 fn emit_idiv_rr(reg: int) {
@@ -1153,9 +1161,10 @@ fn emit_arena_alloc(state: int, off: int, trap_oom: int) {
 
 // ---- memory runtime ----
 //
-// memcpy/memset/memcmp with the C contract, byte loops for
-// now: correctness first, word-at-a-time later if profiling
-// ever points here. These are the primitives strcat, array
+// memcpy/memset/memcmp with the C contract, word-at-a-time:
+// 32-byte blocks, then overlapping tail loads that stay inside
+// the stated length, so no byte outside [ptr, ptr + n) is ever
+// read or written. These are the primitives strcat, array
 // growth and map keys will build on. Arguments in rdi/rsi/rdx,
 // memcpy/memset return the destination in rax, memcmp returns
 // the difference of the first differing unsigned bytes (zero
@@ -1167,10 +1176,51 @@ fn emit_arena_alloc(state: int, off: int, trap_oom: int) {
 // can come when a caller needs it.
 
 fn emit_memcpy() {
-    let loop_top = label_new()
+    let loop32 = label_new()
+    let tail = label_new()
+    let tail16 = label_new()
+    let byte_loop = label_new()
     let done = label_new()
     emit_mov_rr(r8, rdi)
-    label_define(loop_top)
+    emit_cmp_imm8(rdx, 32)
+    emit_jcc(14, tail)
+    label_define(loop32)
+    emit_mov_load_mem(rax, rsi, 0)
+    emit_mov_load_mem(rcx, rsi, 8)
+    emit_mov_load_mem(r9, rsi, 16)
+    emit_mov_load_mem(r10, rsi, 24)
+    emit_mov_store_mem(rdi, 0, rax)
+    emit_mov_store_mem(rdi, 8, rcx)
+    emit_mov_store_mem(rdi, 16, r9)
+    emit_mov_store_mem(rdi, 24, r10)
+    emit_add_imm8(rdi, 32)
+    emit_add_imm8(rsi, 32)
+    emit_alu_imm32(5, rdx, 32)
+    emit_cmp_imm8(rdx, 32)
+    emit_jcc(15, loop32)
+    label_define(tail)
+    emit_test_rr(rdx, rdx)
+    emit_jcc(14, done)
+    emit_cmp_imm8(rdx, 16)
+    emit_jcc(14, tail16)
+    emit_mov_load_mem(rax, rsi, 0)
+    emit_mov_load_mem(rcx, rsi, 8)
+    emit_mov_load_indexed(r9, rsi, rdx, 0, -16)
+    emit_mov_load_indexed(r10, rsi, rdx, 0, -8)
+    emit_mov_store_mem(rdi, 0, rax)
+    emit_mov_store_mem(rdi, 8, rcx)
+    emit_mov_store_indexed(rdi, rdx, 0, -16, r9)
+    emit_mov_store_indexed(rdi, rdx, 0, -8, r10)
+    emit_jmp(done)
+    label_define(tail16)
+    emit_cmp_imm8(rdx, 8)
+    emit_jcc(12, byte_loop)
+    emit_mov_load_mem(rax, rsi, 0)
+    emit_mov_load_indexed(rcx, rsi, rdx, 0, -8)
+    emit_mov_store_mem(rdi, 0, rax)
+    emit_mov_store_indexed(rdi, rdx, 0, -8, rcx)
+    emit_jmp(done)
+    label_define(byte_loop)
     emit_test_rr(rdx, rdx)
     emit_jcc(14, done)
     emit_movzx_byte_mem(rax, rsi, 0)
@@ -1178,33 +1228,90 @@ fn emit_memcpy() {
     emit_inc_rr(rdi)
     emit_inc_rr(rsi)
     emit_dec_rr(rdx)
-    emit_jmp(loop_top)
+    emit_jmp(byte_loop)
     label_define(done)
     emit_mov_rr(rax, r8)
     emit_ret()
 }
 
 fn emit_memset() {
-    let loop_top = label_new()
+    let loop32 = label_new()
+    let tail = label_new()
+    let tail16 = label_new()
+    let byte_loop = label_new()
     let done = label_new()
     emit_mov_rr(r8, rdi)
-    label_define(loop_top)
+    // Broadcast the fill byte to all eight lanes of rax.
+    emit_mov_rr(rax, rsi)
+    emit_alu_imm32(4, rax, 255)
+    emit_mov_rr(rcx, rax)
+    emit_shift_imm8(4, rcx, 8)
+    emit_or_rr(rax, rcx)
+    emit_mov_rr(rcx, rax)
+    emit_shift_imm8(4, rcx, 16)
+    emit_or_rr(rax, rcx)
+    emit_mov_rr(rcx, rax)
+    emit_shift_imm8(4, rcx, 32)
+    emit_or_rr(rax, rcx)
+    emit_cmp_imm8(rdx, 32)
+    emit_jcc(14, tail)
+    label_define(loop32)
+    emit_mov_store_mem(rdi, 0, rax)
+    emit_mov_store_mem(rdi, 8, rax)
+    emit_mov_store_mem(rdi, 16, rax)
+    emit_mov_store_mem(rdi, 24, rax)
+    emit_add_imm8(rdi, 32)
+    emit_alu_imm32(5, rdx, 32)
+    emit_cmp_imm8(rdx, 32)
+    emit_jcc(15, loop32)
+    label_define(tail)
     emit_test_rr(rdx, rdx)
     emit_jcc(14, done)
-    emit_mov_byte_mem_reg(rdi, rsi)
+    emit_cmp_imm8(rdx, 16)
+    emit_jcc(14, tail16)
+    emit_mov_store_mem(rdi, 0, rax)
+    emit_mov_store_mem(rdi, 8, rax)
+    emit_mov_store_indexed(rdi, rdx, 0, -16, rax)
+    emit_mov_store_indexed(rdi, rdx, 0, -8, rax)
+    emit_jmp(done)
+    label_define(tail16)
+    emit_cmp_imm8(rdx, 8)
+    emit_jcc(12, byte_loop)
+    emit_mov_store_mem(rdi, 0, rax)
+    emit_mov_store_indexed(rdi, rdx, 0, -8, rax)
+    emit_jmp(done)
+    label_define(byte_loop)
+    emit_test_rr(rdx, rdx)
+    emit_jcc(14, done)
+    emit_mov_byte_mem_reg(rdi, rax)
     emit_inc_rr(rdi)
     emit_dec_rr(rdx)
-    emit_jmp(loop_top)
+    emit_jmp(byte_loop)
     label_define(done)
     emit_mov_rr(rax, r8)
     emit_ret()
 }
 
 fn emit_memcmp() {
-    let loop_top = label_new()
+    let word_loop = label_new()
+    let byte_loop = label_new()
     let diff = label_new()
     let done = label_new()
-    label_define(loop_top)
+    label_define(word_loop)
+    emit_cmp_imm8(rdx, 8)
+    emit_jcc(12, byte_loop)
+    emit_mov_load_mem(rax, rdi, 0)
+    emit_mov_load_mem(rcx, rsi, 0)
+    emit_cmp_rr(rax, rcx)
+    let word_diff = label_new()
+    emit_jcc(5, word_diff)
+    emit_add_imm8(rdi, 8)
+    emit_add_imm8(rsi, 8)
+    emit_alu_imm32(5, rdx, 8)
+    emit_jmp(word_loop)
+    label_define(word_diff)
+    emit_mov_imm32(rdx, 8)
+    label_define(byte_loop)
     emit_test_rr(rdx, rdx)
     emit_jcc(14, done)
     emit_movzx_byte_mem(rax, rdi, 0)
@@ -1214,7 +1321,7 @@ fn emit_memcmp() {
     emit_inc_rr(rdi)
     emit_inc_rr(rsi)
     emit_dec_rr(rdx)
-    emit_jmp(loop_top)
+    emit_jmp(byte_loop)
     label_define(diff)
     emit_sub_rr(rax, rcx)
     emit_ret()
@@ -1236,17 +1343,55 @@ fn emit_memcmp() {
 // checked: na + nb + 1 overflowing traps out-of-memory rather
 // than wrapping to a small arena allocation the copies overrun.
 
+// SWAR scan: bytes until the pointer is 8-aligned, then one
+// aligned qword at a time (an aligned load never crosses a
+// page, so it cannot fault past the terminator). The classic
+// (x - 0x0101..) & ~x & 0x8080.. test finds a zero lane; the
+// final qword is rescanned bytewise for the exact index.
+// rdx/r8/r9 are preserved: callers rely on only rax/rcx moving.
 fn emit_strlen() {
-    let loop_top = label_new()
+    let align_loop = label_new()
+    let word_loop = label_new()
+    let byte_loop = label_new()
     let done = label_new()
+    emit_push(rdx)
+    emit_push(r8)
+    emit_push(r9)
     emit_xor_rr(rax, rax)
-    label_define(loop_top)
+    label_define(align_loop)
+    emit_lea_indexed(rcx, rdi, rax, 0, 0)
+    emit_mov_rr(rdx, rcx)
+    emit_alu_imm32(4, rdx, 7)
+    emit_jcc(4, word_loop)
     emit_movzx_byte_indexed(rcx, rdi, rax, 0, 0)
     emit_test_rr(rcx, rcx)
     emit_jcc(4, done)
     emit_inc_rr(rax)
-    emit_jmp(loop_top)
+    emit_jmp(align_loop)
+    label_define(word_loop)
+    emit_mov_load_indexed(rcx, rdi, rax, 0, 0)
+    emit_mov_rr(rdx, rcx)
+    emit_mov_imm64(r8, 0x01010101, 0x01010101)
+    emit_sub_rr(rdx, r8)
+    emit_mov_rr(r9, rcx)
+    emit_not_rr(r9)
+    emit_and_rr(rdx, r9)
+    emit_mov_imm64(r8, 0x80808080, 0x80808080)
+    emit_and_rr(rdx, r8)
+    emit_test_rr(rdx, rdx)
+    emit_jcc(5, byte_loop)
+    emit_add_imm8(rax, 8)
+    emit_jmp(word_loop)
+    label_define(byte_loop)
+    emit_movzx_byte_indexed(rcx, rdi, rax, 0, 0)
+    emit_test_rr(rcx, rcx)
+    emit_jcc(4, done)
+    emit_inc_rr(rax)
+    emit_jmp(byte_loop)
     label_define(done)
+    emit_pop(r9)
+    emit_pop(r8)
+    emit_pop(rdx)
     emit_ret()
 }
 
