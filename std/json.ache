@@ -213,7 +213,18 @@ fn json_push(arr: int, child: int) -> bool {
 
 fn json_overwrite(dst: int, src: int) {
     // Copy a value payload over an existing member node, keeping the
-    // member's key and sibling link. The old subtree is orphaned.
+    // member's key and sibling link. The old subtree is orphaned:
+    // detach its roots and drop their member-index entries, or a
+    // lookup for an old key would still resolve to the orphan and
+    // the indexed count would claim the new children are indexed.
+    let mut old = json_arena_first[dst]
+    while old != -1 {
+        let nxt = json_arena_next[old]
+        map_remove(json_key_index,
+                   json_index_key(dst, json_arena_key[old]))
+        json_arena_parent[old] = -1
+        old = nxt
+    }
     json_arena_kind[dst] = json_arena_kind[src]
     json_arena_int[dst] = json_arena_int[src]
     json_arena_text[dst] = json_arena_text[src]
@@ -235,6 +246,10 @@ fn json_overwrite(dst: int, src: int) {
     json_arena_first[src] = -1
     json_arena_last[src] = -1
     json_arena_count[src] = 0
+    json_arena_indexed[src] = 0
+    // The adopted children were indexed under src, not dst;
+    // force the next lookup on dst to scan and re-index them.
+    json_arena_indexed[dst] = 0
 }
 
 fn json_set(obj: int, key: string, child: int) -> bool {

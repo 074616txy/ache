@@ -8016,6 +8016,11 @@ fn main() {
     print(json_int(json_get(big, "k0")))
     print(json_int(json_get(big, "k1999")))
     print(json_get(big, "k2000"))
+    let nest = json_parse("{\"a\":{\"x\":1,\"y\":2}}")
+    json_set(nest, "a", json_parse("{\"z\":3}"))
+    print(json_stringify(nest))
+    print(json_int(json_get(json_get(nest, "a"), "z")))
+    print(json_get(json_get(nest, "a"), "x"))
     json_reset()
     let fresh = json_parse("[1]")
     print(json_stringify(fresh))
@@ -8047,6 +8052,9 @@ null
 2000
 0
 7
+-1
+{"a":{"z":3}}
+3
 -1
 [1]
 -1
