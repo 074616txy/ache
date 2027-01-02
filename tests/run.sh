@@ -87,7 +87,8 @@ grep -Fxq 'PASS tests/run.ache shadow checks' "$T/ache-test-runner.out" \
 # reimplements host detection, target selection and
 # probe cross-builds from tests/platform-real.sh. Real
 # hardware execution stays with the shell script until
-# subset drivers dispatch proc_run; delete nothing yet.
+# subset drivers dispatch everything the shadow uses;
+# delete nothing yet.
 "$T/ache-unified" build --target linux-x86_64 \
     tests/platform-real.ache -o "$T/platform-real-runner" \
     || { echo "FAIL tests/platform-real.ache build"; exit 1; }
@@ -13635,6 +13636,12 @@ for src in \
     'fn main() { print(9223372036854775808) }' \
     'fn f(n: int) -> int { return n } fn main() { print(f(1, 2)) }' \
     'fn main(x: int) { print(x) }' \
+    'fn main() { print(proc_run(["/bin/true"], "", "", "", "", [], 0)) }' \
+    'fn main() { print(proc_run([1], "", "", "", "", [], 0, 0)) }' \
+    'fn main() { print(proc_run(["/bin/true"], 1, "", "", "", [], 0, 0)) }' \
+    'fn main() { print(proc_run(["/bin/true"], "", "", "", "", [1], 0, 0)) }' \
+    'fn main() { print(proc_run(["/bin/true"], "", "", "", "", [], "x", 0)) }' \
+    'fn main() { let mut xs = [1]; print(proc_run(xs, "", "", "", "", [], 0, 0)) }' \
     'fn f() -> int { print(1) } fn main() { print(f()) }'; do
     printf '%s\n' "$src" > "$T/ache-win-bad.ache"
     rc=0; "$T/ache-win" build --target windows-x86_64 \
@@ -14362,6 +14369,27 @@ $TO "$T/ache-mac" build --target macos-arm64 \
 $TO "$T/ache-mac" "$T/ache-mac-fib.ache" "$T/ache-mac-fib2"
 cmp "$T/ache-mac-fib" "$T/ache-mac-fib2"
 [ -x "$T/ache-mac-fib" ] || { echo "FAIL mac output not executable"; exit 1; }
+# proc_run lowers on macos-arm64 too: the same source
+# shape the platform-real probe executes on hardware.
+# Here it only cross-builds (deterministically); the
+# PATH pool string proves the runtime was emitted.
+cat > "$T/ache-mac-proc.ache" <<'EOF'
+fn main() -> int {
+    print(proc_run(["/bin/echo", "hello-proc"], "",
+        "out.txt", "", "", [], 0, 0))
+    print(proc_run(["echo", "via-path"], "", "", "",
+        "", ["ACHE_PROC_TEST=from-env"], 200, 0))
+    print(proc_run([], "", "", "", "", [], 0, 0))
+    return 0
+}
+EOF
+$TO "$T/ache-mac" build --target macos-arm64 \
+    "$T/ache-mac-proc.ache" -o "$T/ache-mac-proc"
+$TO "$T/ache-mac" "$T/ache-mac-proc.ache" \
+    "$T/ache-mac-proc2"
+cmp "$T/ache-mac-proc" "$T/ache-mac-proc2"
+grep -aq 'PATH' "$T/ache-mac-proc" || {
+    echo "FAIL mac proc_run runtime not emitted"; exit 1; }
 rc=0; "$T/ache-mac" "$T/ache-mac-fib.ache" \
     "$T/ache-mac-fib" > /dev/null 2> "$T/ache-cli.err" || rc=$?
 [ $rc -eq 2 ] || { echo "FAIL mac overwrite rc=$rc"; exit 1; }
@@ -14639,6 +14667,12 @@ if [ -n "$LLVM_OBJDUMP" ]; then
         "$T/ache-mac.objdump-d" || { echo "FAIL mac objdump scvtf"; exit 1; }
     if grep -q '<unknown>' "$T/ache-mac.objdump-d"; then
         echo "FAIL mac objdump unknown instruction"; exit 1
+    fi
+    $LLVM_OBJDUMP --macho --disassemble "$T/ache-mac-proc" \
+        > "$T/ache-mac-proc.objdump-d"
+    if grep -q '<unknown>' "$T/ache-mac-proc.objdump-d"; then
+        echo "FAIL mac proc_run objdump unknown instruction"
+        exit 1
     fi
 else
     echo "SKIP mac objdump (llvm-objdump not found)"

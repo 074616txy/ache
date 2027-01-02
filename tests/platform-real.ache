@@ -8,10 +8,11 @@
 //
 // Honest limit: this shadow runs on Linux x86-64, where
 // proc_run exists. It cannot yet run on the Mac,
-// Windows or arm64 hosts platform-real.sh targets,
-// because the subset drivers for those targets do not
-// dispatch proc_run, env_get or arg_count. Until they
-// do, this file proves the selection semantics (SKIP
+// Windows or arm64 hosts platform-real.sh targets:
+// the macOS driver now dispatches proc_run, but no
+// subset driver dispatches env_get or arg_count, which
+// this file also needs. Until they do, this file
+// proves the selection semantics (SKIP
 // never PASS, explicit mismatch fails) and that every
 // probe cross-builds for every target; executing the
 // probes on real hardware stays with the shell script.
@@ -175,8 +176,9 @@ fn main() {
     }
     // Probe cross-builds run for every known target on
     // any host with a unified compiler; executing them
-    // is the shell script's job until subset proc_run
-    // lands. A missing compiler is a failure here, not
+    // is the shell script's job until the subset drivers
+    // dispatch everything this file uses. A missing
+    // compiler is a failure here, not
     // a skip: run.sh always passes one.
     if compiler == "" || !is_file(compiler) {
         fail("FAIL set ACHE_BUILD_BIN to a unified ache" +
