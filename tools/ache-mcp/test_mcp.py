@@ -522,6 +522,32 @@ def main():
          "func main() { x := 1.0; x += 1e999\n"
          " fmt.Println(x) }\n",
          "const-overflow"),
+        # A call that can mutate/rebind a package-level
+        # container while Go has captured its header (append
+        # values, index assignment RHS, map key/value, Join
+        # separator) would diverge in Ache.
+        ("package main\nimport \"fmt\"\n"
+         "var a = []int{1}\n"
+         "func v() int { a = append(a, 99); return 2 }\n"
+         "func main() { a = append(a, v())\n"
+         " fmt.Println(len(a)) }\n",
+         "unsupported"),
+        ("package main\nimport \"fmt\"\n"
+         "var a = []int{1}\n"
+         "func v() int { a = []int{9, 9}; return 2 }\n"
+         "func main() { a[0] = v(); fmt.Println(a[0]) }\n",
+         "unsupported"),
+        ("package main\nimport \"fmt\"\n"
+         "var m = make(map[string]int)\n"
+         "func v() int { m = make(map[string]int); return 2 }\n"
+         "func main() { m[\"x\"] = v()\n"
+         " fmt.Println(m[\"x\"]) }\n",
+         "unsupported"),
+        ("package main\nimport (\"fmt\"; \"strings\")\n"
+         "var a = []string{\"x\", \"y\"}\n"
+         "func v() string { a = a[:1]; return \"-\" }\n"
+         "func main() { fmt.Println(strings.Join(a, v())) }\n",
+         "unsupported"),
     ]
     for code, want_code in go_bad2:
         r = tool("convert_library",

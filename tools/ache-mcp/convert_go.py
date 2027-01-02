@@ -1949,6 +1949,8 @@ class Converter:
                           "assignment count mismatch")
             if decl["type"] == "builder":
                 self.used_imports.add("strings")
+            self._check_multi_reentrant(exprs, env,
+                                        decl["line"])
             self.hoist = []
             codes = [self.expr(e, env) for e in exprs]
             if self.hoist:
@@ -2945,6 +2947,104 @@ class Converter:
         return lines, [(t, ty) for t, (_, ty)
                        in zip(temps, codes)]
 
+    def _may_call(self, e, env):
+        """True if evaluating e may run user code (a declared
+        function or method, which can mutate package-level
+        variables). Package/builtin calls only count through
+        their arguments."""
+        if isinstance(e, list):
+            return any(self._may_call(x, env) for x in e)
+        if not isinstance(e, dict):
+            return False
+        if e.get("kind") == "call":
+            f = e["func"]
+            if f["kind"] == "ident":
+                name = f["name"]
+                if self.lookup(env, name) is None and \
+                        name not in self.funcs and name in (
+                        "int", "int64", "byte", "rune",
+                        "float64", "string", "bool", "len",
+                        "cap", "append", "delete", "copy",
+                        "clear", "min", "max", "print",
+                        "println", "panic", "recover", "new",
+                        "complex", "real", "imag", "make"):
+                    return self._may_call(e["args"], env)
+                return True
+            if f["kind"] == "selector":
+                base = f["expr"]
+                if base["kind"] == "ident" and \
+                        base["name"] in SUPPORTED_IMPORTS and \
+                        self.lookup(env, base["name"]) is None:
+                    return self._may_call(e["args"], env)
+                return True
+            return True
+        return any(self._may_call(v, env)
+                   for v in e.values())
+
+    def _is_global_name(self, env, name):
+        return name in self.globals and not any(
+            name in scope for scope in env[1:])
+
+    def _may_alias_global(self, env, name):
+        if self._is_global_name(env, name):
+            return True
+        var = self._var_id(env, name)
+        if var is None:
+            return False
+        return any(other[0] == "global" for other in
+                   self.slice_alias.get(var, {var}))
+
+    def _refuse_reentrant(self, line, what):
+        self.diag(line, "unsupported",
+                  "%s is not converted: a call during "
+                  "evaluation could mutate or rebind the "
+                  "package-level container after Go captures "
+                  "its header but before Ache uses it; split "
+                  "the call into a separate statement first"
+                  % what)
+
+    def _check_multi_reentrant(self, exprs, env, line):
+        """A slice captured into a simultaneous-assignment
+        temp shares its Ache array object, so a later RHS
+        call that appends/truncates through a package-level
+        alias would change the temp's length where Go's
+        captured header keeps the old length."""
+        for i, expr in enumerate(exprs):
+            if expr["kind"] != "ident":
+                continue
+            ty = self.lookup(env, expr["name"])
+            if not ty or not ty.startswith("[]"):
+                continue
+            if not self._may_alias_global(env, expr["name"]):
+                continue
+            if any(self._may_call(e, env)
+                   for e in exprs[i + 1:]):
+                self._refuse_reentrant(
+                    line, "simultaneous assignment capturing "
+                    "%s before a call" % expr["name"])
+
+    def _check_index_target_reentrant(self, target, rhs_exprs,
+                                      env, line):
+        if target["kind"] != "index":
+            return
+        base = target["expr"]
+        if base["kind"] != "ident":
+            return
+        ty = self.lookup(env, base["name"])
+        if not ty or not (ty.startswith("[]")
+                          or ty.startswith("map[")):
+            return
+        if self._is_global_name(env, base["name"]) or \
+                (ty.startswith("[]") and
+                 self._may_alias_global(env, base["name"])):
+            if self._may_call(target["index"], env) or \
+                    any(self._may_call(e, env)
+                        for e in rhs_exprs):
+                self._refuse_reentrant(
+                    line, "index assignment to %s with a call "
+                    "in the index or right-hand side"
+                    % base["name"])
+
     def contains_call(self, e):
         if isinstance(e, list):
             return any(self.contains_call(x) for x in e)
@@ -2972,6 +3072,7 @@ class Converter:
                       "assignment count mismatch")
         if decl["type"] == "builder":
             self.used_imports.add("strings")
+        self._check_multi_reentrant(exprs, env, decl["line"])
         # Evaluate every initializer before declaring any name:
         # var a, b = b, a reads the outer a/b, and a blank
         # target still evaluates its initializer.
@@ -3087,6 +3188,7 @@ class Converter:
             if target["kind"] != "ident":
                 self.diag(s["line"], "unsupported",
                           ":= target must be a name")
+        self._check_multi_reentrant(rhs, env, s["line"])
         # All RHS values first, into temps when there is more
         # than one: a, b := b, a in a nested block reads the
         # outer a/b, and _ := f() still calls f.
@@ -3153,6 +3255,16 @@ class Converter:
             self.diag(s["line"], "unsupported",
                       "comma-ok form is only converted for "
                       "map[string]int reads")
+        if idx["expr"]["kind"] == "ident" and \
+                self._is_global_name(env, idx["expr"]["name"]) \
+                and self._may_call(idx["index"], env):
+            self._refuse_reentrant(
+                s["line"], "comma-ok read of %s with a call "
+                "in the key" % idx["expr"]["name"])
+        if not declare:
+            for target in s["lhs"]:
+                self._check_index_target_reentrant(
+                    target, [idx["index"]], env, s["line"])
         lines = []
         plans = []
         if not declare:
@@ -3220,6 +3332,9 @@ class Converter:
                       "converted; use n, _ := strconv.Atoi(s) "
                       "only where the input is known valid "
                       "(invalid input traps)")
+        if not declare:
+            self._check_index_target_reentrant(
+                s["lhs"][0], [call["args"][0]], env, s["line"])
         lines = []
         plan = None
         if not declare:
@@ -3291,6 +3406,12 @@ class Converter:
                 hi = rhs[0]["hi"]
                 if hi is None:
                     return []
+                if self._may_alias_global(
+                        env, lhs[0]["name"]) and \
+                        self._may_call(hi, env):
+                    self._refuse_reentrant(
+                        s["line"], "truncating %s with a call "
+                        "in the bound" % lhs[0]["name"])
                 self._check_slice_alias(
                     env, lhs[0]["name"], s["line"],
                     "truncating")
@@ -3309,6 +3430,10 @@ class Converter:
                                 self.ache_name(lhs[0]["name"]),
                                 hcode))
                 return lines
+        for target in lhs:
+            self._check_index_target_reentrant(
+                target, rhs, env, s["line"])
+        self._check_multi_reentrant(rhs, env, s["line"])
         # Go evaluation order: LHS index expressions first,
         # then every RHS, then the assignments left to right.
         lines = []
@@ -3504,6 +3629,8 @@ class Converter:
     def compound(self, s, env, indent):
         pad = "    " * indent
         lhs = s["lhs"]
+        self._check_index_target_reentrant(
+            lhs, [s["rhs"]], env, s["line"])
         lines = []
         plan = None
         if lhs["kind"] == "index":
@@ -3563,6 +3690,8 @@ class Converter:
         pad = "    " * indent
         op = "+" if s["op"] == "++" else "-"
         lhs = s["lhs"]
+        self._check_index_target_reentrant(
+            lhs, [], env, s["line"])
         lines = []
         plan = None
         if lhs["kind"] == "index":
@@ -4379,6 +4508,17 @@ class Converter:
 
     def e_index(self, e, env, stmt=False):
         cty = self.type_of(e["expr"], env)
+        if e["expr"]["kind"] == "ident" and cty and \
+                (cty.startswith("[]")
+                 or cty.startswith("map[")) and \
+                self._may_call(e["index"], env) and \
+                (self._is_global_name(env, e["expr"]["name"])
+                 or (cty.startswith("[]") and
+                     self._may_alias_global(
+                         env, e["expr"]["name"]))):
+            self._refuse_reentrant(
+                e["line"], "indexing %s with a call in the "
+                "index" % e["expr"]["name"])
         ccode, _ = self.expr(e["expr"], env)
         icode, ity = self.expr(e["index"], env)
         if cty == "map[string]int":
@@ -4833,6 +4973,12 @@ class Converter:
             if not stmt:
                 self.diag(e["line"], "unsupported",
                           "delete returns nothing")
+            if args[0]["kind"] == "ident" and \
+                    self._is_global_name(env, args[0]["name"]) \
+                    and self._may_call(args[1], env):
+                self._refuse_reentrant(
+                    e["line"], "delete from %s with a call in "
+                    "the key" % args[0]["name"])
             mty = self.type_of(args[0], env)
             mcode, _ = self.expr(args[0], env)
             kcode, kty = self.expr(args[1], env)
@@ -4936,6 +5082,14 @@ class Converter:
             self.diag(e["line"], "unsupported",
                       "strings.Builder must be a plain variable")
         self.used_imports.add("strings")
+        if f["name"] in ("WriteString", "WriteByte",
+                         "WriteRune") and e["args"] and \
+                self._is_global_name(env, f["expr"]["name"]) \
+                and self._may_call(e["args"][0], env):
+            self._refuse_reentrant(
+                e["line"], "writing to package-level builder "
+                "%s with a call in the argument"
+                % f["expr"]["name"])
         name = self.ache_name(f["expr"]["name"])
         if f["name"] in ("WriteString", "WriteByte",
                          "WriteRune"):
@@ -5125,6 +5279,15 @@ class Converter:
             self._check_slice_alias(
                 env, target["name"], call["line"],
                 "appending to")
+        if call["args"][0]["kind"] == "ident" and \
+                self._may_alias_global(
+                    env, call["args"][0]["name"]) and \
+                any(self._may_call(a, env)
+                    for a in call["args"][1:]):
+            self._refuse_reentrant(
+                call["line"], "append to %s with a call in "
+                "the appended values"
+                % call["args"][0]["name"])
         lines = []
         # Source first, then every value into a temp, then the
         # copy/push: append(ys, f()) where f mutates ys copies
@@ -5442,6 +5605,13 @@ class Converter:
             if len(args) != 2:
                 self.diag(e["line"], "syntax",
                           "strings.Join takes 2 arguments")
+            if args[0]["kind"] == "ident" and \
+                    self._may_alias_global(env,
+                                           args[0]["name"]) \
+                    and self._may_call(args[1], env):
+                self._refuse_reentrant(
+                    e["line"], "strings.Join of %s with a "
+                    "call in the separator" % args[0]["name"])
             codes = self.arg_codes(e, env)
             if codes[0][1] != "[]string" or \
                     codes[1][1] != "string":
