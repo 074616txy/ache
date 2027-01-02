@@ -11318,7 +11318,7 @@ fn check_w14_middle_groups() {
     w14_dead_reject("w14-deadfn-rej-dup-param", "fn dead(x: int, x: int) -> int { return x } fn main() { print(1) }\n",
         "error 1:17: duplicate parameter 'x'")
     w14_dead_reject("w14-deadfn-rej-rec-type", "struct Node { next: Node } fn main() { print(1) }\n",
-        "error: cyclic type definition (a struct cannot contain itself by value)")
+        "error 1:8: cyclic type definition (a struct cannot contain itself by value)")
     w14_dead_reject("w14-deadfn-rej-global-order", "let later = early + 1; let early = 1; fn main() { print(later) }\n",
         "error 1:13: global used before initialization 'early'")
     w14_dead_reject("w14-deadfn-rej-no-main", "fn dead() -> int { return 1 }\n",
