@@ -594,14 +594,17 @@ fn fs_expand_user(p: string) -> string {
     if p == "~" {
         return home
     }
-    let mut rest = slice(p, 2, len(p))
-    while starts_with(rest, "/") {
-        rest = slice(rest, 1, len(rest))
+    // Scan past extra slashes by index and slice once:
+    // slicing per slash copies the whole tail each time,
+    // which is quadratic on a long run of slashes.
+    let mut i = 2
+    while i < len(p) && byte_at(p, i) == 47 {
+        i += 1
     }
-    if rest == "" {
+    if i == len(p) {
         return home
     }
-    return path_join(home, rest)
+    return path_join(home, slice(p, i, len(p)))
 }
 
 fn fs_env_int_or(name: string, fallback: int) -> int {
