@@ -10621,6 +10621,61 @@ fn check_w14_middle_groups() {
         "    print(shared.x)\n" +
         "}\n", 0, ["PATH=/none"])
     pass("PASS native stack parameters against stage0 reference (proc_run)")
+    // Direct argument staging: plain loads and literals
+    // among the first six arguments load straight into
+    // their registers after the other arguments run. The
+    // permutation, a global read before a later call that
+    // writes it, a local read across a later call, mixed
+    // kinds, a struct argument beside direct ones, and
+    // wide calls with direct register arguments must all
+    // agree with the stage0 reference.
+    diff_probe("callseq-direct",
+        "let mut g = 100\n" +
+        "struct P { x: int }\n" +
+        "fn pair(a: int, b: int) -> int {\n" +
+        "    if a > b { return a * 100 + b }\n" +
+        "    return a * 1000 + b\n" +
+        "}\n" +
+        "fn fwd(a: int, b: int) -> int { return pair(b, a) }\n" +
+        "fn mix(a: int, b: string, c: float, d: bool,\n" +
+        "       e: [int]) -> int {\n" +
+        "    if d { return a + len(b) + e[0] }\n" +
+        "    return a - len(b) - e[0]\n" +
+        "}\n" +
+        "fn bump() -> int { g += 1; return g }\n" +
+        "fn take_p(p: P, v: int, w: int) -> int {\n" +
+        "    if v > w { return p.x * 10000 + v * 100 + w }\n" +
+        "    return p.x * 10000 + v * 1000 + w\n" +
+        "}\n" +
+        "fn wide(a: int, b: int, c: int, d: int, e: int,\n" +
+        "        f: int, h: int, i: int) -> int {\n" +
+        "    if a > b { return a + b + c + d + e + f + h * 10 + i }\n" +
+        "    return b - a + c + d + e + f + i * 10 + h\n" +
+        "}\n" +
+        "fn with_defer(n: int) -> int {\n" +
+        "    defer print(\"defer ran\")\n" +
+        "    return pair(n, 3)\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    let a = 3\n" +
+        "    let b = 9\n" +
+        "    print(fwd(a, b))\n" +
+        "    print(fwd(b, a))\n" +
+        "    let arr = [41, 2]\n" +
+        "    print(mix(a, \"hello\", 1.5, true, arr))\n" +
+        "    print(mix(b, \"hi\", 2.5, false, arr))\n" +
+        "    print(pair(g, bump()))\n" +
+        "    print(pair(bump(), g))\n" +
+        "    let mut x = 5\n" +
+        "    print(pair(x, bump()))\n" +
+        "    print(pair(a, pair(b, a)))\n" +
+        "    print(pair(g, pair(a, b)))\n" +
+        "    print(take_p(P(7), a, bump()))\n" +
+        "    print(wide(a, b, 1, 2, 3, 4, 5, 6))\n" +
+        "    print(wide(g, bump(), a, b, 1, 2, 3, 4))\n" +
+        "    print(with_defer(10))\n" +
+        "    print(pair(-5, 3000000000))\n" +
+        "}\n", 0, ["PATH=/none"])
     // A wrong kind past the sixth argument and a builtin
     // called with more than six arguments reject with
     // the checker's own diagnostic, exactly as the seed
