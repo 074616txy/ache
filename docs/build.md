@@ -20,7 +20,7 @@ wrong machine.
 | --- | --- | --- |
 | `linux-x86_64` | ELF64 executable | full native subset |
 | `windows-x86_64` | PE32+ executable | int/float/string/array/map/struct/enum/match |
-| `macos-arm64` | Mach-O executable, ad-hoc signed | int/float/string/array/map/struct/enum/match |
+| `macos-arm64` | Mach-O executable, ad-hoc signed | int/float/string/array/map/struct/enum/match/proc_run |
 | `linux-arm64` | ELF64 executable | int/string/array/map/proc_run |
 | `wasm32-wasi` | WebAssembly module (WASI preview1) | int/string/array/map |
 | `linux-riscv64` | ELF64 executable | int/string/array/map |
@@ -113,7 +113,8 @@ signature-hash recomputation), and the
 recursion, arrays, maps, stderr, non-ASCII output,
 deep recursion, a trap, a closed pipe, struct, enum,
 match, float, a six-argument call, a large stack
-frame, and ad-hoc signature verification -- passed
+frame, proc_run, and ad-hoc signature verification --
+passed
 on real Apple Silicon hardware (macOS 26.6.2,
 Darwin arm64, 2027-01-02), proving kernel/dyld
 acceptance for those probe binaries. That run does
