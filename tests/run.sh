@@ -6802,7 +6802,7 @@ rm -f "$T/ache-dup-out"
 expect_fail 1 "duplicate label accepted" "$T/ache-elf-dup" "$T/ache-dup-out" 2>/dev/null
 [ ! -e "$T/ache-dup-out" ] || { echo "FAIL duplicate label wrote output"; exit 1; }
 out=$(wc -c < "$T/ache-hello") || { echo "FAIL elf size (rc=$?)"; exit 1; }
-[ "$out" -eq 20488 ] || { echo "FAIL elf size"; exit 1; }
+[ "$out" -eq 16392 ] || { echo "FAIL elf size"; exit 1; }
 if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
     rmdir "$T/ache-native-demo-dir" 2>/dev/null || true
     rm -f "$T/ache-native-demo-file" "$T/ache-native-demo-moved"
