@@ -158,7 +158,7 @@ def main():
         "let c = 0;\nfunction f() { c += 1; return 3; }\n"
         "console.log(f() ** 3, c);\n",
         "let xs = [\"b\", \"a\", \"c\"];\nxs.sort();\n"
-        "console.log(xs[0], xs[2]);\nxs.reverse();\n"
+        "console.log(xs[0] + xs[2]);\nxs.reverse();\n"
         "console.log(xs[0]);\n",
     ]
     for code in js_diff:
