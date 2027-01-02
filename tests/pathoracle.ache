@@ -1,0 +1,166 @@
+// Oracle for the std/path.ache differential, written in
+// Ache: run the path driver (std/path.ache plus the small
+// dispatch main in tests/run.sh) once per case and compare
+// exit code, stdout and stderr exactly. This replaces the
+// python3 heredoc that used to compute the expectations
+// live with posixpath.normpath / posixpath.relpath.
+//
+// The expectations below are pinned vectors: the norm and
+// rel results are the posixpath values for these fixed
+// inputs, frozen at port time, and the divergences the
+// heredoc pinned by hand stay pinned (exactly-two-slashes
+// collapses instead of keeping normpath's "//" anchor;
+// equal leading ".." counts stay lexical while unequal
+// counts and mixed absolute/relative give ""; with_ext
+// follows the builtin path_ext rule). The oracle never
+// calls std/path itself, so it cannot agree with the
+// library by construction; a behavior change in the
+// library fails here until the pin is updated on purpose.
+//
+// Usage: pathoracle DRIVER SCRATCH-DIR
+// Prints "path differential: N cases, M failures" and
+// exits 1 when M is nonzero. Usage errors exit 2.
+// proc_run postdates the stage0 seed, so run.sh builds
+// this with the unified compiler, like tests/run.ache.
+
+let mut driver = ""
+let mut scratch = ""
+let mut total = 0
+let mut fails = 0
+
+fn vis(s: string) -> string {
+    return replace(s, "\n", "\\n")
+}
+
+fn run_driver(argv: [string]) -> int {
+    let mut full = [driver]
+    for a in argv {
+        push(full, a)
+    }
+    return proc_run(full, "/dev/null",
+        scratch + "/pathoracle.out",
+        scratch + "/pathoracle.err", "", [], 30000, 0)
+}
+
+fn check(argv: [string], want: string) {
+    total += 1
+    let rc = run_driver(argv)
+    let got = read_file(scratch + "/pathoracle.out")
+    let err = read_file(scratch + "/pathoracle.err")
+    if rc != 0 || got != want || len(err) != 0 {
+        fails += 1
+        print("FAIL path [" + join(argv, " ") + "] rc=" +
+            str(rc) + " want [" + vis(want) + "] got [" +
+            vis(got) + "] err [" + vis(err) + "]")
+    }
+}
+
+fn case2(mode: string, a: string, want: string) {
+    check([mode, a], want)
+}
+
+fn case3(mode: string, a: string, b: string, want: string) {
+    check([mode, a, b], want)
+}
+
+// Traps: with_ext needs a file name. Mirrors the heredoc:
+// exit code exactly 1 and something on stderr.
+fn trap3(mode: string, a: string, b: string) {
+    total += 1
+    let rc = run_driver([mode, a, b])
+    let err = read_file(scratch + "/pathoracle.err")
+    if rc != 1 || len(err) == 0 {
+        fails += 1
+        print("FAIL path trap [" + mode + " " + a + " " + b +
+            "] rc=" + str(rc) + " err [" + vis(err) + "]")
+    }
+}
+
+fn main() {
+    if arg_count() != 3 {
+        eprint("usage: pathoracle DRIVER SCRATCH-DIR")
+        exit(2)
+    }
+    driver = arg(1)
+    scratch = arg(2)
+    // normalize: posixpath.normpath values, exact where
+    // Python has no "//" anchor, then the pinned
+    // exactly-two-slashes divergence.
+    case2("norm", "", "[.]\n")
+    case2("norm", ".", "[.]\n")
+    case2("norm", "./a", "[a]\n")
+    case2("norm", "a/./b", "[a/b]\n")
+    case2("norm", "a//b", "[a/b]\n")
+    case2("norm", "a/b/", "[a/b]\n")
+    case2("norm", "/", "[/]\n")
+    case2("norm", "///", "[/]\n")
+    case2("norm", "a/../b", "[b]\n")
+    case2("norm", "../a", "[../a]\n")
+    case2("norm", "a/..", "[.]\n")
+    case2("norm", "a/../../b", "[../b]\n")
+    case2("norm", "/../a", "[/a]\n")
+    case2("norm", "/a/../../b", "[/b]\n")
+    case2("norm", "a/b/../../..", "[..]\n")
+    case2("norm", ".hidden/../x", "[x]\n")
+    case2("norm", "a/..hidden/b", "[a/..hidden/b]\n")
+    case2("norm", "..", "[..]\n")
+    case2("norm", "../..", "[../..]\n")
+    case2("norm", "a/b/c", "[a/b/c]\n")
+    case2("norm", "/a/b", "[/a/b]\n")
+    case2("norm", "a/.../b", "[a/.../b]\n")
+    case2("norm", ".../..", "[.]\n")
+    case2("norm", "//", "[/]\n")
+    case2("norm", "//a//b", "[/a/b]\n")
+    case2("norm", "//..", "[/]\n")
+    // relative: posixpath.relpath values on the lexical
+    // domain (both absolute, or both relative without
+    // leading ".."; empty reads as "."), then the pinned
+    // leading-".." and mixed absolute/relative cases.
+    case3("rel", "a/b/c", "a", "[b/c]\n")
+    case3("rel", "a/b", "a/c", "[../b]\n")
+    case3("rel", "a", "a", "[.]\n")
+    case3("rel", "/a", "/b/c", "[../../a]\n")
+    case3("rel", "a", "b", "[../a]\n")
+    case3("rel", ".", "a", "[..]\n")
+    case3("rel", "/", "/a", "[..]\n")
+    case3("rel", "/a", "/", "[a]\n")
+    case3("rel", "a/../b", "a", "[../b]\n")
+    case3("rel", "ab/c", "a", "[../ab/c]\n")
+    case3("rel", "a/bc", "a/b", "[../bc]\n")
+    case3("rel", "", "a", "[..]\n")
+    case3("rel", "a", "", "[a]\n")
+    case3("rel", "", "", "[.]\n")
+    case3("rel", "/a/b/c", "/a", "[b/c]\n")
+    case3("rel", "a/b", "a/b/c/../../d", "[../b]\n")
+    case3("rel", "../a", "../b", "[../a]\n")
+    case3("rel", "../../a", "../../b", "[../a]\n")
+    case3("rel", "a", "../a", "[]\n")
+    case3("rel", "../a", "a", "[]\n")
+    case3("rel", "/a", "b", "[]\n")
+    case3("rel", "a", "/b", "[]\n")
+    case3("rel", "//a", "/a", "[.]\n")
+    // is_absolute, hand-pinned.
+    case2("abs", "/a", "1\n")
+    case2("abs", "a", "0\n")
+    case2("abs", "", "0\n")
+    case2("abs", "//a", "1\n")
+    case2("abs", ".", "0\n")
+    // with_ext follows the builtin path_ext rule;
+    // hand-pinned.
+    case3("ext", "docs/language.md", "txt", "[docs/language.txt]\n")
+    case3("ext", "a.tar.gz", ".zip", "[a.tar.zip]\n")
+    case3("ext", ".gitignore", ".txt", "[.gitignore.txt]\n")
+    case3("ext", "a.", "md", "[a.md]\n")
+    case3("ext", "a.md", "", "[a]\n")
+    case3("ext", "/a.md", "txt", "[/a.txt]\n")
+    case3("ext", "dir.x/file", "md", "[dir.x/file.md]\n")
+    case3("ext", "a/b/", "md", "[a/b.md]\n")
+    trap3("ext", "/", "md")
+    trap3("ext", "", "md")
+    trap3("ext", "a/..", "md")
+    print("path differential: " + str(total) + " cases, " +
+        str(fails) + " failures")
+    if fails != 0 {
+        exit(1)
+    }
+}

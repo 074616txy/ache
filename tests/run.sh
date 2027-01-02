@@ -8683,79 +8683,16 @@ EOF
 check_diff "$T/ache-path-driver.ache"
 emit_diff "$T/ache-path-driver.ache"
 "$SEED" build "$T/ache-path-driver.ache" -o "$T/ache-path-driver"
-command -v python3 > /dev/null 2>&1 || { echo "FAIL path differential needs python3"; exit 1; }
-python3 - "$T/ache-path-driver" <<'PYEOF' || { echo "FAIL path differential"; exit 1; }
-import posixpath, subprocess, sys
-DRIVER = sys.argv[1]
-def run(argv):
-    return subprocess.run([DRIVER] + argv, capture_output=True,
-                          timeout=30)
-CASES = []
-# normalize vs normpath: exact where Python has no "//" anchor.
-for p in ["", ".", "./a", "a/./b", "a//b", "a/b/", "/", "///",
-          "a/../b", "../a", "a/..", "a/../../b", "/../a",
-          "/a/../../b", "a/b/../../..", ".hidden/../x",
-          "a/..hidden/b", "..", "../..", "a/b/c", "/a/b",
-          "a/.../b", ".../.."]:
-    CASES.append((["norm", p], "[" + posixpath.normpath(p) + "]\n"))
-# Pinned divergence: exactly-two-slashes collapses, unlike
-# normpath's preserved "//" anchor.
-for p, want in [("//", "/"), ("//a//b", "/a/b"), ("//..", "/")]:
-    CASES.append((["norm", p], "[" + want + "]\n"))
-# relative vs relpath on the lexical domain: both absolute, or
-# both relative without leading "..". Outside it Python reads
-# the cwd; those cases are pinned below instead.
-for p, start in [("a/b/c", "a"), ("a/b", "a/c"), ("a", "a"),
-                 ("/a", "/b/c"), ("a", "b"), (".", "a"),
-                 ("/", "/a"), ("/a", "/"), ("a/../b", "a"),
-                 ("ab/c", "a"), ("a/bc", "a/b"), ("", "a"),
-                 ("a", ""), ("", ""), ("/a/b/c", "/a"),
-                 ("a/b", "a/b/c/../../d")]:
-    CASES.append((["rel", p, start],
-                  "[" + posixpath.relpath(p or ".", start or ".")
-                  + "]\n"))
-# Equal leading ".." counts stay lexical; unequal counts and
-# mixed absolute/relative have no lexical answer and give "".
-for p, start, want in [("../a", "../b", "../a"),
-                       ("../../a", "../../b", "../a"),
-                       ("a", "../a", ""), ("../a", "a", ""),
-                       ("/a", "b", ""), ("a", "/b", ""),
-                       ("//a", "/a", ".")]:
-    CASES.append((["rel", p, start], "[" + want + "]\n"))
-for p, want in [("/a", 1), ("a", 0), ("", 0), ("//a", 1),
-                (".", 0)]:
-    CASES.append((["abs", p], "%d\n" % want))
-# with_ext follows the builtin path_ext rule; hand-pinned.
-for p, ext, want in [("docs/language.md", "txt",
-                      "docs/language.txt"),
-                     ("a.tar.gz", ".zip", "a.tar.zip"),
-                     (".gitignore", ".txt", ".gitignore.txt"),
-                     ("a.", "md", "a.md"),
-                     ("a.md", "", "a"),
-                     ("/a.md", "txt", "/a.txt"),
-                     ("dir.x/file", "md", "dir.x/file.md"),
-                     ("a/b/", "md", "a/b.md")]:
-    CASES.append((["ext", p, ext], "[" + want + "]\n"))
-fails = 0
-for argv, want in CASES:
-    r = run(argv)
-    got = r.stdout.decode()
-    if r.returncode != 0 or got != want or r.stderr:
-        fails += 1
-        print("FAIL path %r rc=%d want %r got %r err %r"
-              % (argv, r.returncode, want, got, r.stderr))
-# Traps: with_ext needs a file name.
-for argv in [["ext", "/", "md"], ["ext", "", "md"],
-             ["ext", "a/..", "md"]]:
-    r = run(argv)
-    if r.returncode != 1 or not r.stderr:
-        fails += 1
-        print("FAIL path trap %r rc=%d err %r"
-              % (argv, r.returncode, r.stderr))
-total = len(CASES) + 3
-print("path differential: %d cases, %d failures" % (total, fails))
-sys.exit(1 if fails else 0)
-PYEOF
+# The oracle is tests/pathoracle.ache: pinned posixpath
+# vectors plus the hand-pinned divergences, compared
+# against the driver above case by case. proc_run
+# postdates the seed, so it is built with the unified
+# compiler, like tests/run.ache.
+"$T/ache-unified" build --target linux-x86_64 \
+    tests/pathoracle.ache -o "$T/ache-pathoracle" \
+    || { echo "FAIL tests/pathoracle.ache build"; exit 1; }
+$TO "$T/ache-pathoracle" "$T/ache-path-driver" "$T" \
+    || { echo "FAIL path differential"; exit 1; }
 # std/hash.ache is pure Ache with no main of its own; use is by
 # concatenation, so the driver below is the library plus a main
 # that reads the input from stdin (argv cannot carry arbitrary
