@@ -5006,6 +5006,296 @@ fn check_emit_tail() {
     pass("PASS emit_diff tail corpus (proc_run)")
 }
 
+// The map_keys through sortoom emit_diff sites of
+// run.sh, in shell order. Their build/run, check_diff
+// and reject assertions stay in the shell; only the
+// emit_diff lines move here, verdicts pinned as the
+// shell pins them by building or rejecting each
+// fixture. A $T path inside a fixture source becomes
+// this runner's scratch directory.
+fn check_emit_named_map() {
+    let labels = [
+        "mapkeys",
+        "mapvalues",
+        "mapgrow",
+        "maplongkey",
+        "wordhash",
+        "mapcopy",
+        "mapremove",
+        "matcharr",
+        "join",
+        "argorder",
+        "binorder",
+        "concatchain",
+        "concatmany",
+        "xorlit",
+        "selfcmp",
+        "eqcond",
+        "oob1",
+        "oob2",
+        "floats",
+        "printfloat",
+        "floatpow2",
+        "strfloatfast",
+        "eprintorder",
+        "intfmt",
+        "trapmerged",
+        "trapmerged-2",
+        "chainassign",
+        "floatprint",
+        "parseint",
+        "parseor",
+        "traporder",
+        "fold",
+        "foldtrap",
+        "assignarg",
+        "fields",
+        "splitparts",
+        "splitonce",
+        "nearmiss",
+        "forsnap",
+        "forsnap-rm",
+        "forsnap-insert",
+        "forsnap-clear",
+        "forsnap-mutate",
+        "forsnap-nested",
+        "forsnap-ret",
+        "forsnap-str",
+        "forsnap-empty",
+        "env",
+        "arg",
+        "argoob",
+        "append",
+        "bytes-excl",
+        "bytes",
+        "bytes-bad",
+        "sort",
+        "sortbig",
+        "sortoom"
+    ]
+    let sources = [
+        "fn main() { let mut counts = map_new(); map_set(counts, \"banana\", 2); map_set(counts, \"apple\", 5); map_set(counts, \"cherry\", 1); map_set(counts, \"apple\", 7); print(join(map_keys(counts), \",\")); for k in map_keys(counts) { print(k + \"=\" + str(map_get(counts, k))) } print(len(map_keys(map_new()))) }\n",
+        "fn main() { let mut counts = map_new(); map_set(counts, \"banana\", 2); map_set(counts, \"apple\", 5); map_set(counts, \"cherry\", 1); map_set(counts, \"apple\", 7); let ks = map_keys(counts); let vs = map_values(counts); print(len(vs)); for i in 0..len(ks) { print(ks[i] + \"=\" + str(vs[i])) } print(len(map_values(map_new()))); let mut m = map_new(); map_set(m, \"b\", 0); map_set(m, \"a\", -3); let snap = map_values(m); print(snap[0]); print(snap[1]); map_set(m, \"a\", 99); map_set(m, \"c\", 4); print(snap[0]); print(len(snap)); print(map_values(m)[0]); print(len(map_values(m))) }\n",
+        "fn main() { let mut m = map_new(); for i in 0..5000 { map_set(m, \"k\" + str(i), i) } for i in 0..5000 { map_set(m, \"k\" + str(i), i * 2) } let mut sum = 0; for i in 0..5000 { sum = sum + map_get(m, \"k\" + str(i)) } print(sum); print(map_len(m)) }\n",
+        "fn main() { let mut m = map_new(); let k = repeat(\"k\", 1000); map_set(m, k, 7); print(map_get(m, k)); print(map_get(m, repeat(\"k\", 1000))); map_set(m, repeat(\"k\", 1000), 9); print(map_get(m, k)); print(map_len(m)); print(map_has(m, k)); print(map_has(m, repeat(\"k\", 999))); let pad = repeat(\"x\", 200); for i in 0..2000 { map_set(m, pad + str(i), i) } let mut sum = 0; for i in 0..2000 { sum = sum + map_get(m, pad + str(i)) } print(sum); print(map_len(m)); print(len(map_keys(m))) }\n",
+        "fn k(i: int) -> string { return \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" + chr(97 + i % 26) + chr(97 + (i / 26) % 26) + str(i) } fn main() { let mut m = map_new(); for i in 0..2000 { map_set(m, k(i), i) } let mut s = 0; for i in 0..2000 { s += map_get(m, k(i)) } print(s); let mut xs = split(\"\", \",\"); for i in 0..2000 { push(xs, k((i * 7919) % 2000)) } sort_strings(xs); let mut bad = 0; for i in 1..2000 { let a = xs[i - 1]; let b = xs[i]; let mut j = 0; let mut gt = 0; while j < len(a) && j < len(b) { if byte_at(a, j) > byte_at(b, j) { gt = 1 } if byte_at(a, j) != byte_at(b, j) { j = len(a) } j += 1 } if gt == 1 { bad += 1 } } print(bad); print(len(map_keys(m))) }\n",
+        "fn main() { let mut m = map_new(); map_set(m, \"alpha\", 1); map_set(m, \"beta\", 2); let mut c = copy(m); print(map_get(c, \"alp\" + \"ha\")); print(map_has(c, \"be\" + \"ta\")); map_set(c, \"alp\" + \"ha\", 10); print(map_get(c, \"alpha\")); print(map_get(m, \"alpha\")); for i in 0..2000 { map_set(c, \"k\" + str(i), i) } let mut sum = 0; for i in 0..2000 { sum = sum + map_get(c, \"k\" + str(i)) } print(sum); print(map_len(c)); print(len(map_keys(c))); print(map_len(m)) }\n",
+        "fn main() { let mut m = map_new(); map_set(m, \"a\", 1); map_set(m, \"b\", 2); print(map_remove(m, \"a\")); print(map_has(m, \"a\")); print(map_get(m, \"b\")); print(map_len(m)); print(map_remove(m, \"a\")); print(map_remove(m, \"zz\")); map_set(m, \"a\", 9); print(map_get(m, \"a\")); print(map_len(m)); let mut big = map_new(); for i in 0..5000 { map_set(big, \"k\" + str(i), i) } for i in 0..5000 { if i % 2 == 0 { map_remove(big, \"k\" + str(i)) } } print(map_len(big)); let mut sum = 0; let mut missing = 0; for i in 0..5000 { if i % 2 == 0 { if map_has(big, \"k\" + str(i)) { missing += 1 } } else { sum = sum + map_get(big, \"k\" + str(i)) } } print(sum); print(missing); for i in 0..5000 { map_remove(big, \"k\" + str(i)) } print(map_len(big)); print(map_remove(big, \"k1\")); map_set(big, \"k1\", 42); print(map_get(big, \"k1\")); let mut small = map_new(); for i in 0..11 { map_set(small, \"s\" + str(i), i) } for i in 0..11 { map_remove(small, \"s\" + str(i)); let mut left = 0; for j in i + 1..11 { left = left + map_get(small, \"s\" + str(j)) } print(left) } print(map_len(small)) }",
+        "fn main() { let x = 2; let ys = match x { 1 => [10, 20], _ => [30, 40, 50] } print(len(ys)); print(ys[2]); let ss = match x { 2 => [\"a\", \"b\"], _ => [\"c\"] } print(join(ss, \"-\")); let mut m = match x { 2 => map_new(), _ => map_new() } map_set(m, \"k\", 9); print(map_get(m, \"k\")) }\n",
+        "fn main() { let mut parts = split(\"\", \",\"); for i in 0..1000 { push(parts, \"ab\") } let s = join(parts, \"-\"); print(len(s)); print(slice(s, 0, 8)); print(slice(s, len(s) - 5, len(s))); print(join(split(\"\", \",\"), \"-\") == \"\") }\n",
+        "struct P { x: int, y: int }\nlet mut n = 0\nlet mut x = 10\nlet mut xs = [10, 20]\nfn next() -> int { n = n + 1; return n }\nfn pair(a: int, b: int) -> int { return a * 10 + b }\nfn bump() -> int { x = 99; return 1 }\nfn reseat() -> int { xs = [99, 99]; return 0 }\nfn key() -> string { n = n + 1; return \"k\" + str(n) }\nfn main() { print(pair(next(), next())); let ys = [next(), next(), next()]; print(ys[0] * 100 + ys[1] * 10 + ys[2]); print(pair(x, bump())); print(x); let p = P(next(), next()); print(p.x * 10 + p.y); print(pair(pair(next(), next()), next())); print(xs[reseat()]); let mut m = map_new(); map_set(m, key(), next()); print(join(map_keys(m), \",\")); print(map_get(m, \"k11\")); print(slice(\"abcdef\", next() - 13, next() - 10)) }\n",
+        "let mut n = 0\nlet mut x = 10\nfn next() -> int { n = n + 1; return n }\nfn bump() -> int { x = 99; return 1 }\nfn word() -> string { n = n + 1; return str(n) }\nfn main() { print(x + bump()); print(next() * 10 + next()); print(word() + word()); print(next() < next()); print(x == bump()); print(next() / next()); print(true || bump() == 1); print(x) }\n",
+        "let mut n = 0\nfn word() -> string { n = n + 1; return str(n) }\nfn main() { print(word() + \"-\" + word() + \"-\" + word()); let a = repeat(\"a\", 100); let b = repeat(\"b\", 100); print(len(a + b + a + b + a + b + a + b)); print(a + \"x\" + b == a + \"x\" + b); print(\"lit\" + \"eral\" + str(42) + \"!\"); let mut s = \"start\"; s += \"-\" + word() + \"-\" + word(); print(s); print((\"p\" + word()) + (\"q\" + word() + \"r\")); let ws = [\"x\", \"y\"]; print(ws[0] + ws[1] + ws[0]); print(\"\" + \"a\" + \"\" + \"b\" + \"\"); print(len(\"1\" + \"2\" + \"3\" + \"4\" + \"5\" + \"6\" + \"7\" + \"8\" + \"9\" + \"0\" + \"1\" + \"2\" + \"3\" + \"4\" + \"5\" + \"6\" + \"7\" + \"8\" + \"9\" + \"0\")) }\n",
+        "let mut n = 0\nfn word() -> string { n = n + 1; return str(n) }\nfn main() { let a = \"a\"; print(a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a); print(\"-\" + word() + \"-\" + word()); let mut ws = [\"x\", \"y\"]; ws[0] += word() + \"-\" + word(); print(ws[0]) }\n",
+        "let g = 2 ^ 1\nlet mut n = 0\nfn next() -> int { n = n + 1; return n }\nfn main() { print(2 ^ 1); print(5 ^ 3); print(g); print(-5 ^ 3); print(next() ^ next()) }\n",
+        "fn f(n: int) -> int { return f(n + 1) }\nfn main() { let mut x = 5; let b = true; x = x; print(x == x); print(x < x); print(b == b); print(x); print(1) }\n",
+        "fn main() { let mut i = 0; while i == 0 { i = 1 }; if i == 1 { print(i) }; let f = 1.5; if f == 1.5 { print(f) }; let b = true; if b == true { print(b) } }\n",
+        "fn main() { print(byte_at(\"ab\", 5)) }\n",
+        "fn main() { print(slice(\"ab\", 0, 5)) }\n",
+        "fn main() { print(str_float(0.1)); print(str_float(1.5)); print(str_float(100.0)); print(str_float(0.0001)); print(str_float(0.00001)); print(str_float(123456789.25)); print(parse_float(\"2.5\") + parse_float(\" .5e2 \")); print(str_float(parse_float(\"1e16\"))); print(str_float(parse_float(\"-0.0\"))); print(str_float(parse_float(\"inf\"))); print(str_float(parse_float(\"-inf\"))); print(str_float(parse_float(\"nan\"))); let a = parse_float(\"1_0\"); print(a != a); let b = parse_float(\"0x10\"); print(b != b); let c = parse_float(\"1e\"); print(c != c); let d = parse_float(\"\"); print(d != d); print(str_float(parse_float(\"1e999\"))); print(parse_float(str_float(0.1)) == 0.1) }\n",
+        "fn main() { print(0.123456789); print(str_float(0.123456789)); print(100.0); print(0.0); print(parse_float(\"-0.0\")); print(123456789.25); print(1.0 / 0.0); print(0.0 / 0.0); eprint(0.123456789) }\n",
+        "fn main() { print(str_float(7.120236347223045e-307)); print(str_float(-7.120236347223045e-307)); print(str_float(5.858190679279809e-244)); print(parse_float(str_float(7.120236347223045e-307)) == 7.120236347223045e-307) }\n",
+        "fn main() { let mut bad = 0; let mut total = 0; for i in 1..20000 { let x = i * 0.37 + 0.1; total += len(str_float(x)); if parse_float(str_float(x)) != x { bad += 1 } } for i in 1..5000 { let x = i * 1.5; total += len(str_float(x)); if parse_float(str_float(x)) != x { bad += 1 } } print(total); print(bad); print(str_float(parse_float(\"3.92112690147335e-310\"))); print(str_float(parse_float(\"5e-324\"))); print(str_float(1.7976931348623157e308)); print(str_float(9.999999999999999e15)); print(str_float(9999999999999998.0)); print(str_float(0.30000000000000004)); print(str_float(2.2250738585072014e-308)); print(str_float(123456789012345680.0)) }\n",
+        "fn main() { print(\"out1\"); eprint(\"err1\"); print(\"out2\"); eprint(42) }\n",
+        "fn main() { print(str(0)); print(str(-1)); print(str(9223372036854775807)); print(str(-9223372036854775807 - 1)); print(0); print(-42); print(9223372036854775807); print(-9223372036854775807 - 1); print(\"out\"); eprint(-7); eprint(9223372036854775807); print(true); eprint(false) }\n",
+        "fn main() { print(\"A\"); print(\"C\"); let z = 0; print(1 / z) }\n",
+        "fn f(n: int) -> int { let xs = [n]; return f(n + 1) + xs[0] }\nfn main() { print(\"A\"); print(f(0)) }\n",
+        "struct P { x: int, y: int }\nenum E { A(int), B }\nlet mut x = 0\nlet mut s = \"a\"\nlet mut f = 0.5\nlet mut p = P(1, 2)\nlet mut e = E.B\nlet mut xs = [1]\nfn main() { x = x = 42; print(x); print(x = x = 7); s = s = \"z\"; print(s); f = f = 2.5; print(f); p.x = p.x = 42; print(p.x); p = p = P(3, 4); print(p.x + p.y); e = e = E.A(9); print(match e { E.A(v) => v, E.B => 0 }); xs = xs = [5, 6]; print(xs[1]); let mut y = 0; y = y = 11; print(y) }\n",
+        "fn side() -> float { print(\"in\"); return 0.1 + 0.2 }\nfn main() { print(5.0); print(0.1 + 0.2); print(999999999999999.0); print(-0.0); print(0.0 / 0.0); print(parse_float(\"inf\")); print(1.0 / 3.0); eprint(1.0 / 3.0); print(\"out1\"); eprint(side()); print(str_float(0.1 + 0.2)) }\n",
+        "fn main() { print(parse_int(\"42\")); print(parse_int(\" -7 \")); print(parse_int(\"+8\")); print(parse_int(\"9223372036854775807\")); print(parse_int(\"-9223372036854775808\")); print(parse_int(\"00012\")); print(str_float(parse_float(\"+inf\"))) }\n",
+        "fn main() { print(parse_int_or(\"42\", -1)); print(parse_int_or(\" -7 \", -1)); print(parse_int_or(\"+8\", -1)); print(parse_int_or(\"9223372036854775807\", -1)); print(parse_int_or(\"-9223372036854775808\", -1)); print(parse_int_or(\"\", -1)); print(parse_int_or(\"abc\", -1)); print(parse_int_or(\"42abc\", -1)); print(parse_int_or(\"0x10\", -1)); print(parse_int_or(\"9223372036854775808\", -1)); print(parse_int_or(\"-9223372036854775809\", -1)); print(parse_int_or(\"-\", 7)); print(parse_float_or(\"1.5\", 9.5)); print(parse_float_or(\" -2.25e2 \", 9.5)); print(parse_float_or(\".5\", 9.5)); print(parse_float_or(\"\", 9.5)); print(parse_float_or(\"abc\", 9.5)); print(parse_float_or(\"1.5x\", 9.5)); print(parse_float_or(\"1e\", 9.5)); print(parse_float_or(\".\", 9.5)); print(str_float(parse_float_or(\"inf\", 9.5))); print(str_float(parse_float_or(\"-inf\", 9.5))); print(is_nan(parse_float_or(\"nan\", 9.5))); print(str_float(parse_float_or(\"1e999\", 9.5))); print(str_float(parse_float_or(\"-1e-999\", 9.5))) }\n",
+        "fn t(n: int) -> int { print(n); return n }\nfn add2(a: int, b: int) -> int { return a + b }\nfn main() { print(add2(1 / 0, t(2))) }\n",
+        "fn main() { print(1 + 2 * 3); print(100 / 7); print(1 << 10); print(\"hello\" + \" \" + \"world\"); print(len(\"hello\")); print(byte_at(\"hello\", 1)); print(9223372036854775807 + 1); let mut x = 41; print(x / 2); print(x % 2); print(x << 3); x /= 4; print(x); print(x / -1); let a = [1, 2, 3]; print(len(a)); print(2 < 3); print(\"abc\" == \"abc\") }\n",
+        "fn main() { print(1 << 64) }\n",
+        "struct Point { x: int, y: int }\nlet mut n = 0\nfn next() -> int { n = n + 1; return n }\nfn take(p: Point, k: int) -> int { return p.x * 10 + p.y + k }\nfn main() { let mut q = Point(0, 0); let p = Point(3, 4); print(take(q = p, next())); print(take(match next() { 2 => q = Point(5, 6), _ => Point(9, 9) }, next())) }\n",
+        "fn main() { print(join(fields(\"  alpha  beta\\tgamma\\n delta  \"), \",\")); print(len(fields(\"\"))); print(len(fields(\"   \\t\\n \"))); print(join(fields(\"solo\"), \",\")); let mut ws = fields(\"a b\"); push(ws, \"c\"); print(join(ws, \"-\")) }\n",
+        "fn main() { print(join(split(\"a,,b,\", \",\"), \"|\")); print(len(split(\"a,,b,\", \",\"))); print(join(split(\"aaa\", \"aa\"), \"|\")); print(join(split(\"xxxx\", \"xx\"), \"|\")); print(join(split(\"abc\", \"\"), \"|\")); print(len(split(\"\", \"x\"))); print(join(split(\"aXXbXXc\", \"XX\"), \"|\")); let mut ps = split(\"one,two,three\", \",\"); ps[1] = \"TWO\"; push(ps, \"four\"); print(join(ps, \"-\")); print(len(ps[0]) + len(ps[2])); let big = split(repeat(\"ab,cd,\", 5000), \",\"); print(len(big)); print(big[9999]); print(big[10000] == \"\"); print(join(fields(\"  a\\rb\\tc  d \"), \"|\")) }\n",
+        "fn main() { let mut ws = split_once(\"k=v=w\", \"=\"); print(len(ws)); print(join(ws, \"|\")); ws = rsplit_once(\"k=v=w\", \"=\"); print(len(ws)); print(join(ws, \"|\")); ws = split_once(\"nope\", \"=\"); print(len(ws)); print(join(ws, \"|\")); ws = rsplit_once(\"nope\", \"=\"); print(len(ws)); print(join(ws, \"|\")); ws = split_once(\"=v\", \"=\"); print(len(ws)); print(join(ws, \"|\")); ws = split_once(\"k=\", \"=\"); print(len(ws)); print(join(ws, \"|\")); ws = split_once(\"\", \"=\"); print(len(ws)); print(join(ws, \"|\")); ws = split_once(\"abc\", \"\"); print(len(ws)); print(join(ws, \"|\")); ws = rsplit_once(\"abc\", \"\"); print(len(ws)); print(join(ws, \"|\")); ws = split_once(\"\", \"\"); print(len(ws)); print(join(ws, \"|\")); ws = rsplit_once(\"\", \"\"); print(len(ws)); print(join(ws, \"|\")); ws = split_once(\"a::b::c\", \"::\"); print(len(ws)); print(join(ws, \"|\")); ws = rsplit_once(\"a::b::c\", \"::\"); print(len(ws)); print(join(ws, \"|\")); ws = split_once(\"aaa\", \"aa\"); print(len(ws)); print(join(ws, \"|\")); ws = rsplit_once(\"aaa\", \"aa\"); print(len(ws)); print(join(ws, \"|\")); let kv = split_once(\"port=8080\", \"=\"); print(kv[0]); print(parse_int(kv[1])) }\n",
+        "fn printx() -> int { return 1 } fn prin() -> int { return 2 } fn map_getx() -> int { return 3 } fn main() { print(printx() + prin() + map_getx()) }\n",
+        "fn main() { let mut xs = [1, 2, 3]; let mut n = 0; for x in xs { n += 1; push(xs, 9) } print(n); print(len(xs)); let mut ws = [\"a\", \"b\"]; let mut m = 0; for w in ws { m += 1; push(ws, \"z\") } print(m); print(len(ws)); for x in xs { print(x) } }\n",
+        "fn main() { let mut xs = [10, 20, 30, 40, 50]; for x in xs { print(x); remove_at(xs, 0) } print(len(xs)) }\n",
+        "fn main() { let mut xs = [10, 20, 30]; for x in xs { print(x); insert(xs, 0, 99) } print(len(xs)); print(xs[0]) }\n",
+        "fn main() { let mut xs = [7, 8, 9]; let mut n = 0; for x in xs { print(x); if n == 0 { clear(xs); push(xs, 70); push(xs, 80); push(xs, 90) } n += 1 } print(len(xs)); print(xs[0]) }\n",
+        "fn main() { let mut xs = [10, 20, 30, 40, 50]; let mut n = 0; let mut popped = 0; for x in xs { print(x); if n == 0 { swap(xs, 0, 4) } if n == 1 { xs[0] = 99 } if n == 2 { popped = pop(xs) } if n == 3 { truncate(xs, 1) } if n == 4 { push(xs, 77) } n += 1 } print(len(xs)); print(xs[0]); print(xs[1]); print(popped) }\n",
+        "fn main() { let mut xs = [10, 20, 30]; let mut n = 0; for x in xs { print(x); for y in xs { print(y + 100); if n == 0 { remove_at(xs, 0) } n += 1 } } print(len(xs)) }\n",
+        "fn search() -> int { let mut xs = [10, 20, 30]; for x in xs { for y in xs { if y == 20 { return x + y } } } return 0 - 1 } fn main() { print(search()); print(search()) }\n",
+        "fn main() { let mut ws = [\"red\", \"green\", \"blue\", \"gold\"]; for w in ws { print(w); remove_at(ws, 0) } print(len(ws)) }\n",
+        "fn main() { let mut xs = []; let mut n = 0; for x in xs { n += 1; print(x) } print(n); print(len(xs)) }\n",
+        "fn main() { print(env_get(\"ACHE_TEST_SET\")); print(env_has(\"ACHE_TEST_SET\")); print(len(env_get(\"ACHE_TEST_EMPTY\"))); print(env_has(\"ACHE_TEST_EMPTY\")); print(len(env_get(\"ACHE_TEST_MISSING_XYZ\"))); print(env_has(\"ACHE_TEST_MISSING_XYZ\")) }\n",
+        "fn main() { print(arg_count()); print(arg(0) == \"" + scratch + "/ache-arg\"); print(arg(1)); print(len(arg(2))); print(arg(3)) }\n",
+        "fn main() { print(\"before\"); print(arg(1)); print(\"after\") }\n",
+        "fn main() { print(write_file(\"" + scratch + "/ache-append.txt\", \"one\\n\")); print(append_file(\"" + scratch + "/ache-append.txt\", \"two\\n\")); print(append_file(\"" + scratch + "/ache-append.txt\", \"three\\n\")); print(read_file(\"" + scratch + "/ache-append.txt\")); print(append_file(\"" + scratch + "/ache-no-such-dir/x.txt\", \"x\")) }\n",
+        "fn main() { print(write_bytes(\"" + scratch + "/ache-bytes.bin\", [67])); print(write_bytes(\"" + scratch + "/ache-bytes-link.bin\", [67])) }\n",
+        "fn main() { print(write_bytes(\"" + scratch + "/ache-bytes.bin\", [0, 1, 255, 65, 0, 10])); print(write_bytes(\"" + scratch + "/ache-no-such-dir/x.bin\", [1])); print(write_bytes(\"" + scratch + "/ache-empty.bin\", [])); print(write_file(\"" + scratch + "/ache-script.sh\", \"#!/bin/sh\\necho from-script\\n\")); print(make_executable(\"" + scratch + "/ache-script.sh\")); print(make_executable(\"" + scratch + "/ache-no-such-file\")) }\n",
+        "fn main() { print(write_file(\"" + scratch + "/ache-bytes-keep.bin\", \"keep\")); print(write_bytes(\"" + scratch + "/ache-bytes-keep.bin\", [65, 256])) }\n",
+        "fn main() { let mut xs = [5, -1, 3, 3, 0, 9223372036854775807 - 1, -9223372036854775807]; sort(xs); for x in xs { print(x) } let mut empty = []; sort(empty); print(len(empty)); let mut one = [42]; sort(one); print(one[0]); let mut ys = [3, 1, 2]; let zs = ys; sort(ys); print(zs[0]); print(zs[2]) }\n",
+        "fn main() { let mut a = []; let mut x = 123456789; for i in 0..5000 { x = (x * 1103515245 + 12345) % 2147483648; push(a, x - 1073741824) } push(a, -9223372036854775807 - 1); push(a, 9223372036854775807); push(a, 0); push(a, 0); sort(a); let mut ok = true; let mut sum = 0; for i in 1..len(a) { if a[i - 1] > a[i] { ok = false } } for v in a { sum = sum + v % 1000 } print(ok); print(a[0]); print(a[len(a) - 1]); print(sum); for n in [511, 512, 513] { let mut b = []; for i in 0..n { push(b, n - i) } sort(b); print(b[0]); print(b[n - 1]) } }\n",
+        "fn main() { let mut a = []; for i in 0..1000001 { push(a, 1000001 - i) } sort(a); print(a[0]); print(a[500000]); print(a[1000000]) }\n"
+    ]
+    let wants = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    if len(labels) != len(sources)
+    || len(labels) != len(wants) {
+        fail("FAIL check_emit_named_map corpus length drift")
+    }
+    let mut i = 0
+    while i < len(labels) {
+        expect_rc("emit " + labels[i], wants[i],
+            emit_diff_source(labels[i], sources[i]))
+        i += 1
+    }
+    pass("PASS emit_diff map/string corpus (proc_run)")
+}
+
+// The stdin through manylocals emit_diff sites of
+// run.sh, in shell order: the fs fixtures (their $T
+// paths become this runner's scratch directory), the
+// sort/pop/insert/remove fixtures, and the awk-built
+// manyfns/manyglobals/manylocals sources, rebuilt
+// here with join over generated lines. Build/run and
+// check_diff assertions stay in the shell; only the
+// emit_diff lines move, verdicts pinned.
+fn check_emit_named_fs() {
+    let labels = [
+        "stdin",
+        "listdir",
+        "path",
+        "ext",
+        "tobytes",
+        "probe",
+        "isfile",
+        "freadable",
+        "fsize",
+        "enum-builtin",
+        "fsops",
+        "mkall",
+        "rename",
+        "copy",
+        "fsbytes",
+        "readbytes-missing",
+        "time",
+        "absminmax",
+        "minmaxzero",
+        "gcdlcm",
+        "sortrev",
+        "sortstr-big",
+        "sortstr-prefix",
+        "pop",
+        "pop-empty",
+        "remove-at",
+        "remove-at-oob",
+        "remove-at-neg",
+        "insert",
+        "insert-oob",
+        "insert-neg",
+        "insert-huge",
+        "clear",
+        "truncate",
+        "truncate-oob",
+        "truncate-neg",
+        "swap",
+        "swap-oob",
+        "swap-neg",
+        "indexwrite-oob",
+        "indexwrite-neg"
+    ]
+    let sources = [
+        "fn main() { let a = read_line(); print(len(a)); print(a); let b = read_line(); print(len(b)); let c = read_stdin(); print(len(c)); print(c); print(len(read_line())) }\n",
+        "fn main() { print(join(list_dir(\"" + scratch + "/ache-dirtest\"), \",\")) }\n",
+        "fn main() { print(\"[\" + path_join(\"a\", \"b\") + \"]\"); print(\"[\" + path_join(\"a//\", \"b\") + \"]\"); print(\"[\" + path_join(\"/\", \"b\") + \"]\"); print(\"[\" + path_join(\"a\", \"/b\") + \"]\"); print(\"[\" + path_join(\"\", \"b\") + \"]\"); print(\"[\" + path_join(\"a\", \"\") + \"]\"); print(\"[\" + path_join(\"\", \"\") + \"]\"); print(\"[\" + path_dir(\"a/b.txt\") + \"]\"); print(\"[\" + path_dir(\"b.txt\") + \"]\"); print(\"[\" + path_dir(\"/b.txt\") + \"]\"); print(\"[\" + path_dir(\"a/b/\") + \"]\"); print(\"[\" + path_dir(\"a//b\") + \"]\"); print(\"[\" + path_dir(\"/\") + \"]\"); print(\"[\" + path_dir(\"\") + \"]\"); print(\"[\" + path_base(\"a/b.txt\") + \"]\"); print(\"[\" + path_base(\"a/b/\") + \"]\"); print(\"[\" + path_base(\"/\") + \"]\"); print(\"[\" + path_base(\"\") + \"]\") }\n",
+        "fn main() { print(\"[\" + path_ext(\"a/b.tar.gz\") + \"]\"); print(\"[\" + path_stem(\"a/b.tar.gz\") + \"]\"); print(\"[\" + path_ext(\".gitignore\") + \"]\"); print(\"[\" + path_stem(\".gitignore\") + \"]\"); print(\"[\" + path_ext(\"a/.hidden.txt\") + \"]\"); print(\"[\" + path_stem(\"a/.hidden.txt\") + \"]\"); print(\"[\" + path_ext(\"b.\") + \"]\"); print(\"[\" + path_stem(\"b.\") + \"]\"); print(\"[\" + path_ext(\"a.b/c\") + \"]\"); print(\"[\" + path_ext(\"..\") + \"]\"); print(\"[\" + path_stem(\"..\") + \"]\"); print(\"[\" + path_ext(\"/\") + \"]\"); print(\"[\" + path_stem(\"a/b/\") + \"]\") }\n",
+        "fn main() { let bs = to_bytes(\"Hi\"); print(len(bs)); print(bs[0]); print(bs[1]); print(from_bytes(bs)); print(len(to_bytes(\"\"))); print(\"[\" + from_bytes([]) + \"]\"); let hi = to_bytes(chr(200) + chr(255)); print(hi[0]); print(hi[1]); print(len(from_bytes(hi))); let mut grown = to_bytes(\"A\"); push(grown, 66); print(from_bytes(grown)) }\n",
+        "fn main() { print(file_exists(\"" + scratch + "/ache-probe-dir/f.txt\")); print(is_dir(\"" + scratch + "/ache-probe-dir/f.txt\")); print(file_exists(\"" + scratch + "/ache-probe-dir\")); print(is_dir(\"" + scratch + "/ache-probe-dir\")); print(file_exists(\"" + scratch + "/ache-no-such-path-xyz\")); print(is_dir(\"" + scratch + "/ache-no-such-path-xyz\")); print(file_exists(\"\")) }\n",
+        "fn main() { print(is_file(\"" + scratch + "/ache-isfile/f.txt\")); print(is_file(\"" + scratch + "/ache-isfile\")); print(is_file(\"" + scratch + "/ache-isfile/pipe\")); print(is_file(\"" + scratch + "/ache-isfile/link\")); print(is_file(\"" + scratch + "/ache-isfile/broken\")); print(is_file(\"" + scratch + "/ache-no-such-path-xyz\")); print(is_file(\"\")) }\n",
+        "fn main() { print(file_readable(\"" + scratch + "/ache-isfile/f.txt\")); print(file_readable(\"" + scratch + "/ache-isfile\")); print(file_readable(\"" + scratch + "/ache-isfile/link\")); print(file_readable(\"" + scratch + "/ache-isfile/broken\")); print(file_readable(\"" + scratch + "/ache-no-such-path-xyz\")); print(file_readable(\"\")) }\n",
+        "fn main() { print(file_size(\"" + scratch + "/ache-isfile/five.txt\")); print(file_size(\"" + scratch + "/ache-isfile/empty.txt\")); print(file_size(\"" + scratch + "/ache-isfile/link\")); print(file_size(\"" + scratch + "/ache-isfile\")); print(file_size(\"" + scratch + "/ache-isfile/pipe\")); print(file_size(\"" + scratch + "/ache-isfile/broken\")); print(file_size(\"" + scratch + "/ache-no-such-path-xyz\")); print(file_size(\"\")) }\n",
+        "enum len { A(int), B } fn main() { let e = len.A(7); print(match e { len.A(v) => v, len.B => 0 }); print(len(\"abc\")) }\n",
+        "fn main() { print(mkdir(\"" + scratch + "/ache-fsops\")); print(mkdir(\"" + scratch + "/ache-fsops\")); print(mkdir(\"" + scratch + "/ache-fsops/a/b\")); print(is_dir(\"" + scratch + "/ache-fsops\")); print(write_file(\"" + scratch + "/ache-fsops/f.txt\", \"x\")); print(remove_file(\"" + scratch + "/ache-fsops\")); print(remove_file(\"" + scratch + "/ache-fsops/f.txt\")); print(remove_file(\"" + scratch + "/ache-fsops/f.txt\")); print(remove_file(\"" + scratch + "/ache-fsops-link\")); print(read_file(\"" + scratch + "/ache-fsops-target.txt\")); print(mkdir(\"\")); print(remove_file(\"\")) }\n",
+        "fn main() { print(mkdir_all(\"" + scratch + "/ache-mkall/a/b/c\")); print(mkdir_all(\"" + scratch + "/ache-mkall/a/b/c\")); print(is_dir(\"" + scratch + "/ache-mkall/a/b/c\")); print(mkdir_all(\"" + scratch + "/ache-mkall/a/b/c/\")); print(mkdir_all(\"" + scratch + "/ache-mkall/x//y\")); print(mkdir_all(\"\")); print(mkdir_all(\".\")); print(mkdir_all(\"/\")); print(mkdir_all(\"" + scratch + "/ache-mkall-file\")); print(mkdir_all(\"" + scratch + "/ache-mkall-file/sub\")); print(mkdir_all(\"" + scratch + "/ache-mkall-link/sub\")); print(is_dir(\"" + scratch + "/ache-mkall-real/sub\")); print(mkdir_all(\"" + scratch + "/ache-mkall-broken\")); print(mkdir_all(\"" + scratch + "/ache-mkall-broken/sub\")); print(mkdir_all(\"" + scratch + "/ache-mkall/a/./d\")) }\n",
+        "fn main() { print(rename_file(\"" + scratch + "/ache-rename/a.txt\", \"" + scratch + "/ache-rename/b.txt\")); print(read_file(\"" + scratch + "/ache-rename/b.txt\")); print(file_exists(\"" + scratch + "/ache-rename/a.txt\")); print(rename_file(\"" + scratch + "/ache-rename/sub\", \"" + scratch + "/ache-rename/sub2\")); print(is_dir(\"" + scratch + "/ache-rename/sub\")); print(rename_file(\"" + scratch + "/ache-rename/b.txt\", \"" + scratch + "/ache-rename/sub\")); print(rename_file(\"" + scratch + "/ache-rename-link\", \"" + scratch + "/ache-rename/link2\")); print(read_file(\"" + scratch + "/ache-rename/link2\")); print(rename_file(\"" + scratch + "/ache-rename-broken\", \"" + scratch + "/ache-rename/broken2\")); print(remove_file(\"" + scratch + "/ache-rename/broken2\")); print(rename_file(\"" + scratch + "/ache-rename/missing.txt\", \"" + scratch + "/ache-rename/c.txt\")); print(rename_file(\"\", \"" + scratch + "/ache-rename/c.txt\")); print(rename_file(\"" + scratch + "/ache-rename/b.txt\", \"\")) }\n",
+        "fn main() { print(copy_file(\"" + scratch + "/ache-copy/src.bin\", \"" + scratch + "/ache-copy/dst.bin\")); print(file_size(\"" + scratch + "/ache-copy/dst.bin\")); print(copy_file(\"" + scratch + "/ache-copy/src.bin\", \"" + scratch + "/ache-copy/src.bin\")); print(file_size(\"" + scratch + "/ache-copy/src.bin\")); print(copy_file(\"" + scratch + "/ache-copy/src.bin\", \"" + scratch + "/ache-copy/src-hard\")); print(copy_file(\"" + scratch + "/ache-copy/big.bin\", \"" + scratch + "/ache-copy/big2.bin\")); print(file_size(\"" + scratch + "/ache-copy/big2.bin\")); print(copy_file(\"" + scratch + "/ache-copy/src.bin\", \"" + scratch + "/ache-copy/existing.bin\")); print(file_size(\"" + scratch + "/ache-copy/existing.bin\")); print(copy_file(\"" + scratch + "/ache-copy/src-link\", \"" + scratch + "/ache-copy/dst2.bin\")); print(copy_file(\"" + scratch + "/ache-copy/src.bin\", \"" + scratch + "/ache-copy/dst-link\")); print(file_size(\"" + scratch + "/ache-copy/target.bin\")); print(copy_file(\"" + scratch + "/ache-copy/src.bin\", \"" + scratch + "/ache-copy/broken-link\")); print(file_size(\"" + scratch + "/ache-copy/broken-target.bin\")); print(copy_file(\"" + scratch + "/ache-copy/missing.bin\", \"" + scratch + "/ache-copy/x.bin\")); print(file_exists(\"" + scratch + "/ache-copy/x.bin\")); print(copy_file(\"" + scratch + "/ache-copy/sub\", \"" + scratch + "/ache-copy/x.bin\")); print(copy_file(\"" + scratch + "/ache-copy/src.bin\", \"" + scratch + "/ache-copy/sub\")); print(copy_file(\"" + scratch + "/ache-copy/pipe\", \"" + scratch + "/ache-copy/x.bin\")); print(copy_file(\"" + scratch + "/ache-copy/src.bin\", \"" + scratch + "/ache-copy/pipe\")); print(copy_file(\"/dev/null\", \"" + scratch + "/ache-copy/x.bin\")); print(copy_file(\"" + scratch + "/ache-copy/src.bin\", \"/dev/null\")); print(copy_file(\"/dev/stdin\", \"" + scratch + "/ache-copy/x.bin\")); print(copy_file(\"" + scratch + "/ache-copy/src.bin\", \"/dev/stdout\")); print(copy_file(\"\", \"" + scratch + "/ache-copy/x.bin\")); print(copy_file(\"" + scratch + "/ache-copy/src.bin\", \"\")); print(copy_file(\"" + scratch + "/ache-copy/src.bin\", \"" + scratch + "/ache-copy/no-dir/x.bin\")) }\n",
+        "fn main() { let bs = read_bytes(\"" + scratch + "/ache-fsbytes/data.bin\"); print(len(bs)); for b in bs { print(b) }; print(len(read_bytes(\"" + scratch + "/ache-fsbytes/empty.bin\"))); print(write_bytes(\"" + scratch + "/ache-fsbytes/copy.bin\", bs)); print(len(read_bytes(\"" + scratch + "/ache-fsbytes/copy.bin\"))); print(read_bytes(\"" + scratch + "/ache-fsbytes/copy.bin\")[3]); let mut big = []; for i in 0..10000 { push(big, i % 256) }; print(write_bytes(\"" + scratch + "/ache-fsbytes/big.bin\", big)); let back = read_bytes(\"" + scratch + "/ache-fsbytes/big.bin\"); print(len(back)); let mut sum = 0; for b in back { sum = sum + b }; print(sum); print(back[9999]); print(remove_dir(\"" + scratch + "/ache-fsbytes\")); print(remove_dir(\"" + scratch + "/ache-fsbytes/data.bin\")); print(remove_dir(\"" + scratch + "/ache-fsbytes/dirlink\")); print(remove_dir(\"" + scratch + "/ache-fsbytes/missing\")); print(remove_dir(\"\")); print(remove_dir(\"" + scratch + "/ache-fsbytes/sub\")); print(remove_dir(\"" + scratch + "/ache-fsbytes/sub\")); print(is_dir(\"" + scratch + "/ache-fsbytes/sub\")) }\n",
+        "fn main() { print(len(read_bytes(\"" + scratch + "/ache-fsbytes/missing.bin\"))) }\n",
+        "fn main() { print(now_ms() > 1700000000000); let a = monotonic_ms(); sleep_ms(20); let b = monotonic_ms(); print(b >= a); print(b - a >= 10) }\n",
+        "fn main() { print(abs(-7)); print(abs(7)); print(abs(-2.5)); print(abs(-0.0)); print(min(3, 9)); print(max(3, 9)); print(min(2.5, 1.5)); print(max(2.5, 1.5)); let nan = 0.0 / 0.0; print(min(nan, 1.0) != min(nan, 1.0)); print(max(1.0, nan) != max(1.0, nan)); print(abs(nan) != abs(nan)) }\n",
+        "fn main() { print(str_float(min(-0.0, 0.0))); print(str_float(min(0.0, -0.0))); print(str_float(max(-0.0, 0.0))); print(str_float(max(0.0, -0.0))); print(str_float(min(-0.0, -0.0))); print(str_float(max(0.0, 0.0))) }\n",
+        "fn main() { print(gcd(12, 18)); print(gcd(-12, 18)); print(gcd(12, -18)); print(gcd(0, 5)); print(gcd(5, 0)); print(gcd(0, 0)); print(gcd(17, 5)); print(gcd(1071, 462)); print(gcd(-9223372036854775807 - 1, 2)); print(gcd(-9223372036854775807 - 1, 4611686018427387904)); print(lcm(4, 6)); print(lcm(-4, 6)); print(lcm(0, 5)); print(lcm(5, 0)); print(lcm(0, 0)); print(lcm(21, 6)); print(lcm(4611686018427387904, 2)); print(lcm(3037000499, 3037000500)) }\n",
+        "fn main() { let mut ws = [\"pear\", \"Apple\", \"apple\", \"pear\", \"\"]; sort_strings(ws); print(join(ws, \"|\")); let mut one = [\"x\"]; sort_strings(one); print(join(one, \"|\")); let mut xs = [1, 2, 3, 4]; reverse(xs); print(xs[0]); print(xs[3]); let mut ys = [1, 2, 3]; reverse(ys); print(ys[0]); print(ys[1]); print(ys[2]); reverse(ws); print(join(ws, \"|\")) }\n",
+        "fn main() { let mut ws = [\"\"]; print(len(pop(ws))); let mut x = 987654321; for i in 0..5000 { x = (x * 1103515245 + 12345) % 2147483648; push(ws, \"key\" + str(x % 100000)) } for i in 0..2000 { x = (x * 1103515245 + 12345) % 2147483648; push(ws, \"common-prefix-group-\" + str(x % 1000)) } for i in 0..1000 { push(ws, \"same-string-value\") } push(ws, \"\"); push(ws, \"a\"); push(ws, \"aaaaaaaa\"); push(ws, \"aaaaaaaaa\"); push(ws, \"aaaaaaa\"); sort_strings(ws); print(len(ws)); print(ws[0]); print(ws[1]); print(ws[4000]); print(ws[len(ws) - 1]); let joined = join(ws, \",\"); print(len(joined)); let mut sum = 0; for i in 0..len(joined) { sum = sum + byte_at(joined, i) * (i % 251 + 1) } print(sum); reverse(ws); sort_strings(ws); print(join(ws, \",\") == joined); let mut m = map_new(); for i in 0..5000 { map_set(m, \"k\" + str(i * 7919 % 5000), i) } let keys = map_keys(m); print(len(keys)); print(keys[0]); print(keys[len(keys) - 1]); print(len(join(keys, \",\"))) }\n",
+        "fn le(a: string, b: string) -> bool { let mut j = 0; while j < len(a) && j < len(b) { if byte_at(a, j) != byte_at(b, j) { return byte_at(a, j) < byte_at(b, j) } j += 1 } return len(a) <= len(b) } fn bad(xs: [string]) -> int { let mut n = 0; for i in 1..len(xs) { if !le(xs[i - 1], xs[i]) { n += 1 } } return n } fn main() { let mut xs = [\"\"]; print(len(pop(xs))); for i in 0..600 { push(xs, \"abcdefgh\" + chr(97 + (i * 37) % 26) + str((i * 37) % 600)) } push(xs, \"abcdefgh\"); sort_strings(xs); print(len(xs)); print(bad(xs)); print(xs[0]); print(xs[len(xs) - 1]); let mut ys = [\"\"]; pop(ys); for i in 0..512 { push(ys, \"abcdefgh\") } sort_strings(ys); print(len(ys)); print(bad(ys)); print(ys[0]); let mut zs = [\"\"]; for i in 0..512 { push(zs, \"\") } sort_strings(zs); print(len(zs)); print(bad(zs)); print(len(zs[0])) }\n",
+        "fn main() { let mut xs = [1, 2, 3]; print(pop(xs)); print(len(xs)); print(pop(xs) + pop(xs)); push(xs, 9); print(pop(xs)); let mut ws = [\"a\", \"b\"]; print(pop(ws)); print(join(ws, \"|\")); let mut one = [7]; print(pop(one)); print(len(one)) }\n",
+        "fn main() { let mut xs = [1]; print(pop(xs)); print(pop(xs)) }\n",
+        "fn main() { let mut xs = [10, 20, 30, 40]; print(remove_at(xs, 1)); print(len(xs)); print(xs[0] + xs[1] + xs[2]); print(remove_at(xs, 0)); print(remove_at(xs, len(xs) - 1)); print(len(xs)); let mut ws = [\"a\", \"b\", \"c\"]; print(remove_at(ws, 2)); print(join(ws, \"|\")); let mut ys = [1, 2, 3]; print(remove_at(ys, pop(ys) - 3)); print(len(ys)) }\n",
+        "fn main() { let mut xs = [1, 2]; print(remove_at(xs, 2)) }\n",
+        "fn main() { let mut xs = [1, 2]; print(remove_at(xs, 0 - 1)) }\n",
+        "fn main() { let mut xs = [10, 30]; insert(xs, 1, 20); insert(xs, 0, 0); insert(xs, len(xs), 40); print(len(xs)); print(xs[0] + xs[1] + xs[2] + xs[3] + xs[4]); let mut ys = [1]; let mut i = 0; while i < 20 { insert(ys, 0, i); i = i + 1 } print(len(ys)); print(ys[0]); print(ys[20]); let mut ws = [\"a\", \"c\"]; insert(ws, 1, \"b\"); print(join(ws, \"|\")); let mut zs = [5, 6, 7]; insert(zs, 1, pop(zs)); print(zs[0] + zs[1] + zs[2]); print(len(zs)) }\n",
+        "fn main() { let mut xs = [1, 2]; insert(xs, 3, 9) }\n",
+        "fn main() { let mut xs = [1, 2]; insert(xs, 0 - 1, 9) }\n",
+        "fn main() { let mut xs = [1]; insert(xs, 9223372036854775807, 9) }\n",
+        "fn main() { let mut xs = [1, 2, 3]; clear(xs); print(len(xs)); push(xs, 9); print(xs[0]); clear(xs); clear(xs); print(len(xs)); let mut ws = [\"a\", \"b\"]; clear(ws); print(len(ws)); push(ws, \"z\"); print(join(ws, \"|\")) }\n",
+        "fn main() { let mut xs = [1, 2, 3, 4]; truncate(xs, 2); print(len(xs)); print(xs[0] + xs[1]); truncate(xs, 2); print(len(xs)); push(xs, 9); print(xs[2]); truncate(xs, 0); print(len(xs)); let mut ws = [\"a\", \"b\", \"c\"]; truncate(ws, 1); print(join(ws, \"|\")); let mut zs = [5, 6, 7]; truncate(zs, pop(zs) - 5); print(len(zs)); print(zs[0] + zs[1]) }\n",
+        "fn main() { let mut xs = [1, 2]; truncate(xs, 3) }\n",
+        "fn main() { let mut xs = [1, 2]; truncate(xs, 0 - 1) }\n",
+        "fn main() { let mut xs = [10, 20, 30]; swap(xs, 0, 2); print(xs[0]); print(xs[2]); swap(xs, 1, 1); print(xs[1]); let mut ws = [\"a\", \"b\", \"c\"]; swap(ws, 0, 1); print(join(ws, \"|\")); let mut zs = [10, 20, 30, 40]; swap(zs, 0, pop(zs) - 38); print(zs[0]); print(zs[2]); print(len(zs)) }\n",
+        "fn main() { let mut xs = [1, 2]; swap(xs, 0, 2) }\n",
+        "fn main() { let mut xs = [1, 2]; swap(xs, 0 - 1, 1) }\n",
+        "fn main() { let mut xs = [1, 2]; xs[5] = 9 }\n",
+        "fn main() { let mut ws = [\"a\"]; ws[0 - 1] = \"b\" }\n"
+    ]
+    let wants = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    if len(labels) != len(sources)
+    || len(labels) != len(wants) {
+        fail("FAIL check_emit_named_fs corpus length drift")
+    }
+    let mut i = 0
+    while i < len(labels) {
+        expect_rc("emit " + labels[i], wants[i],
+            emit_diff_source(labels[i], sources[i]))
+        i += 1
+    }
+    let mut manyfns = split("", ",")
+    for i in 0..4000 {
+        push(manyfns, "fn f" + str(i)
+            + "(x: int) -> int { return x + "
+            + str(i) + " }\n")
+    }
+    push(manyfns, "fn main() {\n")
+    let mut fi = 3999
+    while fi >= 0 {
+        push(manyfns, "print(f" + str(fi) + "(1))\n")
+        fi -= 1
+    }
+    push(manyfns, "}\n")
+    expect_rc("emit manyfns", 0,
+        emit_diff_source("manyfns", join(manyfns, "")))
+    let mut manyglobals = split("", ",")
+    for i in 0..4000 {
+        push(manyglobals,
+            "let g" + str(i) + " = " + str(i) + "\n")
+    }
+    push(manyglobals, "fn main() {\n")
+    let mut gi = 3999
+    while gi >= 0 {
+        push(manyglobals, "print(g" + str(gi) + ")\n")
+        gi -= 1
+    }
+    push(manyglobals, "}\n")
+    expect_rc("emit manyglobals", 0, emit_diff_source(
+        "manyglobals", join(manyglobals, "")))
+    let mut manylocals = split("", ",")
+    push(manylocals, "fn main() {\n")
+    for i in 0..20000 {
+        push(manylocals,
+            "let v" + str(i) + " = " + str(i) + "\n")
+    }
+    for i in 0..20000 {
+        push(manylocals, "print(v" + str(i) + ")\n")
+    }
+    push(manylocals, "}\n")
+    expect_rc("emit manylocals", 0, emit_diff_source(
+        "manylocals", join(manylocals, "")))
+    pass("PASS emit_diff fs/sort corpus (proc_run)")
+}
+
 fn check_emit_corpus() {
     // check_check_diff_tail, run just before this, built
     // the self-hosted checker at this path.
@@ -5016,6 +5306,8 @@ fn check_emit_corpus() {
     check_emit_sep()
     check_emit_greedy()
     check_emit_tail()
+    check_emit_named_map()
+    check_emit_named_fs()
 }
 
 fn check_proc_corpus() {
@@ -5048,10 +5340,10 @@ fn check_proc_corpus() {
     check_cli_contract()
     check_check_diff_corpus()
     if check_diff_count != 731
-    || emit_diff_count != 463 {
+    || emit_diff_count != 564 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 731/463")
+            + str(emit_diff_count) + " want 731/564")
     }
 }
 
@@ -5095,9 +5387,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 41 {
+    if pass_count != 43 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 41")
+            + " want 42")
     }
     print("PASS tests/run.ache shadow checks")
 }

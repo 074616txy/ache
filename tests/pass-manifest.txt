@@ -201,6 +201,8 @@ pass	tests/run.ache	PASS emit_diff CR corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff sep corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff greedy corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff tail corpus (proc_run)
+pass	tests/run.ache	PASS emit_diff map/string corpus (proc_run)
+pass	tests/run.ache	PASS emit_diff fs/sort corpus (proc_run)
 pass	tests/run.ache	PASS tests/run.ache shadow checks
 pass	tests/native.ache	PASS native fixed point: three identical generations (proc_run)
 pass	tests/native.ache	PASS seed build uses native backend with no C toolchain (proc_run)
@@ -298,7 +300,7 @@ count	tests/native.ache	59	^[[:space:]]*probe_out\(
 count	tests/native.ache	59	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	336	^[[:space:]]*check_diff[[:space:]]
-count	tests/run.sh	208	^[[:space:]]*emit_diff[[:space:]]
+count	tests/run.sh	107	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	79	^[[:space:]]*diag_golden\(
 count	tests/native.sh	39	^run_probe[[:space:]]
 count	tests/native.sh	86	^[a-z_]+_(probe|reject|trap)[[:space:]]
