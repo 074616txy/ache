@@ -135,7 +135,7 @@ fn main() {
     emit_mov_imm(8, 94)
     emit_word(0xD4000001)
     if !build() {
-        eprint("error: undefined or duplicate label")
+        eprint("error: label fixup failed (undefined or duplicate label, or branch out of range)")
         exit(1)
     }
     if !write_bytes(arg(1), bytes) {

@@ -341,7 +341,7 @@ fn main() {
         if target == "wasm32-wasi" {
             eprint("error: inconsistent module")
         } else {
-            eprint("error: undefined or duplicate label")
+            eprint("error: label fixup failed (undefined or duplicate label, or branch out of range)")
         }
         exit(1)
     }
