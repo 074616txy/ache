@@ -5164,6 +5164,27 @@ k999
 28889" ] || { echo "FAIL sort_strings big"; "$T/ache-sortstr-big"; exit 1; }
 check_diff "$T/ache-sortstr-big.ache"
 emit_diff "$T/ache-sortstr-big.ache"
+# Every string sharing the first eight-byte chunk takes the
+# chunk-stepping path, not a strcmp qsort: 600 strings diverging
+# only past the chunk (plus the bare prefix), exactly 512 copies
+# of one eight-byte string, and 513 empty strings.
+printf 'fn le(a: string, b: string) -> bool { let mut j = 0; while j < len(a) && j < len(b) { if byte_at(a, j) != byte_at(b, j) { return byte_at(a, j) < byte_at(b, j) } j += 1 } return len(a) <= len(b) } fn bad(xs: [string]) -> int { let mut n = 0; for i in 1..len(xs) { if !le(xs[i - 1], xs[i]) { n += 1 } } return n } fn main() { let mut xs = [""]; print(len(pop(xs))); for i in 0..600 { push(xs, "abcdefgh" + chr(97 + (i * 37) %% 26) + str((i * 37) %% 600)) } push(xs, "abcdefgh"); sort_strings(xs); print(len(xs)); print(bad(xs)); print(xs[0]); print(xs[len(xs) - 1]); let mut ys = [""]; pop(ys); for i in 0..512 { push(ys, "abcdefgh") } sort_strings(ys); print(len(ys)); print(bad(ys)); print(ys[0]); let mut zs = [""]; for i in 0..512 { push(zs, "") } sort_strings(zs); print(len(zs)); print(bad(zs)); print(len(zs[0])) }\n' > "$T/ache-sortstr-prefix.ache"
+"$SEED" emit-c "$T/ache-sortstr-prefix.ache" > "$T/ache-sortstr-prefix.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-sortstr-prefix" "$T/ache-sortstr-prefix.c"
+out=$("$T/ache-sortstr-prefix") || { echo "FAIL sort_strings common prefix (rc=$?)"; exit 1; }
+[ "$out" = "0
+601
+0
+abcdefgh
+abcdefghz61
+512
+0
+abcdefgh
+513
+0
+0" ] || { echo "FAIL sort_strings common prefix: $out"; exit 1; }
+check_diff "$T/ache-sortstr-prefix.ache"
+emit_diff "$T/ache-sortstr-prefix.ache"
 # pop removes and returns the last element of either array kind;
 # the element type follows the array, and an empty array traps
 # like an out-of-bounds index. It needs a mutable place, like push.

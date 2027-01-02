@@ -832,20 +832,9 @@ static void ache_sort_str_array(AcheArray* a) {
     ks[i].s = (const char*)(uintptr_t)a->data[i];
     ks[i].key = ache_str_prefix(ks[i].s);
   }
-  uint64_t any = 0, all = ~(uint64_t)0;
-  for (int64_t i = 0; i < a->len; i++) { any |= ks[i].key; all &= ks[i].key; }
-  if (any == all) {
-    /* Every string shares the first chunk (a long common
-       prefix): the decorated sort has nothing to gain over
-       strcmp qsort on the plain array, whose elements are
-       half the size. One repeated string is already sorted. */
-    int equal = 1;
-    for (int64_t i = 1; equal && i < a->len; i++)
-      if (strcmp(ks[i - 1].s, ks[i].s)) equal = 0;
-    free(ks); free(tmp); free(counts);
-    if (!equal) qsort(a->data, (size_t)a->len, sizeof(int64_t), ache_key_cmp);
-    return;
-  }
+  /* No common-prefix shortcut: ache_sort_str_keys steps
+     chunk by chunk through a shared prefix, where a
+     strcmp qsort would rescan it on every comparison. */
   ache_sort_str_keys(ks, tmp, counts, a->len, 0);
   for (int64_t i = 0; i < a->len; i++) a->data[i] = (int64_t)(uintptr_t)ks[i].s;
   free(ks); free(tmp); free(counts);
