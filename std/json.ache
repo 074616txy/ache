@@ -50,6 +50,7 @@ let mut json_arena_last = [-1]
 let mut json_arena_next = [-1]
 let mut json_arena_count = [0]
 let mut json_arena_parent = [-1]
+let mut json_arena_indexed = [0]
 
 // Parser state.
 let mut json_src = ""
@@ -60,7 +61,31 @@ let mut json_err_msg = ""
 // Stringify builder state.
 let mut json_out_parts = [""]
 
+// Object member index: composite "obj:keylen:key" -> member node.
+// Without it, json_set scanned every existing member for each new
+// key, so parsing an object with k keys cost O(k^2) comparisons.
+// Entries are validated (parent and key) before use, so a stale
+// entry left by an overwrite falls back to the scan.
+let mut json_key_index = map_new()
+
+fn json_index_key(obj: int, key: string) -> string {
+    return str(obj) + ":" + str(len(key)) + ":" + key
+}
+
+fn json_index_lookup(obj: int, key: string) -> int {
+    let ikey = json_index_key(obj, key)
+    if map_has(json_key_index, ikey) {
+        let cur = map_get(json_key_index, ikey)
+        if json_valid(cur) && json_arena_parent[cur] == obj &&
+                json_arena_key[cur] == key {
+            return cur
+        }
+    }
+    return -1
+}
+
 fn json_reset() {
+    json_key_index = map_new()
     clear(json_arena_kind)
     clear(json_arena_int)
     clear(json_arena_text)
@@ -70,6 +95,7 @@ fn json_reset() {
     clear(json_arena_next)
     clear(json_arena_count)
     clear(json_arena_parent)
+    clear(json_arena_indexed)
     push(json_arena_kind, 0)
     push(json_arena_int, 0)
     push(json_arena_text, "")
@@ -79,6 +105,7 @@ fn json_reset() {
     push(json_arena_next, -1)
     push(json_arena_count, 0)
     push(json_arena_parent, -1)
+    push(json_arena_indexed, 0)
 }
 
 fn json_node(kind: int) -> int {
@@ -91,6 +118,7 @@ fn json_node(kind: int) -> int {
     push(json_arena_next, -1)
     push(json_arena_count, 0)
     push(json_arena_parent, -1)
+    push(json_arena_indexed, 0)
     return len(json_arena_kind) - 1
 }
 
@@ -214,16 +242,38 @@ fn json_set(obj: int, key: string, child: int) -> bool {
             json_arena_kind[obj] != 6 {
         return false
     }
-    let mut cur = json_arena_first[obj]
-    while cur != -1 {
-        if json_arena_key[cur] == key {
-            json_overwrite(cur, child)
+    let hit = json_index_lookup(obj, key)
+    if hit != -1 {
+        json_overwrite(hit, child)
+        return true
+    }
+    if json_arena_indexed[obj] < json_arena_count[obj] {
+        // Some member bypassed the index (json_append used
+        // directly); scan once, indexing every member, before
+        // trusting a miss. When fully indexed a miss is
+        // definitive and this scan is what made object
+        // parsing O(k^2).
+        let mut cur = json_arena_first[obj]
+        let mut found = -1
+        while cur != -1 {
+            map_set(json_key_index,
+                    json_index_key(obj, json_arena_key[cur]),
+                    cur)
+            if json_arena_key[cur] == key {
+                found = cur
+            }
+            cur = json_arena_next[cur]
+        }
+        json_arena_indexed[obj] = json_arena_count[obj]
+        if found != -1 {
+            json_overwrite(found, child)
             return true
         }
-        cur = json_arena_next[cur]
     }
     json_arena_key[child] = key
     json_append(obj, child)
+    map_set(json_key_index, json_index_key(obj, key), child)
+    json_arena_indexed[obj] = json_arena_count[obj]
     return true
 }
 
@@ -309,14 +359,25 @@ fn json_get(node: int, key: string) -> int {
     if json_arena_kind[node] != 6 {
         return -1
     }
+    let hit = json_index_lookup(node, key)
+    if hit != -1 {
+        return hit
+    }
+    if json_arena_indexed[node] >= json_arena_count[node] {
+        return -1
+    }
     let mut cur = json_arena_first[node]
+    let mut found = -1
     while cur != -1 {
+        map_set(json_key_index,
+                json_index_key(node, json_arena_key[cur]), cur)
         if json_arena_key[cur] == key {
-            return cur
+            found = cur
         }
         cur = json_arena_next[cur]
     }
-    return -1
+    json_arena_indexed[node] = json_arena_count[node]
+    return found
 }
 
 fn json_equal(a: int, b: int) -> bool {
