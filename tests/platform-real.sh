@@ -24,12 +24,11 @@
 # cannot silently skip the check it was asked to run.
 #
 # The unified compiler is taken from $ACHE_BUILD_BIN
-# when set (ACHE_BIN elsewhere in this repo means the
-# seed/checker binary, which has no --target); otherwise
-# it is assembled and built here from the pinned stage0
-# compiler, which needs python3 on the host. On a
-# target machine without those, build the compiler
-# elsewhere, copy it over, and set ACHE_BUILD_BIN.
+# (ACHE_BIN elsewhere in this repo means the seed/checker
+# binary, which has no --target). The pinned stage0 is a
+# Linux x86-64 binary and cannot run on the hosts this
+# script targets, so build the compiler elsewhere, copy
+# it over, and set ACHE_BUILD_BIN.
 # Run it as ./tests/platform-real.sh or with bash; it is
 # not sh-portable (pipefail, PIPESTATUS).
 if [ -n "${ACHE_REQUIRE_SANITIZE:-}" ]; then echo "FAIL sanitizer required but C seed sources are gone"; exit 1; fi
@@ -126,32 +125,14 @@ if [ -z "$will_run" ]; then
 fi
 
 ACHE=${ACHE_BUILD_BIN:-}
-if [ -z "$ACHE" ]; then
-    stage0_file=$(sed -n 's/^stage0_file = "\([^"]*\)"$/\1/p' bootstrap/manifest.toml)
-    stage0_hash=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' bootstrap/manifest.toml)
-    [ -n "$stage0_file" ] && [ -n "$stage0_hash" ] || {
-        echo "FAIL stage0 manifest entry missing"; exit 1; }
-    if command -v sha256sum > /dev/null 2>&1; then
-        actual=$(sha256sum "$stage0_file" | awk '{print $1}')
-    elif command -v shasum > /dev/null 2>&1; then
-        actual=$(shasum -a 256 "$stage0_file" | awk '{print $1}')
-    else
-        echo "FAIL sha256sum or shasum needed (or set ACHE_BUILD_BIN)"; exit 1
-    fi
-    [ "$actual" = "$stage0_hash" ] || {
-        echo "FAIL stage0 hash mismatch"; exit 1; }
-    [ -x "$stage0_file" ] || {
-        echo "FAIL $stage0_file needed to build the compiler (or set ACHE_BUILD_BIN)"
-        exit 1
-    }
-    cp "$stage0_file" "$T/seed"
-    chmod 755 "$T/seed"
-    "$T/seed" build tools/assemble-build.ache -o "$T/assemble-build"
-    "$T/assemble-build" > "$T/ache-build.ache"
-    "$T/seed" check "$T/ache-build.ache" > /dev/null
-    "$T/seed" build "$T/ache-build.ache" -o "$T/ache"
-    ACHE="$T/ache"
-fi
+# The pinned stage0 is a Linux x86-64 binary and cannot run
+# on any host this script targets, so there is no in-tree
+# fallback: build the unified compiler elsewhere, copy it
+# over, and point ACHE_BUILD_BIN at it.
+[ -n "$ACHE" ] || {
+    echo "FAIL set ACHE_BUILD_BIN to a unified ache binary for this host"
+    exit 1
+}
 [ -x "$ACHE" ] || { echo "FAIL ACHE_BUILD_BIN $ACHE is not executable"; exit 1; }
 "$ACHE" build --help 2>/dev/null | grep -q '^usage: ache build --target <target>' || {
     echo "FAIL $ACHE is not a unified ache build --target binary"; exit 1; }
