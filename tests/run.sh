@@ -6144,6 +6144,10 @@ reject "arena use after reset" 'fn main() { let m = arena_mark(); let s = repeat
 check_diff "$T/ache-reject.ache"
 reject "arena float conversion" 'fn main() { let m = arena_mark(); print(parse_float("1.5")); arena_reset(m) }'
 check_diff "$T/ache-reject.ache"
+reject "arena env mutation" 'fn main() { let m = arena_mark(); print(env_set("A", "b")); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
+reject "arena eprint float" 'fn main() { let m = arena_mark(); eprint(1.5); arena_reset(m) }'
+check_diff "$T/ache-reject.ache"
 reject "arena assign to live mark" 'fn main() { let mut m = arena_mark(); m = 3; arena_reset(m) }'
 check_diff "$T/ache-reject.ache"
 reject "arena_promote type" 'fn main() { print(arena_promote(1)) }'

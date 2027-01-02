@@ -493,8 +493,10 @@ into an older array, or using a fresh string as a key in an
 older map, is rejected), cannot be returned, and cannot be
 captured by a lambda. Bindings declared after the mark are
 dead after the reset and using one is rejected. Float
-conversion (`parse_float`, `str_float`, printing a float) is
-also rejected while a mark is live. Scalar values are
+conversion (`parse_float`, `str_float`, printing a float) and
+environment mutation (`env_set`, `env_unset`) are also
+rejected while a mark is live, because both grow runtime
+state that outlives the call. Scalar values are
 unaffected. If a program uses the arena anywhere, storing a
 pointer-like value into a global or mutating a global
 container is rejected everywhere unless the value is

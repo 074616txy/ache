@@ -6448,6 +6448,19 @@ fn check_call(idx: int) {
         check_die("float conversion while an arena mark is live in",
                   name)
     }
+    // env_set/env_unset grow a runtime overlay that outlives
+    // the call; growing it inside a region would leave it
+    // pointing into reclaimed memory after the reset.
+    if arena_depth > 0 && (name == "env_set" ||
+       name == "env_unset") {
+        check_die("env mutation while an arena mark is live in",
+                  name)
+    }
+    if arena_depth > 0 && name == "eprint" && nargs == 1 &&
+       infer(nnext[f]) == 1 {
+        check_die("float conversion while an arena mark is live in",
+                  name)
+    }
     if name == "push" || name == "insert" || name == "clear" ||
        name == "truncate" || name == "swap" || name == "sort" ||
        name == "sort_strings" || name == "reverse" ||

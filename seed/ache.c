@@ -5795,6 +5795,20 @@ static void check_expr(int idx) {
                  (n==9 && !strncmp(name,"str_float",9))))
                 check_die("float conversion while an arena mark is live in",
                           name, n);
+            /* env_set/env_unset grow a runtime overlay that
+               outlives the call; growing it inside a region
+               would leave it pointing into reclaimed memory
+               after the reset. */
+            if (arena_depth > 0 &&
+                ((n==7 && !strncmp(name,"env_set",7)) ||
+                 (n==9 && !strncmp(name,"env_unset",9))))
+                check_die("env mutation while an arena mark is live in",
+                          name, n);
+            if (arena_depth > 0 && n==6 &&
+                !strncmp(name,"eprint",6) && nargs == 1 &&
+                infer(nodes[f].next) == TY_FLOAT)
+                check_die("float conversion while an arena mark is live in",
+                          name, n);
             if ((n==4 && !strncmp(name,"push",4)) ||
                 (n==6 && !strncmp(name,"insert",6)) ||
                 (n==5 && !strncmp(name,"clear",5)) ||

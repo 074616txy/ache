@@ -8984,6 +8984,12 @@ return;
 if (((ache_v_arena_depth > 0LL) && (((strcmp(ache_v_name, "parse_float") == 0) || (strcmp(ache_v_name, "parse_float_or") == 0)) || (strcmp(ache_v_name, "str_float") == 0)))) {
 (void)(ache_u_check_die("float conversion while an arena mark is live in", ache_v_name));
 }
+if (((ache_v_arena_depth > 0LL) && ((strcmp(ache_v_name, "env_set") == 0) || (strcmp(ache_v_name, "env_unset") == 0)))) {
+(void)(ache_u_check_die("env mutation while an arena mark is live in", ache_v_name));
+}
+if (((((ache_v_arena_depth > 0LL) && (strcmp(ache_v_name, "eprint") == 0)) && (ache_v_nargs == 1LL)) && (ache_u_infer(ache_arr_get(ache_v_nnext, ache_v_f)) == 1LL))) {
+(void)(ache_u_check_die("float conversion while an arena mark is live in", ache_v_name));
+}
 if (((((((((((((strcmp(ache_v_name, "push") == 0) || (strcmp(ache_v_name, "insert") == 0)) || (strcmp(ache_v_name, "clear") == 0)) || (strcmp(ache_v_name, "truncate") == 0)) || (strcmp(ache_v_name, "swap") == 0)) || (strcmp(ache_v_name, "sort") == 0)) || (strcmp(ache_v_name, "sort_strings") == 0)) || (strcmp(ache_v_name, "reverse") == 0)) || (strcmp(ache_v_name, "pop") == 0)) || (strcmp(ache_v_name, "remove_at") == 0)) || (strcmp(ache_v_name, "map_set") == 0)) || (strcmp(ache_v_name, "map_remove") == 0))) {
 if ((ache_v_nargs >= 1LL)) {
 (void)(ache_u_arena_check_mutate(ache_arr_get(ache_v_nnext, ache_v_f)));
