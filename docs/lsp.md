@@ -4,8 +4,10 @@
 gives you:
 
 - diagnostics from `ache check`, refreshed on open/change/save
-- hover for builtins, keywords, and top-level declarations
-- document symbols for `fn` / `struct` / `enum` declarations
+- hover for builtins, keywords, and declarations
+- document symbols for `fn` / `struct` / `enum` / `trait` /
+  `impl` / global `let` declarations, including `pub` / `async`
+  forms and trait/impl methods
 - formatting through `tools/fmt.ache`
 
 It is a single Python 3 script with no dependencies. It finds the
