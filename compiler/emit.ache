@@ -5073,6 +5073,9 @@ fn expr_type_name_compute(idx: int) -> string {
                 }
                 return "Result[?," + pn + "]"
             }
+            if ntext[f] == "copy" && nnext[f] >= 0 {
+                return expr_type_name(nnext[f])
+            }
             if is_struct(ntext[f]) {
                 return ntext[f]
             }
@@ -6744,7 +6747,12 @@ fn check_call(idx: int) {
             check_die("wrong argument count for", name)
         }
         let t = infer(nnext[f])
-        if !is_array_ty(t) && t != 8 && t != 3 && t != 5 {
+        // Struct and enum values copy like assignment: a fresh
+        // aggregate whose nested arrays and maps stay shared.
+        // The diagnostic text keeps seed parity until the
+        // stage0 refresh.
+        if !is_array_ty(t) && t != 8 && t != 3 && t != 7 &&
+           t != 10 && t != 5 {
             check_die("copy needs an array, map or string:", name)
         }
     } else if name == "signum" {
@@ -11468,6 +11476,19 @@ fn gen_call(idx: int) {
     if nkind[f] == "ident" && ntext[f] == "copy" {
         let argi = nnext[f]
         let ty = infer(argi)
+        // Structs and enums are C values here, so the copy is
+        // the value itself; binding or passing it copies the
+        // aggregate, sharing nested arrays and maps exactly
+        // like assignment. An unknown-typed argument whose
+        // type name is a struct or enum takes the same path.
+        let tn = expr_type_name(argi)
+        if ty == 7 || ty == 10 ||
+           (ty == 5 && (is_struct(tn) || is_enum(tn))) {
+            w("(")
+            gen_expr(argi)
+            w(")")
+            return
+        }
         let mut fn_name = "ache_copy_array"
         if ty == 8 {
             fn_name = "ache_copy_map"

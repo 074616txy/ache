@@ -3785,6 +3785,14 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
             call_rt(35)
             return 5
         }
+        if k >= 100 {
+            // Struct and enum arguments were already copied
+            // by emit_copy_value while staging, so the staged
+            // pointer is the fresh aggregate; nested arrays
+            // and maps stay shared, like assignment.
+            emit_mov_rr(rax, rdi)
+            return k
+        }
         if !is_array_kind(k) { fail_native("copy type") }
         call_rt(18)
         let dst = save_result()

@@ -3592,8 +3592,9 @@ echo "PASS native float and reserved-name enum probes"
 # pattern, payload, field and arm mismatches, a wildcard match
 # on a struct, map, array or void scrutinee (the lone _ does
 # not bypass the scrutinee kind guard), reserved struct and
-# binder names, an out-of-range int match pattern, and copy()
-# of a struct or enum value.
+# binder names, and an out-of-range int match pattern.
+# copy() of a struct or enum value is accepted; see the
+# copy aggregate probe after the copy section below.
 cat >rej-match-bool-int-pattern.ache <<'EOF'
 fn main() { print(match true { 1 => 1, _ => 2 }) }
 EOF
@@ -3650,14 +3651,6 @@ EOF
 cat >rej-match-int-neg-oob.ache <<'EOF'
 fn main() { print(match 1 { -9223372036854775809 => 1, _ => 2 }) }
 EOF
-cat >rej-copy-struct.ache <<'EOF'
-struct P { x: int }
-fn main() { let p = copy(P(1)); print(p.x) }
-EOF
-cat >rej-copy-enum.ache <<'EOF'
-enum E { A(int) }
-fn main() { let e = copy(E.A(1)); print(1) }
-EOF
 for name in rej-match-bool-int-pattern rej-match-int-bool-pattern \
             rej-enum-bool-for-int rej-struct-bool-for-int \
             rej-match-arm-bool-int rej-match-arm-int-bool \
@@ -3665,8 +3658,7 @@ for name in rej-match-bool-int-pattern rej-match-int-bool-pattern \
             rej-match-wild-array rej-match-wild-void \
             rej-struct-reserved-sort rej-struct-reserved-copy \
             rej-binder-reserved-sort rej-binder-reserved-copy \
-            rej-match-int-oob rej-match-int-neg-oob \
-            rej-copy-struct rej-copy-enum; do
+            rej-match-int-oob rej-match-int-neg-oob; do
     enum_reject "$name"
     if "$tmp/seed" check "$name.ache" >/dev/null 2>&1; then
         echo "seed checker accepted merged-kind shape: $name"
@@ -7534,6 +7526,44 @@ copy type|fn main() -> int { print(copy(1.5)); return 0 }
 copy type|fn main() -> int { print(copy(true)); return 0 }
 EOF
 echo "PASS native copy and immutable alias rejections"
+# copy() of a struct or enum value: N3-only (the stage0
+# checker still rejects it), so no seed reference; the
+# transcript pins the semantics -- a fresh aggregate like
+# assignment, field writes stay on the copy, arrays nested
+# inside stay shared with the original.
+cat >copy-aggregate.ache <<'EOF'
+struct Inner { v: int }
+struct P { x: int, inner: Inner, xs: [int], s: string }
+enum E { A(int), V([int]), B }
+fn take(p: P) -> int { return p.x }
+fn main() -> int {
+    let p = P(1, Inner(2), [10], "hi")
+    let mut q = copy(p)
+    q.x = 100
+    q.inner.v = 200
+    q.s = "yo"
+    push(q.xs, 11)
+    print(p.x)
+    print(p.inner.v)
+    print(p.s)
+    print(len(p.xs))
+    print(q.x)
+    print(q.inner.v)
+    print(copy(P(3, Inner(4), [], "z")).x)
+    print(take(copy(p)))
+    let e = copy(E.A(7))
+    print(match e { E.A(v) => v, E.V(xs) => len(xs), E.B => 0 })
+    let mut a = [1]
+    let ev = copy(E.V(a))
+    push(a, 2)
+    print(match ev { E.A(v) => v, E.V(xs) => len(xs), E.B => 0 })
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build copy-aggregate.ache -o copy-aggregate.bin
+timeout 30 env -i PATH=/none ./copy-aggregate.bin >"$tmp/actual.out"
+printf '1\n2\nhi\n2\n100\n200\n3\n1\n7\n2\n' | cmp - "$tmp/actual.out"
+echo "PASS native copy struct and enum"
 # check/emit used to reject on parse_float, the next
 # unsupported builtin in both files. With float support they
 # compile whole and agree with the seed: check accepts

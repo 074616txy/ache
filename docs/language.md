@@ -417,7 +417,9 @@ Arrays (mutating ones need a mutable binding):
 - `clear(xs)`, `truncate(xs, n: int)`, `swap(xs, i: int, j: int)`
 - `sort(xs)` -- int arrays, `sort_strings(xs)`, `reverse(xs)`
 - `copy(x)` -- an independent copy of an array, map, struct,
-  or enum value
+  or enum value. A struct or enum copy is a fresh aggregate,
+  like assignment: field writes on the copy do not touch the
+  original, but arrays and maps nested inside stay shared
 
 Maps:
 

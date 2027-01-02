@@ -7399,6 +7399,40 @@ reject "copy float arg" 'fn main() { print(copy(1.5)) }'
 check_diff "$T/ache-reject.ache"
 reject "copy bool arg" 'fn main() { print(copy(true)) }'
 check_diff "$T/ache-reject.ache"
+# copy() of a struct or enum value, as docs/language.md
+# promises: a fresh aggregate like assignment, so field
+# writes on the copy leave the original alone while arrays
+# nested inside stay shared. This postdates the stage0 seed
+# (its checker still rejects), so no seed reference and no
+# check_diff/emit_diff here; the self-hosted checker, the
+# emitted C and the native build must agree on the output.
+printf 'struct Inner { v: int }\nstruct P { x: int, inner: Inner, xs: [int], s: string }\nenum E { A(int), V([int]), B }\nfn take(p: P) -> int { return p.x }\nfn main() {\n    let p = P(1, Inner(2), [10], "hi")\n    let mut q = copy(p)\n    q.x = 100\n    q.inner.v = 200\n    q.s = "yo"\n    push(q.xs, 11)\n    print(p.x)\n    print(p.inner.v)\n    print(p.s)\n    print(len(p.xs))\n    print(q.x)\n    print(q.inner.v)\n    print(copy(P(3, Inner(4), [], "z")).x)\n    print(take(copy(p)))\n    let e = copy(E.A(7))\n    print(match e { E.A(v) => v, E.V(xs) => len(xs), E.B => 0 })\n    let mut a = [1]\n    let ev = copy(E.V(a))\n    push(a, 2)\n    print(match ev { E.A(v) => v, E.V(xs) => len(xs), E.B => 0 })\n}\n' > "$T/ache-copy-aggregate.ache"
+"$T/ache-check" "$T/ache-copy-aggregate.ache" > /dev/null || { echo "FAIL copy struct/enum rejected by checker"; exit 1; }
+"$T/ache-emit" "$T/ache-copy-aggregate.ache" > "$T/ache-copy-aggregate.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-copy-aggregate" "$T/ache-copy-aggregate.c"
+[ "$("$T/ache-copy-aggregate")" = "1
+2
+hi
+2
+100
+200
+3
+1
+7
+2" ] || { echo "FAIL copy struct/enum C output"; "$T/ache-copy-aggregate"; exit 1; }
+"$T/ache-unified" build --target linux-x86_64 "$T/ache-copy-aggregate.ache" -o "$T/ache-copy-aggregate-native"
+[ "$("$T/ache-copy-aggregate-native")" = "1
+2
+hi
+2
+100
+200
+3
+1
+7
+2" ] || { echo "FAIL copy struct/enum native output"; "$T/ache-copy-aggregate-native"; exit 1; }
+printf 'struct P { x: int } struct Q { x: int } fn take(p: P) -> int { return p.x } fn main() { print(take(copy(Q(1)))) }\n' > "$T/ache-copy-wrong-struct.ache"
+expect_fail 1 "copy of wrong struct accepted" "$T/ache-check" "$T/ache-copy-wrong-struct.ache" 2>/dev/null
 # Provenance follows arrays through every new channel: a
 # parameter is an immutable view, a call result may alias a
 # parameter or global, construction is transparent to its
