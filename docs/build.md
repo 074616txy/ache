@@ -195,15 +195,16 @@ See the bootstrap contract below.)
   existing output, refusing output onto the input,
   broken-symlink temp with unreadable input and long
   name, rebuild and unwritable output), the output
-  path guard, and the selective-runtime ELF format
-  and runtime closure probes. It also re-proves the
-  assembly markers, stage0 manifest hash and
-  three-generation fixed point, whose shell forms
-  stay as scaffolding; the umask variants, the
-  no-toolchain cc-shim/strace group and the trap-only
-  runtime paths stay shell-only. The
-  builtin-by-builtin native corpus is still shell
-  only.
+  path guard, the selective-runtime ELF format
+  and runtime closure probes, and the no-toolchain
+  cc-shim/strace group (the shim is an Ache program
+  alone on `PATH`; strace runs through `proc_run`).
+  It also re-proves the assembly markers, stage0
+  manifest hash and three-generation fixed point,
+  whose shell forms stay as scaffolding; the umask
+  variants and the trap-only runtime paths stay
+  shell-only. The builtin-by-builtin native corpus
+  is still shell only.
 - `tests/platform-real.ache` shadows
   `tests/platform-real.sh`'s host detection, target
   selection, probe generation, and probe execution:

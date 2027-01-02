@@ -51,7 +51,6 @@ pass	tests/run.sh	ALL TESTS PASS
 pass	tests/native.sh	PASS native fixed point: three identical generations
 pass	tests/native.sh	PASS seed build output mode under umask
 pass	tests/native.sh	PASS native CLI output mode under umask
-pass	tests/native.sh	PASS native CLI builds and runs with no C toolchain
 pass	tests/native.sh	PASS native file builtins against stage0 reference
 pass	tests/native.sh	PASS native try epilogue restores callee-saved registers
 pass	tests/native.sh	PASS native struct kinds do not collide with Option/Result

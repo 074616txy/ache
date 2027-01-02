@@ -106,14 +106,16 @@ echo "PASS native fixed point: three identical generations"
 # directory/byte, stdin-arity and bool/void rejection
 # groups, plus fib, float rejection, defer, join
 # empty, int literal range, string match dedupe,
-# copy/alias, array slice and split/join. It also
-# re-proves the fixed point, whose shell
+# copy/alias, array slice and split/join, and the
+# no-toolchain cc-shim/strace group (the shim is an
+# Ache program on PATH, strace runs through proc_run).
+# It also re-proves the fixed point, whose shell
 # form above stays as scaffolding (the manifest hash
 # gates trusting the seed and the fixed point gates
-# trusting N3 to build this runner). The umask variants,
-# the no-toolchain cc-shim/strace group and the trap-only
-# runtime paths below have no Ache equivalent and stay
-# shell-only. A failure here fails the suite. proc_run
+# trusting N3 to build this runner). The umask variants
+# and the trap-only runtime paths below have no Ache
+# equivalent and stay shell-only. A failure here fails
+# the suite. proc_run
 # postdates the stage0 seed, so the runner is built with
 # the just-proven N3 binary. The timeout covers its
 # extra compiler builds.
@@ -153,10 +155,10 @@ echo "PASS seed build output mode under umask"
 # source, output-onto-input, temp-symlink, long name,
 # rebuild and unwritable output) live in
 # tests/native.ache, run above, as do the CLI contract,
-# check, plain builds and default naming groups. What
-# stays in shell here is what has no Ache equivalent:
-# the output mode under a pinned umask, and the
-# no-toolchain cc-shim/strace group below. Builds write
+# check, plain builds, default naming and the
+# no-toolchain cc-shim/strace groups. What stays in
+# shell here is what has no Ache equivalent: the
+# output mode under a pinned umask below. Builds write
 # <output>.ache-tmp and rename it over the output, so a
 # failed build never touches an existing output and never
 # leaves the temp file behind.
@@ -166,20 +168,6 @@ cp ../arrays.ache .
 cat >hello.ache <<'EOF'
 fn main() {
     print("hello")
-}
-EOF
-cat >recur.ache <<'EOF'
-fn fib(n: int) -> int {
-    if n < 2 { return n }
-    return fib(n - 1) + fib(n - 2)
-}
-fn main() {
-    print(fib(20))
-}
-EOF
-cat >bad.ache <<'EOF'
-fn main() {
-    print(sort_strings(["b", "a"]))
 }
 EOF
 : >"$tmp/cli-empty.expected"
@@ -207,52 +195,6 @@ umask "$old_umask"
 expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
 [[ $(stat -c %a mode.bin) == 711 ]]
 echo "PASS native CLI output mode under umask"
-# No C toolchain: a cc shim that fails loudly sits alone on
-# PATH. The CLI still builds, and what it built still runs.
-# (The fixed-point generations above already ran under
-# env -i PATH=/none.)
-shim=$tmp/cc-shim
-mkdir "$shim"
-for tool in cc gcc clang tcc as ld objcopy strip; do
-    cat >"$shim/$tool" <<EOF
-#!/bin/sh
-printf '%s\n' "\$0" >>"$tmp/cc-marker"
-echo "cc shim invoked" >&2
-exit 99
-EOF
-    chmod +x "$shim/$tool"
-done
-status=0
-timeout 30 env -i PATH="$shim" cc >"$tmp/cli.out" 2>"$tmp/cli.err" \
-    || status=$?
-[[ $status == 99 && ! -s "$tmp/cli.out" ]]
-printf 'cc shim invoked\n' | cmp - "$tmp/cli.err"
-[[ -e "$tmp/cc-marker" ]]
-rm "$tmp/cc-marker"
-timeout 30 env -i PATH="$shim" "$w/N3" build recur.ache -o nocc.bin \
-    >"$tmp/cli.out" 2>"$tmp/cli.err"
-[[ ! -s "$tmp/cli.out" && ! -s "$tmp/cli.err" && -x nocc.bin ]]
-[[ ! -e "$tmp/cc-marker" ]]
-# A rejected build must not fall back to a toolchain either.
-status=0
-timeout 30 env -i PATH="$shim" "$w/N3" build bad.ache -o nocc-bad.bin \
-    >"$tmp/cli.out" 2>"$tmp/cli.err" || status=$?
-[[ $status == 1 && ! -e nocc-bad.bin && ! -e "$tmp/cc-marker" ]]
-# Strongest check, when strace is available: the CLI process
-# execs nothing and forks nothing.
-if command -v strace >/dev/null; then
-    strace_bin=$(command -v strace)
-    timeout 30 env -i PATH=/none "$strace_bin" -f \
-        -e trace=execve,execveat,fork,vfork,clone,clone3 \
-        -o "$tmp/strace.log" "$w/N3" build recur.ache -o traced.bin
-    [[ $(grep -c 'execve' "$tmp/strace.log") == 1 ]]
-    ! grep -Eq 'fork|clone' "$tmp/strace.log"
-    [[ -x traced.bin ]]
-fi
-timeout 30 env -i PATH="$shim" ./nocc.bin >"$tmp/actual.out" 2>"$tmp/cli.err"
-printf '6765\n' | cmp - "$tmp/actual.out"
-[[ ! -s "$tmp/cli.err" ]]
-echo "PASS native CLI builds and runs with no C toolchain"
 # The file builtins the CLI relies on, differentially
 # against the stage0 compiler: probe kinds must not be swapped.
 cat >fsprobe.ache <<'EOF'
