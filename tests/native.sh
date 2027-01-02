@@ -7307,6 +7307,407 @@ awk 'BEGIN {
 }' >deep.ache
 run_probe deep
 echo "PASS native legal shapes the checker accepts"
+# Dead-function elimination: a function no live code can call must
+# not reach the product -- not its body, not its string literals,
+# not the runtime helpers, trap stubs or float runtime only it
+# needed -- while everything reachable from main (through any
+# expression position, branch, loop, or mutual recursion) and
+# every global initializer (a root: it runs before main, may call
+# user functions, and runs even when only dead code reads the
+# global) keeps its exact behavior. Elimination is a size
+# optimization only: it must not widen the accepted language, so
+# a diagnostic raised today inside a dead body -- the checker's
+# first, then the subset lowerer's -- must still reject, with
+# the same message, after elimination lands. The size and
+# marker-absence assertions below are the ones that fail before
+# elimination; every behavior and diagnostic case passes either
+# way.
+deadfn_run() {
+    # $1 name, $2 expected stdout (printf %b), $3 expected status.
+    timeout 30 env -i PATH=/none ./N3 build "$1.ache" -o "$1.bin"
+    deadfn_status=0
+    timeout 30 env -i PATH=/none "./$1.bin" \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || deadfn_status=$?
+    [[ $deadfn_status == "${3:-0}" ]]
+    printf '%b' "$2" | cmp - "$tmp/actual.out"
+    [[ ! -s "$tmp/actual.err" ]]
+}
+deadfn_reject() {
+    # $1 name, $2 exact stderr line.
+    local status=0
+    timeout 30 env -i PATH=/none ./N3 build "$1.ache" -o "$1.unsupported" \
+        >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e "$1.unsupported" &&
+       ! -e "$1.unsupported.ache-tmp" && ! -s "$tmp/out" ]]
+    grep -Fxq "$2" "$tmp/err"
+}
+# A dead body never runs: no print, no exit, no trap, no global
+# store, even though every one of those would fire if called.
+cat >deadfn-trap.ache <<'EOF'
+let mut g = 1
+fn dead_trap() -> int {
+    g = 99
+    print("dead ran")
+    exit(99)
+    return 1 / 0
+}
+fn dead_loop() {
+    while true { print("dead loop ran") }
+}
+fn main() {
+    print(g)
+}
+EOF
+deadfn_run deadfn-trap '1\n'
+# Live mutual recursion and forward references keep working; a dead
+# mutual pair and a dead self-recursive function are still dead
+# (reachability is from main, not "is called somewhere").
+cat >deadfn-mutual.ache <<'EOF'
+fn main() {
+    print(is_even(10))
+    print(is_odd(7))
+    print(later())
+}
+fn is_even(n: int) -> bool {
+    if n == 0 { return true }
+    return is_odd(n - 1)
+}
+fn is_odd(n: int) -> bool {
+    if n == 0 { return false }
+    return is_even(n - 1)
+}
+fn later() -> int { return 11 }
+fn dead_a(n: int) -> int { return dead_b(n + 1) }
+fn dead_b(n: int) -> int { return dead_a(n + 1) }
+fn dead_self(n: int) -> int { return dead_self(n) }
+EOF
+deadfn_run deadfn-mutual '1\n1\n11\n'
+# A dead chain: each link is called, but only from dead code, so
+# the whole chain is dead. The live chain beside it is untouched.
+cat >deadfn-chain.ache <<'EOF'
+fn leaf() -> int { return 5 }
+fn mid() -> int { return leaf() + 1 }
+fn top() -> int { return mid() + 1 }
+fn dead1() -> int { return dead2() }
+fn dead2() -> int { return dead3() }
+fn dead3() -> int { print("dead chain ran"); return 99 }
+fn main() {
+    print(top())
+}
+EOF
+deadfn_run deadfn-chain '7\n'
+# Reachability is syntactic, not dynamic: a call under a runtime-
+# false branch, on the short-circuited side of &&, or in a loop
+# that never iterates is live code and must compile and stay
+# callable; it just does not run on this path.
+cat >deadfn-cond.ache <<'EOF'
+fn side() -> int { print("side"); return 7 }
+fn main() {
+    let flag = arg_count() > 100
+    if flag { print(side()) } else { print("no") }
+    print(flag && side() == 7)
+    let mut i = 0
+    while i < 0 { print(side()); i += 1 }
+    print("done")
+}
+EOF
+deadfn_run deadfn-cond 'no\n0\ndone\n'
+# Name matching is exact: f1 being live does not keep f10 or f100,
+# and a name inside a string literal or a comment is not a call.
+cat >deadfn-prefix.ache <<'EOF'
+fn f1() -> int { return 1 }
+fn f10() -> int { print("f10 ran"); return 10 }
+fn f100() -> int { print("f100 ran"); return 100 }
+// f10() and f100() mentioned in a comment
+fn main() {
+    print("f10() f100()")
+    print(f1())
+}
+EOF
+deadfn_run deadfn-prefix 'f10() f100()\n1\n'
+# Types used only by dead code, and a call after return in live
+# code, must not disturb the product either way.
+cat >deadfn-types.ache <<'EOF'
+struct Point {
+    x: int,
+    y: int
+}
+enum Shape {
+    Dot,
+    Box(int)
+}
+fn dead() -> int {
+    let p = Point(1, 2)
+    let s = Shape.Box(3)
+    return p.x + p.y
+}
+fn helper() -> int { print("helper ran"); return 9 }
+fn live() -> int {
+    return 3
+    print(helper())
+}
+fn main() { print(live()) }
+EOF
+deadfn_run deadfn-types '3\n'
+# Main's exit code is the process status, dead exit() or not.
+cat >deadfn-exit.ache <<'EOF'
+fn dead() { exit(99) }
+fn main() -> int { print("ok"); return 3 }
+EOF
+deadfn_run deadfn-exit 'ok\n' 3
+# Label, pool and trap indices a dead body allocated are reused
+# by the live functions after it: their branches, loops, string
+# literal and trap stub must still land exactly where they
+# should, and the dead string must not survive.
+cat >deadfn-labels.ache <<'EOF'
+fn dead_labels(x: int) -> int {
+    let mut total = 0
+    let mut i = 0
+    while i < 10 {
+        if i % 2 == 0 { total += i } else { total -= 1 }
+        i += 1
+    }
+    print("dead label string that must not survive")
+    let a = [1, 2, 3]
+    return a[x] + 10 / x + total
+}
+fn live_labels(x: int) -> int {
+    let mut total = 0
+    let mut i = 0
+    while i < 10 {
+        if i % 2 == 0 { total += i } else { total -= 1 }
+        i += 1
+    }
+    print("live label string")
+    return total + x
+}
+fn live_trap(x: int) -> int { return 10 / x }
+fn main() {
+    print(live_labels(5))
+    print(live_trap(0))
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build deadfn-labels.ache \
+    -o deadfn-labels.bin
+deadfn_status=0
+timeout 30 env -i PATH=/none ./deadfn-labels.bin \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || deadfn_status=$?
+[[ $deadfn_status == 1 ]]
+printf 'live label string\n20\n' | cmp - "$tmp/actual.out"
+printf 'division by zero\n' | cmp - "$tmp/actual.err"
+if grep -a -Fq 'dead label string' deadfn-labels.bin; then
+    echo "FAIL native dead-function elimination: dead string in product"
+    exit 1
+fi
+grep -a -Fq 'live label string' deadfn-labels.bin
+echo "PASS native dead-function behavior"
+# Global initializers are roots. They run in source order before
+# main, a later initializer may read an earlier global, an
+# initializer may call user functions -- the callee, and what it
+# calls, stay live even when nothing else calls them -- and the
+# initializer still runs, trap and all, when only dead code
+# reads the global it sets. Runtime state an initializer
+# already needed (the float runtime, split/join helpers) must
+# also survive discarding a dead body lowered after it.
+cat >deadfn-global.ache <<'EOF'
+let base = 40
+let derived = base + 2
+fn only_dead() -> int { return derived }
+fn live() -> int { return base }
+fn main() { print(live()) }
+EOF
+deadfn_run deadfn-global '40\n'
+cat >deadfn-global-call.ache <<'EOF'
+fn sub() -> int { return 40 }
+fn helper() -> int { return sub() + 2 }
+let g = helper()
+fn only_dead() -> int { return g }
+fn main() { print(g) }
+EOF
+deadfn_run deadfn-global-call '42\n'
+cat >deadfn-global-float.ache <<'EOF'
+let g = parse_float("2.5")
+fn dead() -> float { return parse_float("9.5") }
+fn main() { print(g) }
+EOF
+deadfn_run deadfn-global-float '2.5\n'
+cat >deadfn-global-rt.ache <<'EOF'
+let s = join(split("a,b", ","), ";")
+fn dead() -> string { return read_file("deadfn-no-such-file.txt") }
+fn main() { print(s) }
+EOF
+deadfn_run deadfn-global-rt 'a;b\n'
+cat >deadfn-global-trap.ache <<'EOF'
+let boom = 1 / 0
+fn only_dead() -> int { return boom }
+fn main() { print("main") }
+EOF
+timeout 30 env -i PATH=/none ./N3 build deadfn-global-trap.ache \
+    -o deadfn-global-trap.bin
+deadfn_status=0
+timeout 30 env -i PATH=/none ./deadfn-global-trap.bin \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || deadfn_status=$?
+[[ $deadfn_status == 1 && ! -s "$tmp/actual.out" ]]
+printf 'division by zero\n' | cmp - "$tmp/actual.err"
+rm -f deadfn-no-such-file.txt
+cat >deadfn-global-read.ache <<'EOF'
+let g = read_file("deadfn-no-such-file.txt")
+fn only_dead() -> string { return g }
+fn main() { print("main") }
+EOF
+timeout 30 env -i PATH=/none ./N3 build deadfn-global-read.ache \
+    -o deadfn-global-read.bin
+deadfn_status=0
+timeout 30 env -i PATH=/none ./deadfn-global-read.bin \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || deadfn_status=$?
+[[ $deadfn_status != 0 && ! -s "$tmp/actual.out" ]]
+printf 'cannot open deadfn-no-such-file.txt\n' | cmp - "$tmp/actual.err"
+echo "PASS native global initializers stay roots"
+# Diagnostics inside dead bodies still reject, exactly as today:
+# elimination must not become a way to smuggle unsupported,
+# ill-typed, or undeclared code past the compiler by never
+# calling it. The checker runs before lowering, so most faults
+# carry its message; the subset limits only the lowerer knows
+# (more than six parameters, Option and [bool]/[float] types)
+# still reject from collect, dead or not. Declaration-level
+# faults reject whether the function is dead or not, a global
+# initializer may not read a global whose initializer has not
+# run, and main's own shape is checked as the root it is.
+while IFS='|' read -r deadfn_name deadfn_err deadfn_src; do
+    [[ -n $deadfn_name && $deadfn_name != \#* ]] || continue
+    printf '%s\n' "$deadfn_src" >"$deadfn_name.ache"
+    deadfn_reject "$deadfn_name" "$deadfn_err"
+done <<'EOF'
+# Undeclared names, arity and kinds in a dead body (checker).
+deadfn-rej-undefined-fn|error 1:27: undefined function 'nosuchfn'|fn dead() -> int { return nosuchfn() } fn main() { print(1) }
+deadfn-rej-undefined-var|error 1:27: undefined name 'nosuchvar'|fn dead() -> int { return nosuchvar } fn main() { print(1) }
+deadfn-rej-arity-user|error 1:60: wrong argument count for 'f'|fn f(x: int) -> int { return x } fn dead() -> int { return f() } fn main() { print(1) }
+deadfn-rej-arity-builtin|error 1:27: wrong argument count for 'len'|fn dead() -> int { return len() } fn main() { print(1) }
+deadfn-rej-return-type|error 1:20: return type mismatch in 'return'|fn dead() -> int { return "hi" } fn main() { print(1) }
+deadfn-rej-void-value|error 1:37: cannot bind a void value to 'x'|fn g() { print(9) } fn dead() { let x = g(); print(x) } fn main() { print(1) }
+deadfn-rej-immutable|error 1:24: cannot assign to immutable 'x'|fn dead() { let x = 1; x = 2; print(x) } fn main() { print(1) }
+# Declaration faults on dead functions (checker).
+deadfn-rej-duplicate|error 1:34: duplicate function 'dead'|fn dead() -> int { return 1 } fn dead() -> int { return 2 } fn main() { print(1) }
+deadfn-rej-dup-global|error 1:5: global name collides with function 'dead'|let dead = 1; fn dead() -> int { return 2 } fn main() { print(1) }
+deadfn-rej-reserved|error 1:4: reserved builtin name 'lower'|fn lower(s: string) -> string { return "X" } fn main() { print(1) }
+deadfn-rej-untyped|error 1:9: parameter needs a type: 'x'|fn dead(x) -> int { return x } fn main() { print(1) }
+deadfn-rej-dup-param|error 1:17: duplicate parameter 'x'|fn dead(x: int, x: int) -> int { return x } fn main() { print(1) }
+# A type only dead code would use is still checked as a type.
+deadfn-rej-rec-type|error: cyclic type definition (a struct cannot contain itself by value)|struct Node { next: Node } fn main() { print(1) }
+# A global initializer may not read a global whose initializer
+# has not run, dead reader or not.
+deadfn-rej-global-order|error 1:13: global used before initialization 'early'|let later = early + 1; let early = 1; fn main() { print(later) }
+# The root itself: exactly one main, no parameters, int or void.
+deadfn-rej-no-main|error: program needs exactly one main|fn dead() -> int { return 1 }
+deadfn-rej-dup-main|error 1:27: duplicate function 'main'|fn main() { print(1) } fn main() { print(2) }
+deadfn-rej-main-params|error 1:4: main takes no arguments 'main'|fn main(x: int) { print(x) }
+deadfn-rej-main-type|error 1:4: main must return int or nothing, not 'main'|fn main() -> string { return "x" }
+# Subset limits in a dead body (lowerer, after the checker).
+deadfn-rej-many-params|native subset: more than six parameters|fn dead(a: int, b: int, c: int, d: int, e: int, f: int, g: int) -> int { return a } fn main() { print(1) }
+deadfn-rej-option|native subset: type Option|fn dead() -> Option[int] { return Some(1) } fn main() { print(1) }
+deadfn-rej-bool-array|native subset: type [bool]|fn dead(xs: [bool]) -> int { return len(xs) } fn main() { print(1) }
+deadfn-rej-float-array|native subset: type [float]|fn dead(xs: [float]) -> int { return len(xs) } fn main() { print(1) }
+EOF
+echo "PASS native dead-function diagnostics"
+# Size: 200 dead functions with unique string literals, arrays and
+# arithmetic beside a main that only prints 42. The twin is the
+# same main alone. Products are padded to a page boundary, so a
+# handful of dead functions would hide in the padding; 200 of them
+# are ~150KB before elimination. After elimination the dead-heavy
+# product must sit within one page of its twin, its dead string
+# literals must be absent from the binary, and rebuilding it must
+# be byte-identical. The live control (200 functions main actually
+# calls) must stay large and correct, so the size assertion cannot
+# pass by eliminating everything. The float and heavy cases pin
+# the rest of the rollback: a dead parse_float/float body must not
+# drag the float runtime in, and a dead body using trap stubs
+# (clamp, index, map, division) and runtime helpers (file IO,
+# split/join, env, sort) must leave neither their message strings
+# nor their helpers behind.
+cat >deadfn-twin.ache <<'EOF'
+fn main() {
+    print(42)
+}
+EOF
+awk 'BEGIN {
+    for (i = 0; i < 200; i++) {
+        printf "fn dead%d(x: int) -> int {\n", i
+        printf "    let s = \"dead-function-%d-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ\"\n", i
+        printf "    let mut a = [x, x + 1, x + 2, x + 3]\n"
+        printf "    push(a, len(s))\n"
+        printf "    return a[0] + a[4] + %d\n}\n", i
+    }
+    print "fn main() {"
+    print "    print(42)"
+    print "}"
+}' >deadfn-many.ache
+awk 'BEGIN {
+    for (i = 0; i < 200; i++)
+        printf "fn live%d() -> int { return %d }\n", i, i
+    printf "fn main() { print("
+    for (i = 0; i < 200; i++) printf "%slive%d()", (i ? "+" : ""), i
+    print ") }"
+}' >deadfn-many-live.ache
+cat >deadfn-float.ache <<'EOF'
+fn dead() { print(parse_float("1.5") + 2.5) }
+fn main() { print(42) }
+EOF
+cat >deadfn-heavy.ache <<'EOF'
+fn dead_trap_rt_float(x: int) -> string {
+    let a = [x, x + 1]
+    let mut m = map_new()
+    map_set(m, "k", x)
+    let s = read_file("deadfn-no-such-file.txt")
+    write_file("deadfn-out.txt", s)
+    append_file("deadfn-out.txt", s)
+    let parts = split(s, ",")
+    let f = parse_float(s) + 1.5
+    print(f)
+    print(str_float(f))
+    let t = a[x] + map_get(m, "missing") + clamp(x, 10, 1) +
+            10 / x + x % x
+    return join(parts, ";") + env_get("HOME") + str(t) + cwd()
+}
+fn dead_more(x: int) -> int {
+    let mut a = [3, 1, 2]
+    sort(a)
+    reverse(a)
+    print(len(list_dir(".")))
+    return a[x] + len(to_bytes("abc"))
+}
+fn main() { print(42) }
+EOF
+deadfn_run deadfn-twin '42\n'
+deadfn_run deadfn-many '42\n'
+deadfn_run deadfn-many-live '19900\n'
+deadfn_run deadfn-float '42\n'
+deadfn_run deadfn-heavy '42\n'
+timeout 30 env -i PATH=/none ./N3 build deadfn-many.ache \
+    -o deadfn-many-again.bin
+cmp deadfn-many.bin deadfn-many-again.bin
+deadfn_twin_size=$(stat -c %s deadfn-twin.bin)
+deadfn_many_size=$(stat -c %s deadfn-many.bin)
+deadfn_live_size=$(stat -c %s deadfn-many-live.bin)
+deadfn_float_size=$(stat -c %s deadfn-float.bin)
+deadfn_heavy_size=$(stat -c %s deadfn-heavy.bin)
+echo "native dead-function sizes: twin $deadfn_twin_size, many-dead $deadfn_many_size, many-live $deadfn_live_size, dead-float $deadfn_float_size, dead-heavy $deadfn_heavy_size"
+for deadfn_marker in 'dead-function-199' 'deadfn-no-such-file' \
+        'clamp: lo > hi' 'cannot open'; do
+    if grep -a -Fq "$deadfn_marker" deadfn-many.bin || \
+       grep -a -Fq "$deadfn_marker" deadfn-heavy.bin; then
+        echo "FAIL native dead-function elimination: $deadfn_marker in product"
+        exit 1
+    fi
+done
+for deadfn_size in "$deadfn_many_size" "$deadfn_float_size" \
+        "$deadfn_heavy_size"; do
+    if [[ $deadfn_size -gt $((deadfn_twin_size + 4096)) ]]; then
+        echo "FAIL native dead-function elimination: dead product is $deadfn_size bytes, twin is $deadfn_twin_size"
+        exit 1
+    fi
+done
+[[ $deadfn_live_size -gt $((deadfn_twin_size + 4096)) ]]
+echo "PASS native dead-function elimination size"
 # Runtime traps carry the C backend's text and exit status.
 traps=0
 while IFS='|' read -r want src; do

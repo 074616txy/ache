@@ -7589,6 +7589,39 @@ check_diff "$T/ache-args-driver.ache"
 emit_diff "$T/ache-args-driver.ache"
 "$SEED" emit-c "$T/ache-args-driver.ache" > "$T/ache-args-driver.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-args-driver" "$T/ache-args-driver.c"
+cat std/args.ache > "$T/ache-args-errkeep.ache"
+cat >> "$T/ache-args-errkeep.ache" <<'EOF'
+
+fn main() {
+    args_flag("verbose", "v", "")
+    print(args_feed("--nope"))
+    print(args_get_flag("missing"))
+    print(args_error_kind())
+    print(args_feed("-v"))
+    print(args_finish())
+    args_reset()
+    args_flag("verbose", "v", "")
+    print(args_get_flag("missing"))
+    print(args_finish())
+    print(args_error_kind())
+    print(len(args_error()))
+}
+EOF
+"$SEED" emit-c "$T/ache-args-errkeep.ache" > "$T/ache-args-errkeep.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-args-errkeep" "$T/ache-args-errkeep.c"
+"$T/ache-args-errkeep" > "$T/ache-args-errkeep.out"
+cat > "$T/ache-args-errkeep.expected" <<'EOF'
+2
+0
+1
+2
+2
+0
+0
+0
+0
+EOF
+diff "$T/ache-args-errkeep.expected" "$T/ache-args-errkeep.out" || { echo "FAIL args errkeep"; exit 1; }
 command -v python3 > /dev/null 2>&1 || { echo "FAIL args differential needs python3"; exit 1; }
 python3 - "$T/ache-args-driver" <<'PYEOF' || { echo "FAIL args differential"; exit 1; }
 import subprocess, sys
@@ -8645,6 +8678,19 @@ check_diff "$T/ache-regex-driver.ache"
 emit_diff "$T/ache-regex-driver.ache"
 "$SEED" emit-c "$T/ache-regex-driver.ache" > "$T/ache-regex-driver.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-regex-driver" "$T/ache-regex-driver.c"
+cat std/regex.ache > "$T/ache-regex-biggroup.ache"
+cat >> "$T/ache-regex-biggroup.ache" <<'EOF'
+
+fn main() {
+    regex_compile("(a)")
+    print(regex_replace("zzz", "\\g<18446744073709551617>"))
+    print("unreachable")
+}
+EOF
+"$SEED" emit-c "$T/ache-regex-biggroup.ache" > "$T/ache-regex-biggroup.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-regex-biggroup" "$T/ache-regex-biggroup.c"
+rc=0; "$T/ache-regex-biggroup" > "$T/ache-regex-biggroup.out" 2> "$T/ache-regex-biggroup.err" || rc=$?
+[ $rc -eq 1 ] && [ ! -s "$T/ache-regex-biggroup.out" ] && [ "$(cat "$T/ache-regex-biggroup.err")" = "regex: replacement group out of range" ] || { echo "FAIL regex biggroup rc=$rc err=$(cat "$T/ache-regex-biggroup.err")"; exit 1; }
 command -v python3 > /dev/null 2>&1 || { echo "FAIL regex differential needs python3"; exit 1; }
 python3 - "$T/ache-regex-driver" <<'PYEOF' || { echo "FAIL regex differential"; exit 1; }
 import re, subprocess, sys
