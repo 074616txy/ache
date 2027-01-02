@@ -8325,6 +8325,345 @@ fn check_late_quadratic_groups() {
     pass("PASS native path escaping (proc_run)")
 }
 
+fn check_late_fuzz_resource_groups() {
+    // Bounded deterministic differential fuzz over
+    // generated native-subset programs: the driver is
+    // Ache (tests/diff-fuzz.ache, built with the native
+    // compiler like this runner), and its own PASS line
+    // pins the case count so a shrunken corpus fails.
+    let fuzz_dir = make_probe_dir("late-fuzz")
+    let brc = bin_run(["build",
+        join_path("tests/diff-fuzz.ache"), "-o",
+        scratch + "/ache-diff-fuzz"], "diff-fuzz-build.log")
+    expect_rc("native diff-fuzz build", 0, brc)
+    expect_empty("native diff-fuzz build stdout",
+        scratch + "/diff-fuzz-build.log")
+    expect_empty("native diff-fuzz build stderr",
+        scratch + "/diff-fuzz-build.log.err")
+    let fuzz_out = scratch + "/diff-fuzz.out"
+    let frc = proc_run([scratch + "/ache-diff-fuzz",
+        "--native", under_test, seed, fuzz_dir],
+        "/dev/null", fuzz_out, fuzz_out + ".err", scratch,
+        ["PATH=/none"], 300000, 1)
+    if frc != 0 {
+        fail("FAIL native differential fuzz rc="
+            + str(frc) + " out: " + read_file(fuzz_out)
+            + " err: " + read_file(fuzz_out + ".err"))
+    }
+    if !contains(read_file(fuzz_out),
+        "PASS native differential fuzz (24 cases, seed ") {
+        fail("FAIL native differential fuzz verdict ["
+            + read_file(fuzz_out) + "]")
+    }
+    expect_empty("native differential fuzz stderr",
+        fuzz_out + ".err")
+    pass("PASS native differential fuzz (proc_run)")
+    // peak_rss_bytes/cpu_time_ms postdate the seed, so
+    // no seed reference; properties only, since both
+    // readings are process state.
+    native_probe("resource",
+        "fn main() {\n"
+        + "    let rss0 = peak_rss_bytes()\n"
+        + "    let cpu0 = cpu_time_ms()\n"
+        + "    print(rss0 > 0)\n"
+        + "    print(rss0 % 1024 == 0)\n"
+        + "    print(cpu0 >= 0)\n"
+        + "    let mut xs = [0]\n"
+        + "    let mut i = 0\n"
+        + "    while i < 4000000 {\n"
+        + "        push(xs, i)\n"
+        + "        i += 1\n"
+        + "    }\n"
+        + "    let rss1 = peak_rss_bytes()\n"
+        + "    print(rss1 >= rss0 + 16000000)\n"
+        + "    print(peak_rss_bytes() >= rss1)\n"
+        + "    let mut total = 0\n"
+        + "    let mut j = 0\n"
+        + "    while j < 20000000 {\n"
+        + "        total += j % 7\n"
+        + "        j += 1\n"
+        + "    }\n"
+        + "    print(total > 0)\n"
+        + "    print(cpu_time_ms() > cpu0)\n"
+        + "    let cpu1 = cpu_time_ms()\n"
+        + "    print(cpu_time_ms() >= cpu1)\n"
+        + "}\n", 0)
+    probe_out("resource", "1\n1\n1\n1\n1\n1\n1\n1\n")
+    probe_err("resource", "")
+    let resource_rejects = [
+        "fn main() { print(peak_rss_bytes(1)) }\n",
+        "fn main() { print(cpu_time_ms(1)) }\n",
+        "fn peak_rss_bytes() -> int { return 1 } fn main() { print(1) }\n",
+        "fn main() { let cpu_time_ms = 1; print(cpu_time_ms) }\n"]
+    if len(resource_rejects) != 4 {
+        fail("FAIL native resource reject list truncated")
+    }
+    let mut ri = 0
+    while ri < len(resource_rejects) {
+        late_reject("resource-reject-" + str(ri),
+            resource_rejects[ri], "")
+        ri += 1
+    }
+    pass("PASS native peak_rss_bytes and cpu_time_ms (proc_run)")
+    // The stdin reader state lives in permanent storage:
+    // buffered input survives a reset between read_line
+    // calls, against the seed.
+    let arena_dir = make_probe_dir("late-arenastdin")
+    let arena_src = "fn main() {\n" +
+        "    let m = arena_mark()\n" +
+        "    let a = read_line()\n" +
+        "    print(a)\n" +
+        "    arena_reset(m)\n" +
+        "    let b = read_line()\n" +
+        "    print(b)\n" +
+        "    let m2 = arena_mark()\n" +
+        "    let c = read_line()\n" +
+        "    print(c)\n" +
+        "    arena_reset(m2)\n" +
+        "    print(read_line())\n" +
+        "}\n"
+    build_native_probe("arenastdin", arena_src)
+    build_seed_probe("arenastdin")
+    write_or_fail(arena_dir + "/arena.in",
+        "one\ntwo\nthree\nfour\n")
+    probe_run_stdin_dir("arenastdin",
+        scratch + "/arenastdin.bin", arena_dir,
+        arena_dir + "/arena.in", 0)
+    probe_run_stdin_dir("arenastdin-ref",
+        scratch + "/arenastdin.ref", arena_dir,
+        arena_dir + "/arena.in", 0)
+    expect_probe_same("arenastdin")
+    // read_line keeps the trailing newline and print
+    // adds another, so each echoed line is followed by
+    // a blank line.
+    probe_out("arenastdin", "one\n\ntwo\n\nthree\n\nfour\n\n")
+    pass("PASS native arena reset keeps stdin state (proc_run)")
+}
+
+// One finish-semantics run: stdout or stderr on
+// /dev/full, on a closed fd, or on a file under a
+// 1024-byte size limit. There is no closed-fd proc_run
+// flag (bits 3/4 are the closed pipe, covered by
+// check_closed_pipe), so the closed modes go through
+// a /bin/sh trampoline that closes the fd and execs
+// the probe; the EBADF message stays pinned exactly.
+// The size limit needs no python driver any more: the
+// runner lowers its own fsize rlimit around proc_run
+// and the child inherits it, then restores it before
+// any file write of its own.
+fn late_fin_run(dir: string, bin: string,
+    mode: string) -> int {
+    remove_file(dir + "/fin-marker.txt")
+    write_or_fail(dir + "/fin.out", "")
+    write_or_fail(dir + "/fin.err", "")
+    write_or_fail(dir + "/fin.limited", "")
+    let mut argv = [bin]
+    if mode == "closedout" {
+        argv = ["/bin/sh", "-c",
+            "exec 1>&-; exec \"$@\"", "sh", bin]
+    }
+    if mode == "closederr" {
+        argv = ["/bin/sh", "-c",
+            "exec 2>&-; exec \"$@\"", "sh", bin]
+    }
+    let mut out_path = dir + "/fin.out"
+    if mode == "full" {
+        out_path = "/dev/full"
+    }
+    if mode == "fsize" {
+        out_path = dir + "/fin.limited"
+    }
+    let mut err_path = dir + "/fin.err"
+    if mode == "efull" {
+        err_path = "/dev/full"
+    }
+    if mode != "fsize" {
+        return proc_run(argv, "/dev/null", out_path,
+            err_path, dir, ["PATH=/none"], 60000, 1)
+    }
+    let cur = rlimit_get("fsize")
+    if !rlimit_set("fsize", 1024) {
+        if cur < 0 || cur > 1024 {
+            fail("FAIL native fsize rlimit cannot lower")
+        }
+    }
+    let rc = proc_run(argv, "/dev/null", out_path,
+        err_path, dir, ["PATH=/none"], 60000, 1)
+    let restored = rlimit_set("fsize", cur)
+    if !restored || rlimit_get("fsize") != cur {
+        fail("FAIL native fsize rlimit restore")
+    }
+    return rc
+}
+
+fn late_fin_case(dir: string, name: string,
+    mode: string) {
+    let ref_rc = late_fin_run(dir,
+        dir + "/" + name + ".ref", mode)
+    let ref_marker = file_exists(dir + "/fin-marker.txt")
+    let ref_out = read_file(dir + "/fin.out")
+    let ref_err = read_file(dir + "/fin.err")
+    let ref_limited = read_file(dir + "/fin.limited")
+    let rc = late_fin_run(dir, dir + "/" + name + ".bin",
+        mode)
+    let marker = file_exists(dir + "/fin-marker.txt")
+    if rc != ref_rc || marker != ref_marker
+        || read_file(dir + "/fin.out") != ref_out
+        || read_file(dir + "/fin.err") != ref_err
+        || read_file(dir + "/fin.limited") != ref_limited {
+        fail("FAIL native finish " + name + " " + mode
+            + " rc=" + str(rc) + " ref=" + str(ref_rc)
+            + " out=[" + read_file(dir + "/fin.out")
+            + "] refout=[" + ref_out + "] err=["
+            + read_file(dir + "/fin.err") + "] referr=["
+            + ref_err + "]")
+    }
+}
+
+fn check_late_finish_groups() {
+    // Finish semantics: SIGPIPE/SIGXFSZ are ignored and
+    // a failed print/eprint never traps or stops the
+    // program; it surfaces only when main or exit()
+    // ends with a low byte of 0, as exit 2 plus the
+    // write-failed message for stdout (silent for
+    // stderr), while a nonzero low byte is kept as-is.
+    // Each probe runs differentially against stage0.
+    let dir = make_probe_dir("late-fin")
+    let names = ["fin-small", "fin-big", "fin-many",
+        "fin-boundary-in", "fin-boundary-over",
+        "fin-both", "fin-pep", "fin-cont", "fin-econt",
+        "fin-esmall", "fin-noprint", "fin-exit0",
+        "fin-exit256", "fin-exit3", "fin-ret256",
+        "fin-ret3", "fin-readline"]
+    let srcs = [
+        "fn main() { print(\"hello\") }\n",
+        "fn main() {\n    let mut s = \"0123456789\"\n"
+            + "    while len(s) < 80000 { s += s }\n"
+            + "    print(s)\n}\n",
+        "fn main() {\n    let mut s = \"0123456789\"\n"
+            + "    while len(s) < 1000 { s += s }\n"
+            + "    let mut i = 0\n"
+            + "    while i < 60 { print(s); i += 1 }\n}\n",
+        "fn main() {\n    let mut s = \"x\"\n"
+            + "    while len(s) < 4095 { s += s }\n"
+            + "    print(slice(s, 0, 4095))\n}\n",
+        "fn main() {\n    let mut s = \"x\"\n"
+            + "    while len(s) < 4096 { s += s }\n"
+            + "    print(slice(s, 0, 4096))\n}\n",
+        "fn main() { print(\"hello\"); eprint(\"oops\") }\n",
+        "fn main() { print(\"hello\"); eprint(\"oops\"); print(\"again\") }\n",
+        "fn main() {\n    print(\"hello\")\n"
+            + "    let ok = write_file(\"fin-marker.txt\", \"ran\")\n"
+            + "    print(ok)\n}\n",
+        "fn main() {\n    eprint(\"oops\")\n"
+            + "    let ok = write_file(\"fin-marker.txt\", \"ran\")\n}\n",
+        "fn main() { eprint(\"oops\") }\n",
+        "fn main() { }\n",
+        "fn main() { print(\"hello\"); exit(0) }\n",
+        "fn main() { print(\"hello\"); exit(256) }\n",
+        "fn main() { print(\"hello\"); exit(3) }\n",
+        "fn main() -> int { print(\"hello\"); return 256 }\n",
+        "fn main() -> int { print(\"hello\"); return 3 }\n",
+        "fn main() { print(\"prompt\"); let s = read_line() }\n"]
+    if len(names) != 17 || len(srcs) != 17 {
+        fail("FAIL native finish probe list truncated")
+    }
+    let mut i = 0
+    while i < len(names) {
+        write_or_fail(dir + "/" + names[i] + ".ache",
+            srcs[i])
+        let rc = run_child([under_test, "build",
+            dir + "/" + names[i] + ".ache", "-o",
+            dir + "/" + names[i] + ".bin"],
+            dir + "/build.log", dir + "/build.err", dir,
+            ["PATH=/none"], 1)
+        expect_rc("native finish build " + names[i], 0, rc)
+        let rc2 = run_child([seed, "build",
+            dir + "/" + names[i] + ".ache", "-o",
+            dir + "/" + names[i] + ".ref"],
+            dir + "/build.log", dir + "/build.err", dir,
+            ["PATH=/none"], 1)
+        expect_rc("native finish seed build " + names[i],
+            0, rc2)
+        i += 1
+    }
+    let full_names = ["fin-small", "fin-big", "fin-many",
+        "fin-boundary-in", "fin-boundary-over",
+        "fin-both", "fin-pep", "fin-cont", "fin-exit0",
+        "fin-exit256", "fin-exit3", "fin-ret256",
+        "fin-ret3", "fin-noprint", "fin-readline"]
+    for name in full_names {
+        late_fin_case(dir, name, "full")
+        late_fin_case(dir, name, "closedout")
+    }
+    let efull_names = ["fin-esmall", "fin-econt",
+        "fin-both", "fin-pep", "fin-noprint"]
+    for name in efull_names {
+        late_fin_case(dir, name, "efull")
+        late_fin_case(dir, name, "closederr")
+    }
+    // Exact pins the shell group carried.
+    expect_rc("native finish small full", 2,
+        late_fin_run(dir, dir + "/fin-small.bin", "full"))
+    if read_file(dir + "/fin.err") != "stdout: write "
+        + "failed: No space left on device\n" {
+        fail("FAIL native finish small full stderr ["
+            + read_file(dir + "/fin.err") + "]")
+    }
+    expect_rc("native finish big full", 2,
+        late_fin_run(dir, dir + "/fin-big.bin", "full"))
+    if read_file(dir + "/fin.err") != "stdout: write "
+        + "failed: Input/output error\n" {
+        fail("FAIL native finish big full stderr ["
+            + read_file(dir + "/fin.err") + "]")
+    }
+    expect_rc("native finish small closed", 2,
+        late_fin_run(dir, dir + "/fin-small.bin",
+            "closedout"))
+    if read_file(dir + "/fin.err") != "stdout: write "
+        + "failed: Bad file descriptor\n" {
+        fail("FAIL native finish small closed stderr ["
+            + read_file(dir + "/fin.err") + "]")
+    }
+    expect_rc("native finish exit3 full", 3,
+        late_fin_run(dir, dir + "/fin-exit3.bin", "full"))
+    expect_empty("native finish exit3 stderr",
+        dir + "/fin.err")
+    expect_rc("native finish cont full", 2,
+        late_fin_run(dir, dir + "/fin-cont.bin", "full"))
+    if !file_exists(dir + "/fin-marker.txt") {
+        fail("FAIL native finish cont marker missing")
+    }
+    pass("PASS native finish semantics on /dev/full and closed fds (proc_run)")
+    let fsize_names = ["fin-small", "fin-big",
+        "fin-many", "fin-cont"]
+    for name in fsize_names {
+        late_fin_case(dir, name, "fsize")
+    }
+    pass("PASS native finish semantics on size limit (proc_run)")
+    // A for-range loop past the register scan budget
+    // must not take a callee-saved limit register: the
+    // loop keeps its frame-slot limit and both paths
+    // agree with the stage0 reference.
+    let mut bigfor = "fn f() -> int {\n" +
+        "    let mut s = 0\n"
+    let mut bi = 0
+    while bi < 6000 {
+        bigfor = bigfor + "    let a" + str(bi) + " = " +
+            str(bi % 100) + " + 1\n"
+        bi += 1
+    }
+    bigfor = bigfor +
+        "    if s == 0 { return 111 }\n" +
+        "    for j in 0..10 { s += j }\n" +
+        "    return s\n}\n" +
+        "fn main() { print(f()) }\n"
+    late_diff_dir("bigfor", bigfor, scratch, 0)
+    probe_out("bigfor", "111\n")
+    probe_err("bigfor", "")
+    pass("PASS native for-range past scan budget keeps slot limit (proc_run)")
+}
+
 fn main() {
     if arg_count() > 4 {
         eprint("usage: native [repo-root] [seed] [scratch]")
@@ -8406,6 +8745,8 @@ fn main() {
     check_env_file_dir_groups()
     check_mid_native_groups()
     check_late_quadratic_groups()
+    check_late_fuzz_resource_groups()
+    check_late_finish_groups()
     // Exact size, so a dropped case or group fails
     // here instead of shrinking the corpus. Bump when
     // adding cases.
@@ -8421,8 +8762,9 @@ fn main() {
         fail("FAIL PASS count " + str(pass_count)
             + " want 127")
     if pass_count != 115 {
+    if pass_count != 121 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 115")
+            + " want 121")
     }
     print("PASS tests/native.ache shadow checks")
 }
