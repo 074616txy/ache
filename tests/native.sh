@@ -78,6 +78,22 @@ timeout 30 env -i PATH=/none ./N2 build native.ache -o N3
 cmp N1 N2
 cmp N2 N3
 echo "PASS native fixed point: three identical generations"
+# Shadow native suite: tests/native.ache reimplements the
+# CLI contract, check, plain builds, default naming and
+# no-toolchain groups below in Ache. It runs in addition
+# to the shell originals, which stay authoritative until
+# the shadow has proven itself; delete nothing yet.
+# proc_run postdates the stage0 seed, so the shadow is
+# built with the just-proven N3 binary.
+mkdir -p "$tmp/native-proc"
+"$w/N3" build "$root/tests/native.ache" -o "$tmp/native-runner" \
+    || { echo "FAIL tests/native.ache build"; exit 1; }
+timeout 60 "$tmp/native-runner" "$root" "$tmp/seed" "$tmp/native-proc" \
+    > "$tmp/native-runner.out" \
+    || { cat "$tmp/native-runner.out"; echo "FAIL tests/native.ache shadow checks"; exit 1; }
+cat "$tmp/native-runner.out"
+grep -Fxq 'PASS tests/native.ache shadow checks' "$tmp/native-runner.out" \
+    || { echo "FAIL tests/native.ache (no PASS line)"; exit 1; }
 # Optional translation validation: Z3 obligations over decoded
 # integer codegen templates (branches, constant folding, shifts,
 # checked division/modulo), each with a negative control. Skips
