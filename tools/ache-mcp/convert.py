@@ -3457,10 +3457,24 @@ class Converter:
                 immediate += node.args.defaults
                 immediate += [d for d in node.args.kw_defaults
                               if d is not None]
+                immediate += [a.annotation for a in node.args.args
+                              if a.annotation is not None]
+                immediate += [a.annotation
+                              for a in node.args.kwonlyargs
+                              if a.annotation is not None]
+                if node.returns is not None:
+                    immediate.append(node.returns)
             elif isinstance(node, ast.ClassDef):
                 immediate = list(node.decorator_list)
                 immediate += node.bases
                 immediate += [k.value for k in node.keywords]
+                for item in node.body:
+                    if isinstance(item, ast.FunctionDef):
+                        immediate += [a.annotation
+                                      for a in item.args.args
+                                      if a.annotation is not None]
+                        if item.returns is not None:
+                            immediate.append(item.returns)
             elif isinstance(node, ast.If) and \
                     self._is_main_guard(node):
                 later = [n for n in tree.body[idx + 1:]
