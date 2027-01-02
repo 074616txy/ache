@@ -364,6 +364,133 @@ def main():
     assert amb["diagnostics"][0]["code"] == "ambiguous-type", amb
     print("PASS refusal diagnostics")
 
+    # Python silent-mistranslation regressions: each snippet is
+    # differential-tested against CPython, so a conversion that
+    # drops an optional argument, snapshots a live list, sorts
+    # dict keys, or traps on a negative index fails here.
+    py_regressions = [
+        # optional method arguments + empty split/replace
+        "if __name__ == \"__main__\":\n"
+        "    print(\"xxhixx\".strip(\"x\"))\n"
+        "    print(\"a,b,c\".split(\",\", 1)[1])\n"
+        "    print(len(\"\".split(\",\")))\n"
+        "    print(len(\"\".split()))\n"
+        "    print(\"aaa\".replace(\"a\", \"b\", 2))\n"
+        "    print(\"abc\".replace(\"\", \"-\"))\n"
+        "    print(\"hello\".find(\"l\", 3))\n"
+        "    print(\"hello\".count(\"l\", 0, 3))\n"
+        "    print(\"hello\".startswith(\"ell\", 1))\n",
+        # and/or as values, conditional expression, f-string !s
+        "if __name__ == \"__main__\":\n"
+        "    name = \"\"\n"
+        "    print(name or \"anon\")\n"
+        "    print(5 and 7)\n"
+        "    print(\"big\" if 5 > 3 else \"small\")\n"
+        "    print(f\"{42!s}\")\n",
+        # live list iteration + dict insertion order
+        "if __name__ == \"__main__\":\n"
+        "    xs = [1, 2, 3]\n"
+        "    for v in xs:\n"
+        "        print(v)\n"
+        "        if v == 1:\n"
+        "            xs.append(99)\n"
+        "    d = {}\n"
+        "    d[\"banana\"] = 1\n"
+        "    d[\"apple\"] = 2\n"
+        "    d[\"banana\"] = 10\n"
+        "    for k in d.keys():\n"
+        "        print(k)\n"
+        "        print(d[k])\n",
+        # codepoint ord/chr/len/index + int(float)
+        "if __name__ == \"__main__\":\n"
+        "    print(ord(\"\u00e9\"))\n"
+        "    print(chr(233))\n"
+        "    print(len(\"h\u00e9llo\"))\n"
+        "    print(\"h\u00e9llo\"[-1])\n"
+        "    print(int(2.9))\n"
+        "    print(int(-2.9))\n",
+        # stepped/negative range, continue, loop-var assignment,
+        # negative index and slice bounds
+        "if __name__ == \"__main__\":\n"
+        "    for i in range(10, 0, -3):\n"
+        "        print(i)\n"
+        "    for i in range(0, 10, 3):\n"
+        "        if i == 3:\n"
+        "            continue\n"
+        "        print(i)\n"
+        "    xs = [10, 20, 30]\n"
+        "    print(xs[-1])\n"
+        "    xs[-1] = 99\n"
+        "    print(xs[2])\n"
+        "    print(\"hello\"[-2:])\n"
+        "    print(\"hello\"[:-1])\n",
+        # side effects evaluated once, in Python order
+        "def idx() -> int:\n"
+        "    print(\"idx\")\n"
+        "    return 1\n"
+        "def val() -> int:\n"
+        "    print(\"val\")\n"
+        "    return 9\n"
+        "if __name__ == \"__main__\":\n"
+        "    xs = [10, 20, 30]\n"
+        "    xs[idx()] += 5\n"
+        "    print(xs[1])\n"
+        "    xs[idx()] = val()\n"
+        "    print(xs[1])\n",
+    ]
+    for src in py_regressions:
+        diff = tool("differential_test",
+                    {"language": "python", "code": src})
+        assert diff["identical"], diff
+    print("PASS python silent-mistranslation regressions")
+
+    # Python refusals for the classes with no exact bridge:
+    # never emit silently-wrong code for these.
+    py_bad = [
+        ("if __name__ == \"__main__\":\n"
+         "    x = \"hi\"\n"
+         "    print(f\"{x!r}\")\n", "unsupported"),
+        ("class P:\n"
+         "    def __init__(self, x: int):\n"
+         "        self.x = x\n"
+         "if __name__ == \"__main__\":\n"
+         "    p = P(1)\n"
+         "    q = p\n"
+         "    q.x = 9\n", "struct-alias"),
+        ("class P:\n"
+         "    def __init__(self, x: int):\n"
+         "        self.x = x\n"
+         "    def inc(self) -> int:\n"
+         "        self.x = self.x + 1\n"
+         "        return self.x\n", "struct-mutation"),
+        ("if __name__ == \"__main__\":\n"
+         "    d = {\"a\": 1}\n"
+         "    for k in d.keys():\n"
+         "        d[\"b\"] = 2\n", "mutate-during-iteration"),
+        ("def f() -> int:\n"
+         "    print(\"f\")\n"
+         "    return 5\n"
+         "if __name__ == \"__main__\":\n"
+         "    print(1 < f() < 10)\n", "side-effect"),
+        ("if __name__ == \"__main__\":\n"
+         "    d = {\"a\": 1}\n"
+         "    print(d.get(\"b\"))\n", "unsupported"),
+        ("if __name__ == \"__main__\":\n"
+         "    print(len(\"hi\", \"extra\"))\n", "arity"),
+        ("if __name__ == \"__main__\":\n"
+         "    print(\"hi\".split(\"\"))\n", "empty-separator"),
+        ("if __name__ == \"__main__\":\n"
+         "    x = 1\n"
+         "    x = \"hi\"\n", "type-change"),
+    ]
+    for code, want_code in py_bad:
+        r = tool("convert_library",
+                 {"language": "python", "code": code})
+        assert not r["ok"], r
+        codes = [d["code"] for d in r["diagnostics"]]
+        assert want_code in codes, (want_code, r)
+    print("PASS python refusal diagnostics")
+
     hello = 'fn main() {\nprint("hi")\n}\n'
     assert tool("check_ache", {"code": hello})["ok"]
     assert not tool("check_ache",

@@ -7,13 +7,22 @@ MCP server in ``server.py`` (see docs/mcp.md).
 Contract: convert what is provably equivalent, refuse the rest with a
 per-line diagnostic. Never emit silently-wrong code. A refusal is a
 successful answer; a wrong conversion is a bug.
+
+Where Python and Ache semantics differ but a scalar/array helper can
+bridge them exactly (codepoint string indexing, negative indices,
+insertion-ordered dict keys, live list iteration, stepped ranges,
+optional string-method arguments, and/or as values, ...), the
+converter emits that helper. Where no exact bridge exists (struct
+aliasing, method mutation of self, f-string !r, ...), it refuses.
 """
 
 import ast
 
 # Ache types a parameter or return value may have today. Arrays and
-# maps exist as locals and globals but cannot cross a function
-# boundary yet, so list/dict parameters are refused, not faked.
+# maps exist as locals and globals but cannot cross a user function
+# boundary in this converter, so list/dict parameters are refused,
+# not faked. (Generated __py_* helpers may take/return arrays; that
+# is an internal detail with known element types.)
 SCALARS = {"int": "int", "float": "float", "str": "string", "bool": "bool"}
 BUILTINS = {
     "print", "len", "push", "pop", "remove_at", "insert", "clear",
@@ -40,6 +49,15 @@ RESERVED = BUILTINS | {
     "and", "or", "not", "main", "map", "Option", "Result",
     "Ok", "Err", "void", "never", "array",
 }
+NUMERIC = ("int", "float")
+
+
+def is_list(t):
+    return isinstance(t, str) and t.startswith("list[")
+
+
+def elem_of(t):
+    return t[5:-1] if is_list(t) else None
 
 
 class Diag:
@@ -58,23 +76,30 @@ class Refuse(Exception):
 
 
 def ache_str(s):
-    out = []
+    parts = []
+    buf = []
     for ch in s:
-        if ch == '"':
-            out.append('\\"')
+        if ord(ch) < 0x20 and ch not in "\n\t\r" or ord(ch) == 0x7f:
+            if buf:
+                parts.append('"' + "".join(buf) + '"')
+                buf = []
+            parts.append("chr(%d)" % ord(ch))
+        elif ch == '"':
+            buf.append('\\"')
         elif ch == "\\":
-            out.append("\\\\")
+            buf.append("\\\\")
         elif ch == "\n":
-            out.append("\\n")
+            buf.append("\\n")
         elif ch == "\t":
-            out.append("\\t")
+            buf.append("\\t")
         elif ch == "\r":
-            out.append("\\r")
-        elif ord(ch) < 0x20 or ord(ch) == 0x7f:
-            out.append("\\x%02x" % ord(ch))
+            buf.append("\\r")
         else:
-            out.append(ch)
-    return '"' + "".join(out) + '"'
+            buf.append(ch)
+    if buf or not parts:
+        parts.append('"' + "".join(buf) + '"')
+    return "(" + " + ".join(parts) + ")" if len(parts) > 1 \
+        else parts[0]
 
 
 class Converter:
@@ -86,17 +111,104 @@ class Converter:
         self.functions = {}      # name -> (param types, return type)
         self.classes = {}        # name -> [(field, ache type)]
         self.methods = {}        # (class, method) -> fn name
+        self.method_sig = {}     # (class, method) -> (arity, return)
         self.globals = set()
         self.out = []
+        self.temp = 0
+        # dict name -> name of the parallel insertion-order key list.
+        # Ache map_keys is sorted; Python dicts preserve insertion
+        # order, so every converted dict carries its key order.
+        self.dict_order = {}
+        self.module_env = {}
+        self.module_order = {}
+        self.keys_source = {}    # keys-view var -> dict var
+        self.param_structs = set()  # struct params incl. self
+        self.order_declared = set()
+        self.in_stmt_call = False
+        self.scope_declared = set()
+        self.module_declared = set()
+        self.self_type = None
 
     def diag(self, node, code, message):
         line = getattr(node, "lineno", 0) or 0
         self.diags.append(Diag(line, code, message))
         raise Refuse(message)
 
+    def fresh(self, prefix):
+        self.temp += 1
+        return "__py_%s_%d" % (prefix, self.temp)
+
+    def helper(self, name):
+        self.helpers.add(name)
+        return "__py_" + name
+
+    # ---------- small node utilities ----------
+    def const_int(self, node):
+        if isinstance(node, ast.Constant) and \
+                isinstance(node.value, int) and \
+                not isinstance(node.value, bool):
+            return node.value
+        if isinstance(node, ast.UnaryOp) and \
+                isinstance(node.op, ast.USub):
+            v = self.const_int(node.operand)
+            if v is not None:
+                return -v
+        return None
+
+    def is_pure(self, node):
+        """No side effects and no traps worth duplicating: safe to
+        emit twice (chained comparisons, and/or values, dict.get)."""
+        if isinstance(node, (ast.Constant, ast.Name)):
+            return True
+        if isinstance(node, ast.Attribute):
+            return self.is_pure(node.value)
+        if isinstance(node, ast.Subscript):
+            return self.is_pure(node.value) and \
+                self.is_pure(node.slice)
+        if isinstance(node, ast.Slice):
+            return all(x is None or self.is_pure(x) for x in
+                       (node.lower, node.upper, node.step))
+        if isinstance(node, ast.BinOp):
+            return self.is_pure(node.left) and \
+                self.is_pure(node.right)
+        if isinstance(node, ast.UnaryOp):
+            return self.is_pure(node.operand)
+        if isinstance(node, ast.BoolOp):
+            return all(self.is_pure(v) for v in node.values)
+        if isinstance(node, ast.Compare):
+            return self.is_pure(node.left) and all(
+                self.is_pure(c) for c in node.comparators)
+        if isinstance(node, ast.IfExp):
+            return all(self.is_pure(x) for x in
+                       (node.test, node.body, node.orelse))
+        if isinstance(node, ast.JoinedStr):
+            return all(isinstance(v, ast.Constant) or
+                       self.is_pure(v.value) for v in node.values)
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return all(self.is_pure(e) for e in node.elts)
+        return False
+
+    def need(self, node, args, lo, hi, what):
+        if not lo <= len(args) <= hi:
+            self.diag(node, "arity",
+                      "%s takes %s argument(s), got %d; extra "
+                      "arguments are never dropped" %
+                      (what, lo if lo == hi else "%d-%d" % (lo, hi),
+                       len(args)))
+
+    def check_name(self, node, name):
+        if name.startswith("__py_"):
+            self.diag(node, "reserved-name",
+                      "names starting with __py_ are reserved for "
+                      "converted helpers")
+        if name in RESERVED:
+            self.diag(node, "reserved-name",
+                      "name %r collides with an Ache builtin/keyword"
+                      % name)
+
     # ---------- type inference (lite, fail-closed) ----------
     def ann_type(self, node, ann):
-        """Annotation -> Ache scalar type or refuse."""
+        """Annotation -> Ache scalar/struct type or refuse."""
         if ann is None:
             return None
         if isinstance(ann, ast.Name):
@@ -122,30 +234,38 @@ class Converter:
             t = self.literal_type(default)
             if t:
                 return t
-        # Usage evidence inside the body.
+        # Usage evidence inside the body. Only conclusive
+        # evidence counts: x * 2 could be int, float, string, or
+        # list, so numeric literals prove nothing.
         evidence = set()
         for n in ast.walk(fn):
-            if isinstance(n, ast.BinOp):
+            if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
                 for side, other in ((n.left, n.right), (n.right, n.left)):
                     if isinstance(side, ast.Name) and side.id == arg.arg:
-                        lt = self.literal_type(other)
-                        if lt:
-                            evidence.add(lt)
-                        if isinstance(n.op, ast.Add) and lt == "string":
+                        if self.literal_type(other) == "string":
                             evidence.add("string")
             if isinstance(n, ast.Compare):
                 sides = [n.left] + list(n.comparators)
                 for i, s in enumerate(sides):
                     if isinstance(s, ast.Name) and s.id == arg.arg:
                         for o in sides:
-                            lt = self.literal_type(o)
-                            if lt:
-                                evidence.add(lt)
+                            if self.literal_type(o) == "string":
+                                evidence.add("string")
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
                 if n.func.id in ("ord",) and n.args and \
                         isinstance(n.args[0], ast.Name) and \
                         n.args[0].id == arg.arg:
                     evidence.add("string")
+            if isinstance(n, ast.Call) and isinstance(
+                    n.func, ast.Attribute) and \
+                    isinstance(n.func.value, ast.Name) and \
+                    n.func.value.id == arg.arg and \
+                    n.func.attr in ("upper", "lower", "strip",
+                                    "lstrip", "rstrip", "split",
+                                    "rsplit", "join", "replace",
+                                    "find", "rfind", "count", "index",
+                                    "startswith", "endswith"):
+                evidence.add("string")
         evidence.discard("bool")
         if len(evidence) == 1:
             return evidence.pop()
@@ -168,43 +288,169 @@ class Converter:
                 return "string"
         return None
 
-    def infer_return(self, fn):
+    def infer_return(self, fn, env):
         t = self.ann_type(fn, fn.returns)
         if t:
             return t
+        # Rough local env so `return a or b` / `return xs[0]`-shaped
+        # returns can be typed; anything unprovable is refused.
+        local = dict(env)
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Assign) and len(n.targets) == 1 and \
+                    isinstance(n.targets[0], ast.Name):
+                lt = self.type_hint(n.value, local)
+                if lt:
+                    local[n.targets[0].id] = lt
         types = set()
         has_value = False
         for n in ast.walk(fn):
             if isinstance(n, ast.Return) and n.value is not None:
                 has_value = True
-                lt = self.literal_type(n.value)
+                lt = self.type_hint(n.value, local)
                 if lt:
                     types.add(lt)
-                elif isinstance(n.value, ast.BinOp) and \
-                        isinstance(n.value.op, ast.Div):
-                    types.add("float")
-                elif isinstance(n.value, ast.Compare):
-                    types.add("bool")
-                elif isinstance(n.value, ast.Call) and \
-                        isinstance(n.value.func, ast.Name) and \
-                        n.value.func.id in self.functions:
-                    types.add(self.functions[n.value.func.id][1])
-                elif isinstance(n.value, ast.JoinedStr):
-                    types.add("string")
         if not has_value:
             return None
-        types.discard(None)
         if len(types) == 1:
-            return types.pop()
+            t = types.pop()
+            if is_list(t) or t in ("map", "keys"):
+                self.diag(fn, "container-boundary",
+                          "returning a list/dict cannot cross an "
+                          "Ache function boundary in this converter")
+            return t
         if types == {"int", "float"}:
             return "float"
         self.diag(fn, "ambiguous-type",
                   "cannot infer return type of %s; annotate it" % fn.name)
 
+    def type_hint(self, node, env):
+        if isinstance(node, ast.Constant):
+            return self.literal_type(node)
+        if isinstance(node, ast.Name):
+            return env.get(node.id)
+        if isinstance(node, ast.List):
+            if not node.elts:
+                return None
+            ets = {self.type_hint(e, env) for e in node.elts}
+            if len(ets) == 1:
+                et = ets.pop()
+                if et in ("int", "string", "float", "bool"):
+                    return "list[%s]" % et
+            return "list[object]"
+        if isinstance(node, ast.Dict):
+            return "map"
+        if isinstance(node, ast.JoinedStr):
+            return "string"
+        if isinstance(node, ast.BoolOp):
+            ts = {self.type_hint(v, env) for v in node.values}
+            if len(ts) == 1:
+                return ts.pop()
+            if ts <= {"bool", None} and "bool" in ts:
+                return "bool"
+            return None
+        if isinstance(node, ast.IfExp):
+            a = self.type_hint(node.body, env)
+            b = self.type_hint(node.orelse, env)
+            return a if a == b else None
+        if isinstance(node, ast.Compare):
+            return "bool"
+        if isinstance(node, ast.UnaryOp):
+            if isinstance(node.op, ast.Not):
+                return "bool"
+            t = self.type_hint(node.operand, env)
+            if isinstance(node.op, ast.Invert):
+                return "int"
+            return "int" if t == "bool" else t
+        if isinstance(node, ast.BinOp):
+            lt = self.type_hint(node.left, env)
+            rt = self.type_hint(node.right, env)
+            if isinstance(node.op, ast.Div):
+                return "float"
+            if isinstance(node.op, ast.Add):
+                if lt == "string" and rt == "string":
+                    return "string"
+                if is_list(lt) and lt == rt:
+                    return lt
+            if isinstance(node.op, ast.Mult):
+                if lt == "string" and rt in ("int", "bool"):
+                    return "string"
+                if rt == "string" and lt in ("int", "bool"):
+                    return "string"
+                if is_list(lt) and rt in ("int", "bool"):
+                    return lt
+                if is_list(rt) and lt in ("int", "bool"):
+                    return rt
+            if isinstance(node.op, (ast.LShift, ast.RShift,
+                                    ast.BitAnd, ast.BitOr, ast.BitXor)):
+                return "int"
+            if lt == "float" or rt == "float":
+                return "float"
+            if lt in ("int", "bool") and rt in ("int", "bool"):
+                return "int"
+            return None
+        if isinstance(node, ast.Subscript):
+            bt = self.type_hint(node.value, env)
+            if isinstance(node.slice, ast.Slice):
+                return bt if bt == "string" or is_list(bt) else None
+            if bt == "string" or bt == "keys":
+                return "string"
+            if is_list(bt):
+                return elem_of(bt)
+            if bt == "map":
+                return "int"
+            return None
+        if isinstance(node, ast.Attribute):
+            bt = self.type_hint(node.value, env)
+            if bt in self.classes:
+                for fname, ftype in self.classes[bt]:
+                    if fname == node.attr:
+                        return ftype
+            return None
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            f = node.func.id
+            if f in ("len", "ord", "int"):
+                return "int"
+            if f in ("str", "chr"):
+                return "string"
+            if f == "float":
+                return "float"
+            if f == "bool":
+                return "bool"
+            if f == "abs" and node.args:
+                t = self.type_hint(node.args[0], env)
+                return "int" if t == "bool" else t
+            if f in ("min", "max") and node.args:
+                return self.type_hint(node.args[0], env)
+            if f in self.functions:
+                return self.functions[f][1]
+            if f in self.classes:
+                return f
+            return None
+        if isinstance(node, ast.Call) and isinstance(
+                node.func, ast.Attribute):
+            m = node.func.attr
+            ot = self.type_hint(node.func.value, env)
+            if m in ("split", "rsplit", "keys"):
+                return "list[string]" if m != "keys" else "keys"
+            if m in ("upper", "lower", "strip", "lstrip", "rstrip",
+                     "join", "replace"):
+                return "string"
+            if m in ("find", "rfind", "count", "index", "get"):
+                return "int"
+            if m in ("startswith", "endswith"):
+                return "bool"
+            if m == "pop":
+                return elem_of(ot) if is_list(ot) else None
+            if m == "copy":
+                return "list[string]" if ot == "keys" else ot
+            if ot in self.classes and (ot, m) in self.method_sig:
+                return self.method_sig[(ot, m)][1]
+            return None
+        return None
+
     # ---------- expressions ----------
     def expr(self, node, env):
-        """env: name -> ache type hint ('int','string','list','map',
-        struct name, ...) used for method dispatch."""
+        """env: name -> ache type hint used for method dispatch."""
         m = getattr(self, "e_" + type(node).__name__, None)
         if m is None:
             self.diag(node, "unsupported",
@@ -227,88 +473,168 @@ class Converter:
                           "float literal %r not supported" % r)
             return r if "." in r else r + ".0"
         if isinstance(v, str):
+            if "\x00" in v:
+                self.diag(node, "unsupported",
+                          "string literal containing NUL cannot be "
+                          "represented in an Ache string")
             return ache_str(v)
         self.diag(node, "unsupported", "unsupported constant %r" % (v,))
 
     def e_Name(self, node, env):
+        if node.id.startswith("__py_"):
+            self.diag(node, "reserved-name",
+                      "names starting with __py_ are reserved for "
+                      "converted helpers")
         if node.id in RESERVED and node.id not in env:
             self.diag(node, "reserved-name",
                       "name %r collides with an Ache builtin/keyword"
                       % node.id)
         return node.id
 
-    def binop(self, node, env):
+    def numeric(self, node, env, s=None, t=None):
+        """Expression string with bool widened to int (Python
+        arithmetic treats True as 1; Ache bool is not a number)."""
+        if s is None:
+            s = self.expr(node, env)
+        if t is None:
+            t = self.type_hint(node, env)
+        if t == "bool":
+            return "%s(%s)" % (self.helper("bool_int"), s)
+        return s
+
+    def binop(self, node, env, left_s=None, left_t=None):
         op = node.op
-        l = self.expr(node.left, env)
+        lt = left_t if left_t is not None else \
+            self.type_hint(node.left, env)
+        rt = self.type_hint(node.right, env)
+        l = left_s if left_s is not None else self.expr(node.left, env)
         r = self.expr(node.right, env)
+        ln = self.numeric(node.left, env, l, lt)
+        rn = self.numeric(node.right, env, r, rt)
         if isinstance(op, ast.Add):
-            return "(%s + %s)" % (l, r)
+            if lt == "string" and rt == "string":
+                return "(%s + %s)" % (l, r)
+            if is_list(lt) and lt == rt and \
+                    elem_of(lt) in ("int", "string"):
+                return "%s(%s, %s)" % (
+                    self.helper("concat_" + elem_of(lt)), l, r)
+            if lt in NUMERIC + ("bool",) and rt in NUMERIC + ("bool",):
+                return "(%s + %s)" % (ln, rn)
+            self.diag(node, "type-mismatch",
+                      "cannot prove + operands are both numbers, "
+                      "both strings, or same-type lists")
         if isinstance(op, ast.Sub):
-            return "(%s - %s)" % (l, r)
+            if lt in NUMERIC + ("bool",) and rt in NUMERIC + ("bool",):
+                return "(%s - %s)" % (ln, rn)
+            self.diag(node, "type-mismatch", "- needs numbers")
         if isinstance(op, ast.Mult):
-            # Python str * int / list * int: repeat() for strings.
-            lt = self.type_hint(node.left, env)
-            rt = self.type_hint(node.right, env)
-            if lt == "string" and rt == "int":
-                return "repeat(%s, %s)" % (l, r)
-            if rt == "string" and lt == "int":
-                return "repeat(%s, %s)" % (r, l)
-            if lt == "list" or rt == "list":
-                self.diag(node, "unsupported",
-                          "list repetition is not supported")
-            return "(%s * %s)" % (l, r)
+            if lt == "string" and rt in ("int", "bool"):
+                return "repeat(%s, %s)" % (l, rn)
+            if rt == "string" and lt in ("int", "bool"):
+                return "repeat(%s, %s)" % (r, ln)
+            if is_list(lt) and rt in ("int", "bool") and \
+                    elem_of(lt) in ("int", "string"):
+                return "%s(%s, %s)" % (
+                    self.helper("repeat_list_" + elem_of(lt)), l, rn)
+            if is_list(rt) and lt in ("int", "bool") and \
+                    elem_of(rt) in ("int", "string"):
+                return "%s(%s, %s)" % (
+                    self.helper("repeat_list_" + elem_of(rt)), r, ln)
+            if lt in NUMERIC + ("bool",) and rt in NUMERIC + ("bool",):
+                return "(%s * %s)" % (ln, rn)
+            self.diag(node, "type-mismatch",
+                      "cannot prove * operands (number*number, "
+                      "string*int, or list*int)")
         if isinstance(op, ast.Div):
-            # Python / is always float; Ache int/int truncates.
-            return "((%s) * 1.0 / (%s))" % (l, r)
-        if isinstance(op, ast.FloorDiv):
-            self.helpers.add("floordiv")
-            return "py_floordiv(%s, %s)" % (l, r)
-        if isinstance(op, ast.Mod):
-            lt = self.type_hint(node.left, env)
-            if lt == "string":
-                self.diag(node, "unsupported",
-                          "printf-style % formatting; use f-strings")
-            self.helpers.add("mod")
-            return "py_mod(%s, %s)" % (l, r)
-        if isinstance(op, ast.Pow):
-            if isinstance(node.right, ast.Constant) and \
-                    isinstance(node.right.value, int) and \
-                    0 <= node.right.value <= 8:
-                if node.right.value == 0:
-                    return "1"
-                return "(" + " * ".join([l] * node.right.value) + ")"
+            if lt in NUMERIC + ("bool",) and rt in NUMERIC + ("bool",):
+                # Python / is always float and raises on a zero
+                # divisor; Ache float division yields inf.
+                return "%s((%s) * 1.0, (%s) * 1.0)" % (
+                    self.helper("div"), ln, rn)
+            self.diag(node, "type-mismatch", "/ needs numbers")
+        if isinstance(op, (ast.FloorDiv, ast.Mod)):
+            if lt in ("int", "bool") and rt in ("int", "bool"):
+                h = "floordiv" if isinstance(op, ast.FloorDiv) else "mod"
+                return "%s(%s, %s)" % (self.helper(h), ln, rn)
             self.diag(node, "unsupported",
-                      "** only with a small non-negative int literal "
-                      "exponent")
-        if isinstance(op, ast.LShift):
-            return "(%s << %s)" % (l, r)
-        if isinstance(op, ast.RShift):
-            return "(%s >> %s)" % (l, r)
-        if isinstance(op, ast.BitAnd):
-            return "(%s & %s)" % (l, r)
-        if isinstance(op, ast.BitOr):
-            return "(%s | %s)" % (l, r)
-        if isinstance(op, ast.BitXor):
-            return "(%s ^ %s)" % (l, r)
+                      "float // and %% are not converted; int "
+                      "operands only")
+        if isinstance(op, ast.Pow):
+            exp = self.const_int(node.right)
+            if exp is not None and lt in NUMERIC + ("bool",):
+                if exp < 0:
+                    self.diag(node, "unsupported",
+                              "negative exponent yields float in "
+                              "Python; not converted")
+                if exp == 0:
+                    if self.is_pure(node.left) or left_s is not None:
+                        return "1.0" if lt == "float" else "1"
+                    h = "one_float" if lt == "float" else "one_int"
+                    return "%s(%s)" % (self.helper(h), ln)
+                if exp == 1:
+                    return ln
+                if exp <= 8:
+                    if not self.is_pure(node.left) and \
+                            left_s is None:
+                        self.diag(node, "side-effect",
+                                  "** would duplicate its base; "
+                                  "bind it to a variable first")
+                    return "(" + " * ".join([ln] * exp) + ")"
+                if lt in ("int", "bool"):
+                    return "%s(%s, %s)" % (
+                        self.helper("pow_int"), ln, r)
+                self.diag(node, "unsupported",
+                          "float ** with a large exponent")
+            if lt in ("int", "bool") and rt in ("int", "bool"):
+                return "%s(%s, %s)" % (self.helper("pow_int"), ln, rn)
+            self.diag(node, "unsupported",
+                      "** only for int base/exponent or a small "
+                      "non-negative int literal exponent")
+        if isinstance(op, (ast.LShift, ast.RShift, ast.BitAnd,
+                           ast.BitOr, ast.BitXor)):
+            if lt in ("int", "bool") and rt in ("int", "bool"):
+                sym = {ast.LShift: "<<", ast.RShift: ">>",
+                       ast.BitAnd: "&", ast.BitOr: "|",
+                       ast.BitXor: "^"}[type(op)]
+                return "(%s %s %s)" % (ln, sym, rn)
+            self.diag(node, "type-mismatch",
+                      "bit/shift operators need int operands")
         self.diag(node, "unsupported", "unsupported operator")
 
     e_BinOp = binop
 
     def e_UnaryOp(self, node, env):
-        v = self.expr(node.operand, env)
-        if isinstance(node.op, ast.USub):
-            return "(0 - %s)" % v if self.type_hint(node.operand, env) \
-                != "float" else "(0.0 - %s)" % v
-        if isinstance(node.op, ast.UAdd):
-            return v
+        t = self.type_hint(node.operand, env)
         if isinstance(node.op, ast.Not):
             return "(!%s)" % self.truthy(node.operand, env)
+        v = self.expr(node.operand, env)
+        if isinstance(node.op, ast.USub):
+            if t == "float":
+                return "(0.0 - %s)" % v
+            if t in ("int", "bool"):
+                return "(0 - %s)" % self.numeric(
+                    node.operand, env, v, t)
+            self.diag(node, "type-mismatch", "unary - needs a number")
+        if isinstance(node.op, ast.UAdd):
+            if t in NUMERIC:
+                return v
+            if t == "bool":
+                return self.numeric(node.operand, env, v, t)
+            self.diag(node, "type-mismatch", "unary + needs a number")
         if isinstance(node.op, ast.Invert):
-            return "(~%s)" % v
+            if t in ("int", "bool"):
+                return "(~%s)" % self.numeric(node.operand, env, v, t)
+            self.diag(node, "type-mismatch", "~ needs an int")
         self.diag(node, "unsupported", "unsupported unary operator")
 
     def truthy(self, node, env):
-        """Python truthiness -> Ache bool expression."""
+        """Python truthiness -> Ache bool expression. This is the
+        one context where and/or may become &&/||: the value itself
+        is not observed."""
+        if isinstance(node, ast.BoolOp):
+            joiner = " && " if isinstance(node.op, ast.And) else " || "
+            return "(" + joiner.join(
+                self.truthy(v, env) for v in node.values) + ")"
         t = self.type_hint(node, env)
         v = self.expr(node, env)
         if t == "bool":
@@ -317,11 +643,13 @@ class Converter:
             return "(%s != 0)" % v
         if t == "float":
             return "(%s != 0.0)" % v
-        if t in ("string", "list", "map"):
-            return "(len(%s) != 0)" % v if t != "map" else \
-                "(map_len(%s) != 0)" % v
-        # Unknown: only accept already-boolean shapes.
-        if isinstance(node, (ast.Compare, ast.BoolOp)) or \
+        if t == "string":
+            return "(len(%s) != 0)" % v
+        if is_list(t) or t == "keys":
+            return "(len(%s) != 0)" % v
+        if t == "map":
+            return "(map_len(%s) != 0)" % v
+        if isinstance(node, (ast.Compare,)) or \
                 (isinstance(node, ast.UnaryOp) and
                  isinstance(node.op, ast.Not)):
             return v
@@ -330,99 +658,141 @@ class Converter:
                   "explicitly (x != 0, len(x) > 0, ...)")
 
     def e_BoolOp(self, node, env):
-        joiner = " && " if isinstance(node.op, ast.And) else " || "
-        parts = [self.truthy(v, env) for v in node.values]
-        return "(" + joiner.join(parts) + ")"
+        # As a value, Python and/or return an operand, not a bool:
+        # `name or "anon"` is the string. Only an all-bool chain is
+        # a bool. Otherwise build a match, which evaluates the
+        # deciding operand once and the rest lazily; the deciding
+        # operand is emitted in both the scrutinee and an arm, so
+        # it must be pure.
+        ts = [self.type_hint(v, env) for v in node.values]
+        if all(t == "bool" for t in ts):
+            return self.truthy(node, env)
+        if len(set(ts)) != 1 or ts[0] is None or \
+                ts[0] in ("map", "keys") or ts[0] in self.classes:
+            self.diag(node, "ambiguous-type",
+                      "and/or as a value needs operands of one "
+                      "known scalar/list type; in a condition it "
+                      "is always fine")
+        for v in node.values[:-1]:
+            if not self.is_pure(v):
+                self.diag(v, "side-effect",
+                          "and/or as a value would duplicate this "
+                          "operand; bind it to a variable first")
+        result = self.expr(node.values[-1], env)
+        for v in reversed(node.values[:-1]):
+            cond = self.truthy(v, env)
+            val = self.expr(v, env)
+            if isinstance(node.op, ast.Or):
+                result = "(match %s { true => %s, false => %s })" % (
+                    cond, val, result)
+            else:
+                result = "(match %s { true => %s, false => %s })" % (
+                    cond, result, val)
+        return result
 
-    def e_Compare(self, node, env):
+    def e_IfExp(self, node, env):
+        a = self.type_hint(node.body, env)
+        b = self.type_hint(node.orelse, env)
+        if a is None or a != b or a in ("map", "keys") or \
+                a in self.classes:
+            self.diag(node, "ambiguous-type",
+                      "conditional expression needs branches of "
+                      "one known scalar/list type")
+        return "(match %s { true => %s, false => %s })" % (
+            self.truthy(node.test, env),
+            self.expr(node.body, env),
+            self.expr(node.orelse, env))
+
+    def compare_pair(self, node, left, op, right, env):
+        lt = self.type_hint(left, env)
+        rt = self.type_hint(right, env)
+        if isinstance(op, (ast.In, ast.NotIn)):
+            lv = self.expr(left, env)
+            rv = self.expr(right, env)
+            if rt == "string":
+                if lt not in (None, "string"):
+                    self.diag(node, "type-mismatch",
+                              "'in <string>' needs a string operand")
+                p = "contains(%s, %s)" % (rv, lv)
+            elif rt == "map":
+                if lt not in (None, "string"):
+                    self.diag(node, "type-mismatch",
+                              "dict keys are strings here")
+                p = "map_has(%s, %s)" % (rv, lv)
+            elif is_list(rt) or rt == "keys":
+                et = "string" if rt == "keys" else elem_of(rt)
+                if et not in ("int", "string") or \
+                        lt not in (None, et):
+                    self.diag(node, "type-mismatch",
+                              "list membership needs a matching "
+                              "int/string element type")
+                p = "%s(%s, %s)" % (
+                    self.helper("contains_" + et), rv, lv)
+            else:
+                self.diag(node, "unsupported",
+                          "'in' needs a string, dict or list on "
+                          "the right")
+            return "(!%s)" % p if isinstance(op, ast.NotIn) else p
+        if isinstance(op, (ast.Is, ast.IsNot)):
+            self.diag(node, "unsupported",
+                      "identity comparison (is/is not) has no Ache "
+                      "equivalent; use ==")
         ops = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<",
                ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
+        if type(op) not in ops:
+            self.diag(node, "unsupported", "unsupported comparison")
+        sym = ops[type(op)]
+        lv = self.expr(left, env)
+        rv = self.expr(right, env)
+        if lt == "string" and rt == "string":
+            if sym in ("==", "!="):
+                return "(%s %s %s)" % (lv, sym, rv)
+            # Ache has no string ordering; Python compares by
+            # codepoint, which is UTF-8 byte order.
+            return "(%s(%s, %s) %s 0)" % (
+                self.helper("str_cmp"), lv, rv, sym)
+        if is_list(lt) and lt == rt and sym in ("==", "!=") and \
+                elem_of(lt) in ("int", "string"):
+            p = "%s(%s, %s)" % (
+                self.helper("list_eq_" + elem_of(lt)), lv, rv)
+            return p if sym == "==" else "(!%s)" % p
+        if lt in NUMERIC + ("bool",) and rt in NUMERIC + ("bool",):
+            return "(%s %s %s)" % (
+                self.numeric(left, env, lv, lt), sym,
+                self.numeric(right, env, rv, rt))
+        if lt == "bool" and rt == "bool":
+            return "(%s %s %s)" % (lv, sym, rv)
+        self.diag(node, "type-mismatch",
+                  "cannot prove comparison operands have matching "
+                  "types (mixed-type comparisons are refused, "
+                  "not guessed)")
+
+    def e_Compare(self, node, env):
+        # A chained comparison reuses each middle operand; emitting
+        # it twice would duplicate its side effects.
+        for mid in node.comparators[:-1]:
+            if not self.is_pure(mid):
+                self.diag(mid, "side-effect",
+                          "chained comparison would evaluate this "
+                          "operand twice; bind it to a variable "
+                          "first")
         parts = []
         left = node.left
         for op, right in zip(node.ops, node.comparators):
-            if isinstance(op, (ast.In, ast.NotIn)):
-                rt = self.type_hint(right, env)
-                lv = self.expr(left, env)
-                rv = self.expr(right, env)
-                if rt == "string":
-                    p = "contains(%s, %s)" % (rv, lv)
-                elif rt == "map":
-                    p = "map_has(%s, %s)" % (rv, lv)
-                elif rt == "list":
-                    self.helpers.add("contains_int")
-                    p = "py_contains(%s, %s)" % (rv, lv)
-                else:
-                    self.diag(node, "unsupported",
-                              "'in' needs a string, dict or list on "
-                              "the right")
-                if isinstance(op, ast.NotIn):
-                    p = "(!%s)" % p
-                parts.append(p)
-            elif type(op) in ops:
-                parts.append("(%s %s %s)" % (
-                    self.expr(left, env), ops[type(op)],
-                    self.expr(right, env)))
-            else:
-                self.diag(node, "unsupported", "unsupported comparison")
+            parts.append(self.compare_pair(node, left, op, right, env))
             left = right
         return "(" + " && ".join(parts) + ")"
 
-    def type_hint(self, node, env):
-        if isinstance(node, ast.Constant):
-            return self.literal_type(node)
-        if isinstance(node, ast.Name):
-            return env.get(node.id)
-        if isinstance(node, ast.List):
-            return "list"
-        if isinstance(node, ast.Dict):
-            return "map"
-        if isinstance(node, ast.BinOp):
-            if isinstance(node.op, ast.Div):
-                return "float"
-            lt = self.type_hint(node.left, env)
-            rt = self.type_hint(node.right, env)
-            if lt == "string" or rt == "string":
-                return "string"
-            if lt == "float" or rt == "float":
-                return "float"
-            if lt == "int" and rt == "int":
-                return "int"
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            f = node.func.id
-            if f in ("len", "ord", "int"):
-                return "int"
-            if f in ("str", "chr"):
-                return "string"
-            if f == "float":
-                return "float"
-            if f in self.functions:
-                return self.functions[f][1]
-            if f in self.classes:
-                return f
-        if isinstance(node, ast.Call) and isinstance(
-                node.func, ast.Attribute):
-            m = node.func.attr
-            if m in ("split", "keys"):
-                return "list"
-            if m in ("upper", "lower", "strip", "join", "replace"):
-                return "string"
-            if m in ("find", "count", "get"):
-                return "int"
-            if m in ("startswith", "endswith"):
-                return "bool"
-        if isinstance(node, ast.JoinedStr):
-            return "string"
-        if isinstance(node, ast.Compare) or isinstance(node, ast.BoolOp):
-            return "bool"
-        return None
-
     def e_List(self, node, env):
         if not node.elts:
-            # Element type must come from later use; Ache needs a
-            # seed element. Emit [0] placeholder is wrong, so the
-            # caller (assignment) handles empty lists specially.
             self.diag(node, "empty-list",
                       "empty list needs an element type from context")
+        t = self.type_hint(node, env)
+        if not is_list(t) or elem_of(t) not in ("int", "string"):
+            self.diag(node, "unsupported-type",
+                      "list elements must be all int or all string "
+                      "(float/bool/nested/struct lists cannot "
+                      "build in Ache today)")
         vals = [self.expr(e, env) for e in node.elts]
         return "[" + ", ".join(vals) + "]"
 
@@ -435,194 +805,496 @@ class Converter:
         base = self.expr(node.value, env)
         sl = node.slice
         if isinstance(sl, ast.Slice):
-            if sl.step is not None:
-                self.diag(node, "unsupported", "slice step unsupported")
+            if sl.step is not None and self.const_int(sl.step) != 1:
+                self.diag(node, "unsupported",
+                          "slice step other than 1 is not converted")
             lo = self.expr(sl.lower, env) if sl.lower else "0"
-            if sl.upper:
-                hi = self.expr(sl.upper, env)
-            else:
-                hi = "len(%s)" % base
+            hi = self.expr(sl.upper, env) if sl.upper else "0"
+            has_hi = "true" if sl.upper else "false"
             if base_t == "string":
-                return "slice(%s, %s, %s)" % (base, lo, hi)
+                return "%s(%s, %s, %s, %s)" % (
+                    self.helper("str_slice"), base, lo, hi, has_hi)
+            if is_list(base_t) and elem_of(base_t) in ("int", "string"):
+                return "%s(%s, %s, %s, %s)" % (
+                    self.helper("list_slice_" + elem_of(base_t)),
+                    base, lo, hi, has_hi)
             self.diag(node, "unsupported",
-                      "list slicing unsupported; copy in a loop")
+                      "slicing needs a string or int/string list")
+        idx_t = self.type_hint(sl, env)
         idx = self.expr(sl, env)
         if base_t == "map":
+            if idx_t not in (None, "string"):
+                self.diag(node, "type-mismatch",
+                          "dict keys are strings here")
             return "map_get(%s, %s)" % (base, idx)
+        if idx_t not in (None, "int", "bool"):
+            self.diag(node, "type-mismatch", "index must be int")
+        idx = self.numeric(sl, env, idx, idx_t)
         if base_t == "string":
-            return "slice(%s, %s, %s + 1)" % (base, idx, idx)
-        return "%s[%s]" % (base, idx)
+            # Codepoint indexing, negative wraps: Ache slice() is
+            # bytes and traps on negative bounds.
+            return "%s(%s, %s)" % (self.helper("str_at"), base, idx)
+        if is_list(base_t) and elem_of(base_t) in ("int", "string"):
+            return "%s(%s, %s)" % (
+                self.helper("list_at_" + elem_of(base_t)), base, idx)
+        if base_t == "keys":
+            self.diag(node, "unsupported",
+                      "dict keys view is not subscriptable; "
+                      "iterate it or copy it to a list")
+        self.diag(node, "ambiguous-type",
+                  "cannot prove the indexed value is a string, "
+                  "list, or dict")
 
     def e_Attribute(self, node, env):
-        base = self.expr(node.value, env)
-        return "%s.%s" % (base, node.attr)
+        base_t = self.type_hint(node.value, env)
+        if base_t in self.classes and \
+                any(f == node.attr for f, _ in self.classes[base_t]):
+            return "%s.%s" % (self.expr(node.value, env), node.attr)
+        self.diag(node, "unsupported-attribute",
+                  "attribute .%s is not a known struct field"
+                  % node.attr)
+
+    def str_value(self, node, env):
+        """Python str(x) for a scalar, or refuse."""
+        t = self.type_hint(node, env)
+        v = self.expr(node, env)
+        if t == "string":
+            return v
+        if t == "int":
+            return "str(%s)" % v
+        if t == "float":
+            return "str_float(%s)" % v
+        if t == "bool":
+            return "%s(%s)" % (self.helper("bool_str"), v)
+        self.diag(node, "ambiguous-type",
+                  "cannot prove how to render this value as text "
+                  "(int/float/str/bool only)")
 
     def e_JoinedStr(self, node, env):
         parts = []
         for v in node.values:
             if isinstance(v, ast.Constant):
                 if v.value:
+                    if "\x00" in str(v.value):
+                        self.diag(node, "unsupported",
+                                  "f-string containing NUL")
                     parts.append(ache_str(str(v.value)))
             elif isinstance(v, ast.FormattedValue):
                 if v.format_spec is not None:
                     self.diag(node, "unsupported",
                               "f-string format specs unsupported")
-                t = self.type_hint(v.value, env)
-                e = self.expr(v.value, env)
-                if t == "string":
-                    parts.append(e)
-                elif t == "float":
-                    parts.append("str_float(%s)" % e)
-                elif t == "bool":
-                    parts.append('(%s ? "True" : "False")' % e
-                                 if False else
-                                 "py_bool_str(%s)" % e)
-                    self.helpers.add("bool_str")
-                else:
-                    parts.append("str(%s)" % e)
+                if v.conversion not in (-1, 115):  # none or !s
+                    self.diag(node, "unsupported",
+                              "f-string !r/!a conversion is not "
+                              "converted (repr quoting/escaping "
+                              "would be silently wrong); use !s "
+                              "or plain interpolation")
+                parts.append(self.str_value(v.value, env))
             else:
                 self.diag(node, "unsupported", "bad f-string part")
         if not parts:
             return '""'
         return "(" + " + ".join(parts) + ")"
 
-    def e_IfExp(self, node, env):
-        self.diag(node, "unsupported",
-                  "conditional expression; rewrite as if/else")
+    def check_call_args(self, node, env):
+        """Container arguments cannot cross a user function
+        boundary; struct/scalar arguments can (structs copy, and
+        callee mutation of a struct parameter is refused)."""
+        for a in node.args:
+            t = self.type_hint(a, env)
+            if is_list(t) or t in ("map", "keys"):
+                self.diag(a, "container-boundary",
+                          "passing a list/dict to a function "
+                          "cannot cross an Ache function boundary "
+                          "in this converter")
 
     def e_Call(self, node, env):
         if node.keywords:
-            self.diag(node, "unsupported", "keyword arguments")
+            self.diag(node, "unsupported",
+                      "keyword arguments are not converted")
         f = node.func
         if isinstance(f, ast.Attribute):
             return self.method_call(node, f, env)
         if not isinstance(f, ast.Name):
             self.diag(node, "unsupported", "unsupported call target")
         name = f.id
-        args = [self.expr(a, env) for a in node.args]
+        if name in env:
+            self.diag(node, "shadowed-name",
+                      "%r is a local variable here, not the "
+                      "builtin/function of the same name" % name)
+        args = node.args
         if name == "print":
-            if len(args) == 0:
+            self.need(node, args, 0, 1, "print")
+            if not args:
                 return 'print("")'
-            if len(args) > 1:
-                self.diag(node, "unsupported",
-                          "print with multiple arguments; use f-string")
-            t = self.type_hint(node.args[0], env)
-            if t == "bool":
-                self.helpers.add("bool_str")
-                return "print(py_bool_str(%s))" % args[0]
-            if t == "float":
-                # Ache print(float) is %g; str_float is shortest
-                # round-trip, matching Python repr.
-                return "print(str_float(%s))" % args[0]
-            return "print(%s)" % args[0]
+            t = self.type_hint(args[0], env)
+            if t == "string":
+                return "print(%s)" % self.expr(args[0], env)
+            if t == "int":
+                return "print(%s)" % self.expr(args[0], env)
+            # float: Ache print(float) is %g; str_float is the
+            # shortest round-trip form, matching Python repr.
+            # bool: Python prints True/False, Ache true/false.
+            return "print(%s)" % self.str_value(args[0], env)
         if name == "len":
-            t = self.type_hint(node.args[0], env)
+            self.need(node, args, 1, 1, "len")
+            t = self.type_hint(args[0], env)
+            v = self.expr(args[0], env)
+            if t == "string":
+                # Python len counts codepoints, Ache len bytes.
+                return "%s(%s)" % (self.helper("cp_len"), v)
+            if is_list(t) or t == "keys":
+                return "len(%s)" % v
             if t == "map":
-                return "map_len(%s)" % args[0]
-            return "len(%s)" % args[0]
+                return "map_len(%s)" % v
+            self.diag(node, "ambiguous-type",
+                      "cannot prove len() argument is a string, "
+                      "list, or dict")
         if name == "str":
-            t = self.type_hint(node.args[0], env) if node.args else None
-            if t == "float":
-                return "str_float(%s)" % args[0]
-            if t == "bool":
-                self.helpers.add("bool_str")
-                return "py_bool_str(%s)" % args[0]
-            if t == "string":
-                return args[0]
-            return "str(%s)" % args[0]
+            self.need(node, args, 0, 1, "str")
+            if not args:
+                return '""'
+            return self.str_value(args[0], env)
         if name == "int":
-            t = self.type_hint(node.args[0], env)
+            self.need(node, args, 0, 2, "int")
+            if not args:
+                return "0"
+            t = self.type_hint(args[0], env)
+            v = self.expr(args[0], env)
+            if len(args) == 2:
+                if t != "string":
+                    self.diag(node, "type-mismatch",
+                              "int(x, base) needs a string x")
+                bt = self.type_hint(args[1], env)
+                if bt not in (None, "int"):
+                    self.diag(node, "type-mismatch",
+                              "int base must be int")
+                return "%s(%s, %s)" % (
+                    self.helper("parse_int_base"), v,
+                    self.expr(args[1], env))
             if t == "string":
-                return "parse_int(%s)" % args[0]
+                return "%s(%s)" % (self.helper("parse_int"), v)
             if t == "float":
-                self.helpers.add("trunc")
-                return "py_trunc(%s)" % args[0]
-            return args[0]
+                # to_int truncates toward zero like Python;
+                # floor() returns float in Ache, so a helper
+                # returning floor(x) as int does not typecheck.
+                return "to_int(%s)" % v
+            if t == "bool":
+                return "%s(%s)" % (self.helper("bool_int"), v)
+            if t == "int":
+                return v
+            self.diag(node, "ambiguous-type",
+                      "cannot prove int() argument type")
         if name == "float":
-            t = self.type_hint(node.args[0], env)
+            self.need(node, args, 0, 1, "float")
+            if not args:
+                return "0.0"
+            t = self.type_hint(args[0], env)
+            v = self.expr(args[0], env)
             if t == "string":
-                return "parse_float(%s)" % args[0]
-            return "((%s) * 1.0)" % args[0]
+                return "%s(%s)" % (self.helper("parse_float"), v)
+            if t == "float":
+                return v
+            if t == "int":
+                return "to_float(%s)" % v
+            if t == "bool":
+                return "to_float(%s(%s))" % (
+                    self.helper("bool_int"), v)
+            self.diag(node, "ambiguous-type",
+                      "cannot prove float() argument type")
+        if name == "bool":
+            self.need(node, args, 0, 1, "bool")
+            if not args:
+                return "false"
+            return self.truthy(args[0], env)
         if name == "abs":
-            return "abs(%s)" % args[0]
+            self.need(node, args, 1, 1, "abs")
+            t = self.type_hint(args[0], env)
+            if t not in NUMERIC + ("bool",):
+                self.diag(node, "type-mismatch", "abs needs a number")
+            return "abs(%s)" % self.numeric(args[0], env)
         if name in ("min", "max"):
-            if len(args) != 2:
-                self.diag(node, "unsupported",
-                          "%s with %d args" % (name, len(args)))
-            return "%s(%s, %s)" % (name, args[0], args[1])
+            self.need(node, args, 2, 2, name)
+            ta = self.type_hint(args[0], env)
+            tb = self.type_hint(args[1], env)
+            if ta == "string" and tb == "string":
+                return "%s(%s, %s)" % (
+                    self.helper(name + "_str"),
+                    self.expr(args[0], env), self.expr(args[1], env))
+            if ta is not None and ta == tb and ta in NUMERIC:
+                return "%s(%s, %s)" % (
+                    name, self.expr(args[0], env),
+                    self.expr(args[1], env))
+            if ta in ("int", "bool") and tb in ("int", "bool"):
+                return "%s(%s, %s)" % (
+                    name, self.numeric(args[0], env),
+                    self.numeric(args[1], env))
+            self.diag(node, "type-mismatch",
+                      "%s needs two arguments of one known type "
+                      "(mixed int/float would change the result "
+                      "type)" % name)
         if name == "chr":
-            return "chr(%s)" % args[0]
+            self.need(node, args, 1, 1, "chr")
+            t = self.type_hint(args[0], env)
+            if t not in (None, "int"):
+                self.diag(node, "type-mismatch", "chr needs an int")
+            if self.const_int(args[0]) == 0:
+                self.diag(node, "unsupported",
+                          "chr(0) cannot be represented in an "
+                          "Ache string")
+            # Ache chr is one byte; Python chr is a codepoint.
+            return "%s(%s)" % (self.helper("chr"),
+                               self.expr(args[0], env))
         if name == "ord":
-            return "byte_at(%s, 0)" % args[0]
-        if name == "sum":
+            self.need(node, args, 1, 1, "ord")
+            t = self.type_hint(args[0], env)
+            if t not in (None, "string"):
+                self.diag(node, "type-mismatch", "ord needs a string")
+            # byte_at would give the first UTF-8 byte, not the
+            # codepoint, for any non-ASCII character.
+            return "%s(%s)" % (self.helper("ord"),
+                               self.expr(args[0], env))
+        if name in ("sum", "sorted", "reversed", "list", "dict",
+                    "set", "tuple", "range", "round", "repr",
+                    "input", "open", "enumerate", "zip", "map",
+                    "filter", "any", "all", "isinstance", "type"):
             self.diag(node, "unsupported",
-                      "sum() over a container; write the loop")
+                      "%s() is not converted; write it out "
+                      "explicitly" % name)
         if name in self.classes:
             fields = self.classes[name]
-            if len(args) != len(fields):
-                self.diag(node, "arity",
-                          "%s takes %d fields" % (name, len(fields)))
-            return "%s(%s)" % (name, ", ".join(args))
+            self.need(node, args, len(fields), len(fields), name)
+            self.check_call_args(node, env)
+            vals = [self.expr(a, env) for a in args]
+            return "%s(%s)" % (name, ", ".join(vals))
         if name in self.functions:
-            return "%s(%s)" % (name, ", ".join(args))
+            params, _ = self.functions[name]
+            self.need(node, args, len(params), len(params), name)
+            self.check_call_args(node, env)
+            vals = [self.expr(a, env) for a in args]
+            return "%s(%s)" % (name, ", ".join(vals))
         self.diag(node, "unknown-call",
                   "call to unknown function %r" % name)
 
+    def range_args(self, node, args, env, what):
+        """Optional start/end for find/count/startswith/... .
+        Returns (start_s, end_s, has_end_s); the helper normalizes
+        negative/clamped bounds in codepoint space."""
+        self.need(node, args, 1, 3, what)
+        for a in args[1:]:
+            if self.type_hint(a, env) not in (None, "int", "bool"):
+                self.diag(node, "type-mismatch",
+                          "%s range bounds must be int" % what)
+        start = self.expr(args[1], env) if len(args) > 1 else "0"
+        end = self.expr(args[2], env) if len(args) > 2 else "0"
+        return start, end, "true" if len(args) > 2 else "false"
+
     def method_call(self, node, f, env):
+        allowed_none = self.in_stmt_call
+        self.in_stmt_call = False
+        self.scope_declared = set()
+        self.module_declared = set()
         obj_t = self.type_hint(f.value, env)
-        obj = self.expr(f.value, env)
         m = f.attr
-        args = [self.expr(a, env) for a in node.args]
+        args = node.args
         # struct method
-        if obj_t in self.classes and (obj_t, m) in self.methods:
+        if obj_t in self.classes:
+            if (obj_t, m) not in self.methods:
+                self.diag(node, "unsupported-method",
+                          "method .%s() is not defined on %s"
+                          % (m, obj_t))
+            arity, _ = self.method_sig[(obj_t, m)]
+            self.need(node, args, arity, arity, "." + m)
+            self.check_call_args(node, env)
+            obj = self.expr(f.value, env)
+            vals = [self.expr(a, env) for a in args]
             return "%s(%s%s)" % (
                 self.methods[(obj_t, m)], obj,
-                (", " + ", ".join(args)) if args else "")
-        if m == "append":
-            return "push(%s, %s)" % (obj, args[0])
-        if m == "pop":
-            if args:
-                self.diag(node, "unsupported", "pop(index)")
-            return "pop(%s)" % obj
-        if m == "get" and obj_t == "map":
-            if len(args) == 2:
-                self.helpers.add("map_get_or")
-                return "(map_has(%s, %s) ? map_get(%s, %s) : %s)" % (
-                    obj, args[0], obj, args[0], args[1]) \
-                    if False else \
-                    "py_map_get_or(%s, %s, %s)" % (obj, args[0], args[1])
-            self.helpers.add("map_get_or")
-            return "py_map_get_or(%s, %s, 0)" % (obj, args[0])
-        if m == "keys" and obj_t == "map":
-            return "map_keys(%s)" % obj
-        if m == "split":
-            if not args:
-                return "fields(%s)" % obj
-            return "split(%s, %s)" % (obj, args[0])
-        if m == "join":
-            return "join(%s, %s)" % (args[0], obj)
-        if m == "upper":
-            return "upper(%s)" % obj
-        if m == "lower":
-            return "lower(%s)" % obj
-        if m == "strip":
-            return "trim(%s)" % obj
-        if m == "startswith":
-            return "starts_with(%s, %s)" % (obj, args[0])
-        if m == "endswith":
-            return "ends_with(%s, %s)" % (obj, args[0])
-        if m == "replace":
-            return "replace(%s, %s, %s)" % (obj, args[0], args[1])
-        if m == "find":
-            return "index_of(%s, %s)" % (obj, args[0])
-        if m == "count":
-            return "count(%s, %s)" % (obj, args[0])
-        if m == "sort":
-            if args:
-                self.diag(node, "unsupported", "sort with arguments")
-            return "sort(%s)" % obj
+                (", " + ", ".join(vals)) if vals else "")
+        if obj_t is None:
+            self.diag(node, "ambiguous-method",
+                      "cannot prove the receiver type of .%s(); "
+                      "annotate or bind it to a typed variable" % m)
+        obj = self.expr(f.value, env)
+        if obj_t == "string":
+            return self.str_method(node, obj, m, args, env)
+        if is_list(obj_t):
+            return self.list_method(node, f, obj, obj_t, m, args, env, allowed_none)
+        if obj_t == "map":
+            return self.map_method(node, f, obj, m, args, env)
+        if obj_t == "keys":
+            if m == "copy":
+                self.need(node, args, 0, 0, ".copy")
+                return "copy(%s)" % obj
+            self.diag(node, "unsupported-method",
+                      "dict keys view has no .%s() here; copy it "
+                      "to a list first if you need to mutate" % m)
         self.diag(node, "unsupported-method",
-                  "method .%s() is not supported" % m)
+                  "method .%s() on %s is not supported" % (m, obj_t))
+
+    def str_method(self, node, obj, m, args, env):
+        def arg_str(a, what):
+            if isinstance(a, ast.Tuple):
+                self.diag(node, "unsupported",
+                          "%s with a tuple argument is not "
+                          "converted" % what)
+            if self.type_hint(a, env) not in (None, "string"):
+                self.diag(node, "type-mismatch",
+                          "%s argument must be a string" % what)
+            return self.expr(a, env)
+
+        if m in ("split", "rsplit"):
+            self.need(node, args, 0, 2, "." + m)
+            maxsplit = "-1"
+            if len(args) == 2:
+                if self.type_hint(args[1], env) not in (None, "int"):
+                    self.diag(node, "type-mismatch",
+                              "maxsplit must be int")
+                maxsplit = self.expr(args[1], env)
+            if not args or (isinstance(args[0], ast.Constant) and
+                            args[0].value is None):
+                return "%s(%s, %s)" % (
+                    self.helper(m + "_ws"), obj, maxsplit)
+            if isinstance(args[0], ast.Constant) and \
+                    args[0].value == "":
+                self.diag(node, "empty-separator",
+                          "split with an empty separator raises "
+                          "ValueError in Python")
+            return "%s(%s, %s, %s)" % (
+                self.helper(m), obj, arg_str(args[0], m), maxsplit)
+        if m in ("strip", "lstrip", "rstrip"):
+            self.need(node, args, 0, 1, "." + m)
+            left = "true" if m != "rstrip" else "false"
+            right = "true" if m != "lstrip" else "false"
+            if not args or (isinstance(args[0], ast.Constant) and
+                            args[0].value is None):
+                return "%s(%s, %s, %s)" % (
+                    self.helper("strip"), obj, left, right)
+            # trim() would silently drop the chars argument.
+            return "%s(%s, %s, %s, %s)" % (
+                self.helper("strip_chars"), obj,
+                arg_str(args[0], m), left, right)
+        if m == "replace":
+            self.need(node, args, 2, 3, ".replace")
+            count = "-1"
+            if len(args) == 3:
+                if self.type_hint(args[2], env) not in (None, "int"):
+                    self.diag(node, "type-mismatch",
+                              "replace count must be int")
+                count = self.expr(args[2], env)
+            return "%s(%s, %s, %s, %s)" % (
+                self.helper("replace"), obj,
+                arg_str(args[0], m), arg_str(args[1], m), count)
+        if m in ("find", "rfind", "count", "index",
+                 "startswith", "endswith"):
+            sub = arg_str(args[0], m) if args else None
+            start, end, has_end = self.range_args(node, args, env, m)
+            return "%s(%s, %s, %s, %s, %s)" % (
+                self.helper(m), obj, sub, start, end, has_end)
+        if m == "join":
+            self.need(node, args, 1, 1, ".join")
+            t = self.type_hint(args[0], env)
+            if t not in ("list[string]", "keys"):
+                self.diag(node, "type-mismatch",
+                          "join needs a list of strings")
+            return "join(%s, %s)" % (self.expr(args[0], env), obj)
+        if m in ("upper", "lower"):
+            self.need(node, args, 0, 0, "." + m)
+            return "%s(%s)" % (m, obj)
+        self.diag(node, "unsupported-method",
+                  "string method .%s() is not supported" % m)
+
+    def list_method(self, node, f, obj, obj_t, m, args, env,
+                    allowed_none=False):
+        if m in ("append", "pop", "insert", "remove", "clear",
+                 "sort", "reverse"):
+            if not isinstance(f.value, ast.Name):
+                self.diag(node, "unsupported",
+                          "mutating list method .%s() needs the "
+                          "list bound to a variable" % m)
+            if m in ("append", "insert", "remove", "clear",
+                     "sort", "reverse") and not allowed_none:
+                self.diag(node, "none-value",
+                          "list.%s() returns None in Python; "
+                          "use it as a statement" % m)
+        et = elem_of(obj_t)
+        if m == "append":
+            self.need(node, args, 1, 1, ".append")
+            t = self.type_hint(args[0], env)
+            if t is not None and t != et:
+                self.diag(node, "type-mismatch",
+                          "appending %s to a list of %s" % (t, et))
+            return "push(%s, %s)" % (obj, self.expr(args[0], env))
+        if m == "pop":
+            self.need(node, args, 0, 1, ".pop")
+            if not args:
+                return "pop(%s)" % obj
+            self.diag(node, "unsupported",
+                      "pop(index) as a value cannot mutate "
+                      "through an Ache array parameter; use it "
+                      "as a statement or pop() for the last item")
+        if m in ("insert", "remove"):
+            self.diag(node, "unsupported",
+                      "list.%s() is only converted as a "
+                      "statement" % m)
+        if m in ("index", "count"):
+            self.need(node, args, 1, 1, "." + m)
+            return "%s(%s, %s)" % (
+                self.helper("list_%s_%s" % (m, et)), obj,
+                self.expr(args[0], env))
+        if m == "clear":
+            self.need(node, args, 0, 0, ".clear")
+            return "clear(%s)" % obj
+        if m == "sort":
+            self.need(node, args, 0, 0, ".sort")
+            # sort() is int arrays only; strings need sort_strings.
+            return "%s(%s)" % (
+                "sort" if et == "int" else "sort_strings", obj)
+        if m == "reverse":
+            self.need(node, args, 0, 0, ".reverse")
+            return "reverse(%s)" % obj
+        if m == "copy":
+            self.need(node, args, 0, 0, ".copy")
+            return "copy(%s)" % obj
+        self.diag(node, "unsupported-method",
+                  "list method .%s() is not supported" % m)
+
+    def map_method(self, node, f, obj, m, args, env):
+        if m == "get":
+            self.need(node, args, 1, 2, ".get")
+            if len(args) == 1:
+                self.diag(node, "unsupported",
+                          "dict.get(k) returns None for a missing "
+                          "key, which has no Ache equivalent; "
+                          "pass an explicit default")
+            # Inline match: map cannot cross a helper boundary.
+            # Receiver and key are emitted twice, so both pure.
+            if not self.is_pure(f.value) or \
+                    not self.is_pure(args[0]):
+                self.diag(node, "side-effect",
+                          "dict.get would duplicate its receiver "
+                          "or key; bind them to variables first")
+            key = self.expr(args[0], env)
+            default = self.expr(args[1], env)
+            return ("(match map_has(%s, %s) { true => "
+                    "map_get(%s, %s), false => %s })"
+                    % (obj, key, obj, key, default))
+        if m == "keys":
+            self.need(node, args, 0, 0, ".keys")
+            if isinstance(f.value, ast.Name) and \
+                    f.value.id in self.dict_order:
+                # Insertion order, not map_keys' sorted order.
+                return self.dict_order[f.value.id]
+            self.diag(node, "dict-order",
+                      "keys of a dict not bound to a variable "
+                      "have no tracked insertion order")
+        if m == "copy":
+            self.diag(node, "unsupported",
+                      "dict.copy() is only converted at an "
+                      "assignment site, where its key order can "
+                      "be copied too")
+        self.diag(node, "unsupported-method",
+                  "dict method .%s() is not supported" % m)
 
     # ---------- statements ----------
     def block(self, stmts, env, indent):
@@ -639,58 +1311,248 @@ class Converter:
                       "unsupported statement: %s" % type(node).__name__)
         return m(node, env, indent, pad)
 
+    def compatible(self, old, new):
+        if old is None or new is None or old == new:
+            return True
+        return {old, new} == {"keys", "list[string]"}
+
     def declare(self, name, value_node, env, pad, ann=None):
-        """First assignment -> let mut with type tracking."""
+        """First assignment -> let mut with type tracking; later
+        assignments must keep the same type (Ache bindings are
+        typed, Python names are not)."""
+        self.check_name(value_node, name)
+        t = self.type_hint(value_node, env)
+        old = env.get(name)
+        if name in env and not self.compatible(old, t):
+            self.diag(value_node, "type-change",
+                      "%r changes type from %s to %s; Ache "
+                      "bindings keep one type" % (name, old, t))
+        first = name not in self.scope_declared
+        self.scope_declared.add(name)
+
+        def bind(var, val):
+            return "%slet mut %s = %s" % (pad, var, val) if first \
+                else "%s%s = %s" % (pad, var, val)
+
+        # Dict literal: map plus its insertion-order key list.
         if isinstance(value_node, ast.Dict):
-            lines = ["%slet mut %s = map_new()" % (pad, name)]
+            if pad == "" and value_node.keys:
+                self.diag(value_node, "dict-literal",
+                          "module-level dict literal with entries "
+                          "needs initialization statements Ache "
+                          "top level cannot hold; start with {} "
+                          "and assign entries in the main guard")
+            order = self.dict_order.get(name)
+            lines = []
+            if order is None:
+                order = self.fresh("keys")
+            if order not in self.order_declared:
+                self.order_declared.add(order)
+                lines.append("%slet mut %s = split(\"\", \",\")"
+                             % (pad, order))
+            else:
+                lines.append("%s%s = split(\"\", \",\")" % (pad, order))
+            lines.insert(0, bind(name, "map_new()"))
             env[name] = "map"
+            self.dict_order[name] = order
+            self.keys_source.pop(name, None)
             for k, v in zip(value_node.keys, value_node.values):
                 if k is None:
-                    self.diag(value_node, "unsupported", "dict unpacking")
+                    self.diag(value_node, "unsupported",
+                              "dict unpacking")
+                if self.type_hint(k, env) not in (None, "string"):
+                    self.diag(k, "type-mismatch",
+                              "dict keys are strings here")
+                if self.type_hint(v, env) not in (None, "int"):
+                    self.diag(v, "type-mismatch",
+                              "dict values are int here")
+                kt = self.fresh("k")
+                lines.append("%slet %s = %s" % (
+                    pad, kt, self.expr(k, env)))
+                lines.append("%sif !map_has(%s, %s) {" % (pad, name, kt))
+                lines.append("%s    push(%s, %s)" % (pad, order, kt))
+                lines.append(pad + "}")
                 lines.append("%smap_set(%s, %s, %s)" % (
-                    pad, name, self.expr(k, env), self.expr(v, env)))
+                    pad, name, kt, self.expr(v, env)))
             return lines
+
+        # Dict alias / copy: key order aliases / copies with it.
+        src_dict = None
+        is_copy = False
+        if isinstance(value_node, ast.Name) and t == "map":
+            src_dict = value_node.id
+        if isinstance(value_node, ast.Call) and isinstance(
+                value_node.func, ast.Attribute) and \
+                value_node.func.attr == "copy" and \
+                isinstance(value_node.func.value, ast.Name) and \
+                self.type_hint(value_node.func.value, env) == "map":
+            src_dict = value_node.func.value.id
+            is_copy = True
+            self.need(value_node, value_node.args, 0, 0, ".copy")
+        if t == "map":
+            if src_dict is None or src_dict not in self.dict_order:
+                self.diag(value_node, "dict-order",
+                          "dict value has no tracked insertion "
+                          "order; bind dicts with a literal, an "
+                          "alias, or .copy()")
+            src_order = self.dict_order[src_dict]
+            order = self.dict_order.get(name)
+            lines = [bind(name, "copy(%s)" % src_dict if is_copy
+                          else src_dict)]
+            if order is None:
+                order = self.fresh("keys")
+            if order not in self.order_declared:
+                self.order_declared.add(order)
+                lines.append("%slet mut %s = %s" % (
+                    pad, order,
+                    "copy(%s)" % src_order if is_copy else src_order))
+            else:
+                lines.append("%s%s = %s" % (
+                    pad, order,
+                    "copy(%s)" % src_order if is_copy else src_order))
+            env[name] = "map"
+            self.dict_order[name] = order
+            self.keys_source.pop(name, None)
+            return lines
+
+        # Struct alias: Python aliases, Ache copies. A fresh
+        # constructor/function result has no other alias and is
+        # fine; anything else would silently diverge on mutation.
+        if t in self.classes and not isinstance(value_node, ast.Call):
+            self.diag(value_node, "struct-alias",
+                      "assigning a struct would alias in Python "
+                      "but copy in Ache; construct a new %s or "
+                      "copy fields explicitly" % t)
+
         if isinstance(value_node, ast.List) and not value_node.elts:
-            # Seed element type from annotation or refuse.
             seed = None
+            et = None
             if isinstance(ann, ast.Subscript) and \
                     isinstance(ann.slice, ast.Name):
-                seed = {"int": "0", "str": '""',
-                        "float": "0.0"}.get(ann.slice.id)
+                et = {"int": "int", "str": "string"}.get(ann.slice.id)
+                seed = {"int": "[]",
+                        "string": 'split("", ",")'}.get(et or "")
             if seed is None:
                 self.diag(value_node, "empty-list",
                           "empty list %r: annotate it, e.g. "
                           "%s: list[int] = []" % (name, name))
-            env[name] = "list"
-            return ["%slet mut %s = [%s]" % (pad, name, seed),
-                    "%sclear(%s)" % (pad, name)]
-        t = self.type_hint(value_node, env)
-        if isinstance(value_node, ast.List):
-            t = "list"
+            if name in env and not self.compatible(
+                    old, "list[%s]" % et):
+                self.diag(value_node, "type-change",
+                          "%r changes list element type" % name)
+            env[name] = "list[%s]" % et
+            self.keys_source.pop(name, None)
+            self.dict_order.pop(name, None)
+            return [bind(name, seed)]
+
+        if isinstance(ann, ast.Name) and ann.id in SCALARS and \
+                t is not None and t != SCALARS[ann.id]:
+            self.diag(value_node, "type-mismatch",
+                      "annotation %s does not match the value type "
+                      "%s" % (ann.id, t))
         v = self.expr(value_node, env)
-        if name not in env:
-            env[name] = t
-            return ["%slet mut %s = %s" % (pad, name, v)]
-        return ["%s%s = %s" % (pad, name, v)]
+        if is_list(t) and isinstance(value_node, (
+                ast.Call, ast.Subscript, ast.BinOp, ast.BoolOp,
+                ast.IfExp)):
+            # Array results are immutable bindings in Ache;
+            # copy() gives a mutable one Python lists expect.
+            v = "copy(%s)" % v
+        env[name] = t if t is not None else old
+        if t == "keys" and isinstance(value_node, ast.Call) and \
+                isinstance(value_node.func, ast.Attribute) and \
+                isinstance(value_node.func.value, ast.Name):
+            self.keys_source[name] = value_node.func.value.id
+        elif t != "keys":
+            self.keys_source.pop(name, None)
+        if t != "map":
+            self.dict_order.pop(name, None)
+        return [bind(name, v)]
 
     def s_Assign(self, node, env, indent, pad):
         if len(node.targets) != 1:
-            self.diag(node, "unsupported", "multiple assignment targets")
+            self.diag(node, "unsupported",
+                      "multiple assignment targets")
         t = node.targets[0]
         if isinstance(t, ast.Name):
             return self.declare(t.id, node.value, env, pad)
         if isinstance(t, ast.Subscript):
             base_t = self.type_hint(t.value, env)
-            base = self.expr(t.value, env)
-            idx = self.expr(t.slice, env)
-            v = self.expr(node.value, env)
+            if base_t == "keys":
+                self.diag(node, "unsupported",
+                          "dict keys view is read-only")
+            if base_t == "string":
+                self.diag(node, "unsupported",
+                          "strings are immutable")
+            if base_t != "map" and not (
+                    is_list(base_t) and
+                    elem_of(base_t) in ("int", "string")):
+                self.diag(node, "ambiguous-type",
+                          "cannot prove the assignment target is "
+                          "a list or dict")
+            # Python evaluates the value, then the target object,
+            # then the index/key, each once. Bind temps in that
+            # order so nothing is duplicated or reordered.
+            lines = []
+            val = self.expr(node.value, env)
+            if not self.is_pure(node.value):
+                vt = self.fresh("v")
+                lines.append("%slet %s = %s" % (pad, vt, val))
+                val = vt
             if base_t == "map":
-                return ["%smap_set(%s, %s, %s)" % (pad, base, idx, v)]
-            return ["%s%s[%s] = %s" % (pad, base, idx, v)]
+                if not isinstance(t.value, ast.Name) or \
+                        t.value.id not in self.dict_order:
+                    self.diag(node, "dict-order",
+                              "dict assignment needs a dict bound "
+                              "to a variable")
+                base = t.value.id
+                if self.type_hint(t.slice, env) not in (None, "string"):
+                    self.diag(node, "type-mismatch",
+                              "dict keys are strings here")
+                if self.type_hint(node.value, env) not in (None, "int"):
+                    self.diag(node, "type-mismatch",
+                              "dict values are int here")
+                kt = self.fresh("k")
+                lines.append("%slet %s = %s" % (
+                    pad, kt, self.expr(t.slice, env)))
+                order = self.dict_order[base]
+                lines.append("%sif !map_has(%s, %s) {" % (pad, base, kt))
+                lines.append("%s    push(%s, %s)" % (pad, order, kt))
+                lines.append(pad + "}")
+                lines.append("%smap_set(%s, %s, %s)" % (
+                    pad, base, kt, val))
+                return lines
+            if not isinstance(t.value, ast.Name):
+                self.diag(node, "unsupported",
+                          "item assignment needs the list bound "
+                          "to a variable")
+            base = t.value.id
+            if self.type_hint(t.slice, env) not in (None, "int", "bool"):
+                self.diag(node, "type-mismatch", "index must be int")
+            it = self.fresh("i")
+            lines.append("%slet %s = %s" % (
+                pad, it, self.numeric(t.slice, env)))
+            lines.append("%s%s[%s(%s, len(%s))] = %s" % (
+                pad, base, self.helper("norm_index"), it, base, val))
+            return lines
         if isinstance(t, ast.Attribute):
+            base_t = self.type_hint(t.value, env)
+            if not isinstance(t.value, ast.Name) or \
+                    base_t not in self.classes:
+                self.diag(node, "struct-alias",
+                          "field assignment needs a struct bound "
+                          "to a local variable; assigning through "
+                          "a temporary would mutate a copy")
+            if t.value.id in self.param_structs:
+                self.diag(node, "struct-mutation",
+                          "mutating struct parameter %r would be "
+                          "visible to the caller in Python but "
+                          "mutates a copy in Ache; return the new "
+                          "value instead" % t.value.id)
+            if not any(f == t.attr for f, _ in self.classes[base_t]):
+                self.diag(node, "unsupported-attribute",
+                          "no field .%s on %s" % (t.attr, base_t))
             return ["%s%s.%s = %s" % (
-                pad, self.expr(t.value, env), t.attr,
-                self.expr(node.value, env))]
+                pad, t.value.id, t.attr, self.expr(node.value, env))]
         self.diag(node, "unsupported", "unsupported assignment target")
 
     def s_AnnAssign(self, node, env, indent, pad):
@@ -703,23 +1565,114 @@ class Converter:
 
     def s_AugAssign(self, node, env, indent, pad):
         t = node.target
-        fake = ast.BinOp(left=ast.copy_location(
-            ast.Name(id=t.id, ctx=ast.Load()), t) if
-            isinstance(t, ast.Name) else t,
-            op=node.op, right=node.value)
-        ast.copy_location(fake, node)
-        v = self.expr(fake, env)
         if isinstance(t, ast.Name):
-            return ["%s%s = %s" % (pad, t.id, v)]
+            if t.id not in env:
+                self.diag(node, "ambiguous-type",
+                          "augmented assignment to unknown name %r"
+                          % t.id)
+            lt = env[t.id]
+            if is_list(lt) and isinstance(node.op, ast.Add):
+                # In-place extend: aliases must see the new
+                # elements, so push from a copy of the RHS
+                # (xs += xs doubles the original contents).
+                rt = self.type_hint(node.value, env)
+                if rt != lt:
+                    self.diag(node, "type-mismatch",
+                              "list += needs a list of the same "
+                              "element type")
+                rhs = self.fresh("rhs")
+                idx = self.fresh("i")
+                return [
+                    "%slet %s = copy(%s)" % (
+                        pad, rhs, self.expr(node.value, env)),
+                    "%slet mut %s = 0" % (pad, idx),
+                    "%swhile %s < len(%s) {" % (pad, idx, rhs),
+                    "%s    push(%s, %s[%s])" % (
+                        pad, t.id, rhs, idx),
+                    "%s    %s += 1" % (pad, idx),
+                    pad + "}",
+                ]
+            if is_list(lt) or lt in ("map", "keys"):
+                self.diag(node, "unsupported",
+                          "in-place %s on a container is not "
+                          "converted" % type(node.op).__name__)
+            fake = ast.BinOp(
+                left=ast.copy_location(
+                    ast.Name(id=t.id, ctx=ast.Load()), t),
+                op=node.op, right=node.value)
+            ast.copy_location(fake, node)
+            result_t = self.type_hint(fake, env)
+            if not self.compatible(lt, result_t):
+                self.diag(node, "type-change",
+                          "%r changes type from %s to %s" %
+                          (t.id, lt, result_t))
+            return ["%s%s = %s" % (
+                pad, t.id, self.binop(fake, env, left_s=t.id,
+                                      left_t=lt))]
         if isinstance(t, ast.Subscript):
-            base = self.expr(t.value, env)
-            idx = self.expr(t.slice, env)
-            if self.type_hint(t.value, env) == "map":
-                return ["%smap_set(%s, %s, %s)" % (pad, base, idx, v)]
-            return ["%s%s[%s] = %s" % (pad, base, idx, v)]
+            base_t = self.type_hint(t.value, env)
+            if base_t == "keys" or base_t == "string":
+                self.diag(node, "unsupported",
+                          "item assignment on an immutable value")
+            # Target object and index are evaluated once, before
+            # the RHS; bind them to temps.
+            lines = []
+            if base_t == "map":
+                if not isinstance(t.value, ast.Name) or \
+                        t.value.id not in self.dict_order:
+                    self.diag(node, "dict-order",
+                              "dict assignment needs a dict bound "
+                              "to a variable")
+                base = t.value.id
+                kt = self.fresh("k")
+                lines.append("%slet %s = %s" % (
+                    pad, kt, self.expr(t.slice, env)))
+                current = "map_get(%s, %s)" % (base, kt)
+                fake = ast.BinOp(left=t, op=node.op, right=node.value)
+                ast.copy_location(fake, node)
+                v = self.binop(fake, env, left_s=current, left_t="int")
+                lines.append("%smap_set(%s, %s, %s)" % (
+                    pad, base, kt, v))
+                return lines
+            if is_list(base_t) and elem_of(base_t) in ("int", "string"):
+                if not isinstance(t.value, ast.Name):
+                    self.diag(node, "unsupported",
+                              "item assignment needs the list "
+                              "bound to a variable")
+                base = t.value.id
+                it = self.fresh("i")
+                lines.append("%slet %s = %s" % (
+                    pad, it, self.numeric(t.slice, env)))
+                slot = "%s[%s(%s, len(%s))]" % (
+                    base, self.helper("norm_index"), it, base)
+                fake = ast.BinOp(left=t, op=node.op, right=node.value)
+                ast.copy_location(fake, node)
+                v = self.binop(fake, env, left_s=slot,
+                               left_t=elem_of(base_t))
+                lines.append("%s%s = %s" % (pad, slot, v))
+                return lines
+            self.diag(node, "ambiguous-type",
+                      "cannot prove the augmented assignment "
+                      "target is a list or dict")
         if isinstance(t, ast.Attribute):
-            return ["%s%s.%s = %s" % (
-                pad, self.expr(t.value, env), t.attr, v)]
+            base_t = self.type_hint(t.value, env)
+            if not isinstance(t.value, ast.Name) or \
+                    base_t not in self.classes:
+                self.diag(node, "struct-alias",
+                          "field assignment needs a struct bound "
+                          "to a local variable")
+            if t.value.id in self.param_structs:
+                self.diag(node, "struct-mutation",
+                          "mutating struct parameter %r would be "
+                          "visible to the caller in Python but "
+                          "mutates a copy in Ache" % t.value.id)
+            field_t = self.type_hint(t, env)
+            fake = ast.BinOp(left=t, op=node.op, right=node.value)
+            ast.copy_location(fake, node)
+            v = self.binop(fake, env,
+                           left_s="%s.%s" % (t.value.id, t.attr),
+                           left_t=field_t)
+            return ["%s%s.%s = %s" % (pad, t.value.id, t.attr, v)]
         self.diag(node, "unsupported", "augmented assignment target")
 
     def s_If(self, node, env, indent, pad):
@@ -745,77 +1698,286 @@ class Converter:
         lines.append(pad + "}")
         return lines
 
+    def check_dict_mutation(self, node, body, dict_name, order_var):
+        """Python raises RuntimeError if a dict changes size while
+        its keys are being iterated; refuse instead of diverging.
+        Value-only updates (d[k] += v) stay legal."""
+        aliases = {n for n, ov in self.dict_order.items()
+                   if ov == order_var}
+        aliases.add(dict_name)
+        for n in ast.walk(ast.Module(body=body, type_ignores=[])):
+            if isinstance(n, ast.Assign):
+                for t in n.targets:
+                    if isinstance(t, ast.Subscript) and \
+                            isinstance(t.value, ast.Name) and \
+                            t.value.id in aliases:
+                        self.diag(n, "mutate-during-iteration",
+                                  "assigning into %r while "
+                                  "iterating its keys raises "
+                                  "RuntimeError in Python; collect "
+                                  "the changes and apply them after "
+                                  "the loop" % dict_name)
+            if isinstance(n, ast.Call) and isinstance(
+                    n.func, ast.Attribute) and \
+                    isinstance(n.func.value, ast.Name) and \
+                    n.func.value.id in aliases and \
+                    n.func.attr in ("clear", "pop", "update",
+                                    "setdefault"):
+                self.diag(n, "mutate-during-iteration",
+                          "mutating %r while iterating its keys "
+                          "raises RuntimeError in Python" % dict_name)
+
     def s_For(self, node, env, indent, pad):
         if node.orelse:
             self.diag(node, "unsupported", "for/else")
         if not isinstance(node.target, ast.Name):
             self.diag(node, "unsupported", "tuple loop target")
         var = node.target.id
+        self.check_name(node, var)
         it = node.iter
-        if isinstance(it, ast.Call) and isinstance(it.func, ast.Name) \
-                and it.func.id == "range":
-            args = [self.expr(a, env) for a in it.args]
-            if len(args) == 1:
-                lo, hi, step = "0", args[0], None
-            elif len(args) == 2:
-                lo, hi, step = args[0], args[1], None
-            elif len(args) == 3:
-                lo, hi, step = args
+        old_var = env.get(var)
+        had_var = var in env
+        old_keys_src = self.keys_source.pop(var, None)
+
+        def body_lines(var_t):
+            env[var] = var_t
+            had_declared = var in self.scope_declared
+            self.scope_declared.add(var)
+            lines = self.block(node.body, env, indent + 1)
+            if not had_declared:
+                self.scope_declared.discard(var)
+            if had_var:
+                env[var] = old_var
             else:
-                self.diag(node, "unsupported", "range arity")
-            env[var] = "int"
-            if step is None or step == "1":
-                lines = ["%sfor %s in %s..%s {" % (pad, var, lo, hi)]
-                lines += self.block(node.body, env, indent + 1)
-                lines.append(pad + "}")
-                return lines
-            lines = ["%slet mut %s = %s" % (pad, var, lo)
-                     if var not in env else "%s%s = %s" % (pad, var, lo),
-                     "%swhile %s < %s {" % (pad, var, hi)]
-            lines += self.block(node.body, env, indent + 1)
-            lines.append("%s    %s += %s" % (pad, var, step))
+                env.pop(var, None)
+            if old_keys_src is not None:
+                self.keys_source[var] = old_keys_src
+            return lines
+
+        # range(...): bounds and step are evaluated once; the
+        # counter advances before the body so continue, negative
+        # steps, and assigning the loop variable all behave as in
+        # Python (a plain while with the increment at the end
+        # breaks all three).
+        if isinstance(it, ast.Call) and isinstance(it.func, ast.Name) \
+                and it.func.id == "range" and "range" not in env:
+            if it.keywords:
+                self.diag(node, "unsupported", "range keywords")
+            self.need(node, it.args, 1, 3, "range")
+            for a in it.args:
+                if self.type_hint(a, env) not in (None, "int", "bool"):
+                    self.diag(node, "type-mismatch",
+                              "range bounds must be int")
+            vals = [self.numeric(a, env) for a in it.args]
+            if len(vals) == 1:
+                lo, hi, step = "0", vals[0], "1"
+                step_const = 1
+            elif len(vals) == 2:
+                lo, hi, step = vals[0], vals[1], "1"
+                step_const = 1
+            else:
+                lo, hi, step = vals
+                step_const = self.const_int(it.args[2])
+            if step_const == 0:
+                self.diag(node, "range-step",
+                          "range step cannot be zero")
+            idx = self.fresh("i")
+            hi_t = self.fresh("hi")
+            step_t = self.fresh("step")
+            lines = ["%slet mut %s = %s" % (pad, idx, lo),
+                     "%slet %s = %s" % (pad, hi_t, hi),
+                     "%slet %s = %s" % (pad, step_t, step)]
+            if step_const is None:
+                lines += [
+                    "%sif %s == 0 {" % (pad, step_t),
+                    "%s    eprint(\"range step cannot be zero\")" % pad,
+                    "%s    exit(1)" % pad,
+                    pad + "}",
+                ]
+                cond = ("((%s > 0 && %s < %s) || "
+                        "(%s < 0 && %s > %s))"
+                        % (step_t, idx, hi_t, step_t, idx, hi_t))
+            elif step_const > 0:
+                cond = "(%s < %s)" % (idx, hi_t)
+            else:
+                cond = "(%s > %s)" % (idx, hi_t)
+            lines.append("%swhile %s {" % (pad, cond))
+            lines.append("%s    let mut %s = %s" % (pad, var, idx))
+            if step_const == 1:
+                lines.append("%s    %s += 1" % (pad, idx))
+            else:
+                lines.append(
+                    "%s    if %s > 0 && %s > 9223372036854775807 "
+                    "- %s { %s = %s } else if %s < 0 && %s < "
+                    "(0 - 9223372036854775807 - 1) - %s { %s = %s "
+                    "} else { %s += %s }"
+                    % (pad, step_t, idx, step_t, idx, hi_t,
+                       step_t, idx, step_t, idx, hi_t, idx, step_t))
+            lines += body_lines("int")
             lines.append(pad + "}")
             return lines
-        if isinstance(it, ast.Call) and isinstance(it.func, ast.Attribute) \
-                and it.func.attr == "keys":
-            obj = self.expr(it.func.value, env)
-            env[var] = "string"
-            lines = ["%sfor %s in map_keys(%s) {" % (pad, var, obj)]
-            lines += self.block(node.body, env, indent + 1)
-            lines.append(pad + "}")
-            return lines
+
         it_t = self.type_hint(it, env)
-        if it_t == "list":
-            env[var] = None
-            lines = ["%sfor %s in %s {" % (pad, var, self.expr(it, env))]
-            lines += self.block(node.body, env, indent + 1)
-            lines.append(pad + "}")
-            return lines
+        # Dict / keys iteration: insertion order via the parallel
+        # key list; size mutation during iteration is refused.
+        dict_name = None
+        order_var = None
+        if it_t == "map" and isinstance(it, ast.Name):
+            dict_name = it.id
+            order_var = self.dict_order.get(it.id)
+        elif it_t == "keys":
+            if isinstance(it, ast.Name):
+                dict_name = self.keys_source.get(it.id)
+                order_var = it.id
+            elif isinstance(it, ast.Call) and isinstance(
+                    it.func, ast.Attribute) and \
+                    isinstance(it.func.value, ast.Name):
+                dict_name = it.func.value.id
+                order_var = self.dict_order.get(dict_name)
+        if it_t in ("map", "keys"):
+            if order_var is None or dict_name is None:
+                self.diag(node, "dict-order",
+                          "iterating a dict needs it bound to a "
+                          "variable so insertion order is tracked")
+            self.check_dict_mutation(
+                node, node.body, dict_name,
+                self.dict_order.get(dict_name, order_var))
+            it_t = "list[string]"
+            iter_s = order_var
+        elif is_list(it_t) and elem_of(it_t) in ("int", "string"):
+            iter_s = self.expr(it, env)
+        elif it_t == "string":
+            iter_s = self.expr(it, env)
+        else:
+            self.diag(node, "unsupported",
+                      "for loop over this iterable; use range, a "
+                      "list, a string, a dict, or dict.keys()")
+
+        # Live index iteration: Ache for-in fixes the length at
+        # entry, Python list iteration sees appends/removals.
+        # The counter advances before the body so continue works.
+        it_v = self.fresh("it")
+        idx = self.fresh("i")
+        if it_t != "string" and isinstance(it, (
+                ast.Call, ast.Subscript, ast.BinOp, ast.BoolOp,
+                ast.IfExp)):
+            iter_s = "copy(%s)" % iter_s
+        lines = ["%slet mut %s = %s" % (pad, it_v, iter_s),
+                 "%slet mut %s = 0" % (pad, idx),
+                 "%swhile %s < len(%s) {" % (pad, idx, it_v)]
         if it_t == "string":
-            # iterate bytes as 1-char strings
-            s = self.expr(it, env)
-            idx = "__i_" + var
-            env[var] = "string"
-            lines = ["%sfor %s in 0..len(%s) {" % (pad, idx, s),
-                     "%s    let %s = slice(%s, %s, %s + 1)" % (
-                         pad, var, s, idx, idx)]
-            lines += self.block(node.body, env, indent + 1)
-            lines.append(pad + "}")
-            return lines
-        self.diag(node, "unsupported",
-                  "for loop over this iterable; use range, a list, "
-                  "a string or dict.keys()")
+            step_t = self.fresh("step")
+            lines.append("%s    let %s = %s(%s, %s)" % (
+                pad, step_t, self.helper("char_len"), it_v, idx))
+            lines.append("%s    let mut %s = slice(%s, %s, %s + %s)"
+                         % (pad, var, it_v, idx, idx, step_t))
+            lines.append("%s    %s += %s" % (pad, idx, step_t))
+            lines += body_lines("string")
+        else:
+            lines.append("%s    let mut %s = %s[%s]" % (
+                pad, var, it_v, idx))
+            lines.append("%s    %s += 1" % (pad, idx))
+            lines += body_lines(elem_of(it_t))
+        lines.append(pad + "}")
+        return lines
 
     def s_Return(self, node, env, indent, pad):
         if node.value is None:
             return [pad + "return"]
+        t = self.type_hint(node.value, env)
+        if is_list(t) or t in ("map", "keys"):
+            self.diag(node, "container-boundary",
+                      "returning a list/dict cannot cross an "
+                      "Ache function boundary in this converter")
+        if t in self.classes and isinstance(node.value, ast.Name) \
+                and node.value.id in self.param_structs:
+            self.diag(node, "struct-alias",
+                      "returning struct parameter %r would alias "
+                      "the caller's object in Python but copy in "
+                      "Ache" % node.value.id)
+        if t in self.classes and not isinstance(
+                node.value, (ast.Call, ast.Name)):
+            self.diag(node, "struct-alias",
+                      "returning a struct from here would alias "
+                      "in Python but copy in Ache")
         return ["%sreturn %s" % (pad, self.expr(node.value, env))]
 
     def s_Expr(self, node, env, indent, pad):
         if isinstance(node.value, ast.Constant) and \
                 isinstance(node.value.value, str):
             return []  # docstring
-        return [pad + self.expr(node.value, env)]
+        v = node.value
+        # insert/remove/pop(index) mutate the caller's list;
+        # Ache array parameters are immutable, so these inline
+        # at the statement site instead of using a helper.
+        if isinstance(v, ast.Call) and isinstance(
+                v.func, ast.Attribute) and isinstance(
+                v.func.value, ast.Name):
+            obj_t = self.type_hint(v.func.value, env)
+            m = v.func.attr
+            obj = v.func.value.id
+            if is_list(obj_t) and m == "insert":
+                self.need(v, v.args, 2, 2, ".insert")
+                idx = self.fresh("i")
+                return [
+                    "%slet mut %s = %s" % (
+                        pad, idx, self.numeric(v.args[0], env)),
+                    "%sif %s < 0 {" % (pad, idx),
+                    "%s    %s += len(%s)" % (pad, idx, obj),
+                    "%s    if %s < 0 {" % (pad, idx),
+                    "%s        %s = 0" % (pad, idx),
+                    pad + "    }",
+                    pad + "}",
+                    "%sif %s > len(%s) {" % (pad, idx, obj),
+                    "%s    %s = len(%s)" % (pad, idx, obj),
+                    pad + "}",
+                    "%sinsert(%s, %s, %s)" % (
+                        pad, obj, idx, self.expr(v.args[1], env)),
+                ]
+            if is_list(obj_t) and m == "remove":
+                self.need(v, v.args, 1, 1, ".remove")
+                idx = self.fresh("i")
+                found = self.fresh("found")
+                val = self.fresh("v")
+                return [
+                    "%slet %s = %s" % (
+                        pad, val, self.expr(v.args[0], env)),
+                    "%slet mut %s = 0" % (pad, idx),
+                    "%slet mut %s = false" % (pad, found),
+                    "%swhile %s < len(%s) {" % (pad, idx, obj),
+                    "%s    if %s[%s] == %s {" % (pad, obj, idx, val),
+                    "%s        remove_at(%s, %s)" % (pad, obj, idx),
+                    "%s        %s = true" % (pad, found),
+                    "%s        break" % pad,
+                    pad + "    }",
+                    "%s    %s += 1" % (pad, idx),
+                    pad + "}",
+                    "%sif !%s {" % (pad, found),
+                    "%s    eprint(\"list.remove(x): x not in "
+                    "list\")" % pad,
+                    "%s    exit(1)" % pad,
+                    pad + "}",
+                ]
+            if is_list(obj_t) and m == "pop" and len(v.args) == 1:
+                idx = self.fresh("i")
+                return [
+                    "%slet %s = %s(%s, len(%s))" % (
+                        pad, idx, self.helper("norm_index"),
+                        self.numeric(v.args[0], env), obj),
+                    "%sif %s < 0 || %s >= len(%s) {" % (
+                        pad, idx, idx, obj),
+                    "%s    eprint(\"pop index out of range\")" % pad,
+                    "%s    exit(1)" % pad,
+                    pad + "}",
+                    "%sremove_at(%s, %s)" % (pad, obj, idx),
+                ]
+        self.in_stmt_call = isinstance(v, ast.Call)
+        try:
+            return [pad + self.expr(v, env)]
+        finally:
+            self.in_stmt_call = False
+        self.scope_declared = set()
+        self.module_declared = set()
 
     def s_Break(self, node, env, indent, pad):
         return [pad + "break"]
@@ -827,60 +1989,102 @@ class Converter:
         return []
 
     # ---------- top level ----------
-    def convert_function(self, fn, self_type=None, out_name=None):
-        args = fn.args
-        if args.vararg or args.kwarg or args.kwonlyargs:
-            self.diag(fn, "unsupported", "*args/**kwargs")
-        params = list(args.args)
-        defaults = [None] * (len(params) - len(args.defaults)) + \
-            list(args.defaults)
-        env = {}
-        sig = []
-        start = 0
-        if self_type is not None:
-            if not params or params[0].arg != "self":
-                self.diag(fn, "unsupported", "method without self")
-            env["self"] = self_type
-            sig.append("self: %s" % self_type)
-            start = 1
-        ptypes = []
-        for arg, default in zip(params[start:], defaults[start:]):
-            if default is not None and not isinstance(
-                    default, ast.Constant):
-                self.diag(fn, "unsupported", "non-constant default")
-            t = self.infer_param(fn, arg, default)
-            env[arg.arg] = t
-            ptypes.append(t)
-            sig.append("%s: %s" % (arg.arg, t))
-        if any(d is not None for d in defaults[start:]):
-            self.diag(fn, "unsupported",
-                      "default parameter values; pass explicitly")
-        ret = self.infer_return(fn)
-        name = out_name or fn.name
-        if name in RESERVED:
-            self.diag(fn, "reserved-name",
-                      "function name %r is reserved in Ache" % name)
-        self.functions[name] = (ptypes, ret)
-        header = "fn %s(%s)%s {" % (
-            name, ", ".join(sig), (" -> " + ret) if ret else "")
-        # Ache parameters are immutable; shadow any parameter the
-        # body reassigns with a mutable copy of itself.
-        assigned = set()
+    def assigned_names(self, fn):
+        names = set()
         for n in ast.walk(fn):
             if isinstance(n, ast.Assign):
                 for t in n.targets:
                     if isinstance(t, ast.Name):
-                        assigned.add(t.id)
-            if isinstance(n, ast.AugAssign) and \
-                    isinstance(n.target, ast.Name):
-                assigned.add(n.target.id)
-        shadow = ["    let mut %s = %s" % (a, a)
-                  for a in env if a in assigned and a != "self"]
-        body = shadow + self.block(fn.body, env, 1)
-        if ret and not any(isinstance(n, ast.Return)
-                           for n in ast.walk(fn)):
-            self.diag(fn, "missing-return", "no return statement")
-        return [header] + body + ["}", ""]
+                        names.add(t.id)
+            elif isinstance(n, (ast.AnnAssign, ast.AugAssign)):
+                if isinstance(n.target, ast.Name):
+                    names.add(n.target.id)
+            elif isinstance(n, ast.For):
+                if isinstance(n.target, ast.Name):
+                    names.add(n.target.id)
+        return names
+
+    def convert_function(self, fn, self_type=None, out_name=None):
+        if fn.decorator_list:
+            self.diag(fn, "unsupported", "decorators")
+        args = fn.args
+        if args.vararg or args.kwarg or args.kwonlyargs or \
+                args.posonlyargs:
+            self.diag(fn, "unsupported",
+                      "*args/**kwargs/keyword-only/positional-only")
+        params = list(args.args)
+        defaults = [None] * (len(params) - len(args.defaults)) + \
+            list(args.defaults)
+        # Globals are readable unless the function assigns the name
+        # (then Python makes it a local throughout).
+        assigned = self.assigned_names(fn)
+        env = {k: v for k, v in self.module_env.items()
+               if k not in assigned}
+        saved_declared = self.scope_declared
+        self.scope_declared = {a.arg for a in params}
+        saved_order = self.dict_order
+        saved_keys = self.keys_source
+        saved_params = self.param_structs
+        saved_self = self.self_type
+        self.dict_order = {k: v for k, v in self.module_order.items()
+                           if k not in assigned}
+        self.keys_source = {}
+        self.param_structs = set()
+        self.self_type = self_type
+        try:
+            sig = []
+            start = 0
+            if self_type is not None:
+                if not params or params[0].arg != "self":
+                    self.diag(fn, "unsupported", "method without self")
+                env["self"] = self_type
+                self.param_structs.add("self")
+                sig.append("self: %s" % self_type)
+                start = 1
+            ptypes = []
+            for arg, default in zip(params[start:], defaults[start:]):
+                self.check_name(fn, arg.arg)
+                if default is not None and not isinstance(
+                        default, ast.Constant):
+                    self.diag(fn, "unsupported",
+                              "non-constant default")
+                t = self.infer_param(fn, arg, default)
+                env[arg.arg] = t
+                if t in self.classes:
+                    self.param_structs.add(arg.arg)
+                ptypes.append(t)
+                sig.append("%s: %s" % (arg.arg, t))
+            if any(d is not None for d in defaults[start:]):
+                self.diag(fn, "unsupported",
+                          "default parameter values; pass explicitly")
+            ret = self.infer_return(fn, env)
+            name = out_name or fn.name
+            self.check_name(fn, name)
+            if name.startswith("__py_"):
+                self.diag(fn, "reserved-name",
+                          "names starting with __py_ are reserved")
+            self.functions[name] = (ptypes, ret)
+            if self_type is not None:
+                self.method_sig[(self_type, fn.name)] = \
+                    (len(ptypes), ret)
+            header = "fn %s(%s)%s {" % (
+                name, ", ".join(sig), (" -> " + ret) if ret else "")
+            # Ache parameters are immutable; shadow any parameter
+            # the body reassigns with a mutable copy of itself.
+            param_names = [a.arg for a in params[start:]]
+            shadow = ["    let mut %s = %s" % (a, a)
+                      for a in param_names if a in assigned]
+            body = shadow + self.block(fn.body, env, 1)
+            if ret and not any(isinstance(n, ast.Return)
+                               for n in ast.walk(fn)):
+                self.diag(fn, "missing-return", "no return statement")
+            return [header] + body + ["}", ""]
+        finally:
+            self.scope_declared = saved_declared
+            self.dict_order = saved_order
+            self.keys_source = saved_keys
+            self.param_structs = saved_params
+            self.self_type = saved_self
 
     def convert_class(self, node):
         if node.bases or node.keywords or node.decorator_list:
@@ -913,7 +2117,10 @@ class Converter:
                     isinstance(s.targets[0].value, ast.Name) and \
                     s.targets[0].value.id == "self":
                 fname = s.targets[0].attr
-                # field type from the matching __init__ parameter
+                if any(f == fname for f, _ in fields):
+                    self.diag(s, "unsupported",
+                              "field %r assigned twice in __init__"
+                              % fname)
                 ftype = None
                 if isinstance(s.value, ast.Name):
                     for a in init.args.args[1:]:
@@ -921,10 +2128,13 @@ class Converter:
                             ftype = self.ann_type(init, a.annotation)
                 if ftype is None:
                     ftype = self.literal_type(s.value)
-                if ftype is None:
+                if ftype is None or ftype in self.classes:
                     self.diag(s, "ambiguous-type",
-                              "cannot infer type of field %r; annotate "
-                              "the __init__ parameter" % fname)
+                              "cannot infer a scalar type for "
+                              "field %r; annotate the __init__ "
+                              "parameter (struct fields would "
+                              "alias in Python but copy in Ache)"
+                              % fname)
                 fields.append((fname, ftype))
             elif isinstance(s, ast.Expr) and isinstance(
                     s.value, ast.Constant):
@@ -933,6 +2143,13 @@ class Converter:
                 self.diag(s, "unsupported",
                           "__init__ may only assign self.field = param")
         self.classes[node.name] = fields
+        for m in methods:
+            self.methods[(node.name, m.name)] = \
+                "%s_%s" % (node.name, m.name)
+            self.method_sig.setdefault(
+                (node.name, m.name),
+                (len(m.args.args) - 1,
+                 self.ann_type(m, m.returns)))
         lines = ["struct %s {" % node.name]
         for i, (fname, ftype) in enumerate(fields):
             comma = "," if i < len(fields) - 1 else ""
@@ -946,8 +2163,15 @@ class Converter:
         return lines
 
     HELPERS = {
+        "trap": [
+            "fn __py_trap(msg: string) {",
+            "    eprint(msg)",
+            "    exit(1)",
+            "}",
+            "",
+        ],
         "floordiv": [
-            "fn py_floordiv(a: int, b: int) -> int {",
+            "fn __py_floordiv(a: int, b: int) -> int {",
             "    let q = a / b",
             "    if (a % b != 0) && ((a < 0) != (b < 0)) {",
             "        return q - 1",
@@ -957,7 +2181,7 @@ class Converter:
             "",
         ],
         "mod": [
-            "fn py_mod(a: int, b: int) -> int {",
+            "fn __py_mod(a: int, b: int) -> int {",
             "    let r = a % b",
             "    if (r != 0) && ((r < 0) != (b < 0)) {",
             "        return r + b",
@@ -966,17 +2190,17 @@ class Converter:
             "}",
             "",
         ],
-        "trunc": [
-            "fn py_trunc(x: float) -> int {",
-            "    if x >= 0.0 {",
-            "        return floor(x)",
+        "div": [
+            "fn __py_div(a: float, b: float) -> float {",
+            "    if b == 0.0 {",
+            "        __py_trap(\"division by zero\")",
             "    }",
-            "    return 0 - floor(0.0 - x)",
+            "    return a / b",
             "}",
             "",
         ],
         "bool_str": [
-            "fn py_bool_str(b: bool) -> string {",
+            "fn __py_bool_str(b: bool) -> string {",
             "    if b {",
             "        return \"True\"",
             "    }",
@@ -984,19 +2208,1157 @@ class Converter:
             "}",
             "",
         ],
-        "map_get_or": [
-            "fn py_map_get_or(m: int, k: string, d: int) -> int {",
-            "    return d",
+        "bool_int": [
+            "fn __py_bool_int(b: bool) -> int {",
+            "    if b {",
+            "        return 1",
+            "    }",
+            "    return 0",
             "}",
             "",
         ],
-        "contains_int": [
-            "fn py_contains(xs: int, v: int) -> bool {",
-            "    return false",
+        "one_int": [
+            "fn __py_one_int(x: int) -> int {",
+            "    return 1",
+            "}",
+            "",
+        ],
+        "one_float": [
+            "fn __py_one_float(x: float) -> float {",
+            "    return 1.0",
+            "}",
+            "",
+        ],
+        "pow_int": [
+            "fn __py_pow_int(base: int, exp: int) -> int {",
+            "    if exp < 0 {",
+            "        __py_trap(\"negative exponent\")",
+            "    }",
+            "    let mut r = 1",
+            "    let mut e = exp",
+            "    let mut b = base",
+            "    while e > 0 {",
+            "        if e % 2 == 1 {",
+            "            r = r * b",
+            "        }",
+            "        e = e / 2",
+            "        if e > 0 {",
+            "            b = b * b",
+            "        }",
+            "    }",
+            "    return r",
+            "}",
+            "",
+        ],
+        "char_len": [
+            "fn __py_char_len(s: string, i: int) -> int {",
+            "    let b = byte_at(s, i)",
+            "    if b < 192 {",
+            "        return 1",
+            "    }",
+            "    if b < 224 {",
+            "        return 2",
+            "    }",
+            "    if b < 240 {",
+            "        return 3",
+            "    }",
+            "    return 4",
+            "}",
+            "",
+        ],
+        "cp_len": [
+            "fn __py_cp_len(s: string) -> int {",
+            "    let mut n = 0",
+            "    let mut i = 0",
+            "    while i < len(s) {",
+            "        let b = byte_at(s, i)",
+            "        if b < 128 || b >= 192 {",
+            "            n += 1",
+            "        }",
+            "        i += 1",
+            "    }",
+            "    return n",
+            "}",
+            "",
+        ],
+        "cp_prefix": [
+            "fn __py_cp_prefix(s: string, pos: int) -> int {",
+            "    let mut n = 0",
+            "    let mut i = 0",
+            "    while i < pos {",
+            "        let b = byte_at(s, i)",
+            "        if b < 128 || b >= 192 {",
+            "            n += 1",
+            "        }",
+            "        i += 1",
+            "    }",
+            "    return n",
+            "}",
+            "",
+        ],
+        "cp_to_byte": [
+            "fn __py_cp_to_byte(s: string, cp: int) -> int {",
+            "    let mut i = 0",
+            "    let mut n = 0",
+            "    while n < cp {",
+            "        i += __py_char_len(s, i)",
+            "        n += 1",
+            "    }",
+            "    return i",
+            "}",
+            "",
+        ],
+        "ord": [
+            "fn __py_ord(s: string) -> int {",
+            "    if len(s) == 0 {",
+            "        __py_trap(\"ord() expected a character\")",
+            "    }",
+            "    let n = __py_char_len(s, 0)",
+            "    if len(s) != n {",
+            "        __py_trap(\"ord() expected a single character\")",
+            "    }",
+            "    let b0 = byte_at(s, 0)",
+            "    if n == 1 {",
+            "        return b0",
+            "    }",
+            "    let mut cp = b0 & 31",
+            "    if n == 3 {",
+            "        cp = b0 & 15",
+            "    }",
+            "    if n == 4 {",
+            "        cp = b0 & 7",
+            "    }",
+            "    let mut i = 1",
+            "    while i < n {",
+            "        let b = byte_at(s, i)",
+            "        if (b & 192) != 128 {",
+            "            __py_trap(\"ord() invalid utf-8\")",
+            "        }",
+            "        cp = (cp << 6) | (b & 63)",
+            "        i += 1",
+            "    }",
+            "    if cp > 1114111 || (cp >= 55296 && cp <= 57343) {",
+            "        __py_trap(\"ord() invalid codepoint\")",
+            "    }",
+            "    return cp",
+            "}",
+            "",
+        ],
+        "chr": [
+            "fn __py_chr(n: int) -> string {",
+            "    if n < 1 || n > 1114111 || "
+            "(n >= 55296 && n <= 57343) {",
+            "        __py_trap(\"chr() arg not in range\")",
+            "    }",
+            "    if n < 128 {",
+            "        return chr(n)",
+            "    }",
+            "    if n < 2048 {",
+            "        return chr(192 | (n >> 6)) + "
+            "chr(128 | (n & 63))",
+            "    }",
+            "    if n < 65536 {",
+            "        return chr(224 | (n >> 12)) + "
+            "chr(128 | ((n >> 6) & 63)) + chr(128 | (n & 63))",
+            "    }",
+            "    return chr(240 | (n >> 18)) + "
+            "chr(128 | ((n >> 12) & 63)) + "
+            "chr(128 | ((n >> 6) & 63)) + chr(128 | (n & 63))",
+            "}",
+            "",
+        ],
+        "str_at": [
+            "fn __py_str_at(s: string, i: int) -> string {",
+            "    let n = __py_cp_len(s)",
+            "    let mut idx = i",
+            "    if idx < 0 {",
+            "        idx += n",
+            "    }",
+            "    if idx < 0 || idx >= n {",
+            "        __py_trap(\"string index out of range\")",
+            "    }",
+            "    let pos = __py_cp_to_byte(s, idx)",
+            "    return slice(s, pos, pos + __py_char_len(s, pos))",
+            "}",
+            "",
+        ],
+        "slice_bound": [
+            "fn __py_slice_bound(i: int, n: int) -> int {",
+            "    let mut v = i",
+            "    if v < 0 {",
+            "        v += n",
+            "        if v < 0 {",
+            "            return 0",
+            "        }",
+            "    }",
+            "    if v > n {",
+            "        return n",
+            "    }",
+            "    return v",
+            "}",
+            "",
+        ],
+        "str_slice": [
+            "fn __py_str_slice(s: string, lo: int, hi: int, "
+            "has_hi: bool) -> string {",
+            "    let n = __py_cp_len(s)",
+            "    let a = __py_slice_bound(lo, n)",
+            "    let mut b = n",
+            "    if has_hi {",
+            "        b = __py_slice_bound(hi, n)",
+            "    }",
+            "    if b < a {",
+            "        b = a",
+            "    }",
+            "    return slice(s, __py_cp_to_byte(s, a), "
+            "__py_cp_to_byte(s, b))",
+            "}",
+            "",
+        ],
+        "norm_index": [
+            "fn __py_norm_index(i: int, n: int) -> int {",
+            "    if i < 0 {",
+            "        return i + n",
+            "    }",
+            "    return i",
+            "}",
+            "",
+        ],
+        "range_norm": [
+            "fn __py_range_lo(start: int, n: int) -> int {",
+            "    let mut v = start",
+            "    if v < 0 {",
+            "        v += n",
+            "        if v < 0 {",
+            "            return 0",
+            "        }",
+            "    }",
+            "    return v",
+            "}",
+            "",
+            "fn __py_range_hi(end: int, n: int, has_end: bool) "
+            "-> int {",
+            "    if !has_end {",
+            "        return n",
+            "    }",
+            "    let mut v = end",
+            "    if v < 0 {",
+            "        v += n",
+            "        if v < 0 {",
+            "            return 0",
+            "        }",
+            "    }",
+            "    if v > n {",
+            "        return n",
+            "    }",
+            "    return v",
+            "}",
+            "",
+        ],
+        "find": [
+            "fn __py_find(s: string, sub: string, start: int, "
+            "end: int, has_end: bool) -> int {",
+            "    let n = __py_cp_len(s)",
+            "    let a = __py_range_lo(start, n)",
+            "    let b = __py_range_hi(end, n, has_end)",
+            "    if a > n || b < a {",
+            "        return 0 - 1",
+            "    }",
+            "    let seg = slice(s, __py_cp_to_byte(s, a), "
+            "__py_cp_to_byte(s, b))",
+            "    let hit = index_of(seg, sub)",
+            "    if hit < 0 {",
+            "        return 0 - 1",
+            "    }",
+            "    return a + __py_cp_prefix(seg, hit)",
+            "}",
+            "",
+        ],
+        "rfind": [
+            "fn __py_rfind(s: string, sub: string, start: int, "
+            "end: int, has_end: bool) -> int {",
+            "    let n = __py_cp_len(s)",
+            "    let a = __py_range_lo(start, n)",
+            "    let b = __py_range_hi(end, n, has_end)",
+            "    if a > n || b < a {",
+            "        return 0 - 1",
+            "    }",
+            "    let seg = slice(s, __py_cp_to_byte(s, a), "
+            "__py_cp_to_byte(s, b))",
+            "    let hit = last_index_of(seg, sub)",
+            "    if hit < 0 {",
+            "        return 0 - 1",
+            "    }",
+            "    return a + __py_cp_prefix(seg, hit)",
+            "}",
+            "",
+        ],
+        "index": [
+            "fn __py_index(s: string, sub: string, start: int, "
+            "end: int, has_end: bool) -> int {",
+            "    let r = __py_find(s, sub, start, end, has_end)",
+            "    if r < 0 {",
+            "        __py_trap(\"substring not found\")",
+            "    }",
+            "    return r",
+            "}",
+            "",
+        ],
+        "count": [
+            "fn __py_count(s: string, sub: string, start: int, "
+            "end: int, has_end: bool) -> int {",
+            "    let n = __py_cp_len(s)",
+            "    let a = __py_range_lo(start, n)",
+            "    let b = __py_range_hi(end, n, has_end)",
+            "    if a > n || b < a {",
+            "        return 0",
+            "    }",
+            "    let seg = slice(s, __py_cp_to_byte(s, a), "
+            "__py_cp_to_byte(s, b))",
+            "    if len(sub) == 0 {",
+            "        return __py_cp_len(seg) + 1",
+            "    }",
+            "    return count(seg, sub)",
+            "}",
+            "",
+        ],
+        "startswith": [
+            "fn __py_startswith(s: string, p: string, start: int, "
+            "end: int, has_end: bool) -> bool {",
+            "    let n = __py_cp_len(s)",
+            "    let a = __py_range_lo(start, n)",
+            "    let b = __py_range_hi(end, n, has_end)",
+            "    if a > n || b < a {",
+            "        return false",
+            "    }",
+            "    let seg = slice(s, __py_cp_to_byte(s, a), "
+            "__py_cp_to_byte(s, b))",
+            "    return starts_with(seg, p)",
+            "}",
+            "",
+        ],
+        "endswith": [
+            "fn __py_endswith(s: string, p: string, start: int, "
+            "end: int, has_end: bool) -> bool {",
+            "    let n = __py_cp_len(s)",
+            "    let a = __py_range_lo(start, n)",
+            "    let b = __py_range_hi(end, n, has_end)",
+            "    if a > n || b < a {",
+            "        return false",
+            "    }",
+            "    let seg = slice(s, __py_cp_to_byte(s, a), "
+            "__py_cp_to_byte(s, b))",
+            "    return ends_with(seg, p)",
+            "}",
+            "",
+        ],
+        "replace": [
+            "fn __py_replace(s: string, pat: string, "
+            "repl: string, cnt: int) -> string {",
+            "    if cnt == 0 {",
+            "        return s",
+            "    }",
+            "    let mut out = \"\"",
+            "    if len(pat) == 0 {",
+            "        let mut done = 0",
+            "        let mut i = 0",
+            "        while i <= len(s) {",
+            "            let boundary = i == 0 || i == len(s) || "
+            "byte_at(s, i) < 128 || byte_at(s, i) >= 192",
+            "            if boundary && (cnt < 0 || done < cnt) {",
+            "                out += repl",
+            "                done += 1",
+            "            }",
+            "            if i < len(s) {",
+            "                out += slice(s, i, i + 1)",
+            "            }",
+            "            i += 1",
+            "        }",
+            "        return out",
+            "    }",
+            "    let mut pos = 0",
+            "    let mut done = 0",
+            "    while cnt < 0 || done < cnt {",
+            "        let hit = index_of_from(s, pat, pos)",
+            "        if hit < 0 {",
+            "            break",
+            "        }",
+            "        out += slice(s, pos, hit)",
+            "        out += repl",
+            "        pos = hit + len(pat)",
+            "        done += 1",
+            "    }",
+            "    out += slice(s, pos, len(s))",
+            "    return out",
+            "}",
+            "",
+        ],
+        "split": [
+            "fn __py_split(s: string, sep: string, "
+            "maxsplit: int) -> [string] {",
+            "    if len(sep) == 0 {",
+            "        __py_trap(\"empty separator\")",
+            "    }",
+            "    let mut out = split(\"\", \",\")",
+            "    if maxsplit == 0 {",
+            "        push(out, s)",
+            "        return out",
+            "    }",
+            "    let mut pos = 0",
+            "    let mut done = 0",
+            "    while maxsplit < 0 || done < maxsplit {",
+            "        let hit = index_of_from(s, sep, pos)",
+            "        if hit < 0 {",
+            "            break",
+            "        }",
+            "        push(out, slice(s, pos, hit))",
+            "        pos = hit + len(sep)",
+            "        done += 1",
+            "    }",
+            "    push(out, slice(s, pos, len(s)))",
+            "    return out",
+            "}",
+            "",
+        ],
+        "rsplit": [
+            "fn __py_rsplit(s: string, sep: string, "
+            "maxsplit: int) -> [string] {",
+            "    if len(sep) == 0 {",
+            "        __py_trap(\"empty separator\")",
+            "    }",
+            "    let mut out = split(\"\", \",\")",
+            "    if maxsplit == 0 {",
+            "        push(out, s)",
+            "        return out",
+            "    }",
+            "    let mut end = len(s)",
+            "    let mut done = 0",
+            "    while maxsplit < 0 || done < maxsplit {",
+            "        let hit = last_index_of(slice(s, 0, end), sep)",
+            "        if hit < 0 {",
+            "            break",
+            "        }",
+            "        push(out, slice(s, hit + len(sep), end))",
+            "        end = hit",
+            "        done += 1",
+            "    }",
+            "    push(out, slice(s, 0, end))",
+            "    reverse(out)",
+            "    return out",
+            "}",
+            "",
+        ],
+        "ws_len": [
+            "fn __py_ws_len(s: string, i: int) -> int {",
+            "    let b = byte_at(s, i)",
+            "    if b == 32 || (b >= 9 && b <= 13) {",
+            "        return 1",
+            "    }",
+            "    if i + 1 < len(s) && b == 194 {",
+            "        let b1 = byte_at(s, i + 1)",
+            "        if b1 == 133 || b1 == 160 {",
+            "            return 2",
+            "        }",
+            "    }",
+            "    if i + 2 < len(s) {",
+            "        let b1 = byte_at(s, i + 1)",
+            "        let b2 = byte_at(s, i + 2)",
+            "        if b == 225 && b1 == 154 && b2 == 128 {",
+            "            return 3",
+            "        }",
+            "        if b == 226 && b1 == 128 && "
+            "((b2 >= 128 && b2 <= 138) || b2 == 168 || "
+            "b2 == 169 || b2 == 175) {",
+            "            return 3",
+            "        }",
+            "        if b == 226 && b1 == 129 && b2 == 159 {",
+            "            return 3",
+            "        }",
+            "        if b == 227 && b1 == 128 && b2 == 128 {",
+            "            return 3",
+            "        }",
+            "    }",
+            "    return 0",
+            "}",
+            "",
+        ],
+        "split_ws": [
+            "fn __py_split_ws(s: string, maxsplit: int) "
+            "-> [string] {",
+            "    let mut out = split(\"\", \",\")",
+            "    let mut i = 0",
+            "    while i < len(s) {",
+            "        while i < len(s) && __py_ws_len(s, i) > 0 {",
+            "            i += __py_ws_len(s, i)",
+            "        }",
+            "        if i >= len(s) {",
+            "            break",
+            "        }",
+            "        if maxsplit >= 0 && len(out) == maxsplit {",
+            "            push(out, slice(s, i, len(s)))",
+            "            return out",
+            "        }",
+            "        let start = i",
+            "        while i < len(s) && __py_ws_len(s, i) == 0 {",
+            "            i += __py_char_len(s, i)",
+            "        }",
+            "        push(out, slice(s, start, i))",
+            "    }",
+            "    return out",
+            "}",
+            "",
+        ],
+        "rsplit_ws": [
+            "fn __py_rsplit_ws(s: string, maxsplit: int) "
+            "-> [string] {",
+            "    let mut starts = []",
+            "    let mut ends = []",
+            "    let mut i = 0",
+            "    while i < len(s) {",
+            "        while i < len(s) && __py_ws_len(s, i) > 0 {",
+            "            i += __py_ws_len(s, i)",
+            "        }",
+            "        if i >= len(s) {",
+            "            break",
+            "        }",
+            "        push(starts, i)",
+            "        while i < len(s) && __py_ws_len(s, i) == 0 {",
+            "            i += __py_char_len(s, i)",
+            "        }",
+            "        push(ends, i)",
+            "    }",
+            "    let mut out = split(\"\", \",\")",
+            "    let n = len(starts)",
+            "    if n == 0 {",
+            "        return out",
+            "    }",
+            "    let mut first = 0",
+            "    if maxsplit >= 0 && n > maxsplit + 1 {",
+            "        first = n - maxsplit - 1",
+            "        push(out, slice(s, starts[0], ends[first]))",
+            "        first += 1",
+            "    }",
+            "    let mut k = first",
+            "    while k < n {",
+            "        push(out, slice(s, starts[k], ends[k]))",
+            "        k += 1",
+            "    }",
+            "    return out",
+            "}",
+            "",
+        ],
+        "strip": [
+            "fn __py_strip(s: string, left: bool, right: bool) "
+            "-> string {",
+            "    let mut start = 0",
+            "    if left {",
+            "        while start < len(s) && "
+            "__py_ws_len(s, start) > 0 {",
+            "            start += __py_ws_len(s, start)",
+            "        }",
+            "    }",
+            "    let mut end = len(s)",
+            "    if right {",
+            "        end = start",
+            "        let mut i = start",
+            "        while i < len(s) {",
+            "            let w = __py_ws_len(s, i)",
+            "            if w > 0 {",
+            "                i += w",
+            "            } else {",
+            "                i += __py_char_len(s, i)",
+            "                end = i",
+            "            }",
+            "        }",
+            "    }",
+            "    return slice(s, start, end)",
+            "}",
+            "",
+        ],
+        "strip_chars": [
+            "fn __py_strip_chars(s: string, chars: string, "
+            "left: bool, right: bool) -> string {",
+            "    let mut start = 0",
+            "    if left {",
+            "        while start < len(s) {",
+            "            let n = __py_char_len(s, start)",
+            "            if !contains(chars, "
+            "slice(s, start, start + n)) {",
+            "                break",
+            "            }",
+            "            start += n",
+            "        }",
+            "    }",
+            "    let mut end = len(s)",
+            "    if right {",
+            "        end = start",
+            "        let mut i = start",
+            "        while i < len(s) {",
+            "            let n = __py_char_len(s, i)",
+            "            i += n",
+            "            if !contains(chars, slice(s, i - n, i)) {",
+            "                end = i",
+            "            }",
+            "        }",
+            "    }",
+            "    return slice(s, start, end)",
+            "}",
+            "",
+        ],
+        "str_cmp": [
+            "fn __py_str_cmp(a: string, b: string) -> int {",
+            "    let mut i = 0",
+            "    while i < len(a) && i < len(b) {",
+            "        let x = byte_at(a, i)",
+            "        let y = byte_at(b, i)",
+            "        if x != y {",
+            "            return x - y",
+            "        }",
+            "        i += 1",
+            "    }",
+            "    return len(a) - len(b)",
+            "}",
+            "",
+        ],
+        "min_str": [
+            "fn __py_min_str(a: string, b: string) -> string {",
+            "    if __py_str_cmp(a, b) <= 0 {",
+            "        return a",
+            "    }",
+            "    return b",
+            "}",
+            "",
+        ],
+        "max_str": [
+            "fn __py_max_str(a: string, b: string) -> string {",
+            "    if __py_str_cmp(a, b) >= 0 {",
+            "        return a",
+            "    }",
+            "    return b",
             "}",
             "",
         ],
     }
+
+    HELPERS.update({
+        "parse_int": [
+            "fn __py_parse_int(s: string) -> int {",
+            "    let t = __py_strip(s, true, true)",
+            "    let mut out = \"\"",
+            "    let mut i = 0",
+            "    let mut digits = 0",
+            "    let mut prev_digit = false",
+            "    if i < len(t) && (byte_at(t, i) == 43 || "
+            "byte_at(t, i) == 45) {",
+            "        out += slice(t, i, i + 1)",
+            "        i += 1",
+            "    }",
+            "    while i < len(t) {",
+            "        let b = byte_at(t, i)",
+            "        if b >= 48 && b <= 57 {",
+            "            out += slice(t, i, i + 1)",
+            "            digits += 1",
+            "            prev_digit = true",
+            "        } else if b == 95 && prev_digit && "
+            "i + 1 < len(t) && byte_at(t, i + 1) >= 48 && "
+            "byte_at(t, i + 1) <= 57 {",
+            "            prev_digit = false",
+            "        } else {",
+            "            __py_trap(\"invalid literal for int()\")",
+            "        }",
+            "        i += 1",
+            "    }",
+            "    if digits == 0 {",
+            "        __py_trap(\"invalid literal for int()\")",
+            "    }",
+            "    return parse_int(out)",
+            "}",
+            "",
+        ],
+        "parse_int_base": [
+            "fn __py_parse_int_base(s: string, base_in: int) "
+            "-> int {",
+            "    let t = __py_strip(s, true, true)",
+            "    let mut base = base_in",
+            "    if base != 0 && (base < 2 || base > 36) {",
+            "        __py_trap(\"int() base must be >= 2 and <= 36\")",
+            "    }",
+            "    let mut i = 0",
+            "    let mut neg = false",
+            "    if i < len(t) && (byte_at(t, i) == 43 || "
+            "byte_at(t, i) == 45) {",
+            "        neg = byte_at(t, i) == 45",
+            "        i += 1",
+            "    }",
+            "    let mut prefix = 0",
+            "    if i + 1 < len(t) && byte_at(t, i) == 48 {",
+            "        let c = byte_at(t, i + 1)",
+            "        if c == 120 || c == 88 {",
+            "            prefix = 16",
+            "        }",
+            "        if c == 111 || c == 79 {",
+            "            prefix = 8",
+            "        }",
+            "        if c == 98 || c == 66 {",
+            "            prefix = 2",
+            "        }",
+            "    }",
+            "    if base == 0 {",
+            "        if prefix > 0 {",
+            "            base = prefix",
+            "            i += 2",
+            "        } else {",
+            "            base = 10",
+            "            if i + 1 < len(t) && byte_at(t, i) == 48 "
+            "&& byte_at(t, i + 1) != 95 {",
+            "                __py_trap(\"invalid literal for int()\")",
+            "            }",
+            "        }",
+            "    } else if prefix == base {",
+            "        i += 2",
+            "    }",
+            "    let mut acc = 0",
+            "    let mut digits = 0",
+            "    let mut prev_digit = false",
+            "    let mut first = true",
+            "    while i < len(t) {",
+            "        let b = byte_at(t, i)",
+            "        if b == 95 {",
+            "            if !prev_digit && !first {",
+            "                __py_trap(\"invalid literal for int()\")",
+            "            }",
+            "            if i + 1 >= len(t) {",
+            "                __py_trap(\"invalid literal for int()\")",
+            "            }",
+            "            prev_digit = false",
+            "            i += 1",
+            "            continue",
+            "        }",
+            "        let mut d = 0 - 1",
+            "        if b >= 48 && b <= 57 {",
+            "            d = b - 48",
+            "        }",
+            "        if b >= 97 && b <= 122 {",
+            "            d = b - 87",
+            "        }",
+            "        if b >= 65 && b <= 90 {",
+            "            d = b - 55",
+            "        }",
+            "        if d < 0 || d >= base {",
+            "            __py_trap(\"invalid literal for int()\")",
+            "        }",
+            "        if acc < ((0 - 9223372036854775807 - 1) + d) "
+            "/ base {",
+            "            __py_trap(\"int() literal out of range\")",
+            "        }",
+            "        acc = acc * base - d",
+            "        digits += 1",
+            "        prev_digit = true",
+            "        first = false",
+            "        i += 1",
+            "    }",
+            "    if digits == 0 || !prev_digit {",
+            "        __py_trap(\"invalid literal for int()\")",
+            "    }",
+            "    if neg {",
+            "        return acc",
+            "    }",
+            "    if acc == 0 - 9223372036854775807 - 1 {",
+            "        __py_trap(\"int() literal out of range\")",
+            "    }",
+            "    return 0 - acc",
+            "}",
+            "",
+        ],
+        "parse_float": [
+            "fn __py_parse_float(s: string) -> float {",
+            "    let t = __py_strip(s, true, true)",
+            "    let low = lower(t)",
+            "    if low == \"inf\" || low == \"+inf\" || "
+            "low == \"infinity\" || low == \"+infinity\" {",
+            "        return 1.0 / 0.0",
+            "    }",
+            "    if low == \"-inf\" || low == \"-infinity\" {",
+            "        return (0.0 - 1.0) / 0.0",
+            "    }",
+            "    if low == \"nan\" || low == \"+nan\" || "
+            "low == \"-nan\" {",
+            "        return 0.0 / 0.0",
+            "    }",
+            "    let mut out = \"\"",
+            "    let mut i = 0",
+            "    let mut digits = 0",
+            "    let mut prev_digit = false",
+            "    if i < len(t) && (byte_at(t, i) == 43 || "
+            "byte_at(t, i) == 45) {",
+            "        out += slice(t, i, i + 1)",
+            "        i += 1",
+            "    }",
+            "    let mut seen_dot = false",
+            "    while i < len(t) {",
+            "        let b = byte_at(t, i)",
+            "        if b >= 48 && b <= 57 {",
+            "            out += slice(t, i, i + 1)",
+            "            digits += 1",
+            "            prev_digit = true",
+            "            i += 1",
+            "        } else if b == 95 && prev_digit && "
+            "i + 1 < len(t) && byte_at(t, i + 1) >= 48 && "
+            "byte_at(t, i + 1) <= 57 {",
+            "            prev_digit = false",
+            "            i += 1",
+            "        } else if b == 46 && !seen_dot {",
+            "            seen_dot = true",
+            "            prev_digit = false",
+            "            out += \".\"",
+            "            i += 1",
+            "        } else {",
+            "            break",
+            "        }",
+            "    }",
+            "    if digits == 0 {",
+            "        __py_trap(\"could not convert string to float\")",
+            "    }",
+            "    if i < len(t) && (byte_at(t, i) == 101 || "
+            "byte_at(t, i) == 69) {",
+            "        out += \"e\"",
+            "        i += 1",
+            "        if i < len(t) && (byte_at(t, i) == 43 || "
+            "byte_at(t, i) == 45) {",
+            "            out += slice(t, i, i + 1)",
+            "            i += 1",
+            "        }",
+            "        let mut edigits = 0",
+            "        let mut eprev = false",
+            "        while i < len(t) {",
+            "            let b = byte_at(t, i)",
+            "            if b >= 48 && b <= 57 {",
+            "                out += slice(t, i, i + 1)",
+            "                edigits += 1",
+            "                eprev = true",
+            "            } else if b == 95 && eprev && "
+            "i + 1 < len(t) && byte_at(t, i + 1) >= 48 && "
+            "byte_at(t, i + 1) <= 57 {",
+            "                eprev = false",
+            "            } else {",
+            "                __py_trap(\"could not convert string "
+            "to float\")",
+            "            }",
+            "            i += 1",
+            "        }",
+            "        if edigits == 0 {",
+            "            __py_trap(\"could not convert string "
+            "to float\")",
+            "        }",
+            "    }",
+            "    if i != len(t) {",
+            "        __py_trap(\"could not convert string to float\")",
+            "    }",
+            "    return parse_float(out)",
+            "}",
+            "",
+        ],
+    })
+
+    # Helper dependencies: emitting a helper pulls in what it calls.
+    HELPER_DEPS = {
+        "pow_int": ["trap"],
+        "div": ["trap"],
+        "ord": ["trap", "char_len"],
+        "chr": ["trap"],
+        "str_at": ["trap", "cp_len", "cp_to_byte", "char_len"],
+        "str_slice": ["cp_len", "slice_bound", "cp_to_byte",
+                      "char_len"],
+        "find": ["cp_len", "range_norm", "cp_to_byte", "char_len",
+                 "cp_prefix"],
+        "rfind": ["cp_len", "range_norm", "cp_to_byte", "char_len",
+                  "cp_prefix"],
+        "index": ["trap", "find"],
+        "count": ["cp_len", "range_norm", "cp_to_byte", "char_len"],
+        "startswith": ["cp_len", "range_norm", "cp_to_byte",
+                       "char_len"],
+        "endswith": ["cp_len", "range_norm", "cp_to_byte",
+                     "char_len"],
+        "split": ["trap"],
+        "rsplit": ["trap"],
+        "split_ws": ["ws_len", "char_len"],
+        "rsplit_ws": ["ws_len", "char_len"],
+        "strip": ["ws_len", "char_len"],
+        "strip_chars": ["char_len"],
+        "min_str": ["str_cmp"],
+        "max_str": ["str_cmp"],
+        "parse_int": ["trap", "strip"],
+        "parse_int_base": ["trap", "strip"],
+        "parse_float": ["trap", "strip"],
+    }
+
+    def list_helper_lines(self, name):
+        """Generated [int]/[string] helpers: list_at_int,
+        concat_string, pop_int, ..."""
+        for et in ("int", "string"):
+            if not name.endswith("_" + et):
+                continue
+            kind = name[:-(len(et) + 1)]
+            ty = "[%s]" % et
+            empty = "[]" if et == "int" else 'split("", ",")'
+            fn = "__py_" + name
+            if kind == "list_at":
+                return [
+                    "fn %s(xs: %s, i: int) -> %s {" % (fn, ty, et),
+                    "    let idx = __py_norm_index(i, len(xs))",
+                    "    if idx < 0 || idx >= len(xs) {",
+                    "        __py_trap(\"list index out of range\")",
+                    "    }",
+                    "    return xs[idx]",
+                    "}",
+                    "",
+                ]
+            if kind == "list_slice":
+                return [
+                    "fn %s(xs: %s, lo: int, hi: int, has_hi: bool) "
+                    "-> %s {" % (fn, ty, ty),
+                    "    let n = len(xs)",
+                    "    let a = __py_slice_bound(lo, n)",
+                    "    let mut b = n",
+                    "    if has_hi {",
+                    "        b = __py_slice_bound(hi, n)",
+                    "    }",
+                    "    if b < a {",
+                    "        b = a",
+                    "    }",
+                    "    let mut out = %s" % empty,
+                    "    let mut i = a",
+                    "    while i < b {",
+                    "        push(out, xs[i])",
+                    "        i += 1",
+                    "    }",
+                    "    return out",
+                    "}",
+                    "",
+                ]
+            if kind == "concat":
+                return [
+                    "fn %s(a: %s, b: %s) -> %s {" % (fn, ty, ty, ty),
+                    "    let mut out = copy(a)",
+                    "    let mut i = 0",
+                    "    while i < len(b) {",
+                    "        push(out, b[i])",
+                    "        i += 1",
+                    "    }",
+                    "    return out",
+                    "}",
+                    "",
+                ]
+            if kind == "repeat_list":
+                return [
+                    "fn %s(xs: %s, n: int) -> %s {" % (fn, ty, ty),
+                    "    let mut out = %s" % empty,
+                    "    let mut k = 0",
+                    "    while k < n {",
+                    "        let mut i = 0",
+                    "        while i < len(xs) {",
+                    "            push(out, xs[i])",
+                    "            i += 1",
+                    "        }",
+                    "        k += 1",
+                    "    }",
+                    "    return out",
+                    "}",
+                    "",
+                ]
+            if kind == "contains":
+                return [
+                    "fn %s(xs: %s, v: %s) -> bool {" % (fn, ty, et),
+                    "    let mut i = 0",
+                    "    while i < len(xs) {",
+                    "        if xs[i] == v {",
+                    "            return true",
+                    "        }",
+                    "        i += 1",
+                    "    }",
+                    "    return false",
+                    "}",
+                    "",
+                ]
+            if kind == "list_eq":
+                return [
+                    "fn %s(a: %s, b: %s) -> bool {" % (fn, ty, ty),
+                    "    if len(a) != len(b) {",
+                    "        return false",
+                    "    }",
+                    "    let mut i = 0",
+                    "    while i < len(a) {",
+                    "        if a[i] != b[i] {",
+                    "            return false",
+                    "        }",
+                    "        i += 1",
+                    "    }",
+                    "    return true",
+                    "}",
+                    "",
+                ]
+            if kind == "list_index":
+                return [
+                    "fn %s(xs: %s, v: %s) -> int {" % (fn, ty, et),
+                    "    let mut i = 0",
+                    "    while i < len(xs) {",
+                    "        if xs[i] == v {",
+                    "            return i",
+                    "        }",
+                    "        i += 1",
+                    "    }",
+                    "    __py_trap(\"value not in list\")",
+                    "    return 0 - 1",
+                    "}",
+                    "",
+                ]
+            if kind == "list_count":
+                return [
+                    "fn %s(xs: %s, v: %s) -> int {" % (fn, ty, et),
+                    "    let mut n = 0",
+                    "    let mut i = 0",
+                    "    while i < len(xs) {",
+                    "        if xs[i] == v {",
+                    "            n += 1",
+                    "        }",
+                    "        i += 1",
+                    "    }",
+                    "    return n",
+                    "}",
+                    "",
+                ]
+            if kind == "list_remove":
+                return [
+                    "fn %s(xs: %s, v: %s) {" % (fn, ty, et),
+                    "    let mut i = 0",
+                    "    while i < len(xs) {",
+                    "        if xs[i] == v {",
+                    "            remove_at(xs, i)",
+                    "            return",
+                    "        }",
+                    "        i += 1",
+                    "    }",
+                    "    __py_trap(\"list.remove(x): x not in list\")",
+                    "}",
+                    "",
+                ]
+            if kind == "pop":
+                return [
+                    "fn %s(xs: %s, i: int) -> %s {" % (fn, ty, et),
+                    "    let idx = __py_norm_index(i, len(xs))",
+                    "    if idx < 0 || idx >= len(xs) {",
+                    "        __py_trap(\"pop index out of range\")",
+                    "    }",
+                    "    let v = xs[idx]",
+                    "    remove_at(xs, idx)",
+                    "    return v",
+                    "}",
+                    "",
+                ]
+            if kind == "insert":
+                return [
+                    "fn %s(xs: %s, i: int, v: %s) {" % (fn, ty, et),
+                    "    let mut idx = i",
+                    "    if idx < 0 {",
+                    "        idx += len(xs)",
+                    "        if idx < 0 {",
+                    "            idx = 0",
+                    "        }",
+                    "    }",
+                    "    if idx > len(xs) {",
+                    "        idx = len(xs)",
+                    "    }",
+                    "    insert(xs, idx, v)",
+                    "}",
+                    "",
+                ]
+        return None
+
+    def helper_lines(self):
+        want = set(self.helpers)
+        queue = list(want)
+        while queue:
+            h = queue.pop()
+            for dep in self.HELPER_DEPS.get(h, []):
+                if dep not in want:
+                    want.add(dep)
+                    queue.append(dep)
+            if h.startswith(("list_at_", "list_slice_", "pop_",
+                             "list_index_", "list_remove_")):
+                for dep in ("trap", "norm_index", "slice_bound"):
+                    if dep not in want:
+                        want.add(dep)
+                        queue.append(dep)
+        lines = []
+        for h in sorted(want):
+            if h in self.HELPERS:
+                lines += self.HELPERS[h]
+            else:
+                gen = self.list_helper_lines(h)
+                if gen is None:
+                    raise AssertionError("unknown helper " + h)
+                lines += gen
+        return lines
+
+    def preregister(self, tree):
+        """Best-effort signatures so a function may call one
+        defined later (Python resolves at call time). Only
+        annotation/default-provable signatures are registered;
+        convert_function overwrites with the exact signature."""
+        for node in tree.body:
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            try:
+                ptypes = []
+                defaults = [None] * (len(node.args.args) -
+                                     len(node.args.defaults)) + \
+                    list(node.args.defaults)
+                for arg, default in zip(node.args.args, defaults):
+                    t = self.ann_type(node, arg.annotation)
+                    if t is None and default is not None:
+                        t = self.literal_type(default)
+                    if t is None:
+                        raise Refuse("unprovable")
+                    ptypes.append(t)
+                ret = self.ann_type(node, node.returns)
+            except Refuse:
+                self.diags = [d for d in self.diags
+                              if d.line != node.lineno]
+                continue
+            self.functions.setdefault(node.name, (ptypes, ret))
+
+    def prescan_globals(self, tree):
+        """Module-level names/types (and dict key-order variables)
+        so functions can read globals defined anywhere at module
+        level. Emission still happens in source order."""
+        for node in tree.body:
+            stmts = [node]
+            for s in stmts:
+                target = None
+                value = None
+                if isinstance(s, ast.Assign) and \
+                        len(s.targets) == 1 and \
+                        isinstance(s.targets[0], ast.Name):
+                    target, value = s.targets[0].id, s.value
+                elif isinstance(s, ast.AnnAssign) and \
+                        isinstance(s.target, ast.Name) and \
+                        s.value is not None:
+                    target, value = s.target.id, s.value
+                if target is None or target == "__all__":
+                    continue
+                t = self.type_hint(value, self.module_env)
+                if isinstance(value, ast.Dict):
+                    t = "map"
+                if t is not None:
+                    self.module_env[target] = t
+                if t == "map" and target not in self.module_order:
+                    if isinstance(value, ast.Name) and \
+                            value.id in self.module_order:
+                        self.module_order[target] = \
+                            self.module_order[value.id]
+                    else:
+                        self.module_order[target] = self.fresh("keys")
+                self.globals.add(target)
 
     def run(self):
         try:
@@ -1010,34 +3372,47 @@ class Converter:
         for node in tree.body:
             if isinstance(node, ast.ClassDef):
                 self.classes.setdefault(node.name, [])
+        self.order_declared = set()
+        self.in_stmt_call = False
+        self.scope_declared = set()
+        self.module_declared = set()
+        self.prescan_globals(tree)
+        self.preregister(tree)
+        self.dict_order = self.module_order
+        self.scope_declared = self.module_declared
         lines = []
         try:
             for node in tree.body:
                 if isinstance(node, ast.FunctionDef):
-                    if node.decorator_list:
-                        self.diag(node, "unsupported", "decorators")
                     lines += self.convert_function(node)
                 elif isinstance(node, ast.ClassDef):
                     lines += self.convert_class(node)
                 elif isinstance(node, ast.Assign):
-                    env = {}
                     if len(node.targets) == 1 and isinstance(
                             node.targets[0], ast.Name):
                         name = node.targets[0].id
                         if name == "__all__":
                             continue
-                        lines += self.declare(name, node.value, env, "")
-                        self.globals.add(name)
+                        self.dict_order = self.module_order
+                        lines += self.declare(
+                            name, node.value, self.module_env, "")
                     else:
                         self.diag(node, "unsupported",
                                   "module-level assignment target")
+                elif isinstance(node, ast.AnnAssign):
+                    self.dict_order = self.module_order
+                    lines += self.s_AnnAssign(
+                        node, self.module_env, 0, "")
                 elif isinstance(node, ast.Expr) and isinstance(
                         node.value, ast.Constant):
                     continue
-                elif isinstance(node, ast.If) and self._is_main_guard(node):
-                    env = {}
+                elif isinstance(node, ast.If) and \
+                        self._is_main_guard(node):
+                    self.dict_order = self.module_order
+                    self.param_structs = set()
+                    self.scope_declared = set(self.module_declared)
                     lines.append("fn main() {")
-                    lines += self.block(node.body, env, 1)
+                    lines += self.block(node.body, self.module_env, 1)
                     lines += ["}", ""]
                 elif isinstance(node, (ast.Import, ast.ImportFrom)):
                     self.diag(node, "unsupported-import",
@@ -1050,23 +3425,7 @@ class Converter:
         except Refuse:
             return {"ok": False, "ache_code": None,
                     "diagnostics": [d.as_dict() for d in self.diags]}
-        # Helpers that need container params cannot be emitted (maps
-        # and lists cannot cross function boundaries yet); refuse
-        # honestly instead of emitting the placeholder.
-        for h in sorted(self.helpers):
-            if h in ("map_get_or", "contains_int"):
-                return {"ok": False, "ache_code": None,
-                        "diagnostics": [{
-                            "line": 0, "code": "container-boundary",
-                            "message": "dict.get()/list membership "
-                                       "needs a container parameter, "
-                                       "which Ache cannot express yet; "
-                                       "rewrite with map_has/map_get "
-                                       "or an explicit loop"}]}
-        helper_lines = []
-        for h in sorted(self.helpers):
-            helper_lines += self.HELPERS[h]
-        code = "\n".join(helper_lines + lines).rstrip() + "\n"
+        code = "\n".join(self.helper_lines() + lines).rstrip() + "\n"
         return {"ok": True, "ache_code": code, "diagnostics": []}
 
     def _is_main_guard(self, node):
