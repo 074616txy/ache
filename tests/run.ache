@@ -2728,6 +2728,19 @@ fn main() {
         eprint("usage: run [repo-root] [seed] [scratch]")
         exit(2)
     }
+    // Children run with root as cwd while redirect paths open
+    // in this process, so a relative root, seed or scratch
+    // would resolve against two different directories. Pin
+    // all three absolute against the caller's cwd.
+    if!starts_with(root, "/") {
+        root = cwd() + "/" + root
+    }
+    if seed != "" && !starts_with(seed, "/") {
+        seed = cwd() + "/" + seed
+    }
+    if scratch != "" && !starts_with(scratch, "/") {
+        scratch = cwd() + "/" + scratch
+    }
     let builtins = check_builtin_names()
     check_reserved_words()
     check_reserved_type_names()
