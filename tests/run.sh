@@ -12693,9 +12693,11 @@ echo "PASS http differential"
 # standalone; examples/json-pretty.ache and examples/csv-sum.ache
 # are main-only files built by concatenation over std/json.ache
 # and std/csv.ache, the documented way to use the library. Each is
-# diffed against the tool it mirrors: wc(1) in the C locale,
-# Python json.dumps(indent=2, ensure_ascii=False), and a Python
-# csv float sum. Known divergences are pinned as such, not hidden:
+# checked by tests/gallerycheck.ache: wc numbers against
+# wc(1) in the C locale, json-pretty and csv-sum against
+# the exact outputs the old python3 oracle produced for
+# this fixed corpus, pinned there as literals. Known
+# divergences are pinned as such, not hidden:
 # NUL input traps (Ache strings cannot hold NUL), integers past
 # int64 print in float form, and non-finite CSV fields are errors.
 "$SEED" build examples/wc.ache -o "$T/ache-ex-wc"
@@ -12705,119 +12707,17 @@ check_diff "$T/ache-ex-json-pretty.ache"
 cat std/csv.ache examples/csv-sum.ache > "$T/ache-ex-csv-sum.ache"
 check_diff "$T/ache-ex-csv-sum.ache"
 "$SEED" build "$T/ache-ex-csv-sum.ache" -o "$T/ache-ex-csv-sum"
-command -v python3 > /dev/null 2>&1 || { echo "FAIL examples differential needs python3"; exit 1; }
 command -v wc > /dev/null 2>&1 || { echo "FAIL examples differential needs wc"; exit 1; }
-python3 - "$T/ache-ex-wc" "$T/ache-ex-json-pretty" "$T/ache-ex-csv-sum" "$T" <<'PYEOF' || { echo "FAIL examples differential"; exit 1; }
-import csv, io, json, os, subprocess, sys
-
-wc_bin, jp_bin, cs_bin, scratch = sys.argv[1:5]
-total = 0
-fails = 0
-
-def run(argv, data):
-    return subprocess.run(argv, input=data, capture_output=True, timeout=30)
-
-def check(label, cond, detail=b""):
-    global total, fails
-    total += 1
-    if not cond:
-        fails += 1
-        print("FAIL examples %s %r" % (label, detail[:200]))
-
-# wc: numbers must match wc(1) under LC_ALL=C; column padding and
-# the trailing name are the only allowed differences.
-wc_cases = [
-    b"", b"\n", b"hello", b"hello\n", b"hello world\nfoo bar baz\n",
-    b"  spaced   out  \n\n\ttabs\tand\rcarriage\r\n",
-    b"one\vtwo\fthree\n", b"no trailing newline here",
-    "caf\xc3\xa9 \xe2\x82\xac\n".encode("latin1"),
-    b"a" * 5000 + b"\n" + b"b " * 2000,
-    bytes(range(1, 128)),
-]
-env = dict(os.environ, LC_ALL="C")
-# The UTF-8 and control-byte cases pin the POSIX word definition
-# (non-whitespace bytes) directly: GNU wc before coreutils 9.7
-# counted only printable ASCII runs in the C locale, so its
-# answer for those two inputs depends on the host version.
-wc_pinned = {8: [1, 2, 10], 10: [1, 3, 127]}
-for i, data in enumerate(wc_cases):
-    mine = run([wc_bin], data)
-    ref = subprocess.run(["wc"], input=data, capture_output=True,
-                         timeout=30, env=env)
-    got = [int(x) for x in mine.stdout.split()]
-    want = wc_pinned.get(i, [int(x) for x in ref.stdout.split()])
-    check("wc stdin %d" % i, mine.returncode == 0 and got == want,
-          mine.stdout + b" vs " + ref.stdout)
-path = os.path.join(scratch, "ache-ex-wc-input.txt")
-with open(path, "wb") as f:
-    f.write(b"alpha beta\ngamma\n")
-mine = run([wc_bin, path], b"")
-check("wc file", mine.returncode == 0 and
-      mine.stdout == ("2 3 17 " + path + "\n").encode(), mine.stdout)
-check("wc usage", run([wc_bin, "a", "b"], b"").returncode == 2)
-check("wc nul traps", run([wc_bin], b"a\x00b").returncode == 1)
-
-# json-pretty: stdout byte-identical to json.dumps with indent=2
-# and ensure_ascii=False, plus the trailing newline print adds.
-json_cases = [
-    "null", "true", "42", "-0.0", "2.5", "1e20", '"plain"',
-    '"esc \\" \\\\ \\n \\t \\u00e9"',
-    "[]", "{}", "[1,2,3]", '{"a":1,"b":[true,null]}',
-    '{"nested":{"deep":[[[{"x":[]}]]]},"empty":{},"list":[[],{}]}',
-    '{"dup":1,"dup":2}', '  {  "spaced"  :  [ 1 , 2 ] }  ',
-    '"caf\\u00e9 \\u20ac \\ud83d\\ude00"',
-    "[0.1, 100.0, 1.5e-7, 123456789012345678]",
-    '{"": "empty key", "a/b": {"": []}}',
-]
-for i, text in enumerate(json_cases):
-    data = text.encode()
-    mine = run([jp_bin], data)
-    want = (json.dumps(json.loads(text), indent=2,
-                       ensure_ascii=False) + "\n").encode()
-    check("json-pretty %d" % i,
-          mine.returncode == 0 and mine.stdout == want,
-          mine.stdout + b" vs " + want)
-for i, text in enumerate(["{", "[1,]", "nul", '{"a":}', "01", ""]):
-    mine = run([jp_bin], text.encode())
-    check("json-pretty invalid %d" % i,
-          mine.returncode == 1 and mine.stdout == b"" and
-          mine.stderr.startswith(b"json-pretty: "), mine.stderr)
-check("json-pretty usage", run([jp_bin, "a", "b"], b"").returncode == 2)
-
-# csv-sum: stdout is repr of the Python float sum of the named
-# column; empty rows are skipped on both sides.
-csv_cases = [
-    ("amount", "name,amount\napple,1.5\npear,2.25\nfig,3\n"),
-    ("n", "n\n1\n2\n3\n"),
-    ("x", "a,x,b\n1,0.1,9\n2,0.2,9\n"),
-    ("v", 'k,v\n"a,b","2.5"\n"c\nd",1.5\n'),
-    ("v", "v\r\n1.5\r\n2.5\r\n"),
-    ("v", "v\n\n5\n\n7\n"),
-    ("v", "v\n-1.5\n1.5\n"),
-    ("v", "v\n1e3\n2.5e-2\n"),
-    ("v", "v\n"),
-    ("v", "v\n" + "0.1\n" * 10),
-]
-for i, (column, text) in enumerate(csv_cases):
-    mine = run([cs_bin, column], text.encode())
-    rows = list(csv.reader(io.StringIO(text)))
-    col = rows[0].index(column)
-    want = repr(float(sum(float(r[col]) for r in rows[1:] if r))) + "\n"
-    check("csv-sum %d" % i,
-          mine.returncode == 0 and mine.stdout.decode() == want,
-          mine.stdout + b" vs " + want.encode())
-check("csv-sum missing column",
-      run([cs_bin, "nope"], b"a,b\n1,2\n").returncode == 2)
-check("csv-sum usage", run([cs_bin], b"").returncode == 2)
-for i, text in enumerate(["v\nabc\n", "v\ninf\n", "v\n\nx\n",
-                          "a,v\n1\n", 'v\n"unterminated\n']):
-    mine = run([cs_bin, "v"], text.encode())
-    check("csv-sum bad %d" % i,
-          mine.returncode == 1 and mine.stdout == b"", mine.stderr)
-
-print("examples differential: %d cases, %d failures" % (total, fails))
-sys.exit(1 if fails else 0)
-PYEOF
+# gallerycheck also extracts the docs snippets below, so
+# build it once here. proc_run postdates the stage0 seed,
+# so it is built with the unified compiler, like
+# tests/run.ache.
+"$T/ache-unified" build --target linux-x86_64 \
+    tests/gallerycheck.ache -o "$T/ache-gallerycheck" \
+    || { echo "FAIL tests/gallerycheck.ache build"; exit 1; }
+$TO "$T/ache-gallerycheck" examples "$T/ache-ex-wc" \
+    "$T/ache-ex-json-pretty" "$T/ache-ex-csv-sum" "$T" \
+    || { echo "FAIL examples differential"; exit 1; }
 echo "PASS examples gallery"
 # Docs snippets: every fenced block in docs/getting-started.md
 # and docs/language.md is executed here. Convention: an `ache`
@@ -12835,49 +12735,9 @@ echo "PASS examples gallery"
 # exact expected stdout. The snippet count is pinned: adding or
 # removing a docs example updates it in the same commit, and a
 # docs edit that breaks an example fails here, not for a reader.
-command -v python3 > /dev/null 2>&1 || { echo "FAIL docs snippets need python3"; exit 1; }
 mkdir -p "$T/docs-snips"
-python3 - "$T/docs-snips" <<'PYEOF' || { echo "FAIL docs snippet extraction"; exit 1; }
-import os, re, sys
-out = sys.argv[1]
-manifest = []
-for doc in ["docs/getting-started.md", "docs/language.md"]:
-    with open(doc) as f:
-        text = f.read()
-    blocks = re.findall(r"```([a-z0-9-]+)\n(.*?)```", text, re.S)
-    i = 0
-    while i < len(blocks):
-        tag, body = blocks[i]
-        if tag not in ("ache", "ache-std-json", "ache-std-csv",
-                       "ache-std-builder", "ache-std-test",
-                       "ache-std-args", "ache-std-text", "ache-std-time",
-                       "ache-std-path", "ache-std-hash", "ache-std-regex",
-                       "ache-std-collections", "ache-std-encoding",
-                       "ache-std-math", "ache-std-fs", "ache-std-url",
-                       "ache-std-http",
-                       "sh"):
-            print("FAIL docs snippet: unknown fence tag %r in %s" % (tag, doc))
-            sys.exit(1)
-        if i + 1 >= len(blocks) or blocks[i + 1][0] != "text":
-            print("FAIL docs snippet without expected output: %s block %d"
-                  % (doc, i))
-            sys.exit(1)
-        n = len(manifest)
-        src = os.path.join(out, "snip%d.src" % n)
-        exp = os.path.join(out, "snip%d.expected" % n)
-        with open(src, "w") as f:
-            f.write(body)
-        with open(exp, "w") as f:
-            f.write(blocks[i + 1][1])
-        manifest.append("%s %s %s" % (tag, src, exp))
-        i += 2
-if len(manifest) != 29:
-    print("FAIL docs snippet count %d, want 29" % len(manifest))
-    sys.exit(1)
-with open(os.path.join(out, "manifest"), "w") as f:
-    f.write("\n".join(manifest) + "\n")
-print("docs snippets: %d extracted" % len(manifest))
-PYEOF
+$TO "$T/ache-gallerycheck" docs "$T/docs-snips" \
+    || { echo "FAIL docs snippet extraction"; exit 1; }
 mkdir -p "$T/docs-sh/bootstrap" "$T/docs-sh/examples"
 cp "$stage0_file" "$T/docs-sh/bootstrap/"
 chmod 755 "$T/docs-sh/bootstrap/ache-linux-x86_64"
