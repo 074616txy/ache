@@ -6620,6 +6620,10 @@ fn check_annotation_native(let_node: int, init_kind: int) -> int {
             want = 8
         } else if spelling == "bool" {
             want = 6
+        } else {
+            // declared struct/enum names, like parameter types;
+            // native_type fails the subset on anything else
+            want = native_type(spelling)
         }
     } else if nkind[annot] == "call" {
         if nkind[nchild[annot]] == "ident" && ntext[nchild[annot]] == "map" {
