@@ -20,15 +20,24 @@
 //   stage0 compiler under the root and must be that
 //   stage0 binary or a byte-identical copy of it (the
 //   manifest hash probe checks this); scratch defaults
-//   to a per-pid directory under /tmp. Prints one PASS
-//   line per check and a final PASS line. The first
-//   mismatch prints FAIL and exits 1. Usage errors
-//   exit 2.
+//   to a per-pid directory under /tmp and must be
+//   empty, so a stale artifact can never stand in for
+//   a fresh one. The CLI, build, default-naming and
+//   no-toolchain groups run the N3 binary this suite
+//   builds in its fixed-point group, as the shell
+//   originals run their N3; running the seed there
+//   would stay green while the native CLI regressed.
+//   Those invocations use an empty environment except
+//   PATH=/none, mirroring run_cli in native.sh. Prints
+//   one PASS line per check and a final PASS line. The
+//   first mismatch prints FAIL and exits 1. Usage
+//   errors exit 2.
 
 let mut root = "."
 let mut seed = ""
 let mut scratch = ""
 let mut fp = ""
+let mut under_test = ""
 
 fn fail(msg: string) {
     print(msg)
@@ -56,19 +65,42 @@ fn expect_rc(label: string, want: int, got: int) {
     }
 }
 
-fn seed_run(label: string, argv: [string],
+fn expect_empty(label: string, path: string) {
+    if len(read_file(path)) != 0 {
+        fail("FAIL " + label + " not empty: "
+            + read_file(path))
+    }
+}
+
+// Absence means no file and no symlink: file_exists is
+// false for a broken symlink, so checking it alone
+// would let a leftover temp symlink pass.
+fn expect_absent(label: string, path: string) {
+    if file_exists(path) || is_symlink(path) {
+        fail("FAIL " + label + " left " + path)
+    }
+}
+
+// One compiler invocation under the run_cli
+// environment: empty base, PATH=/none, stdin /dev/null.
+fn cli_run(binary: string, argv: [string],
     out_name: string) -> int {
-    let mut full = [seed]
+    let mut full = [binary]
     for a in argv {
         push(full, a)
     }
     return run_child(full, scratch + "/" + out_name,
-        scratch + "/" + out_name + ".err", scratch, [], 0)
+        scratch + "/" + out_name + ".err", scratch,
+        ["PATH=/none"], 1)
 }
 
-fn expect_seed_cli(label: string, argv: [string],
+fn bin_run(argv: [string], out_name: string) -> int {
+    return cli_run(under_test, argv, out_name)
+}
+
+fn expect_cli(label: string, argv: [string],
     want_rc: int, want_out: string, want_err: string) {
-    let rc = seed_run(label, argv, "cli.log")
+    let rc = bin_run(argv, "cli.log")
     expect_rc(label, want_rc, rc)
     if read_file(scratch + "/cli.log") != want_out {
         fail("FAIL " + label + " stdout")
@@ -99,13 +131,32 @@ fn count_occurrences(text: string, needle: string) -> int {
     return n
 }
 
-// Text from the start of the line holding marker, or "".
+// Text from the start of the line holding marker, or
+// "". The marker must start its line, as the shell awk
+// patterns anchor it: a mention inside a comment or a
+// longer line must not become the assembly boundary.
 fn from_marker(text: string, marker: string) -> string {
-    let at = index_of(text, marker)
+    if starts_with(text, marker) {
+        return text
+    }
+    let at = index_of(text, "\n" + marker)
     if at < 0 {
         return ""
     }
-    return slice(text, at, len(text))
+    return slice(text, at + 1, len(text))
+}
+
+// Whole lines exactly equal to line, as grep -cx counts.
+fn count_lines(text: string, line: string) -> int {
+    let mut n = count_occurrences(text,
+        "\n" + line + "\n")
+    if starts_with(text, line + "\n") {
+        n += 1
+    }
+    if ends_with(text, "\n" + line) {
+        n += 1
+    }
+    return n
 }
 
 // Text before the line holding marker.
@@ -121,14 +172,26 @@ fn before_marker(text: string, marker: string) -> string {
 }
 
 fn manifest_value(manifest: string, key: string) -> string {
+    // Anchored like the shell sed: a whole line of the
+    // form key = "value", not a mention in a comment or
+    // a value with trailing junk after the quote.
     let needle = key + " = \""
-    let at = index_of(manifest, needle)
+    let mut at = -1
+    if starts_with(manifest, needle) {
+        at = 0
+    } else {
+        let found = index_of(manifest, "\n" + needle)
+        if found >= 0 {
+            at = found + 1
+        }
+    }
     if at < 0 {
         fail("FAIL native manifest missing " + key)
     }
     let start = at + len(needle)
     let end = index_of_from(manifest, "\"", start)
-    if end < 0 {
+    if end < 0 || (end + 1 < len(manifest)
+        && byte_at(manifest, end + 1) != 10) {
         fail("FAIL native manifest malformed " + key)
     }
     return slice(manifest, start, end)
@@ -166,8 +229,10 @@ fn bytes_equal(a: string, b: string) -> bool {
 
 fn sha256_of(path: string) -> string {
     let out = fp + "/sha.out"
+    // The path is root-relative, so the child runs in
+    // the root, not the scratch directory.
     let rc = run_child(["sha256sum", path], out,
-        fp + "/sha.err", scratch, [], 0)
+        fp + "/sha.err", root, [], 0)
     expect_rc("native sha256sum", 0, rc)
     let text = read_file(out)
     let sp = index_of(text, " ")
@@ -189,12 +254,17 @@ fn assemble_native(out: string) {
     let elf_src = read_file(join_path("compiler/elf.ache"))
     let lower_src = read_file(
         join_path("compiler/native/lower.ache"))
-    if count_occurrences(lower_src,
-        "// ---- native compiler entry\n") != 1 {
+    if count_lines(lower_src,
+        "// ---- native compiler entry") != 1 {
         fail("FAIL native lower entry marker count")
     }
-    if count_occurrences(lower_src,
-        "// ---- native compiler entry\nfn main() {\n") != 1 {
+    let mut entry_main = count_occurrences(lower_src,
+        "\n// ---- native compiler entry\nfn main() {\n")
+    if starts_with(lower_src,
+        "// ---- native compiler entry\nfn main() {\n") {
+        entry_main += 1
+    }
+    if entry_main != 1 {
         fail("FAIL native lower entry marker main")
     }
     if count_occurrences(elf_src, "\nlet mut bytes") != 1 {
@@ -288,6 +358,7 @@ fn check_fixed_point() {
     if!bytes_equal(fp + "/N2", fp + "/N3") {
         fail("FAIL native fixed point N2 != N3")
     }
+    under_test = fp + "/N3"
     print("PASS native fixed point: three identical generations (proc_run)")
 }
 
@@ -314,6 +385,10 @@ fn check_seed_native_backend() {
         "seed-hello.bin"], fp + "/seed-hello.log",
         fp + "/seed-hello.log.err", fp, ["PATH=" + shim], 1)
     expect_rc("native seed build behind cc shim", 0, rc)
+    expect_empty("native seed shim build stdout",
+        fp + "/seed-hello.log")
+    expect_empty("native seed shim build stderr",
+        fp + "/seed-hello.log.err")
     if!is_file(fp + "/seed-hello.bin") {
         fail("FAIL native seed shim build output missing")
     }
@@ -325,14 +400,19 @@ fn check_seed_native_backend() {
         != read_file(join_path("tests/hello.expected")) {
         fail("FAIL native seed shim hello output")
     }
+    expect_empty("native seed shim hello stderr",
+        out + ".err")
     let mrc = run_child([seed, "build", "no-such.ache",
         "-o", "seed-missing.bin"], fp + "/seed-missing.log",
         fp + "/seed-missing.log.err", fp, ["PATH=" + shim], 1)
     expect_rc("native seed build missing behind shim", 2, mrc)
-    if file_exists(fp + "/seed-missing.bin")
-    || read_file(fp + "/seed-missing.log") != "" {
-        fail("FAIL native seed missing build left output")
+    if read_file(fp + "/seed-missing.log") != "" {
+        fail("FAIL native seed missing build stdout")
     }
+    expect_absent("native seed missing build",
+        fp + "/seed-missing.bin")
+    expect_absent("native seed missing build tmp",
+        fp + "/seed-missing.bin.ache-tmp")
     print("PASS seed build uses native backend with no C toolchain (proc_run)")
 }
 
@@ -392,6 +472,9 @@ fn check_size_and_cold() {
     }
     let elapsed = monotonic_ms() - start
     expect_rc("native cold self-compile", 0, rc)
+    expect_empty("native cold self-compile stdout", log)
+    expect_empty("native cold self-compile stderr",
+        log + ".err")
     if elapsed >= 10000 {
         fail("FAIL native cold self-compile " + str(elapsed)
             + "ms")
@@ -405,68 +488,110 @@ fn check_size_and_cold() {
 
 fn check_cli_contract() {
     let usage = "usage: ache lex|parse|check <file> | build <file.ache> [-o <output>] | pack <in> <out.acheb> | info|dump <file.acheb>\n"
-    expect_seed_cli("native cli version", ["--version"],
+    expect_cli("native cli version", ["--version"],
         0, "ache 0.1.0-dev\n", "")
-    expect_seed_cli("native cli -V", ["-V"], 0,
+    expect_cli("native cli -V", ["-V"], 0,
         "ache 0.1.0-dev\n", "")
-    expect_seed_cli("native cli help", ["--help"], 0,
+    expect_cli("native cli help", ["--help"], 0,
         usage, "")
-    expect_seed_cli("native cli -h", ["-h"], 0, usage,
+    expect_cli("native cli -h", ["-h"], 0, usage,
         "")
-    expect_seed_cli("native cli no args", [], 2, "",
+    expect_cli("native cli no args", [], 2, "",
         usage)
-    expect_seed_cli("native cli build no input",
+    expect_cli("native cli build no input",
         ["build"], 2, "", usage)
-    expect_seed_cli("native cli build -o no value",
+    expect_cli("native cli build -o no value",
         ["build", "hello.ache", "-o"], 2, "", usage)
-    expect_seed_cli("native cli unknown command",
+    expect_cli("native cli build extra positional",
+        ["build", "hello.ache", "recur.ache"], 2, "",
+        usage)
+    expect_cli("native cli unknown command",
         ["frobnicate"], 2, "",
         "unknown command frobnicate\n" + usage)
-    expect_seed_cli("native cli unknown flag",
+    expect_cli("native cli unknown flag",
         ["--bogus"], 2, "",
         "unknown flag --bogus\n" + usage)
+    expect_cli("native cli build unknown flag",
+        ["build", "hello.ache", "--bogus"], 2, "",
+        "unknown flag --bogus\n" + usage)
+    expect_cli("native cli check no input",
+        ["check"], 2, "", usage)
+    expect_cli("native cli check extra positional",
+        ["check", "hello.ache", "recur.ache"], 2, "",
+        usage)
     print("PASS native cli contract (proc_run)")
+}
+
+// Differential: N3 and the stage0 seed must agree
+// byte for byte on rc, stdout and stderr, as the shell
+// group asserts with cmp against the seed.
+fn diff_check(label: string, file: string,
+    want_rc: int) {
+    let rc = bin_run(["check", file], "diff.log")
+    expect_rc(label, want_rc, rc)
+    let seed_rc = cli_run(seed, ["check", file],
+        "diff-seed.log")
+    expect_rc(label + " seed", want_rc, seed_rc)
+    if read_file(scratch + "/diff.log")
+        != read_file(scratch + "/diff-seed.log") {
+        fail("FAIL " + label + " stdout differs from seed")
+    }
+    if read_file(scratch + "/diff.log.err")
+        != read_file(scratch + "/diff-seed.log.err") {
+        fail("FAIL " + label + " stderr differs from seed")
+    }
 }
 
 fn check_against_seed() {
     write_file(scratch + "/hello.ache",
         "fn main() {\n    print(\"hello\")\n}\n")
-    expect_seed_cli("native check hello",
-        ["check", "hello.ache"], 0, "ok\n", "")
+    diff_check("native check hello", "hello.ache", 0)
+    if read_file(scratch + "/diff.log") != "ok\n" {
+        fail("FAIL native check hello stdout")
+    }
+    expect_empty("native check hello stderr",
+        scratch + "/diff.log.err")
     write_file(scratch + "/typeerr.ache",
         "fn main() {\n    let x: int = \"s\"\n"
         + "    print(x)\n}\n")
-    let rc = seed_run("native check typeerr",
-        ["check", "typeerr.ache"], "typeerr.log")
-    expect_rc("native check typeerr", 1, rc)
-    if read_file(scratch + "/typeerr.log") != "" {
-        fail("FAIL native check typeerr stdout")
-    }
-    if len(read_file(scratch + "/typeerr.log.err")) == 0 {
+    diff_check("native check typeerr", "typeerr.ache", 1)
+    expect_empty("native check typeerr stdout",
+        scratch + "/diff.log")
+    if len(read_file(scratch + "/diff.log.err")) == 0 {
         fail("FAIL native check typeerr stderr empty")
     }
-    expect_seed_cli("native check missing",
+    expect_cli("native check missing",
         ["check", "nope.ache"], 2, "",
         "nope.ache: No such file or directory\n")
     print("PASS native check against seed (proc_run)")
 }
 
-fn build_and_run(label: string, src: string,
+fn run_built(label: string, path: string,
     want: string) {
-    let bin = scratch + "/" + label + ".bin"
-    let rc = seed_run("native build " + label,
-        ["build", src, "-o", bin], label + ".log")
-    expect_rc("native build " + label, 0, rc)
-    if file_exists(bin + ".ache-tmp") {
-        fail("FAIL native build " + label + " left tmp")
-    }
     let out = scratch + "/" + label + ".out"
-    let rrc = run_child([bin], out, out + ".err",
+    let rc = run_child([path], out, out + ".err",
         scratch, ["PATH=/none"], 1)
-    expect_rc("native run " + label, 0, rrc)
+    expect_rc("native run " + label, 0, rc)
     if read_file(out) != want {
         fail("FAIL native run " + label + " output")
     }
+    expect_empty("native run " + label + " stderr",
+        out + ".err")
+}
+
+fn build_and_run(label: string, src: string,
+    want: string) {
+    let bin = scratch + "/" + label + ".bin"
+    let rc = bin_run(["build", src, "-o", bin],
+        label + ".log")
+    expect_rc("native build " + label, 0, rc)
+    expect_empty("native build " + label + " stdout",
+        scratch + "/" + label + ".log")
+    expect_empty("native build " + label + " stderr",
+        scratch + "/" + label + ".log.err")
+    expect_absent("native build " + label + " tmp",
+        bin + ".ache-tmp")
+    run_built(label, bin, want)
 }
 
 fn check_builds() {
@@ -487,47 +612,104 @@ fn check_builds() {
 fn check_default_naming() {
     write_file(scratch + "/foo.ache",
         "fn main() {\n    print(1)\n}\n")
-    let rc = seed_run("native default name",
-        ["build", "foo.ache"], "foo.log")
+    let rc = bin_run(["build", "foo.ache"], "foo.log")
     expect_rc("native default name", 0, rc)
+    expect_empty("native default name stdout",
+        scratch + "/foo.log")
+    expect_empty("native default name stderr",
+        scratch + "/foo.log.err")
     if!is_file(scratch + "/foo") {
         fail("FAIL native default name output missing")
     }
-    let out = scratch + "/foo.out"
-    let rrc = run_child([scratch + "/foo"], out,
-        out + ".err", scratch, ["PATH=/none"], 1)
-    expect_rc("native default name run", 0, rrc)
-    if read_file(out) != "1\n" {
-        fail("FAIL native default name output")
+    expect_absent("native default name tmp",
+        scratch + "/foo.ache-tmp")
+    run_built("foo", scratch + "/foo", "1\n")
+    // An input in a subdirectory builds into the cwd,
+    // not beside the input.
+    if!mkdir_all(scratch + "/sub") {
+        fail("FAIL cannot create scratch subdir")
     }
+    write_file(scratch + "/sub/bar.ache",
+        "fn main() {\n    print(2)\n}\n")
+    let rc2 = bin_run(["build", "sub/bar.ache"],
+        "bar.log")
+    expect_rc("native default name subdir", 0, rc2)
+    expect_empty("native default name subdir stdout",
+        scratch + "/bar.log")
+    expect_empty("native default name subdir stderr",
+        scratch + "/bar.log.err")
+    if!is_file(scratch + "/bar") {
+        fail("FAIL native default name subdir output")
+    }
+    expect_absent("native default name subdir beside",
+        scratch + "/sub/bar")
+    expect_absent("native default name subdir tmp",
+        scratch + "/bar.ache-tmp")
+    run_built("bar", scratch + "/bar", "2\n")
+    // An input without the .ache suffix gets .out.
+    write_file(scratch + "/prog",
+        "fn main() {\n    print(3)\n}\n")
+    let rc3 = bin_run(["build", "prog"], "prog.log")
+    expect_rc("native default name no suffix", 0, rc3)
+    expect_empty("native default name no suffix stdout",
+        scratch + "/prog.log")
+    expect_empty("native default name no suffix stderr",
+        scratch + "/prog.log.err")
+    if!is_file(scratch + "/prog.out") {
+        fail("FAIL native default name no suffix output")
+    }
+    expect_absent("native default name no suffix tmp",
+        scratch + "/prog.out.ache-tmp")
+    run_built("progname", scratch + "/prog.out", "3\n")
     print("PASS native default output naming (proc_run)")
 }
 
 fn check_no_toolchain() {
     // Empty environment, PATH=/none: no C toolchain can
     // leak into the build, and the product still runs.
+    // (Every bin_run already runs this way; this group
+    // keeps the explicit form and the failure cases.)
     let bin = scratch + "/notc.bin"
-    let rc = run_child([seed, "build", "hello.ache",
+    let rc = run_child([under_test, "build", "hello.ache",
         "-o", bin], scratch + "/notc.log",
         scratch + "/notc.log.err", scratch,
         ["PATH=/none"], 1)
     expect_rc("native build no toolchain", 0, rc)
-    let out = scratch + "/notc.out"
-    let rrc = run_child([bin], out, out + ".err",
-        scratch, ["PATH=/none"], 1)
-    expect_rc("native run no toolchain", 0, rrc)
-    if read_file(out) != "hello\n" {
-        fail("FAIL native no toolchain output")
-    }
-    let rc2 = run_child([seed, "build", "no-such.ache",
-        "-o", scratch + "/missing.bin"],
+    expect_empty("native build no toolchain stdout",
+        scratch + "/notc.log")
+    expect_empty("native build no toolchain stderr",
+        scratch + "/notc.log.err")
+    run_built("notc", bin, "hello\n")
+    let rc2 = run_child([under_test, "build",
+        "no-such.ache", "-o", scratch + "/missing.bin"],
         scratch + "/missing.log",
         scratch + "/missing.log.err", scratch,
         ["PATH=/none"], 1)
     expect_rc("native build missing no toolchain", 2, rc2)
-    if file_exists(scratch + "/missing.bin") {
-        fail("FAIL native missing build left output")
+    expect_empty("native build missing stdout",
+        scratch + "/missing.log")
+    if read_file(scratch + "/missing.log.err")
+        != "ache: cannot read no-such.ache\n" {
+        fail("FAIL native build missing stderr")
     }
+    expect_absent("native missing build output",
+        scratch + "/missing.bin")
+    expect_absent("native missing build tmp",
+        scratch + "/missing.bin.ache-tmp")
+    // A rejected build must not fall back to a toolchain
+    // or leave an output behind either.
+    let rc3 = bin_run(["build", "typeerr.ache", "-o",
+        scratch + "/bad.bin"], "bad.log")
+    expect_rc("native build rejected", 1, rc3)
+    expect_empty("native build rejected stdout",
+        scratch + "/bad.log")
+    if len(read_file(scratch + "/bad.log.err")) == 0 {
+        fail("FAIL native build rejected stderr empty")
+    }
+    expect_absent("native rejected build output",
+        scratch + "/bad.bin")
+    expect_absent("native rejected build tmp",
+        scratch + "/bad.bin.ache-tmp")
     print("PASS native build with no C toolchain (proc_run)")
 }
 
@@ -548,11 +730,27 @@ fn main() {
     if seed == "" {
         seed = join_path("bootstrap/ache-linux-x86_64")
     }
+    // Child processes run in the scratch directory, so
+    // a relative seed or scratch would resolve there
+    // instead of here. Pin both absolute up front.
+    if!starts_with(seed, "/") {
+        seed = cwd() + "/" + seed
+    }
+    if scratch != "" && !starts_with(scratch, "/") {
+        scratch = cwd() + "/" + scratch
+    }
+    if root == "" {
+        eprint("usage: native [repo-root] [seed] [scratch]")
+        exit(2)
+    }
     if scratch == "" {
         scratch = "/tmp/ache-native-proc-" + str(pid())
     }
     if!mkdir_all(scratch) {
         fail("FAIL cannot create scratch " + scratch)
+    }
+    if len(list_dir(scratch)) != 0 {
+        fail("FAIL scratch not empty " + scratch)
     }
     check_fixed_point()
     check_seed_native_backend()
