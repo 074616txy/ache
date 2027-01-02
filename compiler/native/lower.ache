@@ -12793,13 +12793,15 @@ fn native_str3() {
     emit_trap_stub(pool(msg), len(msg), rt[5])
     }
     // fields(s) -> [string]. Slots: -8 s, -16 array, -24 field
-    // start cursor, -32 field end cursor. Both cursors walk the
-    // string itself; slice(start, 0, end - start) copies the
-    // field out, and its bounds check cannot fire because the
-    // end cursor stops at a space byte or the terminator.
+    // start cursor, -32 field end cursor, -40 field length,
+    // -48 piece. Both cursors walk the string itself and the
+    // known length copies the field out directly: routing
+    // through slice would strlen the whole remainder at every
+    // field start (a fresh interior pointer the length cache
+    // can never hit), which is quadratic in the input.
     if rt_used[70] == 1 {
     label_define(rt[70])
-    emit_prologue(4)
+    emit_prologue(6)
     emit_spill_args(1)
     emit_call(rt[18])
     emit_mov_store_rbp(-16, rax)
@@ -12854,12 +12856,8 @@ fn native_str3() {
     emit_jcc(4, done)
     emit_mov_rr(rdx, rcx)
     emit_sub_rr(rdx, rax)
-    emit_mov_rr(rdi, rax)
-    emit_xor_rr(rsi, rsi)
-    emit_call(rt[9])
-    emit_mov_rr(rsi, rax)
-    emit_mov_load_rbp(rdi, -16)
-    emit_call(rt[19])
+    emit_mov_store_rbp(-40, rdx)
+    emit_push_piece(-16, -24, -40, -48)
     emit_mov_load_rbp(rax, -32)
     emit_mov_store_rbp(-24, rax)
     emit_jmp(skip)
@@ -13061,10 +13059,13 @@ fn native_str4() {
         }
     }
     // lines(s) -> [string]. Slots: -8 cursor, -16 array,
-    // -24 line end cursor, -32 piece length.
+    // -24 line end cursor, -32 piece length, -40 piece.
+    // The known length copies each line out directly, for
+    // the same reason as fields: slice would strlen the
+    // remainder at every line start.
     if rt_used[138] == 1 {
     label_define(rt[138])
-    emit_prologue(4)
+    emit_prologue(5)
     emit_spill_args(1)
     emit_call(rt[18])
     emit_mov_store_rbp(-16, rax)
@@ -13108,13 +13109,7 @@ fn native_str4() {
     emit_dec_rr(rax)
     emit_mov_store_rbp(-32, rax)
     label_define(slice_it)
-    emit_mov_load_rbp(rdi, -8)
-    emit_xor_rr(rsi, rsi)
-    emit_mov_load_rbp(rdx, -32)
-    emit_call(rt[9])
-    emit_mov_rr(rsi, rax)
-    emit_mov_load_rbp(rdi, -16)
-    emit_call(rt[19])
+    emit_push_piece(-16, -8, -32, -40)
     emit_mov_load_rbp(rcx, -24)
     emit_movzx_byte_mem(rax, rcx, 0)
     emit_test_rr(rax, rax)
