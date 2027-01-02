@@ -1258,30 +1258,47 @@ HELPERS = {
         "}",
         "",
     ],
+    # Exact float -> int (C truncation toward zero). The
+    # bounds are exact powers of two (lo inclusive, hi
+    # exclusive); a value whose truncation lands in range
+    # converts, anything else (NaN included) traps, since
+    # the C conversion is UB there. Decimal digit
+    # extraction would round above 2^53, so decompose the
+    # floored magnitude in powers of two instead: every
+    # step is exact. lo - 1.0 rounds back to lo when lo is
+    # -2^63, so the low check also requires x < lo, which
+    # keeps -2^63 itself (INT64_MIN) in range.
     "c_f2i": [
         "fn c_f2i(x: float, lo: float, hi: float) -> int {",
-        "    if is_nan(x) || x <= lo - 1.0 || x >= hi {",
+        "    if is_nan(x) || x >= hi || "
+        "(x < lo && x <= lo - 1.0) {",
         "        eprint(\"c: float to int conversion out of \" +"
         " \"range\")",
         "        exit(1)",
         "    }",
-        "    if x < 0.0 { return 0 - c_f2i(0.0 - x, 0.0, "
-        "0.0 - lo + 1.0) }",
-        "    let mut v = x",
-        "    let mut r = 0",
-        "    let mut place = 1",
-        "    while v >= 1.0 {",
-        "        let q = floor(v / 10.0)",
-        "        let mut d = v - q * 10.0",
-        "        if d >= 10.0 { d = d - 10.0 }",
-        "        if d < 0.0 { d = d + 10.0 }",
-        "        let mut di = 0",
-        "        while (di + 1) * 1.0 <= d { di += 1 }",
-        "        r = r + di * place",
-        "        place = place * 10",
-        "        v = floor((v - d) / 10.0)",
+        "    if x == 0.0 - 9223372036854775808.0 {",
+        "        return 0 - 9223372036854775807 - 1",
         "    }",
-        "    return r",
+        "    let mut v = x",
+        "    let mut neg = false",
+        "    if v < 0.0 {",
+        "        neg = true",
+        "        v = 0.0 - v",
+        "    }",
+        "    v = floor(v)",
+        "    let mut out = 0",
+        "    let mut bit = 4611686018427387904.0",
+        "    let mut place = 4611686018427387904",
+        "    while bit >= 1.0 {",
+        "        if v >= bit {",
+        "            v = v - bit",
+        "            out = out + place",
+        "        }",
+        "        bit = bit / 2.0",
+        "        place = place / 2",
+        "    }",
+        "    if neg { return 0 - out }",
+        "    return out",
         "}",
         "",
     ],

@@ -1307,6 +1307,31 @@ def main():
          "case 1: printf(\"a\"); break; "
          "case 2: ; int x = 2; printf(\"%d\", x); break; } "
          "printf(\"%d\\n\", x); return 0; }\n", "21\n"),
+        # double -> long above 2^53 must be exact (decimal
+        # digit extraction rounded); INT64_MIN converts,
+        # narrow/unsigned truncation edges keep C meaning
+        ("double-to-long-exact",
+         "#include <stdio.h>\n"
+         "long take(long v) { return v; }\n"
+         "long give(double x) { return x; }\n"
+         "int main(void) {\n"
+         "  double x = 1234567890123456789.0;\n"
+         "  long a; a = x;\n"
+         "  printf(\"%ld %ld %ld\\n\", a, give(x), take(x));\n"
+         "  printf(\"%ld %d %u %d\\n\", (long)-x, "
+         "(int)2147483647.9, (unsigned)4294967295.9, "
+         "(signed char)-128.9);\n"
+         "  double m = -9223372036854775808.0;\n"
+         "  printf(\"%ld %ld\\n\", (long)m, "
+         "(long)(m + 2048.0));\n"
+         "  printf(\"%d %d\\n\", (unsigned char)255.9, "
+         "(unsigned)-0.5);\n"
+         "  return 0; }\n",
+         "1234567890123456768 1234567890123456768 "
+         "1234567890123456768\n"
+         "-1234567890123456768 2147483647 4294967295 -128\n"
+         "-9223372036854775808 -9223372036854773760\n"
+         "255 0\n"),
     ]
     for name, src, want_out in c_adv:
         conv = tool("convert_library",
@@ -1320,6 +1345,27 @@ def main():
                     {"language": "c", "code": src})
         assert diff["identical"], (name, diff)
     print("PASS c adversarial differential")
+
+    # Out-of-range double -> int is UB in C; the converted
+    # code traps named instead of saturating or wrapping.
+    for src in (
+            "int main(void) { double x = "
+            "9223372036854775808.0; long v = (long)x; "
+            "return (int)v; }\n",
+            "int main(void) { double x = 0.0 / 0.0; "
+            "long v = (long)x; return (int)v; }\n",
+            "int main(void) { double x = 4294967296.0; "
+            "unsigned v = (unsigned)x; return (int)v; }\n",
+            "int main(void) { double x = -129.0; "
+            "signed char v = (signed char)x; return v; }\n"):
+        conv = tool("convert_library",
+                    {"language": "c", "code": src})
+        assert conv["ok"], conv
+        ran = tool("run_ache", {"code": conv["ache_code"]})
+        assert ran["rc"] == 1 and \
+            "float to int conversion out of range" in \
+            ran["stderr"], ran
+    print("PASS c float-to-int range traps")
 
     # C adversarial refusals: alias staleness, hoist escapes,
     # pointer equality, smuggled unsigned-64/long-double,
