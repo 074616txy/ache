@@ -8933,7 +8933,21 @@ fn check_expr_inner(idx: int) {
                     }
                     if nkind[pf] != "field" || nkind[nchild[pf]] != "ident" ||
                        !is_enum(ntext[nchild[pf]]) {
-                        check_die("enum match pattern must be a variant:", "match")
+                        // Name the offending pattern, not the
+                        // match: Circle(r) should say 'Circle'
+                        // (the variant spelling is Shape.Circle),
+                        // anchored at the pattern head rather
+                        // than the call's parenthesis. A literal
+                        // pattern has no name to give.
+                        check_node = pf
+                        let mut pat_name = "match"
+                        if (nkind[pf] == "ident" ||
+                            nkind[pf] == "field") &&
+                           ntext[pf] != "" {
+                            pat_name = ntext[pf]
+                        }
+                        check_die("enum match pattern must be a variant:",
+                                  pat_name)
                     }
                     check_node = pf
                     let base = nchild[pf]
@@ -9230,8 +9244,15 @@ fn check_expr_inner(idx: int) {
             if elem_ty == 5 {
                 elem_ty = t
             }
-            if (t != 0 && t != 3 && t != 1 && t != 2 && t != 5) ||
-               (elem_ty != 5 && t != 5 && t != elem_ty) {
+            if t != 0 && t != 3 && t != 1 && t != 2 && t != 5 {
+                // A non-scalar element is not a mixed-type
+                // array: [[1], [2]] is uniform, it is the
+                // element type itself that is unsupported.
+                check_node = c
+                check_die("array element must be one of int, string, float or bool, not",
+                          operand_ty_name(c, t))
+            }
+            if elem_ty != 5 && t != 5 && t != elem_ty {
                 check_node = c
                 check_die("array elements must be all one type: int, string, float or bool", "[]")
             }
