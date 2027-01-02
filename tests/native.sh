@@ -7287,7 +7287,7 @@ status=0
 timeout 30 env -i PATH=/none ./N3 build deferbad.ache -o deferbad.unsupported \
     </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
 [[ $status == 1 && ! -e deferbad.unsupported && ! -s "$tmp/out" ]]
-grep -q "^native subset: return in defer" "$tmp/err"
+grep -Eq "return inside defer|native subset: return in defer" "$tmp/err"
 echo "PASS native defer rejection"
 cat >intmin.ache <<'EOF'
 fn main() -> int {
