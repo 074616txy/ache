@@ -1823,15 +1823,15 @@ done
 # "?" that then fits an unrelated annotation (that printed a
 # string pointer as an int). The unified type is what the
 # annotation, return and argument checks see.
-printf 'fn pick(x: int) -> Option[string] {\n    return match x { 0 => None _ => Some("hi") }\n}\nfn res(x: int) -> Result[int,string] {\n    return match x { 0 => Err("e") _ => Ok(3) }\n}\nfn main() {\n    let xs: [string] = match 1 { 0 => [] _ => ["a"] }\n    let ys: [int] = match 1 { 0 => [1] _ => [] }\n    print(match pick(1) { Some(v) => v None => "none" })\n    print(match res(0) { Ok(v) => str(v) Err(e) => e })\n    print(len(xs) + len(ys))\n    let y = match 1 { 0 => None _ => Some(41) }\n    print(match y { Some(v) => v + 1 None => 0 })\n}\n' > /tmp/ache-matcharm.ache
-check_diff /tmp/ache-matcharm.ache
-emit_diff /tmp/ache-matcharm.ache
-./seed/ache emit-c /tmp/ache-matcharm.ache > /tmp/ache-matcharm.c
-cc -O2 -Wall -Wextra -Werror -o /tmp/ache-matcharm /tmp/ache-matcharm.c
-[ "$(/tmp/ache-matcharm)" = "hi
+printf 'fn pick(x: int) -> Option[string] {\n    return match x { 0 => None _ => Some("hi") }\n}\nfn res(x: int) -> Result[int,string] {\n    return match x { 0 => Err("e") _ => Ok(3) }\n}\nfn main() {\n    let xs: [string] = match 1 { 0 => [] _ => ["a"] }\n    let ys: [int] = match 1 { 0 => [1] _ => [] }\n    print(match pick(1) { Some(v) => v None => "none" })\n    print(match res(0) { Ok(v) => str(v) Err(e) => e })\n    print(len(xs) + len(ys))\n    let y = match 1 { 0 => None _ => Some(41) }\n    print(match y { Some(v) => v + 1 None => 0 })\n}\n' > "$T/ache-matcharm.ache"
+check_diff "$T/ache-matcharm.ache"
+emit_diff "$T/ache-matcharm.ache"
+"$SEED" emit-c "$T/ache-matcharm.ache" > "$T/ache-matcharm.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-matcharm" "$T/ache-matcharm.c"
+[ "$("$T/ache-matcharm")" = "hi
 e
 1
-42" ] || { echo "FAIL match arm output"; /tmp/ache-matcharm; exit 1; }
+42" ] || { echo "FAIL match arm output"; "$T/ache-matcharm"; exit 1; }
 for src in \
   'fn main() { let r: Option[int] = match 1 { 0 => None _ => Some("s") } print(0) }' \
   'fn main() { let r: Option[int] = match 1 { 0 => Some("s") _ => None } print(0) }' \
@@ -1848,34 +1848,34 @@ for src in \
   'fn f(o: Option[int]) -> Option[string] { return match o { None => None Some(v) => Some(v) } } fn main() { print(0) }' \
   'fn main() { print(match None { Some(x) => x None => "s" }) }' \
   'fn main() { print(match Ok(1) { Err(e) => e Ok(x) => "s" }) }'; do
-    printf '%s\n' "$src" > /tmp/ache-matcharm-bad.ache
-    expect_fail 1 "bad match arm program accepted: $src" ./seed/ache check /tmp/ache-matcharm-bad.ache 2>/dev/null
-    check_diff /tmp/ache-matcharm-bad.ache
-    emit_diff /tmp/ache-matcharm-bad.ache
+    printf '%s\n' "$src" > "$T/ache-matcharm-bad.ache"
+    expect_fail 1 "bad match arm program accepted: $src" "$SEED" check "$T/ache-matcharm-bad.ache" 2>/dev/null
+    check_diff "$T/ache-matcharm-bad.ache"
+    emit_diff "$T/ache-matcharm-bad.ache"
 done
 # map[string,int] annotation: the one map type there is, in
 # let, parameter, return and global position. Other key/value
 # spellings are unknown types, spelled as written.
-printf 'let g: map[string,int] = map_new()\nfn take(m: map[string,int]) -> map[string,int] { return m }\nfn main() {\n    let m: map[string,int] = take(g)\n    print(map_len(m))\n    let mut n: map[string,int] = map_new()\n    map_set(n, "a", 7)\n    print(map_get(n, "a"))\n}\n' > /tmp/ache-mapann.ache
-check_diff /tmp/ache-mapann.ache
-emit_diff /tmp/ache-mapann.ache
-./seed/ache parse /tmp/ache-mapann.ache > /tmp/ache-seed.ast
-/tmp/ache-parse /tmp/ache-mapann.ache > /tmp/ache-self.ast
-diff /tmp/ache-seed.ast /tmp/ache-self.ast
-./seed/ache emit-c /tmp/ache-mapann.ache > /tmp/ache-mapann.c
-cc -O2 -Wall -Wextra -Werror -o /tmp/ache-mapann /tmp/ache-mapann.c
-[ "$(/tmp/ache-mapann)" = "0
-7" ] || { echo "FAIL map annotation output"; /tmp/ache-mapann; exit 1; }
+printf 'let g: map[string,int] = map_new()\nfn take(m: map[string,int]) -> map[string,int] { return m }\nfn main() {\n    let m: map[string,int] = take(g)\n    print(map_len(m))\n    let mut n: map[string,int] = map_new()\n    map_set(n, "a", 7)\n    print(map_get(n, "a"))\n}\n' > "$T/ache-mapann.ache"
+check_diff "$T/ache-mapann.ache"
+emit_diff "$T/ache-mapann.ache"
+"$SEED" parse "$T/ache-mapann.ache" > "$T/ache-seed.ast"
+"$T/ache-parse" "$T/ache-mapann.ache" > "$T/ache-self.ast"
+diff "$T/ache-seed.ast" "$T/ache-self.ast"
+"$SEED" emit-c "$T/ache-mapann.ache" > "$T/ache-mapann.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-mapann" "$T/ache-mapann.c"
+[ "$("$T/ache-mapann")" = "0
+7" ] || { echo "FAIL map annotation output"; "$T/ache-mapann"; exit 1; }
 for src in \
   'fn main() { let m: map[int,string] = map_new() print(0) }' \
   'fn main() { let m: map[string,string] = map_new() print(0) }' \
   'fn main() { let m: map[string] = map_new() print(0) }' \
   'fn main() { let m: map[string,int] = 3 print(0) }' \
   'fn f(m: map[int,int]) -> int { return 0 } fn main() { print(0) }'; do
-    printf '%s\n' "$src" > /tmp/ache-mapann-bad.ache
-    expect_fail 1 "bad map annotation accepted: $src" ./seed/ache check /tmp/ache-mapann-bad.ache 2>/dev/null
-    check_diff /tmp/ache-mapann-bad.ache
-    emit_diff /tmp/ache-mapann-bad.ache
+    printf '%s\n' "$src" > "$T/ache-mapann-bad.ache"
+    expect_fail 1 "bad map annotation accepted: $src" "$SEED" check "$T/ache-mapann-bad.ache" 2>/dev/null
+    check_diff "$T/ache-mapann-bad.ache"
+    emit_diff "$T/ache-mapann-bad.ache"
 done
 # ? unwraps Some/Ok and returns None/Err from the enclosing
 # function: the payload type is independent of the function's
