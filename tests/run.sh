@@ -1995,7 +1995,7 @@ printf 'fn f() -> [string] { return [1] }\nfn main() { print(len(f())) }\n' > "$
 diag_golden arrret 1:22 "$T/ache-diag-arrret.ache"
 printf 'struct Bag { xs: [string] }\nfn main() { let b = Bag([1]); print(len(b.xs)) }\n' > "$T/ache-diag-arrctor.ache"
 diag_golden arrctor 2:21 "$T/ache-diag-arrctor.ache"
-printf 'enum E { V([string]), N }\nfn main() { let e = E.V([1]) print(0) }\n' > "$T/ache-diag-arrvariant.ache"
+printf 'enum E { V([string]), N }\nfn main() { let e = E.V([1]); print(0) }\n' > "$T/ache-diag-arrvariant.ache"
 diag_golden arrvariant 2:23 "$T/ache-diag-arrvariant.ache"
 printf 'fn main() -> [int] { return [1] }\n' > "$T/ache-diag-arrmain.ache"
 diag_golden arrmain 1:4 "$T/ache-diag-arrmain.ache"
@@ -13623,7 +13623,7 @@ cherry=1
 EOF
     diff "$T/ache-wasm.expected" "$T/ache-wasm.out" || { echo "FAIL wasm node output"; exit 1; }
     [ "$(cat "$T/ache-wasm.err")" = "to stderr" ] || { echo "FAIL wasm node stderr"; exit 1; }
-    printf 'fn main() -> int { print(1 / 0) return 0 }\n' \
+    printf 'fn main() -> int { print(1 / 0); return 0 }\n' \
         > "$T/ache-wasm-trap.ache"
     $TO "$T/ache-wasi" build --target wasm32-wasi \
         "$T/ache-wasm-trap.ache" -o "$T/ache-wasm-trap.wasm"
