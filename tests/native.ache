@@ -9,10 +9,15 @@
 // self-compile), then the CLI contract, check against
 // the seed, plain builds, default output naming,
 // no-C-toolchain builds, selective-runtime ELF format
-// probes and runtime closure probes. For now native.sh
-// builds and runs this in addition to the shell
-// originals, which remain authoritative; nothing here
-// replaces them yet. Building this file needs a current
+// probes and runtime closure probes. This suite is
+// authoritative for the groups whose shell originals
+// were deleted once fully shadowed (seed native
+// backend, size and cold self-compile, CLI contract,
+// check, plain builds, default naming, selective
+// sizes, closure); the fixed-point and seed-output
+// groups also remain in shell as scaffolding, and the
+// umask and cc-shim/strace groups stay shell-only.
+// Building this file needs a current
 // compiler (proc_run postdates the stage0 seed):
 // native.sh builds it with the just-proven N3 binary.
 //
