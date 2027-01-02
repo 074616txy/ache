@@ -21,10 +21,10 @@ Frontend mode byte-compares stdout, stderr and exit code of the
 seed against the self-hosted lex/parse/check/emit mirrors, with
 exit codes restricted to 0 or 1 (identical crashes must not pass).
 Native mode generates only the native subset, compiles each case
-with the native compiler and with seed emit-c + cc, and compares
+with the native compiler and with stage0 build, and compares
 stdout and exit code; trap stderr is normalized because the
-native runtime prints one generic trap line where the C runtime
-prints a specific message.  A native subset rejection in native
+native runtime prints one generic trap line where a specific
+message may appear.  A native subset rejection in native
 mode is a failure: the generator promises subset programs, so a
 rejection means the generator or the subset boundary drifted.
 """
@@ -567,7 +567,7 @@ def fail(scratch, case, what, source):
     return 1
 
 
-def frontend(seed, mirrors, scratch):
+def frontend(seed, mirrors, scratch, emit=None):
     env = child_env()
     path = os.path.join(scratch, "diff-fuzz.ache")
     for case in range(FRONTEND_CASES):
@@ -594,6 +594,18 @@ def frontend(seed, mirrors, scratch):
                             % (want[0],
                                "accept" if accept else "reject"),
                             source)
+        if emit:
+            chk = run([seed, "check", path], env=env)
+            got = run([emit, path], env=env)
+            if got[0] not in (0, 1) or (chk[0] == 0) != (got[0] == 0):
+                return fail(scratch, case,
+                            "emit rc=%d check rc=%d" % (got[0], chk[0]),
+                            source)
+            if chk[0] == 0 and not got[1]:
+                return fail(scratch, case, "emit wrote nothing", source)
+            if chk[0] != 0 and got[1]:
+                return fail(scratch, case, "emit wrote partial output",
+                            source)
     print("PASS differential fuzz (%d cases, seed %d)"
           % (FRONTEND_CASES, SEED))
     return 0
@@ -615,17 +627,11 @@ def native(native_bin, seed, scratch):
             return fail(scratch, case,
                         "core case rejected by seed check: %r" % err,
                         source)
-        rc, cout, err = run([seed, "emit-c", path], env=env)
-        if rc != 0:
-            return fail(scratch, case, "seed emit-c failed", source)
-        with open(cpath, "wb") as f:
-            f.write(cout)
-        rc, _o, err = run(["cc", "-O1", "-Wall", "-Wextra", "-Werror",
-                           "-o", refbin, cpath],
+        rc, _o, err = run([seed, "build", path, "-o", refbin],
                           timeout=CC_TIMEOUT, env=env)
         if rc != 0:
             return fail(scratch, case,
-                        "cc failed on emitted C: %r" % err[:300], source)
+                        "stage0 build failed: %r" % err[:300], source)
         if os.path.exists(natbin):
             os.remove(natbin)
         rc, out, err = run([native_bin, "build", path, "-o", natbin], env=env)
@@ -680,8 +686,8 @@ def main(argv):
     if len(argv) == 7:
         seed, lex, parse, check, emit, scratch = argv[1:]
         return frontend(seed, [("lex", lex), ("parse", parse),
-                               ("check", check), ("emit-c", emit)],
-                        scratch)
+                               ("check", check)],
+                        scratch, emit)
     sys.stderr.write(__doc__)
     return 2
 

@@ -1,31 +1,43 @@
 # Getting started with Ache
 
-Ache is pre-1.0. There are no release binaries and no package
-manager yet: you build the compiler from source, and compiling a
-program is a two-step path through C. This page shows exactly
-that path, as it works today. Every fenced code block on this
-page is extracted and run by the test suite, so what you see is
-what the current compiler does.
+Ache is pre-1.0. There is no package manager yet. A new
+checkout starts from the checked-in stage0 compiler,
+`bootstrap/ache-linux-x86_64`, and that compiler builds
+programs and rebuilds itself with no C toolchain. This
+page shows exactly that path, as it works today. Every
+fenced code block on this page is extracted and run by
+the test suite, so what you see is what the current
+compiler does.
 
 ## Prerequisites
 
-- A C compiler invocable as `cc`. The seed compiler and every
-  generated program are plain C; no specific version is pinned.
-- `bash` and the usual Unix tools if you want to run the test
-  suite (`./tests/run.sh` from the repository root; a green run
-  ends with `ALL TESTS PASS`). The suite also uses `python3`.
-- Linux x86-64 only for the native backend tests
-  (`ACHE_NATIVE=1 ./tests/run.sh`); the seed and C-backend path
-  below does not need it.
+- Linux x86-64. The stage0 binary is that platform's
+  compiler; its SHA-256 is pinned in `tests/run.sh` and
+  `tests/native.sh`.
+- `bash` and the usual Unix tools if you want to run the
+  test suite (`./tests/run.sh` from the repository root;
+  a green run ends with `ALL TESTS PASS`). The suite also
+  uses `python3`.
+
+## What is trusted
+
+`bootstrap/ache-linux-x86_64` is a binary, so a new user
+trusts that file. The tests refuse any other bytes. After
+that, the compiler is rebuilt from the Ache sources and
+the rebuilt binary must match a second and third
+generation byte for byte. Anyone who still has an older
+Ache, or the last commit that contained the C seed, can
+rebuild stage0 and compare the hash. The C sources are
+not a build input.
 
 ## Build the compiler and run hello
 
 From the repository root:
 
 ```sh
-cc -O2 -Wall -Wextra -Werror -o ache seed/ache.c seed/native_build.c
-./ache emit-c examples/hello.ache > hello.c
-cc -O2 -Wall -Wextra -Werror -o hello hello.c
+cp bootstrap/ache-linux-x86_64 ./ache
+chmod +x ./ache
+./ache build examples/hello.ache -o hello
 ./hello
 ```
 
@@ -36,11 +48,8 @@ ache 2
 ache 3
 ```
 
-`emit-c` writes the generated C to stdout, hence the redirect.
-The same three steps work for any `.ache` file, including your
-own. There is also a one-step native path on Linux x86-64:
-`./ache build examples/hello.ache -o hello` emits an ELF
-executable directly, with no C compiler involved. There is no
+`ache build` writes a native executable. The same steps work
+for any `.ache` file, including your own. There is no
 `ache run` command yet.
 
 Note that `examples/hello.ache` is the runnable hello program.

@@ -13,10 +13,11 @@ all through these tools.
 
 ## Quick start
 
-Requirements: Python 3.9+, a C compiler (`cc`) for building the
-seed compiler and compiled programs. The server builds the seed
-compiler from `seed/ache.c` on first use and caches it; set
-`ACHE_SEED=/path/to/ache` to use a prebuilt seed instead.
+Requirements: Python 3.9+. The server uses the checked-in
+stage0 compiler `bootstrap/ache-linux-x86_64`; set
+`ACHE_SEED=/path/to/ache` to use another compiler binary.
+C conversion still needs `cc` to compile the original C
+program for differential testing.
 
 Run it directly (for debugging):
 
@@ -52,7 +53,7 @@ Claude Code (`.mcp.json` in the project root, or user config):
     "ache": {
       "command": "python3",
       "args": ["/path/to/ache/tools/ache-mcp/server.py"],
-      "env": { "ACHE_SEED": "/path/to/ache/seed/ache" }
+      "env": { "ACHE_SEED": "/path/to/ache/bootstrap/ache-linux-x86_64" }
     }
   }
 }
@@ -651,7 +652,7 @@ message}`.
 
 ### check_ache
 
-Type-check Ache code with the seed compiler.
+Type-check Ache code with the stage0 compiler.
 
 Parameters: `code` (required).
 Returns: `{ok, rc, stdout, stderr, ms}`. Exit codes: 0 ok, 1
@@ -659,14 +660,14 @@ source error, 2 usage/IO.
 
 ### build_ache
 
-Compile Ache code to a native binary (via C emission + `cc` today)
-and report sizes. The binary itself is not returned; use
+Compile Ache code to a native binary with `ache build` and
+report sizes. The binary itself is not returned; use
 `run_ache` to execute.
 
 Parameters: `code` (required).
-Returns: `{ok, binary_bytes, c_bytes, build_ms}` or
+Returns: `{ok, binary_bytes, build_ms}` or
 `{ok: false, stage, rc, stdout, stderr}` where `stage` is
-`emit-c` or `cc`.
+`build`.
 
 ### run_ache
 
@@ -733,7 +734,7 @@ converted: {rc, stdout, stderr}, ache_code, convert_ms}`, or
 Size and speed snapshot for Ache code.
 Parameters: `code` (required).
 Returns: `{source_bytes, check_ms, check_ok, binary_bytes,
-c_bytes, build_ms}`.
+build_ms}`.
 
 ## Agent workflow recipes
 

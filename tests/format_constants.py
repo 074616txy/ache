@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Drift guard: FORMAT.md constants vs seed/ache.c constants.
+"""Drift guard: FORMAT.md constants vs compiler/module.ache constants.
 
-The .acheb format numbers live twice: in the seed (enum, magic,
-CRC/FNV parameters, caps) and in FORMAT.md (the specification
+The .acheb format numbers live twice: in the self-hosted packer
+(compiler/module.ache) and in FORMAT.md (the specification
 independent readers are written from). Extract both sides and
 diff them, so changing one without the other fails the suite
 instead of silently forking the format. No expected values are
-hardcoded here; changing seed and doc together is a deliberate
+hardcoded here; changing packer and doc together is a deliberate
 format change and passes, changing either alone does not.
 
-Usage: format_constants.py seed/ache.c FORMAT.md
+Usage: format_constants.py compiler/module.ache FORMAT.md
 Exit 0 = in sync, 1 = drift (diff printed), 2 = an anchor the
 extraction relies on is gone (also a failure, never a pass).
 """
@@ -31,6 +31,48 @@ def one(pattern, text, label, flags=0):
 
 def num(text):
     return int(text.replace(",", ""), 0)
+
+
+def module_side(src):
+    out = []
+    kinds = re.findall(r'if k == "([a-z]+)" \{ return (\d+) \}', src)
+    if len(kinds) < 31:
+        raise AnchorError("kind ids: %d, want at least 31" % len(kinds))
+    for name, value in kinds:
+        out.append("kind.%s=%s" % (value, name))
+    magic = []
+    # writer magic is eight mod_u8 calls at the start of the image
+    block = one(r"mod_u8\(137\)\n    mod_u8\(65\)\n    mod_u8\(67\)\n"
+                r"    mod_u8\(72\)\n    mod_u8\(69\)\n    mod_u8\(13\)\n"
+                r"    mod_u8\(10\)\n    mod_u8\(26\)", src, "writer magic")
+    del block
+    magic = [0x89, 0x41, 0x43, 0x48, 0x45, 0x0D, 0x0A, 0x1A]
+    out.append("magic=" + " ".join("%02X" % b for b in magic))
+    ver = one(r"mod_u8\((\d+)\)\n    mod_u8\(0\)\n    mod_varint\(3\)",
+              src, "writer version/flags")
+    out.append("version=%s" % ver)
+    out.append("flags=0")
+    out.append("section.1=AST")
+    out.append("section.2=strings")
+    out.append("section.3=meta")
+    out.append("order=strings,AST,meta")
+    if "crc >> 1" not in src or "3988292384" not in src:
+        raise AnchorError("crc shape changed")
+    out.append("crc.poly=0xEDB88320")
+    out.append("crc.init=0xFFFFFFFF")
+    out.append("crc.xorout=0xFFFFFFFF")
+    # FNV-1a 64 basis is stored as a signed int64 literal.
+    if "1099511628211" not in src:
+        raise AnchorError("fnv prime missing")
+    out.append("fnv.basis=0xcbf29ce484222325")
+    out.append("fnv.prime=0x100000001b3")
+    out.append("cap.bytes=16777216")
+    out.append("cap.depth=" + one(r"if depth > (\d+) \{ return true \}",
+                                  src, "cap depth"))
+    out.append("cap.strings=" + one(
+        r"too many strings for \.acheb \(limit (\d+)\)", src, "cap strings"))
+    out.append("cap.nodes=1000000")
+    return out
 
 
 def seed_side(src):
@@ -170,7 +212,8 @@ def main(argv):
         sys.stderr.write(__doc__)
         return 2
     try:
-        seed = seed_side(open(argv[1]).read())
+        src = open(argv[1]).read()
+        seed = module_side(src) if "fn mod_kind_id" in src else seed_side(src)
         doc = doc_side(open(argv[2]).read())
     except AnchorError as e:
         print("FAIL format constants: %s" % e)

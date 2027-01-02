@@ -3,24 +3,25 @@
 Thanks for helping. Ache is pre-1.0 and moves in small, verified
 steps; the rules below are how the repository actually works.
 
-## Building the seed compiler
+## Bootstrapping the compiler
 
-From the repository root:
+From the repository root, on Linux x86-64:
 
 ```sh
-cc -O2 -Wall -Wextra -Werror -o seed/ache seed/ache.c seed/native_build.c
+cp bootstrap/ache-linux-x86_64 ./ache
+chmod +x ./ache
 ```
 
-That is the exact command the test suite uses, except the suite
-builds into its own per-run scratch directory so parallel runs
-never collide. You rarely need to run it by hand.
+`bootstrap/ache-linux-x86_64` is the stage0 compiler. Tests
+pin its SHA-256. It is trusted because that hash is checked
+before any test runs, and because stage0 must rebuild the
+compiler sources to a binary that rebuilds itself identically.
+It is not produced by a C toolchain in this tree: the
+compiler seed is gone. The only remaining `.c` files are
+conversion fixtures under `tools/ache-mcp/samples/`.
 
-`seed/native_build.c` is the native compiler (`ache build`)
-emitted as C. After changing the native sources, rebuild it
-from a working seed: assemble the same `native.ache` that
-`tests/native.sh` writes, `emit-c` it, and rename the C
-`main` to `ache_native_main`. The native suite fails if the
-file drifts.
+The test suite copies stage0 into its own per-run scratch
+directory so parallel runs never collide.
 
 ## Running the tests
 
@@ -78,10 +79,10 @@ tests, not by eyeballing output. If your change alters behavior,
 add or update differential cases that hold the implementations to
 each other:
 
-- the C seed and the self-hosted compiler must agree
+- stage0 and the self-hosted compiler must agree
   byte-for-byte on stdout and stderr, with identical exit codes;
-- the native backend and the C backend must agree the same way
-  on the programs both can run.
+- a program built by stage0 and the same program built by the
+  rebuilt compiler must agree the same way.
 
 A divergence is a bug in one side or the other; do not paper over
 it by relaxing a comparison.
@@ -105,12 +106,14 @@ it by relaxing a comparison.
 
 ## Mirroring
 
-Language semantics live in two places: the C seed (`seed/ache.c`)
-and the self-hosted compiler (`compiler/*.ache`). A semantics
-change is not done until both sides agree and the differential
-tests prove it; land both sides in the same commit. Likewise, a
-change to the `.acheb` module format updates `FORMAT.md` in the
-same commit as the code.
+Language semantics live in the self-hosted compiler
+(`compiler/*.ache`). A semantics change is not done until
+stage0 and the rebuilt compiler agree and the differential
+tests prove it. Likewise, a change to the `.acheb` module
+format updates `FORMAT.md` in the same commit as the code.
+After a compiler change, rebuild `bootstrap/ache-linux-x86_64`
+with the current compiler and update the pinned hash in both
+test suites in the same commit.
 
 ## Commit messages
 

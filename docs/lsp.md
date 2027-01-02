@@ -9,8 +9,8 @@ gives you:
 - formatting through `tools/fmt.ache`
 
 It is a single Python 3 script with no dependencies. It finds the
-checker at `seed/ache` (building it from `seed/ache.c` into a temp
-cache if needed) and builds the formatter the same way on first use.
+checker at `bootstrap/ache-linux-x86_64` (or `./ache`) and builds
+the formatter with `ache build` on first use.
 Override either with environment variables:
 
 - `ACHE_BIN` — path to an `ache` checker binary

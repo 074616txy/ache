@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Ache language server: LSP over stdio.
 
-Diagnostics come from running the seed checker (`ache check`) on the
+Diagnostics come from running the checker (`ache check`) on the
 buffer contents; hover covers builtins and top-level declarations;
 document symbols list fn/struct/enum declarations; formatting shells
 out to the Ache formatter (tools/fmt.ache) when it can be built.
 
 Configuration via environment:
-  ACHE_BIN   path to the ache checker binary (default: <repo>/seed/ache,
-             built on first use from seed/ache.c + seed/native_build.c if missing)
+  ACHE_BIN   path to the ache checker binary (default: <repo>/bootstrap/ache-linux-x86_64,
+             then ./ache, then ache on PATH)
   ACHE_FMT   path to a prebuilt fmt binary (default: build tools/fmt.ache
-             with the seed compiler into a cache dir on first use)
+             with the checker into a cache dir on first use)
 """
 import json
 import os
@@ -203,21 +203,17 @@ def find_checker():
     env = os.environ.get("ACHE_BIN")
     if env:
         return env
-    cand = os.path.join(REPO, "seed", "ache")
-    if os.path.exists(cand) and os.access(cand, os.X_OK):
-        return cand
-    # build seed into cache
-    out = os.path.join(cache_dir(), "ache")
-    src = os.path.join(REPO, "seed", "ache.c")
-    native = os.path.join(REPO, "seed", "native_build.c")
-    if os.path.exists(src):
-        try:
-            subprocess.run(["cc", "-O2", "-o", out, src, native],
-                           check=True, capture_output=True, timeout=120)
-            return out
-        except Exception as e:
-            log("seed build failed:", e)
-    return None
+    for cand in (os.path.join(REPO, "bootstrap", "ache-linux-x86_64"),
+                 os.path.join(REPO, "ache")):
+        if os.path.exists(cand) and os.access(cand, os.X_OK):
+            return cand
+    found = None
+    try:
+        import shutil
+        found = shutil.which("ache")
+    except Exception:
+        found = None
+    return found
 
 
 class Server:
@@ -379,15 +375,9 @@ class Server:
             cache = cache_dir()
             out = os.path.join(cache, "ache-fmt")
             try:
-                # seed emit-c -> cc, the documented build path
-                p = subprocess.run([self.checker, "emit-c", fmt_src],
+                p = subprocess.run([self.checker, "build", fmt_src, "-o", out],
                                    capture_output=True, text=True, timeout=60)
-                if p.returncode == 0 and p.stdout:
-                    cpath = os.path.join(cache, "fmt.c")
-                    with open(cpath, "w") as f:
-                        f.write(p.stdout)
-                    subprocess.run(["cc", "-O2", "-o", out, cpath],
-                                   check=True, capture_output=True, timeout=120)
+                if p.returncode == 0 and os.path.exists(out):
                     self.fmt_bin = out
             except Exception as e:
                 log("fmt build failed:", e)

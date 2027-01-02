@@ -1,0 +1,1206 @@
+// .acheb pack, info and dump. Assembled into the ache CLI after
+// the checker, so the node arrays and is_reserved_word are in
+// scope. Byte layout matches FORMAT.md and the former C seed.
+
+let mut mod_buf = [0]
+let mut mod_strs = [""]
+let mut mod_r = [0]
+let mut mod_at = 0
+let mut mod_nseen = 0
+let mut mod_nstr = 0
+// Per interned string, five validation slots: name, string
+// literal, float literal, int literal, wide int literal. A
+// long literal referenced thousands of times is checked once.
+let mut mod_text_ok = [0]
+// Canonical match-arm keys, cached by literal spelling so a
+// long string arm repeated across matches is decoded once.
+let mut mod_pat_spell = [""]
+let mut mod_pat_canon = [""]
+
+fn mod_clear() {
+    mod_buf = []
+    mod_strs = [""]
+}
+
+fn mod_u8(v: int) {
+    push(mod_buf, v & 255)
+}
+
+fn mod_u32(v: int) {
+    mod_u8(v)
+    mod_u8(v >> 8)
+    mod_u8(v >> 16)
+    mod_u8(v >> 24)
+}
+
+fn mod_u64(v: int) {
+    mod_u32(v)
+    mod_u32(v >> 32)
+}
+
+fn mod_varint(v: int) {
+    let mut x = v
+    while x >= 128 {
+        mod_u8((x & 127) | 128)
+        x = x >> 7
+    }
+    mod_u8(x)
+}
+
+fn mod_crc_bytes(bs: [int], start: int, n: int) -> int {
+    let mut crc = 4294967295
+    let mut i = 0
+    while i < n {
+        crc = crc ^ bs[start + i]
+        let mut bit = 0
+        while bit < 8 {
+            if (crc & 1) == 1 {
+                crc = (crc >> 1) ^ 3988292384
+            } else {
+                crc = crc >> 1
+            }
+            bit += 1
+        }
+        i += 1
+    }
+    return crc ^ 4294967295
+}
+
+fn mod_crc_str(s: string) -> int {
+    let mut bs = [0]
+    let mut i = 0
+    while i < len(s) {
+        push(bs, byte_at(s, i))
+        i += 1
+    }
+    return mod_crc_bytes(bs, 1, len(s))
+}
+
+fn mod_hex(v: int, width: int) -> string {
+    let digits = "0123456789abcdef"
+    let mut x = v
+    let mut out = ""
+    let mut i = 0
+    while i < width {
+        let nyb = x & 15
+        out = slice(digits, nyb, nyb + 1) + out
+        x = x >> 4
+        i += 1
+    }
+    return out
+}
+
+fn mod_fnv_str(s: string) -> int {
+    let mut h = -3750763034362895579
+    let mut i = 0
+    while i < len(s) {
+        h = h ^ byte_at(s, i)
+        h = h * 1099511628211
+        i += 1
+    }
+    return h
+}
+
+fn mod_kind_id(k: string) -> int {
+    if k == "program" { return 0 }
+    if k == "use" { return 1 }
+    if k == "fn" { return 2 }
+    if k == "param" { return 3 }
+    if k == "block" { return 4 }
+    if k == "let" { return 5 }
+    if k == "if" { return 6 }
+    if k == "for" { return 7 }
+    if k == "while" { return 8 }
+    if k == "return" { return 9 }
+    if k == "expr" { return 10 }
+    if k == "call" { return 11 }
+    if k == "field" { return 12 }
+    if k == "index" { return 13 }
+    if k == "bin" { return 14 }
+    if k == "un" { return 15 }
+    if k == "try" { return 16 }
+    if k == "lambda" { return 17 }
+    if k == "ident" { return 18 }
+    if k == "int" { return 19 }
+    if k == "float" { return 20 }
+    if k == "string" { return 21 }
+    if k == "bool" { return 22 }
+    if k == "nil" { return 23 }
+    if k == "array" { return 24 }
+    if k == "struct" { return 25 }
+    if k == "enum" { return 26 }
+    if k == "match" { return 27 }
+    if k == "arm" { return 28 }
+    if k == "break" { return 29 }
+    if k == "continue" { return 30 }
+    return -1
+}
+
+fn mod_kind_name(id: int) -> string {
+    if id == 0 { return "program" }
+    if id == 1 { return "use" }
+    if id == 2 { return "fn" }
+    if id == 3 { return "param" }
+    if id == 4 { return "block" }
+    if id == 5 { return "let" }
+    if id == 6 { return "if" }
+    if id == 7 { return "for" }
+    if id == 8 { return "while" }
+    if id == 9 { return "return" }
+    if id == 10 { return "expr" }
+    if id == 11 { return "call" }
+    if id == 12 { return "field" }
+    if id == 13 { return "index" }
+    if id == 14 { return "bin" }
+    if id == 15 { return "un" }
+    if id == 16 { return "try" }
+    if id == 17 { return "lambda" }
+    if id == 18 { return "ident" }
+    if id == 19 { return "int" }
+    if id == 20 { return "float" }
+    if id == 21 { return "string" }
+    if id == 22 { return "bool" }
+    if id == 23 { return "nil" }
+    if id == 24 { return "array" }
+    if id == 25 { return "struct" }
+    if id == 26 { return "enum" }
+    if id == 27 { return "match" }
+    if id == 28 { return "arm" }
+    if id == 29 { return "break" }
+    if id == 30 { return "continue" }
+    return ""
+}
+
+fn mod_intern(s: string) -> int {
+    let mut i = 1
+    while i < len(mod_strs) {
+        if mod_strs[i] == s { return i }
+        i += 1
+    }
+    push(mod_strs, s)
+    return len(mod_strs) - 1
+}
+
+fn mod_collect(idx: int) {
+    if ntext[idx] != "" {
+        mod_intern(ntext[idx])
+    }
+    let mut c = nchild[idx]
+    while c >= 0 {
+        mod_collect(c)
+        c = nnext[c]
+    }
+}
+
+fn mod_count(idx: int) -> int {
+    let mut n = 1
+    let mut c = nchild[idx]
+    while c >= 0 {
+        n += mod_count(c)
+        c = nnext[c]
+    }
+    return n
+}
+
+fn mod_too_deep(idx: int, depth: int) -> bool {
+    if depth > 512 { return true }
+    let mut c = nchild[idx]
+    while c >= 0 {
+        if mod_too_deep(c, depth + 1) { return true }
+        c = nnext[c]
+    }
+    return false
+}
+
+fn mod_write_ast(idx: int) {
+    mod_u8(mod_kind_id(nkind[idx]))
+    // A bin flag is the in-memory operator id; it is not
+    // stored, load re-derives it from the spelling.
+    if nkind[idx] == "bin" { mod_varint(0) }
+    else { mod_varint(nflag[idx]) }
+    mod_varint(nline[idx])
+    mod_varint(ncol[idx])
+    if ntext[idx] != "" {
+        mod_varint(mod_intern(ntext[idx]))
+    } else {
+        mod_varint(0)
+    }
+    let mut kids = 0
+    let mut c = nchild[idx]
+    while c >= 0 {
+        kids += 1
+        c = nnext[c]
+    }
+    mod_varint(kids)
+    c = nchild[idx]
+    while c >= 0 {
+        mod_write_ast(c)
+        c = nnext[c]
+    }
+}
+
+fn mod_append(dst_start_unused: int) {
+}
+
+fn mod_fail(msg: string) {
+    eprint(msg)
+    exit(1)
+}
+
+// Pack prog. src is the original source text. Prints the seed
+// report line on success. Returns 0, or 1/2 after printing.
+fn mod_pack(prog: int, src: string, out_path: string) -> int {
+    if mod_too_deep(prog, 0) {
+        eprint("pack: nesting too deep for .acheb (limit 512)")
+        return 1
+    }
+    mod_strs = [""]
+    mod_collect(prog)
+    if len(mod_strs) - 1 > 1000000 {
+        eprint("pack: too many strings for .acheb (limit 1000000)")
+        return 1
+    }
+    // strings section
+    mod_buf = []
+    mod_varint(len(mod_strs) - 1)
+    let mut i = 1
+    while i < len(mod_strs) {
+        mod_varint(len(mod_strs[i]))
+        let mut j = 0
+        while j < len(mod_strs[i]) {
+            mod_u8(byte_at(mod_strs[i], j))
+            j += 1
+        }
+        i += 1
+    }
+    let strs = mod_buf
+    // AST section: intern again from a fresh table so ids match
+    // first-appearance order, same walk as collect.
+    mod_strs = [""]
+    mod_buf = []
+    mod_write_ast(prog)
+    let ast = mod_buf
+    let ast_crc = mod_crc_bytes(ast, 0, len(ast))
+    // meta
+    mod_buf = []
+    mod_u64(mod_fnv_str(src))
+    mod_varint(mod_count(prog))
+    let meta = mod_buf
+    // file image
+    mod_buf = []
+    mod_u8(137)
+    mod_u8(65)
+    mod_u8(67)
+    mod_u8(72)
+    mod_u8(69)
+    mod_u8(13)
+    mod_u8(10)
+    mod_u8(26)
+    mod_u8(5)
+    mod_u8(0)
+    mod_varint(3)
+    // section table: type, length, crc. Payload starts after table.
+    // Build table by writing into a temp, then concatenate.
+    let str_crc = mod_crc_bytes(strs, 0, len(strs))
+    let meta_crc = mod_crc_bytes(meta, 0, len(meta))
+    mod_u8(2)
+    mod_varint(len(strs))
+    mod_u32(str_crc)
+    mod_u8(1)
+    mod_varint(len(ast))
+    mod_u32(ast_crc)
+    mod_u8(3)
+    mod_varint(len(meta))
+    mod_u32(meta_crc)
+    i = 0
+    while i < len(strs) {
+        mod_u8(strs[i])
+        i += 1
+    }
+    i = 0
+    while i < len(ast) {
+        mod_u8(ast[i])
+        i += 1
+    }
+    i = 0
+    while i < len(meta) {
+        mod_u8(meta[i])
+        i += 1
+    }
+    let image = mod_buf
+    if len(image) > 16777216 {
+        eprint("pack: module too large for .acheb (" + str(len(image)) + " bytes, limit 16777216)")
+        return 1
+    }
+    if mod_count(prog) > 1000000 {
+        eprint("pack: too many nodes for .acheb (limit 1000000)")
+        return 1
+    }
+    // Exclusive temp beside the output, then rename.
+    let mut tmp = out_path + ".tmp"
+    let mut n = 0
+    while n < 100 && file_exists(tmp) {
+        n += 1
+        tmp = out_path + ".tmp" + str(n)
+    }
+    let mut mode = -1
+    if is_file(out_path) && !is_symlink(out_path) {
+        mode = file_mode(out_path)
+    }
+    if !write_bytes(tmp, image) {
+        eprint(esc(out_path) + ": write failed")
+        return 2
+    }
+    if mode >= 0 {
+        set_file_mode(tmp, mode)
+    }
+    if !rename_file(tmp, out_path) {
+        remove_file(tmp)
+        eprint(esc(out_path) + ": write failed")
+        return 2
+    }
+    print(esc(out_path) + ": " + str(len(image)) + " bytes (source " + str(len(src)) + "), " + str(len(mod_strs) - 1) + " strings, crc32 " + mod_hex(ast_crc, 8))
+    return 0
+}
+
+fn mod_need(n: int) {
+    if mod_at + n > len(mod_r) {
+        mod_fail("corrupt .acheb: truncated")
+    }
+}
+
+fn mod_read_u8() -> int {
+    mod_need(1)
+    let v = mod_r[mod_at]
+    mod_at += 1
+    return v
+}
+
+fn mod_read_varint() -> int {
+    let mut v = 0
+    let mut shift = 0
+    while true {
+        if mod_at >= len(mod_r) {
+            mod_fail("corrupt .acheb: truncated")
+        }
+        let c = mod_r[mod_at]
+        mod_at += 1
+        if shift == 63 && (c & 127) > 1 {
+            mod_fail("corrupt .acheb: varint overflow")
+        }
+        v = v | ((c & 127) << shift)
+        if (c & 128) == 0 {
+            if shift > 0 && (c & 127) == 0 {
+                mod_fail("corrupt .acheb: non-canonical varint")
+            }
+            return v
+        }
+        shift += 7
+        if shift > 63 {
+            mod_fail("corrupt .acheb: varint overflow")
+        }
+    }
+    return 0
+}
+
+fn mod_keyword(s: string) -> bool {
+    return s == "fn" || s == "let" || s == "mut" || s == "if" ||
+        s == "else" || s == "while" || s == "for" || s == "in" ||
+        s == "return" || s == "use" || s == "struct" || s == "enum" ||
+        s == "match" || s == "true" || s == "false" || s == "nil" ||
+        s == "break" || s == "continue"
+}
+
+fn mod_ident_ok(s: string) -> bool {
+    if len(s) == 0 { return false }
+    let mut i = 0
+    while i < len(s) {
+        let c = byte_at(s, i)
+        let alpha = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95
+        let digit = c >= 48 && c <= 57
+        if i == 0 {
+            if !alpha { return false }
+        } else if !alpha && !digit {
+            return false
+        }
+        i += 1
+    }
+    if mod_keyword(s) { return false }
+    return true
+}
+
+fn mod_expr_kind(k: string) -> bool {
+    return k == "call" || k == "field" || k == "index" || k == "bin" ||
+        k == "un" || k == "try" || k == "lambda" || k == "ident" ||
+        k == "int" || k == "float" || k == "string" || k == "bool" ||
+        k == "nil" || k == "array" || k == "match"
+}
+
+fn mod_reset_nodes() {
+    nkind = [""]
+    ntext = [""]
+    nchild = [0]
+    nnext = [0]
+    nlast = [0]
+    nflag = [0]
+    nline = [0]
+    ncol = [0]
+}
+
+fn mod_digits_le(text: string, hex: bool, limit: string) -> bool {
+    let mut bs = []
+    let mut i = 0
+    if hex { i = 2 }
+    while i < len(text) {
+        if byte_at(text, i) != 95 {
+            push(bs, byte_at(text, i))
+        }
+        i += 1
+    }
+    let mut s = from_bytes(bs)
+    // strip leading zeros
+    let mut z = 0
+    while z + 1 < len(s) && byte_at(s, z) == 48 { z += 1 }
+    s = slice(s, z, len(s))
+    if len(s) < len(limit) { return true }
+    if len(s) > len(limit) { return false }
+    let mut i = 0
+    while i < len(s) {
+        let a = byte_at(s, i)
+        let b = byte_at(limit, i)
+        if a < b { return true }
+        if a > b { return false }
+        i += 1
+    }
+    return true
+}
+
+fn mod_lit_ok(kind: string, text: string, wide: int) -> bool {
+    if kind == "string" {
+        if len(text) < 2 || byte_at(text, 0) != 34 || byte_at(text, len(text) - 1) != 34 {
+            return false
+        }
+        let mut i = 1
+        while i + 1 < len(text) {
+            let c = byte_at(text, i)
+            if c == 92 {
+                if i + 2 >= len(text) { return false }
+                let e = byte_at(text, i + 1)
+                if e != 110 && e != 116 && e != 114 && e != 92 && e != 34 { return false }
+                i += 2
+            } else if c == 34 || c == 10 {
+                return false
+            } else {
+                i += 1
+            }
+        }
+        return true
+    }
+    if len(text) >= 2 && byte_at(text, 0) == 48 && (byte_at(text, 1) == 120 || byte_at(text, 1) == 88) {
+        if kind != "int" { return false }
+        let mut digits = 0
+        let mut i = 2
+        while i < len(text) {
+            let c = byte_at(text, i)
+            let hex = (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)
+            if hex { digits += 1 }
+            if !hex && c != 95 { return false }
+            i += 1
+        }
+        if digits == 0 { return false }
+        let mut lim = "7fffffffffffffff"
+        if wide == 1 { lim = "8000000000000000" }
+        // compare hex magnitude case-insensitively by lowering
+        let mut lowb = []
+        i = 2
+        while i < len(text) {
+            let c = byte_at(text, i)
+            if c != 95 {
+                if c >= 65 && c <= 70 { push(lowb, c + 32) } else { push(lowb, c) }
+            }
+            i += 1
+        }
+        return mod_digits_le(from_bytes(lowb), false, lim)
+    }
+    if len(text) == 0 || byte_at(text, 0) < 48 || byte_at(text, 0) > 57 { return false }
+    let mut i = 0
+    let mut frac = 0
+    let mut expo = 0
+    while i < len(text) && ((byte_at(text, i) >= 48 && byte_at(text, i) <= 57) || byte_at(text, i) == 95) {
+        i += 1
+    }
+    if i < len(text) && byte_at(text, i) == 46 {
+        frac = 1
+        i += 1
+        let first = i
+        while i < len(text) && byte_at(text, i) >= 48 && byte_at(text, i) <= 57 { i += 1 }
+        if i == first { return false }
+    }
+    if i < len(text) && (byte_at(text, i) == 101 || byte_at(text, i) == 69) {
+        expo = 1
+        i += 1
+        if i < len(text) && (byte_at(text, i) == 43 || byte_at(text, i) == 45) { i += 1 }
+        if i >= len(text) || byte_at(text, i) < 48 || byte_at(text, i) > 57 { return false }
+        while i < len(text) && ((byte_at(text, i) >= 48 && byte_at(text, i) <= 57) || byte_at(text, i) == 95) {
+            i += 1
+        }
+    }
+    if i != len(text) { return false }
+    if kind == "int" {
+        if frac != 0 || expo != 0 { return false }
+        let mut lim = "9223372036854775807"
+        if wide == 1 { lim = "9223372036854775808" }
+        return mod_digits_le(text, false, lim)
+    }
+    if frac == 0 && expo == 0 { return false }
+    let mut cleanb = []
+    let mut ci = 0
+    while ci < len(text) {
+        if byte_at(text, ci) != 95 { push(cleanb, byte_at(text, ci)) }
+        ci += 1
+    }
+    let v = parse_float(from_bytes(cleanb))
+    if v != v || is_inf(v) { return false }
+    if v == 0.0 {
+        let mut nonzero = false
+        let mut k = 0
+        let mut in_exp = false
+        while k < len(text) {
+            if byte_at(text, k) == 101 || byte_at(text, k) == 69 { in_exp = true }
+            if !in_exp && byte_at(text, k) >= 49 && byte_at(text, k) <= 57 { nonzero = true }
+            k += 1
+        }
+        if nonzero { return false }
+    }
+    return true
+}
+
+fn mod_scalar(s: string) -> bool {
+    return s == "int" || s == "float" || s == "bool" || s == "string"
+}
+
+fn mod_opt_type_ok(idx: int) -> bool {
+    if nkind[idx] != "call" { return false }
+    let callee = nchild[idx]
+    if callee < 0 || nkind[callee] != "ident" { return false }
+    let a = nnext[callee]
+    if ntext[callee] == "Option" {
+        return a >= 0 && nnext[a] < 0 && nkind[a] == "ident" && mod_scalar(ntext[a])
+    }
+    if ntext[callee] == "Result" {
+        if a < 0 || nkind[a] != "ident" || !mod_scalar(ntext[a]) { return false }
+        let b = nnext[a]
+        return b >= 0 && nnext[b] < 0 && nkind[b] == "ident" && mod_scalar(ntext[b])
+    }
+    return false
+}
+
+fn mod_type_ok(idx: int, scalars_only: bool) -> bool {
+    if nkind[idx] == "ident" {
+        if scalars_only { return mod_scalar(ntext[idx]) }
+        return true
+    }
+    if nkind[idx] == "array" {
+        let inner = nchild[idx]
+        if inner < 0 || nnext[inner] >= 0 || nkind[inner] != "ident" { return false }
+        return mod_scalar(ntext[inner])
+    }
+    if !scalars_only && mod_opt_type_ok(idx) { return true }
+    if scalars_only && mod_opt_type_ok(idx) { return true }
+    return false
+}
+
+fn mod_shape(node: int) {
+    let kind = nkind[node]
+    let mut kids = 0
+    let mut c = nchild[node]
+    while c >= 0 {
+        kids += 1
+        c = nnext[c]
+    }
+    let mut i = 0
+    c = nchild[node]
+    let mut bad = false
+    while c >= 0 && !bad {
+        let ck = nkind[c]
+        let last = i + 1 == kids
+        let expr = mod_expr_kind(ck)
+        let arrow = ck == "param" && ntext[c] == "->"
+        let trydot = ck == "try" && ntext[c] == "?."
+        let range = ck == "bin" && ntext[c] == ".."
+        if kind == "program" {
+            bad = !(ck == "use" || ck == "fn" || ck == "struct" || ck == "enum" || ck == "let")
+        } else if kind == "use" {
+            bad = ck != "ident"
+        } else if kind == "param" {
+            bad = !mod_type_ok(c, false) || ck == "array" && !mod_type_ok(c, true)
+            if ck == "ident" { bad = false }
+            else if ck == "array" { bad = !mod_type_ok(c, true) }
+            else if ck == "call" { bad = !mod_opt_type_ok(c) }
+            else { bad = true }
+        } else if kind == "fn" {
+            if last { bad = ck != "block" }
+            else { bad = ck != "param" || nchild[c] < 0 || (arrow && i + 2 != kids) }
+        } else if kind == "block" {
+            bad = !(ck == "let" || ck == "if" || ck == "for" || ck == "while" || ck == "return" || ck == "expr" || ck == "break" || ck == "continue")
+        } else if kind == "if" {
+            if i == 0 { bad = !expr }
+            else if i == 1 { bad = ck != "block" }
+            else { bad = !(ck == "block" || ck == "if") }
+        } else if kind == "for" || kind == "while" {
+            if i == 0 { bad = !expr } else { bad = ck != "block" }
+        } else if kind == "lambda" {
+            if last { bad = !expr }
+            else { bad = ck != "param" || nchild[c] >= 0 || arrow }
+        } else if kind == "struct" {
+            bad = ck != "param" || arrow || nchild[c] < 0
+        } else if kind == "enum" {
+            bad = ck != "param" || arrow
+            if !bad && nchild[c] >= 0 {
+                bad = !mod_type_ok(nchild[c], true)
+            }
+        } else if kind == "match" {
+            if i == 0 { bad = !expr } else { bad = ck != "arm" }
+        } else if kind == "let" {
+            if i == 0 { bad = !expr }
+            else { bad = !mod_type_ok(c, true) }
+        } else if kind == "arm" {
+            bad = !expr
+        } else {
+            bad = !expr
+        }
+        if kind == "arm" && i == 0 && ck == "call" {
+            let pf = nchild[c]
+            let mut bind = -1
+            if pf >= 0 { bind = nnext[pf] }
+            if bind >= 0 && nkind[bind] == "ident" && is_reserved_word(ntext[bind]) { bad = true }
+        }
+        if trydot && kind != "field" { bad = true }
+        if range && !(kind == "for" && i == 0) { bad = true }
+        if kind == "match" && i > 0 && !last && ck == "arm" {
+            let pat = nchild[c]
+            if pat >= 0 && nkind[pat] == "ident" && ntext[pat] == "_" { bad = true }
+        }
+        if kind == "bin" && i == 0 && (ntext[node] == "=" || ntext[node] == "+=" || ntext[node] == "-=" || ntext[node] == "*=" || ntext[node] == "/=" || ntext[node] == "%=" || ntext[node] == "&=" || ntext[node] == "|=" || ntext[node] == "^=" || ntext[node] == "<<=" || ntext[node] == ">>=") {
+            let mut base = c
+            while nkind[base] == "field" || nkind[base] == "index" {
+                base = nchild[base]
+            }
+            if base < 0 || nkind[base] != "ident" { bad = true }
+        }
+        // child counts
+        i += 1
+        c = nnext[c]
+    }
+    if kind == "param" && kids > 1 { bad = true }
+    if kind == "let" && (kids < 1 || kids > 2) { bad = true }
+    if kind == "if" && (kids < 2 || kids > 3) { bad = true }
+    if (kind == "for" || kind == "while" || kind == "index" || kind == "bin" || kind == "arm") && kids != 2 { bad = true }
+    if (kind == "un" || kind == "try" || kind == "expr" || kind == "field") && kids != 1 { bad = true }
+    if (kind == "ident" || kind == "int" || kind == "float" || kind == "string" || kind == "bool" || kind == "nil" || kind == "break" || kind == "continue") && kids != 0 { bad = true }
+    if kind == "fn" && kids < 1 { bad = true }
+    if kind == "match" && kids < 2 { bad = true }
+    if kind == "return" && kids > 1 { bad = true }
+    if bad { mod_fail("corrupt .acheb: bad node shape (" + kind + ")") }
+}
+
+fn mod_read_ast(depth: int, wide: int, in_loop: int) -> int {
+    if depth > 512 { mod_fail("corrupt .acheb: nesting too deep") }
+    let kind_id = mod_read_u8()
+    if kind_id > 30 { mod_fail("corrupt .acheb: bad node kind " + str(kind_id)) }
+    let kind = mod_kind_name(kind_id)
+    if depth == 0 && kind != "program" {
+        mod_fail("corrupt .acheb: root node is not a program")
+    }
+    if depth > 0 && kind == "program" {
+        mod_fail("corrupt .acheb: nested program node")
+    }
+    if (kind == "break" || kind == "continue") && in_loop == 0 {
+        mod_fail("corrupt .acheb: break/continue outside loop (" + kind + ")")
+    }
+    let flag = mod_read_varint()
+    if flag > 1 || (flag != 0 && kind != "let") {
+        mod_fail("corrupt .acheb: bad node flag " + str(flag))
+    }
+    let line = mod_read_varint()
+    let col = mod_read_varint()
+    if line == 0 || col == 0 || line > 2147483647 || col > 2147483647 {
+        mod_fail("corrupt .acheb: node position out of range")
+    }
+    let tid = mod_read_varint()
+    let mut text = ""
+    if tid != 0 {
+        if tid > mod_nstr { mod_fail("corrupt .acheb: string id out of range") }
+        if tid > mod_nseen + 1 {
+            mod_fail("corrupt .acheb: string id out of first-appearance order")
+        }
+        if tid == mod_nseen + 1 { mod_nseen += 1 }
+        text = mod_strs[tid]
+    }
+    let wants = kind == "fn" || kind == "param" || kind == "let" ||
+        kind == "for" || kind == "field" || kind == "bin" ||
+        kind == "un" || kind == "try" || kind == "ident" ||
+        kind == "int" || kind == "float" || kind == "string" ||
+        kind == "bool" || kind == "nil" || kind == "struct" ||
+        kind == "enum"
+    if wants != (tid != 0) {
+        mod_fail("corrupt .acheb: bad node text (" + kind + ")")
+    }
+    if kind == "bool" && text != "true" && text != "false" {
+        mod_fail("corrupt .acheb: bad node text (bool)")
+    }
+    if kind == "nil" && text != "nil" {
+        mod_fail("corrupt .acheb: bad node text (nil)")
+    }
+    if kind == "try" && text != "?" && text != "?." {
+        mod_fail("corrupt .acheb: bad node text (try)")
+    }
+    if kind == "un" && text != "-" && text != "!" && text != "~" {
+        mod_fail("corrupt .acheb: bad node text (un)")
+    }
+    if kind == "bin" {
+        let ops = ["*", "/", "%", "+", "-", "<<", ">>", "..", "<", ">", "<=", ">=", "==", "!=", "&", "^", "|", "&&", "||", "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="]
+        let mut ok = false
+        for op in ops {
+            if op == text { ok = true }
+        }
+        if !ok { mod_fail("corrupt .acheb: bad node text (bin)") }
+    }
+    if kind == "int" || kind == "float" || kind == "string" {
+        let mut slot = 1
+        if kind == "float" { slot = 2 }
+        else if kind == "int" {
+            if wide == 1 { slot = 4 } else { slot = 3 }
+        }
+        if tid == 0 || mod_text_ok[tid * 5 + slot] == 0 {
+            if !mod_lit_ok(kind, text, wide) {
+                mod_fail("corrupt .acheb: bad node text (" + kind + ")")
+            }
+            if tid != 0 { mod_text_ok[tid * 5 + slot] = 1 }
+        }
+    }
+    if kind == "fn" || kind == "param" || kind == "let" || kind == "for" ||
+       kind == "field" || kind == "ident" || kind == "struct" || kind == "enum" {
+        let arrow = kind == "param" && text == "->"
+        if !arrow {
+            if tid == 0 || mod_text_ok[tid * 5] == 0 {
+                if !mod_ident_ok(text) {
+                    mod_fail("corrupt .acheb: bad node text (" + kind + ")")
+                }
+                if tid != 0 { mod_text_ok[tid * 5] = 1 }
+            }
+            // Reserved-word rejection depends on the node kind, so
+            // it stays outside the per-string cache.
+            if kind != "ident" && kind != "field" && is_reserved_word(text) {
+                mod_fail("corrupt .acheb: bad node text (" + kind + ")")
+            }
+        }
+    }
+    push(nkind, kind)
+    push(ntext, text)
+    push(nchild, -1)
+    push(nnext, -1)
+    push(nlast, -1)
+    if kind == "bin" { push(nflag, op_id(text)) }
+    else { push(nflag, flag) }
+    push(nline, line)
+    push(ncol, col)
+    let node = len(nkind) - 1
+    let kids = mod_read_varint()
+    let mut child_wide = 0
+    if kind == "un" && text == "-" { child_wide = 1 }
+    let mut i = 0
+    while i < kids {
+        let mut child_loop = in_loop
+        if (kind == "for" || kind == "while") && i == 1 { child_loop = 1 }
+        if kind == "fn" || kind == "lambda" { child_loop = 0 }
+        add_child(node, mod_read_ast(depth + 1, child_wide, child_loop))
+        i += 1
+    }
+    mod_shape(node)
+    return node
+}
+
+fn mod_ctx(msg: string) {
+    mod_fail("corrupt .acheb: " + msg)
+}
+
+// Duplicate checks compare interned text with == and keep the
+// seen names in an array. Building one concatenated key string
+// would copy a long name once per reference, and the native
+// bump allocator retains every copy.
+fn mod_seen(seen: [string], name: string) -> bool {
+    let mut i = 0
+    while i < len(seen) {
+        if seen[i] == name { return true }
+        i += 1
+    }
+    return false
+}
+
+fn mod_pattern_key(pat: int) -> string {
+    let mut lit = pat
+    if nkind[lit] == "un" && ntext[lit] == "-" {
+        lit = nchild[lit]
+    }
+    if lit >= 0 && nkind[lit] == "string" {
+        let spell = ntext[lit]
+        let mut i = 0
+        while i < len(mod_pat_spell) {
+            if mod_pat_spell[i] == spell { return mod_pat_canon[i] }
+            i += 1
+        }
+        let key = pattern_key(pat)
+        push(mod_pat_spell, spell)
+        push(mod_pat_canon, key)
+        return key
+    }
+    return pattern_key(pat)
+}
+
+fn mod_seen_pair(kinds: [string], texts: [string], kind: string, text: string) -> bool {
+    let mut i = 0
+    while i < len(kinds) {
+        // Compare the arm text first: a match whose enum name is
+        // a long interned string would otherwise scan that name
+        // on every earlier arm, even when the variant names differ.
+        if texts[i] == text && kinds[i] == kind { return true }
+        i += 1
+    }
+    return false
+}
+
+fn mod_validate_match(idx: int) {
+    let mut narms = 0
+    let mut seen_kinds = [""]
+    let mut seen_texts = [""]
+    let mut c = nnext[nchild[idx]]
+    while c >= 0 {
+        narms += 1
+        let pat = nchild[c]
+        if pat < 0 { mod_ctx("bad match pattern") }
+        if nkind[pat] == "ident" && ntext[pat] == "_" {
+            c = nnext[c]
+        } else if nkind[pat] == "ident" && ntext[pat] == "None" {
+            if mod_seen_pair(seen_kinds, seen_texts, "ctor", "None") {
+                mod_ctx("duplicate match arm")
+            }
+            push(seen_kinds, "ctor")
+            push(seen_texts, "None")
+            c = nnext[c]
+        } else if nkind[pat] == "int" || nkind[pat] == "float" ||
+                  nkind[pat] == "string" || nkind[pat] == "bool" ||
+                  (nkind[pat] == "un" && ntext[pat] == "-") {
+            let mut lit = pat
+            if nkind[lit] == "un" && ntext[lit] == "-" {
+                lit = nchild[lit]
+            }
+            if lit < 0 || (lit != pat && nkind[lit] != "int" &&
+                           nkind[lit] != "float") ||
+               (nkind[lit] != "int" && nkind[lit] != "float" &&
+                nkind[lit] != "string" && nkind[lit] != "bool") {
+                mod_ctx("bad match pattern")
+            }
+            // Same spelling is a duplicate by identity, before
+            // pattern_key copies a long literal. Distinct
+            // spellings of one value still meet in the key set.
+            if mod_seen_pair(seen_kinds, seen_texts, nkind[pat], ntext[lit]) {
+                mod_ctx("duplicate match arm")
+            }
+            push(seen_kinds, nkind[pat])
+            push(seen_texts, ntext[lit])
+            let key = mod_pattern_key(pat)
+            if mod_seen(seen_texts, key) { mod_ctx("duplicate match arm") }
+            push(seen_texts, key)
+            c = nnext[c]
+        } else if nkind[pat] == "call" && nchild[pat] >= 0 &&
+                  nkind[nchild[pat]] == "ident" {
+            let callee = nchild[pat]
+            let cname = ntext[callee]
+            if cname != "Some" && cname != "Ok" && cname != "Err" {
+                mod_ctx("bad match pattern")
+            }
+            let bind = nnext[callee]
+            if bind < 0 || nnext[bind] >= 0 || nkind[bind] != "ident" {
+                mod_ctx("bad match pattern")
+            }
+            if ntext[bind] != "_" && is_reserved(ntext[bind]) {
+                mod_ctx("reserved builtin name")
+            }
+            if mod_seen_pair(seen_kinds, seen_texts, "ctor", cname) {
+                mod_ctx("duplicate match arm")
+            }
+            push(seen_kinds, "ctor")
+            push(seen_texts, cname)
+            c = nnext[c]
+        } else {
+            let mut pf = pat
+            if nkind[pat] == "call" { pf = nchild[pat] }
+            if pf < 0 || nkind[pf] != "field" || nchild[pf] < 0 ||
+               nkind[nchild[pf]] != "ident" {
+                mod_ctx("bad match pattern")
+            }
+            if nkind[pat] == "call" {
+                let bind = nnext[pf]
+                if bind < 0 || nnext[bind] >= 0 || nkind[bind] != "ident" {
+                    mod_ctx("bad match pattern")
+                }
+                if ntext[bind] != "_" && is_reserved(ntext[bind]) {
+                    mod_ctx("reserved builtin name")
+                }
+            }
+            if mod_seen_pair(seen_kinds, seen_texts, ntext[nchild[pf]], ntext[pf]) {
+                mod_ctx("duplicate match arm")
+            }
+            push(seen_kinds, ntext[nchild[pf]])
+            push(seen_texts, ntext[pf])
+            c = nnext[c]
+        }
+    }
+    if narms == 0 { mod_ctx("match needs at least one arm") }
+}
+
+fn mod_validate_context(idx: int, loop_depth: int) {
+    let kind = nkind[idx]
+    if kind == "break" && loop_depth == 0 { mod_ctx("break outside loop") }
+    if kind == "continue" && loop_depth == 0 {
+        mod_ctx("continue outside loop")
+    }
+    if (kind == "let" || kind == "for") && is_reserved(ntext[idx]) {
+        mod_ctx("reserved builtin name")
+    }
+    if kind == "match" { mod_validate_match(idx) }
+    if kind == "fn" {
+        let mut seen = [""]
+        let mut p = nchild[idx]
+        while p >= 0 {
+            if nkind[p] == "param" && ntext[p] != "->" {
+                if is_reserved(ntext[p]) { mod_ctx("reserved builtin name") }
+                if mod_seen(seen, ntext[p]) { mod_ctx("duplicate parameter") }
+                push(seen, ntext[p])
+            }
+            p = nnext[p]
+        }
+    }
+    let mut c = nchild[idx]
+    while c >= 0 {
+        let mut depth = loop_depth
+        if (kind == "while" || kind == "for") && nkind[c] == "block" {
+            depth += 1
+        }
+        if kind == "fn" || kind == "lambda" { depth = 0 }
+        mod_validate_context(c, depth)
+        c = nnext[c]
+    }
+}
+
+fn mod_validate_module(prog: int) {
+    mod_pat_spell = [""]
+    mod_pat_canon = [""]
+    let mut types = [""]
+    let mut fns = [""]
+    let mut globals = [""]
+    let mut c = nchild[prog]
+    while c >= 0 {
+        if nkind[c] == "struct" || nkind[c] == "enum" {
+            if is_reserved_type_name(ntext[c]) {
+                mod_ctx("reserved type name")
+            }
+            if nkind[c] == "struct" && is_reserved(ntext[c]) {
+                mod_ctx("reserved builtin name")
+            }
+            if mod_seen(types, ntext[c]) { mod_ctx("duplicate type") }
+            push(types, ntext[c])
+            let mut members = [""]
+            let mut p = nchild[c]
+            while p >= 0 {
+                if mod_seen(members, ntext[p]) {
+                    if nkind[c] == "struct" { mod_ctx("duplicate field") }
+                    else { mod_ctx("duplicate variant") }
+                }
+                push(members, ntext[p])
+                p = nnext[p]
+            }
+        }
+        c = nnext[c]
+    }
+    c = nchild[prog]
+    while c >= 0 {
+        if nkind[c] == "fn" {
+            if is_reserved(ntext[c]) { mod_ctx("reserved builtin name") }
+            if mod_seen(fns, ntext[c]) { mod_ctx("duplicate function") }
+            push(fns, ntext[c])
+        } else if nkind[c] == "let" {
+            if mod_seen(globals, ntext[c]) { mod_ctx("duplicate global") }
+            push(globals, ntext[c])
+        }
+        c = nnext[c]
+    }
+    c = nchild[prog]
+    while c >= 0 {
+        if nkind[c] == "fn" && mod_seen(types, ntext[c]) {
+            mod_ctx("function name collides with type")
+        }
+        if nkind[c] == "let" && mod_seen(types, ntext[c]) {
+            mod_ctx("global name collides with type")
+        }
+        if nkind[c] == "let" && mod_seen(fns, ntext[c]) {
+            mod_ctx("global name collides with function")
+        }
+        c = nnext[c]
+    }
+    mod_validate_context(prog, 0)
+}
+
+fn mod_load(path: string, dump_ast: bool) -> int {
+    if !file_exists(path) || is_dir(path) || !file_readable(path) {
+        eprint(esc(path) + ": No such file or directory")
+        return 2
+    }
+    mod_r = read_bytes(path)
+    let sz = len(mod_r)
+    if sz > 16777216 {
+        eprint(esc(path) + ": module too large (limit 16777216 bytes)")
+        return 2
+    }
+    if sz < 16 || mod_r[0] != 137 || mod_r[1] != 65 || mod_r[2] != 67 ||
+       mod_r[3] != 72 || mod_r[4] != 69 || mod_r[5] != 13 ||
+       mod_r[6] != 10 || mod_r[7] != 26 {
+        eprint(esc(path) + ": not an ache module (bad magic)")
+        return 1
+    }
+    if mod_r[9] != 0 {
+        eprint(esc(path) + ": unknown module flags " + str(mod_r[9]))
+        return 1
+    }
+    if mod_r[8] != 5 {
+        eprint(esc(path) + ": unsupported module version " + str(mod_r[8]))
+        return 1
+    }
+    mod_at = 10
+    let nsec = mod_read_varint()
+    if nsec > 64 { mod_fail("corrupt .acheb: too many sections") }
+    let mut types = [0]
+    let mut lens = [0]
+    let mut crcs = [0]
+    let mut i = 0
+    while i < nsec {
+        push(types, mod_read_u8())
+        push(lens, mod_read_varint())
+        mod_need(4)
+        let crc = mod_r[mod_at] | (mod_r[mod_at + 1] << 8) | (mod_r[mod_at + 2] << 16) | (mod_r[mod_at + 3] << 24)
+        mod_at += 4
+        push(crcs, crc)
+        i += 1
+    }
+    let mut off = mod_at
+    let mut offs = [0]
+    i = 1
+    while i <= nsec {
+        if types[i] < 1 || types[i] > 3 {
+            mod_fail("corrupt .acheb: unknown section type " + str(types[i]))
+        }
+        push(offs, off)
+        if lens[i] > sz - off {
+            mod_fail("corrupt .acheb: section out of bounds")
+        }
+        off += lens[i]
+        i += 1
+    }
+    if off != sz { mod_fail("corrupt .acheb: trailing bytes") }
+    if nsec != 3 || types[1] != 2 || types[2] != 1 || types[3] != 3 {
+        mod_fail("corrupt .acheb: sections are not strings/AST/meta")
+    }
+    i = 1
+    while i <= 3 {
+        let actual = mod_crc_bytes(mod_r, offs[i], lens[i])
+        if actual != crcs[i] {
+            mod_fail("corrupt .acheb: section " + str(i - 1) + " type=" + str(types[i]) + " crc32 mismatch (stored " + mod_hex(crcs[i], 8) + ", actual " + mod_hex(actual, 8) + ")")
+        }
+        i += 1
+    }
+    // strings
+    mod_at = offs[1]
+    let nstr = mod_read_varint()
+    if nstr > 1000000 { mod_fail("corrupt .acheb: string count") }
+    if nstr > (offs[1] + lens[1] - mod_at) / 2 {
+        mod_fail("corrupt .acheb: string table too short for its count")
+    }
+    mod_strs = [""]
+    i = 0
+    while i < nstr {
+        let n = mod_read_varint()
+        if n == 0 { mod_fail("corrupt .acheb: empty string in table") }
+        mod_need(n)
+        let mut sb = []
+        let mut j = 0
+        while j < n {
+            if mod_r[mod_at + j] == 0 {
+                mod_fail("corrupt .acheb: NUL byte in string table")
+            }
+            push(sb, mod_r[mod_at + j])
+            j += 1
+        }
+        let s = from_bytes(sb)
+        mod_at += n
+        let mut k = 1
+        while k < len(mod_strs) {
+            if mod_strs[k] == s { mod_fail("corrupt .acheb: duplicate string in table") }
+            k += 1
+        }
+        push(mod_strs, s)
+        i += 1
+    }
+    if mod_at != offs[1] + lens[1] {
+        mod_fail("corrupt .acheb: strings section has trailing bytes")
+    }
+    mod_nstr = nstr
+    mod_text_ok = [0]
+    i = 0
+    while i < (mod_nstr + 1) * 5 {
+        push(mod_text_ok, 0)
+        i += 1
+    }
+    // meta
+    if lens[3] < 9 { mod_fail("corrupt .acheb: meta section too short") }
+    let mut source_hash = 0
+    i = 0
+    while i < 8 {
+        source_hash = source_hash | (mod_r[offs[3] + i] << (8 * i))
+        i += 1
+    }
+    mod_at = offs[3] + 8
+    let meta_nodes = mod_read_varint()
+    if meta_nodes > 1000000 {
+        mod_fail("corrupt .acheb: too many nodes")
+    }
+    if mod_at != offs[3] + lens[3] {
+        mod_fail("corrupt .acheb: meta section has trailing bytes")
+    }
+    mod_reset_nodes()
+    mod_at = offs[2]
+    mod_nseen = 0
+    let root = mod_read_ast(0, 0, 0)
+    if mod_at != offs[2] + lens[2] {
+        mod_fail("corrupt .acheb: AST section has trailing bytes")
+    }
+    if mod_nseen != mod_nstr {
+        mod_fail("corrupt .acheb: unreferenced string in table")
+    }
+    if mod_count(root) != meta_nodes {
+        mod_fail("corrupt .acheb: node count mismatch (meta " + str(meta_nodes) + ", actual " + str(mod_count(root)) + ")")
+    }
+    mod_validate_module(root)
+    if dump_ast {
+        dump(root, 0)
+    } else {
+        print("  module version: 5")
+        i = 1
+        while i <= 3 {
+            print("  section " + str(i - 1) + " type=" + str(types[i]) + " offset=" + str(offs[i]) + " length=" + str(lens[i]) + " crc32=" + mod_hex(crcs[i], 8) + " ok")
+            i += 1
+        }
+        print("  source fnv1a64: " + mod_hex(source_hash, 16))
+    }
+    return 0
+}

@@ -57,8 +57,8 @@ Each target driver is a standalone Ache program
 all eight drivers with per-target prefixed top-level
 names behind the dispatcher in
 `compiler/native/build.ache`, producing one Ache
-program; compile it with the seed (`check`, then
-`emit-c`) like any driver. The unified binary's output
+program; compile it with the stage0 compiler (`ache build`)
+like any driver. The unified binary's output
 for a target is byte-identical to that target's
 standalone driver output, which `tests/run.sh` pins.
 The `linux-x86_64` chunk also carries the checker

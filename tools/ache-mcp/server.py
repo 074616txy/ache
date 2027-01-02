@@ -31,7 +31,7 @@ _seed_cache = None
 
 
 def seed_binary():
-    """Locate or build the seed compiler. ACHE_SEED overrides."""
+    """Locate the stage0 compiler. ACHE_SEED overrides."""
     global _seed_cache
     if _seed_cache and os.path.exists(_seed_cache):
         return _seed_cache
@@ -39,18 +39,13 @@ def seed_binary():
     if env and os.path.exists(env):
         _seed_cache = env
         return env
-    built = os.path.join(REPO, "seed", "ache")
-    if os.path.exists(built):
-        _seed_cache = built
-        return built
-    out = os.path.join(tempfile.mkdtemp(prefix="ache-mcp-seed-"),
-                       "ache")
-    subprocess.run(["cc", "-O2", "-o", out,
-                    os.path.join(REPO, "seed", "ache.c"),
-                    os.path.join(REPO, "seed", "native_build.c")],
-                   check=True, capture_output=True, timeout=300)
-    _seed_cache = out
-    return out
+    stage0 = os.path.join(REPO, "bootstrap", "ache-linux-x86_64")
+    if os.path.exists(stage0):
+        _seed_cache = stage0
+        return stage0
+    raise FileNotFoundError(
+        "ache compiler not found; set ACHE_SEED or keep "
+        "bootstrap/ache-linux-x86_64")
 
 
 OUT_CAP = 1 << 20
@@ -215,20 +210,14 @@ def tool_check_ache(a):
 
 
 def build(code, d, src):
-    cfile = os.path.join(d, "prog.c")
     exe = os.path.join(d, "prog")
     t0 = time.perf_counter()
-    r = run_limited([seed_binary(), "emit-c", src], timeout=60)
+    r = run_limited([seed_binary(), "build", src, "-o", exe],
+                    timeout=60)
     if r["rc"] != 0:
-        return None, {"ok": False, "stage": "emit-c", **r}
-    with open(cfile, "w") as f:
-        f.write(r["stdout"])
-    r2 = run_limited(["cc", "-O2", "-o", exe, cfile], timeout=120)
-    if r2["rc"] != 0:
-        return None, {"ok": False, "stage": "cc", **r2}
+        return None, {"ok": False, "stage": "build", **r}
     return exe, {"ok": True,
                  "binary_bytes": os.path.getsize(exe),
-                 "c_bytes": os.path.getsize(cfile),
                  "build_ms": round(
                      (time.perf_counter() - t0) * 1000, 1)}
 
@@ -591,7 +580,6 @@ def tool_estimate_footprint(a):
     return {"source_bytes": len(code.encode()),
             "check_ms": chk["ms"], "check_ok": chk["ok"],
             "binary_bytes": built.get("binary_bytes"),
-            "c_bytes": built.get("c_bytes"),
             "build_ms": built.get("build_ms")}
 
 
@@ -605,7 +593,7 @@ TOOLS = [
       "code": {"type": "string", "description": "Full source code"},
       "name": {"type": "string", "description": "Library name"}},
      ["language", "code"], tool_convert_library),
-    ("check_ache", "Type-check Ache code with the seed compiler.",
+    ("check_ache", "Type-check Ache code with the stage0 compiler.",
      {"code": {"type": "string"}}, ["code"], tool_check_ache),
     ("build_ache", "Compile Ache code to a native binary; report "
      "binary size and build time.",
