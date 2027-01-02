@@ -2457,11 +2457,6 @@ rc=0; "$SEED" check "$T/ache-initlambda.ache" 2> "$T/ache-initlambda.err" || rc=
 [ $rc -eq 0 ] || { echo "FAIL init lambda diagnostic rc=$rc"; cat "$T/ache-initlambda.err"; exit 1; }
 check_diff "$T/ache-initlambda.ache"
 emit_diff "$T/ache-initlambda.ache"
-printf 'fn g() -> int { let f = |later| later + 1; return f(5) }\nlet a = g()\nlet later = 10\nfn main() { print(a) }\n' > $T/ache-initlambda.ache
-rc=0; "$SEED" check $T/ache-initlambda.ache 2> $T/ache-initlambda.err || rc=$?
-[ $rc -eq 1 ] && grep -q "lambda not supported yet" $T/ache-initlambda.err || { echo "FAIL init lambda diagnostic rc=$rc"; cat $T/ache-initlambda.err; exit 1; }
-check_diff $T/ache-initlambda.ache
-emit_diff $T/ache-initlambda.ache
 # a direct forward or self reference names the real problem, not
 # "undefined name": the global exists, it is just not initialized yet
 printf 'let a = b + 1\nlet b = 2\nfn main() { print(a) }\n' > $T/ache-initfwd.ache
