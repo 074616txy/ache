@@ -6390,6 +6390,24 @@ printf 'fn main() { let a = repeat("a", 200000); let b = repeat("b", 200000); le
 out=$($TO "$T/ache-lencache") || { echo "FAIL length cache alternation (rc=$?)"; exit 1; }
 [ "$out" = "80039200000" ] || { echo "FAIL length cache alternation"; exit 1; }
 emit_diff "$T/ache-lencache.ache"
+# emitted C: last_index_of/count/repeat measure through the
+# length cache too, so a long needle against a short text,
+# count with an empty needle and repeat(p, 1)/(p, 0) stay
+# no-scan in a loop. The single-call empty-needle program is
+# the -Werror shape: measuring "" through the cache kept the
+# KMP loop reachable and gcc rejected p[j] as out of bounds.
+printf 'fn main() { print(last_index_of("hello", "")) }\n' > "$T/ache-lio-empty.ache"
+"$T/ache-emit" "$T/ache-lio-empty.ache" > "$T/ache-lio-empty.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-lio-empty" "$T/ache-lio-empty.c"
+[ "$("$T/ache-lio-empty")" = "5" ] || { echo "FAIL last_index_of empty needle emitted C"; exit 1; }
+grep -qxF '  size_t n = (size_t)ache_str_len(s), m = (size_t)ache_str_len(p);' "$T/ache-lio-empty.c" || { echo "FAIL last_index_of length cache"; exit 1; }
+grep -qxF '  if (!*p) return ache_str_len(s) + 1;' "$T/ache-lio-empty.c" || { echo "FAIL count empty needle cache"; exit 1; }
+grep -qxF '  size_t sl = (size_t)ache_str_len(s);' "$T/ache-lio-empty.c" || { echo "FAIL repeat length cache"; exit 1; }
+printf 'fn main() { let p = repeat("a", 200000); let mut t = 0; let mut i = 0; while i < 20000 { t += last_index_of("", p) + count(p, "") + len(repeat(p, 1)) + len(repeat(p, 0)); i += 1 } print(t) }\n' > "$T/ache-lencache-search.ache"
+"$T/ache-emit" "$T/ache-lencache-search.ache" > "$T/ache-lencache-search.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-lencache-search" "$T/ache-lencache-search.c"
+[ "$($TO "$T/ache-lencache-search")" = "8000000000" ] || { echo "FAIL length cache search loop"; exit 1; }
+emit_diff "$T/ache-lencache-search.ache"
 # pad_left/pad_right: byte width, pad string cycles and truncates;
 # already-wide and negative widths pass through, an empty pad traps
 # only when padding is needed, huge widths trap instead of wrapping
