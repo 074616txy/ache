@@ -1877,6 +1877,26 @@ class Converter:
         self._names[key] = cand
         return cand
 
+    def _local_name(self, name):
+        """A fresh Ache name for one local declaration.
+
+        Bare blocks and for-init declarations are emitted flat
+        (no Ache braces), so reusing the outer binding's name
+        would overwrite it and leak past the C scope. Every
+        declaration therefore gets its own name, distinct from
+        globals, parameters, functions, types, and every other
+        local; scope lookup decides which one a use means."""
+        base = name
+        if base in RESERVED or base.startswith("c_"):
+            base = base + "_v"
+        cand = base
+        n = 2
+        while cand in self._used_names:
+            cand = "%s_%d" % (base, n)
+            n += 1
+        self._used_names.add(cand)
+        return cand
+
     def _guard_hoist(self):
         if self.no_hoist:
             line, message = self.no_hoist_ctx[-1]
@@ -3216,17 +3236,29 @@ class Converter:
                             s["spec"], decl, s["line"])
                         ty2 = self._infer_size_ty(
                             ty2, _init, s["line"])
-                        ache = self.ache_name(decl["name"])
+                        if decl["name"] in hoisted:
+                            self.diag(
+                                s["line"], "syntax",
+                                "redefinition of %s"
+                                % decl["name"])
+                        if "static" in s["spec"]["flags"]:
+                            ache = self.ache_name(
+                                decl["name"], "static",
+                                self.cur_func)
+                        else:
+                            ache = self._local_name(
+                                decl["name"])
                         hoisted[decl["name"]] = ache
                         const2 = ("const" in s["spec"]["flags"]
                                   and decl["ptr"] == 0) \
                             or decl.get("ptr_const", False)
                         self.scopes[-1][decl["name"]] = (
                             ty2, ache, const2)
-                        self.emit_line(
-                            indent, "let mut %s = %s" % (
-                                ache, self.init_code(
-                                    ty2, None, s["line"])))
+                        if "static" not in s["spec"]["flags"]:
+                            self.emit_line(
+                                indent, "let mut %s = %s" % (
+                                    ache, self.init_code(
+                                        ty2, None, s["line"])))
         # Case values convert to the promoted switch type:
         # switch (unsigned u) case -1: matches UINT_MAX.
         promoted = "i32s" if bits_of(ty) < 32 else ty
@@ -3351,11 +3383,17 @@ class Converter:
                      or decl.get("ptr_const", False)) \
                 and not ty.startswith("strarray:")
             if "static" in spec["flags"]:
-                ache = self.ache_name(name, "static",
-                                      self.cur_func)
+                if hoisted and name in hoisted:
+                    ache = hoisted[name]
+                else:
+                    ache = self.ache_name(name, "static",
+                                          self.cur_func)
                 self.scopes[-1][name] = (ty, ache, const)
                 continue
-            ache = self.ache_name(name)
+            if hoisted and name in hoisted:
+                ache = hoisted[name]
+            else:
+                ache = self._local_name(name)
             # The declarator is in scope in its initializer.
             self.scopes[-1][name] = (ty, ache, const)
             if hoisted and name in hoisted:

@@ -907,6 +907,35 @@ def main():
          "#include <stdio.h>\n#include <ctype.h>\n"
          "int main(void) { printf(\"%d %d\\n\", toupper(-1), "
          "tolower(-1)); return 0; }\n", "-1 -1\n"),
+        ("bare-block-shadow",
+         "#include <stdio.h>\n"
+         "int main(void) { int x = 1; { int x = 2; "
+         "printf(\"%d\", x); } printf(\"%d\\n\", x); "
+         "return 0; }\n", "21\n"),
+        ("for-shadow",
+         "#include <stdio.h>\n"
+         "int main(void) { int i = 7; "
+         "for (int i = 0; i < 2; i++) { int i = 9; "
+         "printf(\"%d\", i); } printf(\"%d\\n\", i); "
+         "return 0; }\n", "997\n"),
+        ("shadow-type-change",
+         "#include <stdio.h>\n"
+         "int main(void) { int x = 1; { double x = 2.5; "
+         "printf(\"%f \", x); } { const char *x = \"s\"; "
+         "printf(\"%s \", x); } printf(\"%d\\n\", x); "
+         "return 0; }\n", "2.500000 s 1\n"),
+        ("shadow-param-global",
+         "#include <stdio.h>\nint x = 5;\n"
+         "int f(int x) { { int x = 9; printf(\"%d \", x); } "
+         "return x; }\n"
+         "int main(void) { printf(\"%d %d\\n\", f(3), x); "
+         "return 0; }\n", "9 3 5\n"),
+        ("switch-shadow",
+         "#include <stdio.h>\n"
+         "int main(void) { int x = 1; switch (2) { "
+         "case 1: printf(\"a\"); break; "
+         "case 2: ; int x = 2; printf(\"%d\", x); break; } "
+         "printf(\"%d\\n\", x); return 0; }\n", "21\n"),
     ]
     for name, src, want_out in c_adv:
         conv = tool("convert_library",
