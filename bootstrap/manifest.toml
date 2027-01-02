@@ -23,6 +23,7 @@ frozen_seed_file = "seed/native_build.c"
 # bridge must build the current compiler sources directly.
 bridges = [
     "cad72a9ac7cde4b959b5e2d2058652291c15e0cc",
+    "e3dc4b3cdbe805954825c85c24012169a28b8580",
 ]
 
 # Oldest compiler revision known to build the current
@@ -31,4 +32,4 @@ bridges = [
 # Subset); a new feature lands in the compiler first and is
 # used by the compiler sources only in a later change, after
 # this revision moves past it.
-minimum_direct_rev = "cad72a9ac7cde4b959b5e2d2058652291c15e0cc"
+minimum_direct_rev = "e3dc4b3cdbe805954825c85c24012169a28b8580"
