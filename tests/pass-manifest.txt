@@ -19,6 +19,7 @@ pass	tests/run.sh	PASS loader context validation
 pass	tests/run.sh	PASS loader name classes
 pass	tests/run.sh	PASS loader declaration context
 pass	tests/run.sh	PASS crypto
+pass	tests/run.sh	PASS peak_rss_bytes and cpu_time_ms
 pass	tests/run.sh	PASS math differential
 pass	tests/run.sh	PASS fs differential
 pass	tests/run.sh	PASS url differential
@@ -97,7 +98,7 @@ pass	tests/native.sh	PASS native bool/void builtin positions
 pass	tests/native.sh	PASS native gcd/lcm/case/convert/parse-or/map_get_or probes
 pass	tests/native.sh	PASS native mkdir_all/copy_file against stage0 reference
 pass	tests/native.sh	PASS native last-eleven arity/kind rejections
-pass	tests/native.sh	PASS native builtin coverage: 137 of 137 reserved names dispatched
+pass	tests/native.sh	PASS native builtin coverage: 139 of 139 reserved names dispatched
 pass	tests/native.sh	PASS native final-twelve builtin probes
 pass	tests/native.sh	PASS native last-six builtin probes
 pass	tests/native.sh	PASS native last argument register probes
@@ -169,6 +170,7 @@ pass	tests/native.sh	PASS native evaluation order
 pass	tests/native.sh	PASS native builtin arity
 pass	tests/native.sh	PASS native crypto and random_bytes
 pass	tests/native.sh	PASS native random_bytes length trap
+pass	tests/native.sh	PASS native peak_rss_bytes and cpu_time_ms
 pass	tests/native.sh	PASS native env overlay marker byte
 pass	tests/native.sh	PASS native scoped arena
 pass	tests/native.sh	PASS native arena reuse after reset

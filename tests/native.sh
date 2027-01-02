@@ -3984,13 +3984,13 @@ awk '/^fn call_native/{on=1} /^\/\/ Bits of a float literal/{on=0} on' \
     "$root/compiler/native/lower.ache" \
     | grep -o 'name == "[a-z_]*"' | sed 's/name == "//;s/"//' \
     | sort -u >"$tmp/dispatch.txt"
-[[ $(wc -l <"$tmp/reserved.txt") == 137 ]]
-[[ $(wc -l <"$tmp/dispatch.txt") == 137 ]]
+[[ $(wc -l <"$tmp/reserved.txt") == 139 ]]
+[[ $(wc -l <"$tmp/dispatch.txt") == 139 ]]
 comm -23 "$tmp/reserved.txt" "$tmp/dispatch.txt" >"$tmp/undispatched.txt"
 : >"$tmp/undispatched.expected"
 cmp "$tmp/undispatched.expected" "$tmp/undispatched.txt"
 [[ -z $(comm -13 "$tmp/reserved.txt" "$tmp/dispatch.txt") ]]
-echo "PASS native builtin coverage: 137 of 137 reserved names dispatched"
+echo "PASS native builtin coverage: 139 of 139 reserved names dispatched"
 # The final twelve reserved builtins, differentially against
 # the C backend: trim sides, strip affixes, split_once pair,
 # lines, map_values, round/trunc; read_bytes/remove_dir in
@@ -6677,6 +6677,58 @@ fn main() -> int {
 EOF
 run_probe cryptobad 1
 echo "PASS native random_bytes length trap"
+# peak_rss_bytes/cpu_time_ms: postdate the stage0 seed, so no
+# seed reference; properties only, since both readings are
+# process state. The peak is a high-water mark in whole KiB
+# on Linux, so it grows past the 32 MiB array and never
+# drops; CPU time advances across a busy loop and never
+# goes backwards.
+cat >resource.ache <<'EOF'
+fn main() {
+    let rss0 = peak_rss_bytes()
+    let cpu0 = cpu_time_ms()
+    print(rss0 > 0)
+    print(rss0 % 1024 == 0)
+    print(cpu0 >= 0)
+    let mut xs = [0]
+    let mut i = 0
+    while i < 4000000 {
+        push(xs, i)
+        i += 1
+    }
+    let rss1 = peak_rss_bytes()
+    print(rss1 >= rss0 + 16000000)
+    print(peak_rss_bytes() >= rss1)
+    let mut total = 0
+    let mut j = 0
+    while j < 20000000 {
+        total += j % 7
+        j += 1
+    }
+    print(total > 0)
+    print(cpu_time_ms() > cpu0)
+    let cpu1 = cpu_time_ms()
+    print(cpu_time_ms() >= cpu1)
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build resource.ache -o resource.bin
+status=0
+timeout 30 env -i PATH=/none ./resource.bin \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+[[ $status == 0 && ! -s "$tmp/actual.err" ]]
+printf '1\n1\n1\n1\n1\n1\n1\n1\n' >"$tmp/expected.out"
+cmp "$tmp/expected.out" "$tmp/actual.out"
+for src in 'fn main() { print(peak_rss_bytes(1)) }' \
+           'fn main() { print(cpu_time_ms(1)) }' \
+           'fn peak_rss_bytes() -> int { return 1 } fn main() { print(1) }' \
+           'fn main() { let cpu_time_ms = 1; print(cpu_time_ms) }'; do
+    printf '%s\n' "$src" >resource-reject.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build resource-reject.ache \
+        -o resource-reject.bin >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e resource-reject.bin ]]
+done
+echo "PASS native peak_rss_bytes and cpu_time_ms"
 # A name containing the overlay's \x01 unset marker byte must
 # not unset (or hide) its prefix variable.
 cat >envmarker.ache <<'PROBE_EOF'

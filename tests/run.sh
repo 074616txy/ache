@@ -9273,6 +9273,79 @@ print("crypto differential: %d cases, %d failures" % (total, fails))
 sys.exit(1 if fails else 0)
 PYEOF
 echo "PASS crypto"
+# peak_rss_bytes/cpu_time_ms postdate the stage0 seed: the
+# unified linux-x86_64 target and the C emitter know them,
+# every other native target rejects them as outside its
+# subset, and the checker reserves both names. Properties
+# only; both readings are process state.
+cat > "$T/ache-resource.ache" <<'EOF'
+fn main() {
+    let rss0 = peak_rss_bytes()
+    let cpu0 = cpu_time_ms()
+    print(rss0 > 0)
+    print(rss0 % 1024 == 0)
+    print(cpu0 >= 0)
+    let mut xs = [0]
+    let mut i = 0
+    while i < 4000000 {
+        push(xs, i)
+        i += 1
+    }
+    let rss1 = peak_rss_bytes()
+    print(rss1 >= rss0 + 16000000)
+    print(peak_rss_bytes() >= rss1)
+    let mut total = 0
+    let mut j = 0
+    while j < 20000000 {
+        total += j % 7
+        j += 1
+    }
+    print(total > 0)
+    print(cpu_time_ms() > cpu0)
+    let cpu1 = cpu_time_ms()
+    print(cpu_time_ms() >= cpu1)
+}
+EOF
+$TO "$T/ache-unified" build --target linux-x86_64 \
+    "$T/ache-resource.ache" -o "$T/ache-resource"
+out=$("$T/ache-resource") || { echo "FAIL resource native rc=$?"; exit 1; }
+[ "$out" = "1
+1
+1
+1
+1
+1
+1
+1" ] || { echo "FAIL resource native: $out"; exit 1; }
+"$T/ache-emit" "$T/ache-resource.ache" > "$T/ache-resource.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-resource-c" \
+    "$T/ache-resource.c"
+out=$("$T/ache-resource-c") || { echo "FAIL resource C rc=$?"; exit 1; }
+[ "$out" = "1
+1
+1
+1
+1
+1
+1
+1" ] || { echo "FAIL resource C: $out"; exit 1; }
+for target in windows-x86_64 macos-arm64 linux-arm64 \
+    wasm32-wasi linux-riscv64 freebsd-x86_64 android-arm64; do
+    for name in peak_rss_bytes cpu_time_ms; do
+        printf 'fn main() { print(%s()) }\n' "$name" \
+            > "$T/ache-resource-bad.ache"
+        rm -f "$T/ache-resource-bad.out"
+        rc=0; $TO "$T/ache-unified" build --target "$target" \
+            "$T/ache-resource-bad.ache" \
+            -o "$T/ache-resource-bad.out" \
+            > /dev/null 2> "$T/ache-cli.err" || rc=$?
+        [ $rc -eq 1 ] && [ ! -e "$T/ache-resource-bad.out" ] \
+            && grep -q "subset: unsupported function $name" \
+                "$T/ache-cli.err" \
+            || { echo "FAIL resource $target $name rc=$rc"; cat "$T/ache-cli.err"; exit 1; }
+    done
+done
+echo "PASS peak_rss_bytes and cpu_time_ms"
 # std/regex.ache is pure Ache with no main of its own; use is by
 # concatenation, so the driver below is the library plus a main
 # taking the mode and pattern from argv and the subject from stdin
