@@ -1298,6 +1298,50 @@ fn check_loader_decl_context() {
     pass("PASS loader declaration context")
 }
 
+// fields/lines linearity guard: both copy each piece by
+// its known length. Routing through slice strlens the
+// remainder at every piece start (a fresh interior
+// pointer the length cache can never hit), which made
+// 160k words take 8.8 s and 160k lines 9.9 s. The probe
+// measures itself with cpu_time_ms (CPU time, so a loaded
+// machine cannot flake this) and exits 1 over budget;
+// linear is tens of milliseconds, so 2 s separates the
+// two shapes with a wide margin on either side.
+fn check_fields_lines_perf() {
+    let src = write_scratch("ache-fields-lines-perf.ache",
+        "fn main() -> int {\n"
+        + "    let start = cpu_time_ms()\n"
+        + "    let fs = fields(repeat(\"word \", 160000))\n"
+        + "    let ls = lines(repeat(\"line\\n\", 160000))\n"
+        + "    print(len(fs))\n"
+        + "    print(len(ls))\n"
+        + "    print(fs[0] + fs[159999])\n"
+        + "    print(ls[0] + ls[159999])\n"
+        + "    let cpu = cpu_time_ms() - start\n"
+        + "    print(\"fields/lines perf: \" + str(cpu)"
+        + " + \" ms CPU (budget 2000 ms)\")\n"
+        + "    if cpu >= 2000 { return 1 }\n"
+        + "    return 0\n"
+        + "}\n")
+    let bin = scratch_path("ache-fields-lines-perf")
+    expect_seed("build fields/lines perf probe",
+        ["build", src, "-o", bin], "fields-lines-build.log", 0)
+    let out = scratch_path("ache-fields-lines-perf.out")
+    expect_child("fields/lines perf probe", [bin], out,
+        root, 0)
+    let got = lines(read_file(out))
+    if len(got) != 5 || got[0] != "160000"
+    || got[1] != "160000" || got[2] != "wordword"
+    || got[3] != "lineline"
+    ||!starts_with(got[4], "fields/lines perf: ")
+    ||!ends_with(got[4], " ms CPU (budget 2000 ms)") {
+        fail("FAIL fields/lines perf output: "
+            + read_file(out))
+    }
+    print(got[4])
+    pass("PASS fields/lines linear perf")
+}
+
 fn check_pack_roundtrip() {
     let pack = scratch_path("fib.acheb")
     expect_seed("pack examples/fib",
@@ -7179,6 +7223,7 @@ fn check_proc_corpus() {
     check_std_alias()
     check_loader_name_classes()
     check_loader_decl_context()
+    check_fields_lines_perf()
     check_pack_roundtrip()
     check_pack_meta()
     check_mid_fs_path()
@@ -7239,9 +7284,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 60 {
+    if pass_count != 61 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 60")
+            + " want 61")
     }
     print("PASS tests/run.ache shadow checks")
 }
