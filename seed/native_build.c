@@ -5939,7 +5939,7 @@ int64_t ache_v_arm = ({ AcheArray* _a0 = ache_v_nnext; int64_t _a1 = ache_arr_ge
 if ((ache_v_arm < 0LL)) {
 return 5LL;
 }
-while ((((ache_arr_get(ache_v_nnext, ache_v_arm) >= 0LL) && (strcmp(((const char*)(uintptr_t)({ AcheArray* _a0 = ache_v_nkind; int64_t _a1 = ({ AcheArray* _a0 = ache_v_nnext; int64_t _a1 = ache_arr_get(ache_v_nchild, ache_v_arm); ache_arr_get(_a0, _a1); }); ache_arr_get(_a0, _a1); })), "array") == 0)) && (({ AcheArray* _a0 = ache_v_nchild; int64_t _a1 = ({ AcheArray* _a0 = ache_v_nnext; int64_t _a1 = ache_arr_get(ache_v_nchild, ache_v_arm); ache_arr_get(_a0, _a1); }); ache_arr_get(_a0, _a1); }) < 0LL))) {
+while (((ache_arr_get(ache_v_nnext, ache_v_arm) >= 0LL) && ache_u_expr_empty_array(({ AcheArray* _a0 = ache_v_nnext; int64_t _a1 = ache_arr_get(ache_v_nchild, ache_v_arm); ache_arr_get(_a0, _a1); })))) {
 (void)(({ int64_t _v = ache_arr_get(ache_v_nnext, ache_v_arm); ache_v_arm = _v; _v; }));
 }
 int64_t ache_v_pat = ache_arr_get(ache_v_nchild, ache_v_arm); (void)ache_v_pat;
@@ -8772,6 +8772,7 @@ if ((((ache_v_sty == 10LL) || (ache_v_sty == 14LL)) || (ache_v_sty == 15LL))) {
 int64_t ache_v_narms = 0LL; (void)ache_v_narms;
 bool ache_v_has_wild = false; (void)ache_v_has_wild;
 int64_t ache_v_arm_ty = 5LL; (void)ache_v_arm_ty;
+bool ache_v_saw_empty = false; (void)ache_v_saw_empty;
 const char* ache_v_arm_tn = ""; (void)ache_v_arm_tn;
 AcheMap* ache_v_seen = ache_map_new(); (void)ache_v_seen;
 int64_t ache_v_arm = ({ AcheArray* _a0 = ache_v_nnext; int64_t _a1 = ache_arr_get(ache_v_nchild, ache_v_idx); ache_arr_get(_a0, _a1); }); (void)ache_v_arm;
@@ -8920,14 +8921,25 @@ int64_t ache_v_bt = ache_u_infer(ache_v_body); (void)ache_v_bt;
 if ((ache_v_bt == 4LL)) {
 (void)(ache_u_check_die("match arm cannot be void in", "match"));
 }
-bool ache_v_empty_arr = ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_body)), "array") == 0) && (ache_arr_get(ache_v_nchild, ache_v_body) < 0LL)); (void)ache_v_empty_arr;
+bool ache_v_empty_arr = ache_u_expr_empty_array(ache_v_body); (void)ache_v_empty_arr;
+if (ache_v_empty_arr) {
+(void)(({ bool _v = true; ache_v_saw_empty = _v; _v; }));
+}
 if ((ache_v_arm_ty == 5LL)) {
 if ((!ache_v_empty_arr)) {
+if (((ache_v_saw_empty && (ache_v_bt != 5LL)) && (!ache_u_is_array_ty(ache_v_bt)))) {
+(void)(ache_u_check_die("match arms have different types in", "match"));
+}
 (void)(({ int64_t _v = ache_v_bt; ache_v_arm_ty = _v; _v; }));
 }
 (void)(({ const char* _v = ache_u_expr_type_name(ache_v_body); ache_v_arm_tn = _v; _v; }));
 }
-else if ((((!ache_v_empty_arr) && (ache_v_bt != 5LL)) && (ache_v_bt != ache_v_arm_ty))) {
+else if (ache_v_empty_arr) {
+if ((!ache_u_is_array_ty(ache_v_arm_ty))) {
+(void)(ache_u_check_die("match arms have different types in", "match"));
+}
+}
+else if (((ache_v_bt != 5LL) && (ache_v_bt != ache_v_arm_ty))) {
 (void)(ache_u_check_die("match arms have different types in", "match"));
 }
 else if ((((((ache_v_bt == 7LL) || (ache_v_bt == 10LL)) || (ache_v_bt == 14LL)) || (ache_v_bt == 15LL)) || (ache_v_bt == 16LL))) {
