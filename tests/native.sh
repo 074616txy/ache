@@ -6422,12 +6422,12 @@ echo "PASS native frameless function probes"
 cat >locals.ache <<'EOF'
 let mut g = 10
 let mut gs = "g"
-fn bump() -> int { g += 5 return g }
-fn side() -> string { gs += "!" return "s" }
+fn bump() -> int { g += 5; return g }
+fn side() -> string { gs += "!"; return "s" }
 struct P { x: int, y: int }
 enum E { A(int), B }
 let mut ge = E.A(1)
-fn swap_e() -> E { ge = E.A(2) return E.A(2) }
+fn swap_e() -> E { ge = E.A(2); return E.A(2) }
 fn main() {
     let mut x = 1
     x += bump()
@@ -6466,7 +6466,7 @@ fn main() {
     print(ge == ge)
     let mut total = 0
     let mut i = 1
-    while i <= 100 { total += i i += 1 }
+    while i <= 100 { total += i; i += 1 }
     print(total)
     let mut f = 1.5
     let two = 2
@@ -6506,11 +6506,11 @@ echo "PASS native identifier load/store shortcuts"
 cat >condprobe.ache <<'EOF'
 enum E { A(int), B(string), C }
 let mut calls = 0
-fn t(v: int) -> bool { calls += 1 return v != 0 }
+fn t(v: int) -> bool { calls += 1; return v != 0 }
 fn main() {
     let mut i = 0
     let mut sum = 0
-    while i < 100 && !(i == 57) { sum += i * 2 i += 1 }
+    while i < 100 && !(i == 57) { sum += i * 2; i += 1 }
     print(sum)
     print(i)
     if t(0) && t(1) { print(1) }
@@ -7761,7 +7761,7 @@ fn main() {
     let mut s = "0123456789"
     while len(s) < 1000 { s += s }
     let mut i = 0
-    while i < 60 { print(s) i += 1 }
+    while i < 60 { print(s); i += 1 }
 }
 EOF
 cat >fin-boundary-in.ache <<'EOF'
@@ -7779,10 +7779,10 @@ fn main() {
 }
 EOF
 cat >fin-both.ache <<'EOF'
-fn main() { print("hello") eprint("oops") }
+fn main() { print("hello"); eprint("oops") }
 EOF
 cat >fin-pep.ache <<'EOF'
-fn main() { print("hello") eprint("oops") print("again") }
+fn main() { print("hello"); eprint("oops"); print("again") }
 EOF
 cat >fin-cont.ache <<'EOF'
 fn main() {
@@ -7804,22 +7804,22 @@ cat >fin-noprint.ache <<'EOF'
 fn main() { }
 EOF
 cat >fin-exit0.ache <<'EOF'
-fn main() { print("hello") exit(0) }
+fn main() { print("hello"); exit(0) }
 EOF
 cat >fin-exit256.ache <<'EOF'
-fn main() { print("hello") exit(256) }
+fn main() { print("hello"); exit(256) }
 EOF
 cat >fin-exit3.ache <<'EOF'
-fn main() { print("hello") exit(3) }
+fn main() { print("hello"); exit(3) }
 EOF
 cat >fin-ret256.ache <<'EOF'
-fn main() -> int { print("hello") return 256 }
+fn main() -> int { print("hello"); return 256 }
 EOF
 cat >fin-ret3.ache <<'EOF'
-fn main() -> int { print("hello") return 3 }
+fn main() -> int { print("hello"); return 3 }
 EOF
 cat >fin-readline.ache <<'EOF'
-fn main() { print("prompt") let s = read_line() }
+fn main() { print("prompt"); let s = read_line() }
 EOF
 for name in fin-small fin-big fin-many fin-boundary-in \
             fin-boundary-over fin-both fin-pep fin-cont \
