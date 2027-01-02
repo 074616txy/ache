@@ -6217,13 +6217,13 @@ awk '/^fn call_native/{on=1} /^\/\/ Bits of a float literal/{on=0} on' \
     "$root/compiler/native/lower.ache" \
     | grep -o 'name == "[a-z_]*"' | sed 's/name == "//;s/"//' \
     | sort -u >"$tmp/dispatch.txt"
-[[ $(wc -l <"$tmp/reserved.txt") == 133 ]]
-[[ $(wc -l <"$tmp/dispatch.txt") == 133 ]]
+[[ $(wc -l <"$tmp/reserved.txt") == 134 ]]
+[[ $(wc -l <"$tmp/dispatch.txt") == 134 ]]
 comm -23 "$tmp/reserved.txt" "$tmp/dispatch.txt" >"$tmp/undispatched.txt"
 : >"$tmp/undispatched.expected"
 cmp "$tmp/undispatched.expected" "$tmp/undispatched.txt"
 [[ -z $(comm -13 "$tmp/reserved.txt" "$tmp/dispatch.txt") ]]
-echo "PASS native builtin coverage: 133 of 133 reserved names dispatched"
+echo "PASS native builtin coverage: 134 of 134 reserved names dispatched"
 # The final twelve reserved builtins, differentially against
 # the C backend: trim sides, strip affixes, split_once pair,
 # lines, map_values, round/trunc; read_bytes/remove_dir in
@@ -9252,6 +9252,160 @@ awk 'BEGIN {
 }' >bigfor.ache
 run_probe bigfor 0
 echo "PASS native for-range past scan budget keeps slot limit"
+# proc_run: N3-only (stage0 does not know the builtin), so no
+# seed reference; the probe prints every result and the shell
+# compares the whole transcript. Children are /bin/sh and
+# friends spelled absolutely, plus one PATH search through
+# the child environment.
+mkdir proc-run proc-run/proc-sub
+cat >proc-run.ache <<'EOF'
+fn run(argv: [string]) -> int {
+    return proc_run(argv, "", "", "", "", [], 0, 0)
+}
+fn main() {
+    print(run(["/bin/true"]))
+    print(run(["/bin/false"]))
+    print(run(["/bin/sh", "-c", "exit 127"]))
+    print(run(["/no/such/program"]))
+    print(run(["definitely-not-a-program-xyz"]))
+    print(run([]))
+    print(proc_run(["/bin/sh", "-c", "echo out; echo err >&2"],
+                   "", "both.txt", "both.txt", "", [], 0, 0))
+    print(trim(read_file("both.txt")) == "out\nerr")
+    print(proc_run(["/bin/sh", "-c", "echo O; echo E >&2"],
+                   "", "o.txt", "e.txt", "", [], 0, 0))
+    print(trim(read_file("o.txt")) == "O")
+    print(trim(read_file("e.txt")) == "E")
+    print(write_file("in.txt", "hello-stdin"))
+    print(proc_run(["/bin/cat"], "in.txt", "cat.txt", "", "",
+                   [], 0, 0))
+    print(read_file("cat.txt") == "hello-stdin")
+    print(proc_run(["/bin/true"], "missing-in.txt", "", "", "",
+                   [], 0, 0))
+    print(env_set("ACHE_PROC_T", "outer"))
+    print(proc_run(["/bin/sh", "-c",
+                    "echo $ACHE_PROC_T-$ACHE_PROC_U"],
+                   "", "env.txt", "", "",
+                   ["ACHE_PROC_T=inner", "ACHE_PROC_U=up"], 0, 0))
+    print(trim(read_file("env.txt")) == "inner-up")
+    print(proc_run(["/bin/sh", "-c", "echo [$ACHE_PROC_T]"],
+                   "", "env2.txt", "", "", ["ACHE_PROC_T"], 0, 0))
+    print(trim(read_file("env2.txt")) == "[]")
+    print(proc_run(["/usr/bin/env"], "", "env3.txt", "", "",
+                   ["ACHE_ONLY=1"], 0, 1))
+    print(trim(read_file("env3.txt")) == "ACHE_ONLY=1")
+    print(env_unset("ACHE_PROC_OUTER"))
+    print(proc_run(["/bin/sh", "-c", "echo [$ACHE_PROC_OUTER]"],
+                   "", "env4.txt", "", "", [], 0, 0))
+    print(trim(read_file("env4.txt")) == "[]")
+    print(proc_run(["/bin/pwd"], "", "pwd.txt", "", "proc-sub",
+                   [], 0, 0))
+    print(ends_with(trim(read_file("pwd.txt")), "/proc-sub"))
+    print(file_exists("proc-sub/pwd.txt"))
+    print(proc_run(["/bin/true"], "", "", "", "no-such-dir-xyz",
+                   [], 0, 0))
+    print(proc_run(["sh", "-c", "echo via-path"], "", "path.txt",
+                   "", "", ["PATH=/nonexistent:/bin"], 0, 0))
+    print(trim(read_file("path.txt")) == "via-path")
+    print(proc_run(["sh", "-c", "echo nope"], "", "path2.txt",
+                   "", "", ["PATH=/nonexistent"], 0, 0))
+    print(proc_run(["sh", "-c", "echo nope"], "", "path3.txt",
+                   "", "", ["PATH=::"], 0, 0))
+    print(proc_run(["/bin/echo", "a;rm -rf / $(whoami) `id` *"],
+                   "", "meta.txt", "", "", [], 0, 0))
+    print(trim(read_file("meta.txt")) ==
+          "a;rm -rf / $(whoami) `id` *")
+    print(proc_run(["/bin/sleep", "5"], "", "", "", "", [],
+                   150, 0))
+    print(proc_run(["/bin/sh", "-c", "kill -TERM $$"], "", "",
+                   "", "", [], 0, 0))
+    print(proc_run(["/bin/echo", "gone"], "", "/dev/null", "",
+                   "", [], 0, 0))
+    print(proc_run(["/bin/echo", "first"], "", "app.txt", "",
+                   "", [], 0, 0))
+    print(proc_run(["/bin/echo", "second"], "", "app.txt", "",
+                   "", [], 0, 2))
+    print(trim(read_file("app.txt")) == "first\nsecond")
+    print(write_file("noexec.sh", "echo hi\n"))
+    print(proc_run(["./noexec.sh"], "", "", "", "", [], 0, 0))
+    print(proc_run(["noexec.sh"], "", "", "", "",
+                   ["PATH=."], 0, 0))
+    let mut big = ["/bin/true"]
+    let mut i = 0
+    while i < 1100 { push(big, "x"); i += 1 }
+    print(proc_run(big, "", "", "", "", [], 0, 0))
+    print(proc_run(["/bin/true"], "", "", "", "", ["=bad"],
+                   0, 0))
+    print(proc_run(["/bin/true"], "", "", "", "", [], -5, 0))
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build proc-run.ache -o proc-run.bin
+cp proc-run.bin proc-run/prog
+status=0
+(cd proc-run && timeout 30 env ACHE_PROC_OUTER=fromenv ./prog) \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+[[ $status == 0 && ! -s "$tmp/actual.err" ]]
+cat >"$tmp/expected.out" <<'EOF'
+0
+1
+127
+127
+127
+127
+0
+1
+0
+1
+1
+1
+0
+1
+127
+1
+0
+1
+0
+1
+0
+1
+1
+0
+1
+0
+1
+0
+127
+0
+1
+127
+127
+0
+1
+124
+143
+0
+0
+0
+1
+1
+126
+126
+-1
+-1
+-1
+EOF
+cmp "$tmp/expected.out" "$tmp/actual.out"
+for src in 'fn main() { print(proc_run(["/bin/true"])) }' \
+           'fn main() { print(proc_run("/bin/true", "", "", "", "", [], 0, 0)) }' \
+           'fn proc_run(a: [string]) -> int { return 0 } fn main() { print(1) }' \
+           'fn main() { let m = arena_mark(); print(proc_run(["/bin/true"], "", "", "", "", [], 0, 0)); arena_reset(m) }'; do
+    printf '%s\n' "$src" >proc-reject.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build proc-reject.ache \
+        -o proc-reject.bin >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e proc-reject.bin ]]
+done
+echo "PASS native proc_run"
 # Full compiler sources: each standalone tool builds natively
 # and matches the C seed on stdout, stderr and exit status.
 # lower.ache and cli.ache are not complete programs; they are

@@ -1,0 +1,421 @@
+// Shadow test runner, written in Ache: the pure (file-reading
+// only) checks from tests/run.sh, reimplemented so the shell
+// blocks can eventually be deleted. For now run.sh builds and
+// runs this in addition to the shell originals, which remain
+// authoritative; nothing here replaces them yet.
+//
+// Usage: run [repo-root]
+//   repo-root defaults to "."; every path below is relative
+//   to it. Prints one PASS line per check and a final PASS
+//   line. The first mismatch prints FAIL with the differing
+//   names or paths and exits 1. Usage errors exit 2.
+//
+// Checks, mirroring run.sh:
+//   - builtin name sync: the quoted names in is_reserved in
+//     compiler/check.ache and compiler/emit.ache, plus each
+//     subset driver in compiler/native (win, mac, linux,
+//     wasi, riscv, freebsd, android), whose copies also hold
+//     the reserved type words, filtered out below. The check
+//     copy must also have no duplicates.
+//   - reserved word sync: is_reserved_word in check/emit and
+//     check_reserved_word in compiler/native/lower.ache.
+//   - reserved type name sync: is_reserved_type_name in
+//     check/emit.
+//   - init_depth limit sync: exactly one "init_depth > N" in
+//     each of check/emit, with the same N.
+//   - every builtin is documented as `name(` in
+//     docs/language.md.
+//   - the VS Code extension files exist and package.json
+//     carries the language id and grammar path.
+//   - no C sources in the tree (*.c / *.h), excluding .git
+//     and tools/ache-mcp/samples, and never descending into
+//     a symlinked directory.
+//
+// Extraction follows the shell originals: the function body
+// runs from the line holding the marker to the first line
+// starting with "}", and a name is a quoted identifier inside
+// it. One deliberate tightening: a missing marker or an empty
+// name list fails here, where the shell diff of two empty
+// lists would pass.
+
+let mut root = "."
+let mut c_left = split("", ",")
+
+fn fail(msg: string) {
+    print(msg)
+    exit(1)
+}
+
+fn join_path(rel: string) -> string {
+    if ends_with(root, "/") {
+        return root + rel
+    }
+    return root + "/" + rel
+}
+
+fn read_rel(rel: string) -> string {
+    let path = join_path(rel)
+    if!is_file(path) {
+        fail("FAIL missing file " + rel)
+        return ""
+    }
+    return read_file(path)
+}
+
+fn is_name_start(c: int, lower_only: bool) -> bool {
+    if c >= 97 && c <= 122 {
+        return true
+    }
+    if c == 95 {
+        return true
+    }
+    if!lower_only && c >= 65 && c <= 90 {
+        return true
+    }
+    return false
+}
+
+fn is_name_char(c: int, lower_only: bool) -> bool {
+    if is_name_start(c, lower_only) {
+        return true
+    }
+    return c >= 48 && c <= 57
+}
+
+// Quoted identifiers in the function whose definition line
+// contains marker, sorted bytewise. Duplicates are kept, as
+// the shell sort keeps them; callers dedupe where run.sh does.
+fn extract_names(rel: string, marker: string,
+    lower_only: bool) -> [string] {
+    let src = read_rel(rel)
+    let start = index_of(src, marker)
+    if start < 0 {
+        fail("FAIL " + marker + " not found in " + rel)
+    }
+    let mut region_end = len(src)
+    let close_at = index_of_from(src, "\n}", start)
+    if close_at >= 0 {
+        let nl = index_of_from(src, "\n", close_at + 1)
+        if nl >= 0 {
+            region_end = nl
+        }
+    }
+    let mut names = split("", ",")
+    let mut i = start
+    while i < region_end {
+        if byte_at(src, i) == 34 {
+            let j = i + 1
+            if j < region_end
+            && is_name_start(byte_at(src, j), lower_only) {
+                let mut k = j + 1
+                while k < region_end
+                && is_name_char(byte_at(src, k), lower_only) {
+                    k += 1
+                }
+                if k < region_end && byte_at(src, k) == 34 {
+                    push(names, slice(src, j, k))
+                    i = k + 1
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+    if len(names) == 0 {
+        fail("FAIL no names in " + marker + " in " + rel)
+    }
+    sort_strings(names)
+    return names
+}
+
+fn dedupe(xs: [string]) -> [string] {
+    let mut out = split("", ",")
+    let mut i = 0
+    while i < len(xs) {
+        if i == 0 || xs[i] != xs[i - 1] {
+            push(out, xs[i])
+        }
+        i += 1
+    }
+    return out
+}
+
+// The subset drivers hold the reserved type words in the same
+// is_reserved list as the builtins; run.sh filters these eight
+// lowercase words out before diffing against the builtin set.
+// (Option, Result, Ok, Err, Some, None never reach here: the
+// lowercase extraction already excludes them.)
+fn without_type_words(xs: [string]) -> [string] {
+    let words = ["array", "bool", "float", "int", "map",
+        "never", "string", "void"]
+    let mut out = split("", ",")
+    for x in xs {
+        let mut skip = false
+        for w in words {
+            if x == w {
+                skip = true
+            }
+        }
+        if!skip {
+            push(out, x)
+        }
+    }
+    return out
+}
+
+fn str_lt(a: string, b: string) -> bool {
+    let mut i = 0
+    while i < len(a) && i < len(b) {
+        if byte_at(a, i) != byte_at(b, i) {
+            return byte_at(a, i) < byte_at(b, i)
+        }
+        i += 1
+    }
+    return len(a) < len(b)
+}
+
+// Multiset diff of two sorted lists: duplicates count, as
+// they do in the shell diff. Exits 1 on any difference.
+fn check_same(label: string, a_name: string, a: [string],
+    b_name: string, b: [string]) {
+    let mut i = 0
+    let mut j = 0
+    let mut bad = false
+    while i < len(a) || j < len(b) {
+        let mut side = ""
+        let mut name = ""
+        if j >= len(b) || (i < len(a) && str_lt(a[i], b[j])) {
+            side = a_name
+            name = a[i]
+            i += 1
+        } else if i < len(a) && a[i] == b[j] {
+            i += 1
+            j += 1
+            continue
+        } else {
+            side = b_name
+            name = b[j]
+            j += 1
+        }
+        if!bad {
+            print("FAIL " + label + ": " + a_name + " vs " + b_name)
+            bad = true
+        }
+        print("  only in " + side + ": " + name)
+    }
+    if bad {
+        exit(1)
+    }
+}
+
+fn check_no_duplicates(xs: [string]) {
+    let mut i = 1
+    while i < len(xs) {
+        if xs[i] == xs[i - 1] {
+            fail("FAIL duplicate builtin name: " + xs[i])
+        }
+        i += 1
+    }
+}
+
+// Every "init_depth > N" value in the file, in order.
+fn init_depth_values(rel: string) -> [int] {
+    let src = read_rel(rel)
+    let needle = "init_depth > "
+    let mut values = [0]
+    clear(values)
+    let mut pos = 0
+    while pos < len(src) {
+        let at = index_of_from(src, needle, pos)
+        if at < 0 {
+            break
+        }
+        let mut k = at + len(needle)
+        let mut value = 0
+        let mut digits = 0
+        while k < len(src) && is_digit(byte_at(src, k)) {
+            value = value * 10 + byte_at(src, k) - 48
+            digits += 1
+            k += 1
+        }
+        if digits > 0 {
+            push(values, value)
+            pos = k
+        } else {
+            pos = at + 1
+        }
+    }
+    return values
+}
+
+fn check_builtin_names() -> [string] {
+    let check = extract_names("compiler/check.ache",
+        "fn is_reserved(name: string)", true)
+    let emit = extract_names("compiler/emit.ache",
+        "fn is_reserved(name: string)", true)
+    check_same("builtin names drift", "check", check,
+        "emit.ache", emit)
+    check_no_duplicates(check)
+    let drivers = ["win", "mac", "linux", "wasi", "riscv",
+        "freebsd", "android"]
+    for d in drivers {
+        let rel = "compiler/native/" + d + ".ache"
+        let names = without_type_words(dedupe(
+            extract_names(rel, "fn is_reserved", true)))
+        check_same("builtin names drift", "check", check,
+            d + ".ache", names)
+    }
+    print("PASS builtin names sync")
+    return check
+}
+
+fn check_reserved_words() {
+    let check = extract_names("compiler/check.ache",
+        "fn is_reserved_word", false)
+    let emit = extract_names("compiler/emit.ache",
+        "fn is_reserved_word", false)
+    let lower_names = extract_names("compiler/native/lower.ache",
+        "fn check_reserved_word", false)
+    check_same("reserved words drift", "check", check,
+        "emit", emit)
+    check_same("reserved words drift", "check", check,
+        "lower", lower_names)
+    print("PASS reserved words sync")
+}
+
+fn check_reserved_type_names() {
+    let check = extract_names("compiler/check.ache",
+        "fn is_reserved_type_name", false)
+    let emit = extract_names("compiler/emit.ache",
+        "fn is_reserved_type_name", false)
+    check_same("reserved type names drift", "check", check,
+        "emit", emit)
+    print("PASS reserved type names sync")
+}
+
+fn check_init_depth() {
+    let a = init_depth_values("compiler/check.ache")
+    let b = init_depth_values("compiler/emit.ache")
+    let mut bad = false
+    if len(a) + len(b) != 2 {
+        bad = true
+    } else if a[0] != b[0] {
+        bad = true
+    }
+    if bad {
+        print("FAIL init_depth limit drift")
+        for v in a {
+            print("  compiler/check.ache: init_depth > " + str(v))
+        }
+        for v in b {
+            print("  compiler/emit.ache: init_depth > " + str(v))
+        }
+        exit(1)
+    }
+    print("PASS init_depth limit sync")
+}
+
+fn check_documented(builtins: [string]) {
+    let docs = read_rel("docs/language.md")
+    for name in builtins {
+        if!contains(docs, "`" + name + "(") {
+            fail("FAIL builtin " + name
+                + " not documented in docs/language.md")
+        }
+    }
+    print("PASS builtins documented")
+}
+
+fn check_vscode() {
+    let files = ["editors/vscode/package.json",
+        "editors/vscode/extension.js",
+        "editors/vscode/language-configuration.json",
+        "editors/vscode/syntaxes/ache.tmLanguage.json",
+        "editors/vscode/snippets/ache.json"]
+    for f in files {
+        if!is_file(join_path(f)) {
+            fail("FAIL vscode extension missing " + f)
+        }
+    }
+    let pkg = read_rel("editors/vscode/package.json")
+    if!contains(pkg, "\"id\": \"ache\"") {
+        fail("FAIL vscode extension language id")
+    }
+    if!contains(pkg,
+        "\"path\": \"./syntaxes/ache.tmLanguage.json\"") {
+        fail("FAIL vscode extension grammar path")
+    }
+    print("PASS vscode extension files")
+}
+
+// rel is "" at the repo root, else the slash-joined path of
+// the directory being listed, relative to the root.
+fn walk(rel: string) {
+    let mut dir = root
+    if rel != "" {
+        dir = join_path(rel)
+    }
+    if!file_readable(dir) {
+        fail("FAIL cannot list directory " + dir)
+    }
+    let names = list_dir(dir)
+    for name in names {
+        let mut child = name
+        if rel != "" {
+            child = rel + "/" + name
+        }
+        if child == ".git"
+        || child == "tools/ache-mcp/samples" {
+            continue
+        }
+        if ends_with(name, ".c") || ends_with(name, ".h") {
+            push(c_left, child)
+        }
+        let path = join_path(child)
+        if is_symlink(path) {
+            continue
+        }
+        if is_dir(path) {
+            walk(child)
+        }
+    }
+}
+
+fn check_no_c_sources() {
+    clear(c_left)
+    walk("")
+    if len(c_left) > 0 {
+        print("FAIL C sources remain:")
+        for f in c_left {
+            print(f)
+        }
+        exit(1)
+    }
+    if file_exists(join_path("seed/ache.c"))
+    || file_exists(join_path("seed/native_build.c")) {
+        fail("FAIL seed C remains")
+    }
+    print("PASS no C sources")
+}
+
+fn main() {
+    if arg_count() > 2 {
+        eprint("usage: run [repo-root]")
+        exit(2)
+    }
+    if arg_count() == 2 {
+        root = arg(1)
+    }
+    if root == "" {
+        eprint("usage: run [repo-root]")
+        exit(2)
+    }
+    let builtins = check_builtin_names()
+    check_reserved_words()
+    check_reserved_type_names()
+    check_init_depth()
+    check_documented(builtins)
+    check_vscode()
+    check_no_c_sources()
+    print("PASS tests/run.ache shadow checks")
+}

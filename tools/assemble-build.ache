@@ -1,0 +1,434 @@
+// Assemble the unified `ache build --target` program.
+//
+// Each native target driver is a standalone Ache program
+// built by marker-slicing the shared parser, a format
+// writer, and the driver file (the recipes tests/run.sh
+// uses per target). This assembler concatenates all eight
+// drivers into one Ache program behind the dispatcher in
+// compiler/native/build.ache:
+//
+//   parser (once, unrenamed)
+//   per target: writer slices + driver, with every
+//     top-level fn/let name prefixed (win_, mac_, ...)
+//   dispatcher (unrenamed, provides the single main)
+//
+// Renaming is identifier-precise: strings and comments are
+// copied verbatim, and an identifier right after '.' is a
+// field name, never a top-level reference. The drivers'
+// house style makes this sound -- no local or parameter
+// shadows a top-level name -- and the assembler refuses to
+// assemble if that ever stops being true, if a chunk
+// declares a name twice, or if a chunk name collides with
+// the parser's names (other than main, which is prefixed
+// away). The output is deterministic plain Ache source;
+// compile it with the stage0 compiler (`ache build`) like
+// any driver. This is a build-time tool only: the shipped
+// binary is the assembled Ache program, and nothing at
+// run time shells out to a sibling driver.
+//
+// This is the Ache port of tools/assemble-build.py; the
+// two must produce byte-identical output (tests/run.sh
+// checks). The Python slice markers are anchored regexes
+// whose bodies are all literal text, so here they are
+// plain line prefixes. The banner still names the .py
+// file: changing it would change the assembled bytes.
+//
+// Usage: assemble-build [repo-root] > ache-build.ache
+// The root defaults to the current directory.
+
+fn die(msg: string) {
+    eprint("assemble-build: " + msg)
+    exit(1)
+}
+
+fn is_ident_start(c: int) -> bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn is_ident_char(c: int) -> bool {
+    return is_ident_start(c) || (c >= 48 && c <= 57)
+}
+
+fn is_space_byte(c: int) -> bool {
+    return c == 32 || (c >= 9 && c <= 13)
+}
+
+// True when text[i..] begins with prefix.
+fn starts_at(text: string, i: int, prefix: string) -> bool {
+    if i + len(prefix) > len(text) {
+        return false
+    }
+    return slice(text, i, i + len(prefix)) == prefix
+}
+
+// Index of the newline ending the line at i, or len(text).
+fn line_end(text: string, i: int) -> int {
+    let n = len(text)
+    let mut j = i
+    while j < n && byte_at(text, j) != 10 {
+        j += 1
+    }
+    return j
+}
+
+// The lines from the first line starting with start
+// (inclusive) up to, not including, the first later line
+// starting with end. The end marker only stops the slice
+// once at least one line has been emitted, so a slice
+// whose first line also matches end still gets its body;
+// a missing end marker runs to end of file, and a missing
+// start marker (or an empty slice) is fatal. An empty
+// start means from the first line; an empty end means to
+// the last line.
+fn slice_lines(text: string, start: string, end: string,
+    where: string) -> string {
+    let n = len(text)
+    let mut parts: [string] = []
+    let mut on = len(start) == 0
+    let mut started = on
+    let mut i = 0
+    while i < n {
+        let e = line_end(text, i)
+        let mut next = e + 1
+        if e >= n {
+            next = n
+        }
+        if!on && starts_at(text, i, start) {
+            on = true
+            started = true
+        } else if on && len(end) > 0 && started &&
+            len(parts) > 0 && starts_at(text, i, end) {
+            on = false
+            i = n
+        }
+        if on {
+            push(parts, slice(text, i, next))
+            i = next
+        } else if i < n {
+            i = next
+        }
+    }
+    if!started || len(parts) == 0 {
+        die("slice not found: " + where)
+    }
+    return join(parts, "")
+}
+
+// Top-level declaration name at line start i, or "".
+// Mirrors ^(?:fn |let (?:mut )?)([A-Za-z_][A-Za-z0-9_]*),
+// including the backtrack where "let mut" with no name
+// after it declares "mut".
+fn decl_at(text: string, i: int) -> string {
+    let mut j = -1
+    if starts_at(text, i, "fn ") {
+        j = i + 3
+    } else if starts_at(text, i, "let mut ") &&
+        i + 8 < len(text) &&
+        is_ident_start(byte_at(text, i + 8)) {
+        j = i + 8
+    } else if starts_at(text, i, "let ") {
+        j = i + 4
+    }
+    if j < 0 || j >= len(text) ||
+        !is_ident_start(byte_at(text, j)) {
+        return ""
+    }
+    let mut k = j
+    while k < len(text) && is_ident_char(byte_at(text, k)) {
+        k += 1
+    }
+    return slice(text, j, k)
+}
+
+fn decl_names(text: string) -> [string] {
+    let n = len(text)
+    let mut names: [string] = []
+    let mut i = 0
+    while i < n {
+        let name = decl_at(text, i)
+        if len(name) > 0 {
+            push(names, name)
+        }
+        i = line_end(text, i) + 1
+    }
+    return names
+}
+
+fn name_set(names: [string]) -> map[string, int] {
+    let mut set = map_new()
+    for name in names {
+        map_set(set, name, 1)
+    }
+    return set
+}
+
+// Names declared by indented let lines:
+// ^[ \t]+let (?:mut )?([A-Za-z_][A-Za-z0-9_]*)
+fn local_names(text: string) -> map[string, int] {
+    let n = len(text)
+    let mut set = map_new()
+    let mut i = 0
+    while i < n {
+        let mut j = i
+        while j < n && (byte_at(text, j) == 32 ||
+            byte_at(text, j) == 9) {
+            j += 1
+        }
+        if j > i {
+            let name = decl_at(text, j)
+            if len(name) > 0 && starts_at(text, j, "let ") {
+                map_set(set, name, 1)
+            }
+        }
+        i = line_end(text, i) + 1
+    }
+    return set
+}
+
+// Parameter names of top-level fn declarations:
+// ^fn NAME\(([^)]*)\), where the group may span lines.
+// Each comma part contributes the text before its first
+// ':', stripped.
+fn param_names(text: string) -> map[string, int] {
+    let n = len(text)
+    let mut set = map_new()
+    let mut pos = 0
+    let mut i = 0
+    while i < n {
+        if i >= pos && starts_at(text, i, "fn ") &&
+            i + 3 < n && is_ident_start(byte_at(text, i + 3)) {
+            let mut j = i + 3
+            while j < n && is_ident_char(byte_at(text, j)) {
+                j += 1
+            }
+            if j < n && byte_at(text, j) == 40 {
+                let mut k = j + 1
+                while k < n && byte_at(text, k) != 41 {
+                    k += 1
+                }
+                if k < n {
+                    let group = slice(text, j + 1, k)
+                    for part in split(group, ",") {
+                        let p = trim(part)
+                        if len(p) > 0 {
+                            let name = trim(split(p, ":")[0])
+                            map_set(set, name, 1)
+                        }
+                    }
+                    pos = k + 1
+                }
+            }
+        }
+        i = line_end(text, i) + 1
+    }
+    return set
+}
+
+fn sorted_join(names: [string]) -> string {
+    let mut sorted: [string] = []
+    for name in names {
+        push(sorted, name)
+    }
+    sort_strings(sorted)
+    return join(sorted, ", ")
+}
+
+// Validate one target chunk and return its top-level
+// names as a set. The refusal order matches the Python
+// assembler: duplicate, parser clash, missing entry,
+// shadow.
+fn check_chunk(text: string, target: string,
+    parse_names: map[string, int]) -> map[string, int] {
+    let names = decl_names(text)
+    let mut seen = map_new()
+    for name in names {
+        if map_has(seen, name) {
+            die(target + ": duplicate top-level name " + name)
+        }
+        map_set(seen, name, 1)
+    }
+    let mut clash: [string] = []
+    for name in names {
+        if name != "main" && map_has(parse_names, name) {
+            push(clash, name)
+        }
+    }
+    if len(clash) > 0 {
+        die(target + ": names collide with parser: " +
+            sorted_join(clash))
+    }
+    if!map_has(seen, "compile_to") {
+        die(target + ": driver has no compile_to entry")
+    }
+    let locals = local_names(text)
+    let params = param_names(text)
+    let mut shadow: [string] = []
+    for name in names {
+        if map_has(locals, name) || map_has(params, name) {
+            push(shadow, name)
+        }
+    }
+    if len(shadow) > 0 {
+        die(target + ": local/parameter shadows top-level: " +
+            sorted_join(shadow))
+    }
+    return seen
+}
+
+// Prefix every reference to a chunk top-level name.
+// Comments and strings are copied verbatim and an
+// identifier right after '.' is a field name. prev is
+// the last non-space code byte emitted; comments do not
+// update it, so a field access split by a comment still
+// counts as one.
+fn rename_chunk(text: string, names: map[string, int],
+    prefix: string) -> string {
+    let n = len(text)
+    let mut parts: [string] = []
+    let mut prev = 0
+    let mut i = 0
+    while i < n {
+        let c = byte_at(text, i)
+        if c == 47 && i + 1 < n && byte_at(text, i + 1) == 47 {
+            let j = line_end(text, i)
+            push(parts, slice(text, i, j))
+            i = j
+        } else if c == 34 {
+            let mut j = i + 1
+            let mut done = false
+            while j < n && !done {
+                let b = byte_at(text, j)
+                if b == 92 {
+                    j += 2
+                } else if b == 34 {
+                    j += 1
+                    done = true
+                } else {
+                    j += 1
+                }
+            }
+            if j > n {
+                j = n
+            }
+            push(parts, slice(text, i, j))
+            prev = 34
+            i = j
+        } else if is_ident_start(c) {
+            let mut j = i
+            while j < n && is_ident_char(byte_at(text, j)) {
+                j += 1
+            }
+            let word = slice(text, i, j)
+            if prev != 46 && map_has(names, word) {
+                push(parts, prefix + "_" + word)
+            } else {
+                push(parts, word)
+            }
+            prev = byte_at(text, j - 1)
+            i = j
+        } else {
+            push(parts, slice(text, i, i + 1))
+            if!is_space_byte(c) {
+                prev = c
+            }
+            i += 1
+        }
+    }
+    return join(parts, "")
+}
+
+fn read_rel(root: string, rel: string) -> string {
+    // The Python assembler reads with universal newlines:
+    // CRLF and lone CR both become LF before slicing.
+    let text = read_file(root + "/" + rel)
+    return replace(replace(text, "\r\n", "\n"), "\r", "\n")
+}
+
+fn main() {
+    let mut root = "."
+    if arg_count() > 1 {
+        root = arg(1)
+    }
+    // target|prefix|driver
+    let targets = [
+        "linux-x86_64|x64|compiler/native/lower.ache",
+        "windows-x86_64|win|compiler/native/win.ache",
+        "macos-arm64|mac|compiler/native/mac.ache",
+        "linux-arm64|arm|compiler/native/linux.ache",
+        "wasm32-wasi|wasi|compiler/native/wasi.ache",
+        "linux-riscv64|riscv|compiler/native/riscv.ache",
+        "freebsd-x86_64|bsd|compiler/native/freebsd.ache",
+        "android-arm64|android|compiler/native/android.ache"
+        ]
+    // target|file|start marker|end marker, in slice
+    // order. The markers replicate the awk slices in
+    // tests/run.sh: print from the first line matching
+    // start, stop before the first later line matching
+    // end.
+    let slices = [
+        "linux-x86_64|compiler/check.ache|// ---------- checker ----------|fn main()",
+        "linux-x86_64|compiler/elf.ache|let mut bytes|// ---- the demo program",
+        "linux-x86_64|compiler/elf.ache|// ---- ELF writer|fn main()",
+        "windows-x86_64|compiler/native/pe.ache|let mut bytes|// ---- the demo program",
+        "windows-x86_64|compiler/native/pe.ache|// ---- PE writer|fn main()",
+        "macos-arm64|compiler/native/macho.ache|let mut bytes|// ---- the demo program",
+        "macos-arm64|compiler/native/macho.ache|// ---- Mach-O writer|fn main()",
+        "linux-arm64|compiler/native/macho.ache|let mut bytes|// ---- the demo program",
+        "linux-arm64|compiler/native/armelf.ache|// ---- ELF writer|fn main()",
+        "wasm32-wasi|compiler/native/wasm.ache|let mut bytes|// ---- the demo program",
+        "wasm32-wasi|compiler/native/wasm.ache|// ---- Wasm writer|fn main()",
+        "linux-riscv64|compiler/native/riscvelf.ache|let mut bytes|fn main()",
+        "freebsd-x86_64|compiler/native/pe.ache|let mut bytes|// ---- imports",
+        "freebsd-x86_64|compiler/native/bsdelf.ache|// ---- ELF writer|fn main()",
+        "android-arm64|compiler/native/macho.ache|let mut bytes|// ---- the demo program",
+        "android-arm64|compiler/native/androidelf.ache|// ---- ELF writer|fn main()"
+        ]
+    let parser = slice_lines(
+        read_rel(root, "compiler/parse.ache"), "", "fn main()",
+        "compiler/parse.ache")
+    let parse_names = name_set(decl_names(parser))
+    let dispatcher = read_rel(root, "compiler/native/build.ache")
+    let disp_names = decl_names(dispatcher)
+    let mut clash: [string] = []
+    for name in disp_names {
+        if map_has(parse_names, name) {
+            push(clash, name)
+        }
+    }
+    if len(clash) > 0 {
+        die("dispatcher names collide with parser: " +
+            sorted_join(clash))
+    }
+    let mut parts: [string] = []
+    push(parts, "// Assembled by tools/assemble-build.py: parser,\n" +
+        "// eight prefixed target drivers, and the unified\n" +
+        "// build dispatcher. Do not edit; edit the driver\n" +
+        "// sources and reassemble.\n")
+    push(parts, parser)
+    for row in targets {
+        let row_parts = split(row, "|")
+        let target = row_parts[0]
+        let prefix = row_parts[1]
+        let mut chunk: [string] = []
+        for srow in slices {
+            let sparts = split(srow, "|")
+            if sparts[0] == target {
+                push(chunk, slice_lines(
+                    read_rel(root, sparts[1]), sparts[2],
+                    sparts[3], sparts[1] + " [" + target + "]"))
+            }
+        }
+        push(chunk, read_rel(root, row_parts[2]))
+        let text = join(chunk, "")
+        let names = check_chunk(text, target, parse_names)
+        push(parts, "\n// ---- target " + target +
+            " (prefix " + prefix + "_) ----\n")
+        push(parts, rename_chunk(text, names, prefix))
+    }
+    push(parts, "\n// ---- unified dispatcher ----\n")
+    push(parts, dispatcher)
+    let out = join(parts, "")
+    if len(out) > 0 {
+        print(slice(out, 0, len(out) - 1))
+    }
+}

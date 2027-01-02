@@ -59,6 +59,18 @@ stage0_hash=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' bootstrap/manife
     || { echo "FAIL stage0 hash"; exit 1; }
 cp "$stage0_file" "$SEED"
 chmod 755 "$SEED"
+# Shadow test runner: tests/run.ache reimplements the pure
+# checks below and later in this file (sync guards, builtin
+# documentation, VS Code files, no C sources) in Ache. It runs
+# in addition to the shell originals, which stay authoritative
+# until the shadow has proven itself; delete nothing yet.
+"$SEED" build tests/run.ache -o "$T/ache-test-runner" \
+    || { echo "FAIL tests/run.ache build"; exit 1; }
+$TO "$T/ache-test-runner" . > "$T/ache-test-runner.out" \
+    || { cat "$T/ache-test-runner.out"; echo "FAIL tests/run.ache shadow checks"; exit 1; }
+cat "$T/ache-test-runner.out"
+grep -Fxq 'PASS tests/run.ache shadow checks' "$T/ache-test-runner.out" \
+    || { echo "FAIL tests/run.ache (no PASS line)"; exit 1; }
 # Sync guard: the builtin name set is written in is_reserved in
 # check.ache and emit.ache, plus each subset driver. The native
 # compiler runs the checker, so lower.ache keeps no copy. Adding
@@ -6519,6 +6531,29 @@ printf 'fn main() { let p = repeat("a", 200000); let mut t = 0; let mut i = 0; w
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-lencache-search" "$T/ache-lencache-search.c"
 [ "$($TO "$T/ache-lencache-search")" = "8000000000" ] || { echo "FAIL length cache search loop"; exit 1; }
 emit_diff "$T/ache-lencache-search.ache"
+# emitted C: pad/trim/join measure through the length cache
+# too. Already-wide pad and nothing-to-trim are no-op answers
+# that must not rescan a long string per call; trim measures
+# before advancing (the interior pointer is not a cache key);
+# join keeps part lengths instead of measuring twice. The
+# literal probes pin the -Werror shape for inlined calls.
+for probe in 'fn main() { print(pad_left("ab", 5, " ")) }' \
+             'fn main() { print(pad_right("", 3, " ")) }' \
+             'fn main() { print(trim(" x ")) }' \
+             'fn main() { print(join(["ab", "cd"], "")) }'; do
+    printf '%s\n' "$probe" > "$T/ache-lencache-probe.ache"
+    "$T/ache-emit" "$T/ache-lencache-probe.ache" > "$T/ache-lencache-probe.c"
+    cc -O2 -Wall -Wextra -Werror -o "$T/ache-lencache-probe" "$T/ache-lencache-probe.c" \
+        || { echo "FAIL length cache literal probe: $probe"; exit 1; }
+done
+printf 'fn main() { let p = repeat("a", 200000); let q = " " + p; let mut t = 0; let mut i = 0; while i < 20000 { t += len(pad_right(p, 8, " ")) + len(trim(p)) + len(trim_start(q)); i += 1 } print(t); print(join(["ab", "cd", "ef"], "-")) }\n' > "$T/ache-lencache-padtrim.ache"
+"$T/ache-emit" "$T/ache-lencache-padtrim.ache" > "$T/ache-lencache-padtrim.c"
+grep -qxF '  size_t total = 1, sl = (size_t)ache_str_len(sep);' "$T/ache-lencache-padtrim.c" || { echo "FAIL join length cache"; exit 1; }
+grep -qxF '  size_t sl = (size_t)ache_str_len(s);' "$T/ache-lencache-padtrim.c" || { echo "FAIL pad length cache"; exit 1; }
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-lencache-padtrim" "$T/ache-lencache-padtrim.c"
+[ "$($TO "$T/ache-lencache-padtrim")" = "12000000000
+ab-cd-ef" ] || { echo "FAIL length cache pad/trim loop"; exit 1; }
+emit_diff "$T/ache-lencache-padtrim.ache"
 # pad_left/pad_right: byte width, pad string cycles and truncates;
 # already-wide and negative widths pass through, an empty pad traps
 # only when padding is needed, huge widths trap instead of wrapping
@@ -16234,8 +16269,16 @@ echo "PASS android-arm64 target driver"
 # same malformed command lines with exit 2 before
 # touching any file, and preserve an existing output on
 # a subset rejection. The linux-x86_64 output also runs.
+# tools/assemble-build.ache is the Ache port of the
+# assembler; it must produce byte-identical output to
+# the Python reference, which stays until the port is
+# trusted everywhere the .py runs.
 if command -v python3 > /dev/null 2>&1; then
 python3 tools/assemble-build.py > "$T/ache-build.ache"
+"$SEED" build tools/assemble-build.ache -o "$T/assemble-build"
+$TO "$T/assemble-build" > "$T/ache-build-ache.ache"
+cmp "$T/ache-build.ache" "$T/ache-build-ache.ache" || {
+    echo "FAIL assemble-build.ache differs from .py"; exit 1; }
 "$SEED" check "$T/ache-build.ache" > /dev/null
 "$SEED" build "$T/ache-build.ache" -o "$T/ache"
 cat > "$T/ache-uni.ache" <<'EOF'
