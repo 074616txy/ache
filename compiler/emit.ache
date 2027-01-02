@@ -13386,7 +13386,7 @@ fn gen_program(prog: int) {
                 let id = shadow_id(ntext[p])
                 let mut tname = ""
                 if (ty == 7 || ty == 10 || ty == 14 || ty == 15 ||
-                    ty == 16) && nchild[p] >= 0 {
+                    ty == 16 || ty == 17 || ty == 18) && nchild[p] >= 0 {
                     tname = type_node_name(nchild[p])
                 }
                 let mangled = mangle_sym(ntext[p], id)

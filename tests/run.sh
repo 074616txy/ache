@@ -2857,6 +2857,17 @@ async fn sender(c: chan[int]) {
     send(c, 3)
     close(c)
 }
+async fn sinkf(c: chan[float]) {
+    print(match recv(c) { Some(x) => x + 1.5, None => -1.0 })
+}
+async fn sinks(c: chan[string]) {
+    print(match recv(c) { Some(s) => len(s), None => -1 })
+}
+async fn compute() -> float { return 2.5 }
+async fn showf(f: Future[float]) {
+    let v = await f
+    print(v + 1.5)
+}
 fn main() {
     let c = chan[int](2)
     spawn sender(c)
@@ -2878,13 +2889,20 @@ fn main() {
     defer close(bo)
     send(bo, true)
     print(match recv(bo) { Some(x) => x, None => false })
+    let pf = chan[float](1)
+    send(pf, 2.5)
+    spawn sinkf(pf)
+    let ps = chan[string](1)
+    send(ps, "hello")
+    spawn sinks(ps)
+    spawn showf(spawn compute())
 }
 EOF
 check_diff "$T/ache-chan-flow.ache"
 emit_diff "$T/ache-chan-flow.ache"
 "$T/ache-emit" "$T/ache-chan-flow.ache" > "$T/ache-chan-flow.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-chan-flow" "$T/ache-chan-flow.c"
-printf '1\n2\n3\n-1\n-1\n7\ng\n1.5\n1\n' | diff - <("$T/ache-chan-flow")
+printf '1\n2\n3\n-1\n-1\n7\ng\n1.5\n1\n4.0\n5\n4.0\n' | diff - <("$T/ache-chan-flow")
 # select: first ready arm wins and the loser keeps its value,
 # default fires instead of blocking, a blocked select is
 # claimed across channels, and break leaves the enclosing loop
