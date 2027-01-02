@@ -8559,6 +8559,21 @@ fn main() -> int {
 PROBE_EOF
 run_probe envmarker 0
 echo "PASS native env overlay marker byte"
+# SIMD dot with a short second array traps exactly like the
+# scalar loop: same index, same length, prior stdout kept.
+cat >simddottrap.ache <<'PROBE_EOF'
+fn main() -> int {
+    let xs = [1, 2, 3, 4, 5]
+    let ys = [10, 20]
+    let mut s = 0
+    print("before")
+    for j in 0..len(xs) { s += xs[j] * ys[j] }
+    print(s)
+    return 0
+}
+PROBE_EOF
+run_probe simddottrap 1
+echo "PASS native simd dot short-array trap"
 # Full compiler sources: each standalone tool builds natively
 # and matches the C seed on stdout, stderr and exit status.
 # lower.ache and cli.ache are not complete programs; they are
