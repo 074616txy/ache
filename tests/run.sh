@@ -2297,7 +2297,7 @@ grep -qF '(tparam' "$T/ache-generics-ok.dump" || { echo "FAIL tparam node lost i
 grep -qF '(typeapp' "$T/ache-generics-ok.dump" || { echo "FAIL typeapp node lost in pack"; exit 1; }
 # a map annotation packs and reads back (the loader once omitted
 # the map type shape and called its own module corrupt)
-printf 'fn main() { let m: map[string,int] = map_new() print(map_len(m)) }\n' > "$T/ache-mapann.ache"
+printf 'fn main() { let m: map[string,int] = map_new(); print(map_len(m)) }\n' > "$T/ache-mapann.ache"
 check_diff "$T/ache-mapann.ache"
 emit_diff "$T/ache-mapann.ache"
 "$SEED" pack "$T/ache-mapann.ache" "$T/ache-mapann.acheb" > /dev/null
