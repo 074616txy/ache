@@ -425,7 +425,7 @@ ache
 
 ## Builtins
 
-There are 142 builtin functions. Their names are reserved: you
+There are 143 builtin functions. Their names are reserved: you
 cannot declare a function, variable, field, or variant with one
 of these names. Signatures below use `[int]` and `[string]` for
 the two array types and `map[string,int]` for the string-to-int
@@ -520,7 +520,15 @@ Files, paths, environment, time:
 - `read_file(path) -> string`, `write_file(path, data) -> bool`,
   `append_file(path, data) -> bool`,
   `write_bytes(path, xs: [int]) -> bool`,
-  `read_bytes(path) -> [int]`
+  `append_bytes(path, xs: [int]) -> bool`,
+  `read_bytes(path) -> [int]` -- `write_bytes` creates a new
+  file exclusively (mode 0600) and is `false` when the path
+  already exists; `append_bytes` is its `append_file`
+  counterpart, creating the file when missing (mode 0666
+  before umask) and appending otherwise, following symlinks.
+  Both trap before touching the file when a byte is outside
+  0..255, and both refuse `/dev/stdin` while `/dev/stdout`
+  and `/dev/stderr` name the streams
 - `file_exists(path) -> bool`, `is_file(path) -> bool`,
   `is_dir(path) -> bool`, `file_size(path) -> int`,
   `file_readable(path) -> bool`, `is_symlink(path) -> bool`,
