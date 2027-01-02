@@ -132,8 +132,8 @@ fn cli_tmp_candidate(output: string, n: int) -> string {
 // cannot-read usage error (exit 2).
 fn cli_read_source(input: string) -> string {
     if !is_file(input) || !file_readable(input) ||
-       file_size(input) > 2097152 {
-        eprint("ache: cannot read " + esc(input))
+       file_size(input) > 4194304 {
+        eprint("ache: cannot read " + esc_path(input))
         exit(2)
     }
     return read_file(input)
