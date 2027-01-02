@@ -60,6 +60,7 @@ let mut cur_hot = 0
 let mut used_mask = 0
 let mut ra_calls = 0
 let mut ra_visits = 0
+let mut defer_visits = 0
 let mut void_ok = 0
 let mut tail_ok = 0
 let mut tail_done = 0
@@ -2458,6 +2459,44 @@ fn pure_expr(i: int) -> int {
     return 0
 }
 
+// A scalar local cannot be written by a callee, so its load may
+// defer past any sibling that contains no assignment to (or
+// binder of) that name. The scan is budgeted; over budget the
+// load keeps the spill-and-reload order.
+fn assigns_name(i: int, name: string) -> int {
+    if i < 0 { return 0 }
+    defer_visits += 1
+    if defer_visits > 512 { return 1 }
+    let k = nkind[i]
+    if k == "bin" {
+        let op = ntext[i]
+        if op == "=" || op == "+=" || op == "-=" || op == "*=" ||
+           op == "/=" || op == "%=" || op == "&=" || op == "|=" ||
+           op == "^=" || op == "<<=" || op == ">>=" {
+            let lhs = nchild[i]
+            if nkind[lhs] == "ident" && ntext[lhs] == name {
+                return 1 }
+        }
+    }
+    if (k == "let" || k == "for" || k == "param") &&
+       ntext[i] == name {
+        return 1 }
+    let mut c = nchild[i]
+    while c >= 0 {
+        if assigns_name(c, name) == 1 { return 1 }
+        c = nnext[c]
+    }
+    return 0
+}
+
+fn deferrable_local(id: int, sibling: int) -> int {
+    if id <= 0 { return 0 }
+    if scalar_kind(local_k[id]) == false { return 0 }
+    defer_visits = 0
+    if assigns_name(sibling, local_names[id]) == 1 { return 0 }
+    return 1
+}
+
 // The kinds combine() takes in registers without a snapshot
 // copy: int, string, bool and float. Arrays, maps, structs and
 // enums keep the general path.
@@ -2551,7 +2590,7 @@ fn bin_native(i: int) -> int {
                 // still leaves the binding untouched either way.
                 // Any other right side snapshots the old value
                 // first, as before.
-                if pure_expr(b) == 1 { defer_old = 1 }
+                if pure_expr(b) == 1 || deferrable_local(dest_id, b) == 1 { defer_old = 1 }
                 else {
                     load_ident(rax, dest_id)
                     old = save_result()
@@ -2711,7 +2750,7 @@ fn bin_native(i: int) -> int {
                     return combine(op, lk, rk)
                 }
             }
-            if pure_expr(b) == 1 {
+            if pure_expr(b) == 1 || deferrable_local(lid, b) == 1 {
                 let rk = expr_native(b)
                 emit_mov_rr(rsi, rax)
                 load_ident(rdi, lid)
