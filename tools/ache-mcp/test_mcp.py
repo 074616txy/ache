@@ -376,6 +376,24 @@ def main():
          "}\n",
          "hi!\u00e9 5\nzbc 3\n2 233 a\u00e9\n1 3 2 2.5\n"
          "key\n5 true\n0 0\n"),
+        # Slice aliasing: element writes are shared, but
+        # once the alias is rebound (or its scope ends)
+        # append/truncate convert again.
+        ("slice-alias-element-write",
+         "package main\nimport \"fmt\"\n"
+         "func main() {\n"
+         " a := []int{1, 2}\n"
+         " b := a\n"
+         " a[0] = 9\n"
+         " fmt.Println(b[0], len(b))\n"
+         " b = []int{7}\n"
+         " a = append(a, 3)\n"
+         " fmt.Println(len(a), len(b))\n"
+         " if true { c := a; fmt.Println(len(c)) }\n"
+         " a = a[:1]\n"
+         " fmt.Println(len(a))\n"
+         "}\n",
+         "9 2\n3 1\n3\n1\n"),
     ]
     for name, src, want_out in go_regressions:
         conv = tool("convert_library",
@@ -424,6 +442,27 @@ def main():
         ("package main\nimport \"fmt\"\n"
          "func main() { xs := make([]int, 2, 4)\n"
          " ys := append(xs, 3); fmt.Println(ys[2]) }\n",
+         "unsupported"),
+        # Append/truncate through a slice alias would
+        # change the alias's length in Ache only.
+        ("package main\nimport \"fmt\"\n"
+         "func main() { a := []int{1, 2}; b := a\n"
+         " a = append(a, 3); fmt.Println(len(a), len(b)) }\n",
+         "unsupported"),
+        ("package main\nimport \"fmt\"\n"
+         "func main() { a := []int{1, 2, 3}; b := a\n"
+         " a = a[:1]; fmt.Println(len(a), len(b), b[2]) }\n",
+         "unsupported"),
+        ("package main\nimport \"fmt\"\n"
+         "var g = []int{1, 2}\n"
+         "func grow() { g = append(g, 3) }\n"
+         "func main() { b := g; grow()\n"
+         " fmt.Println(len(b)) }\n",
+         "unsupported"),
+        ("package main\nimport \"fmt\"\n"
+         "func main() { a := []int{1, 2}; b := a\n"
+         " if len(a) > 9 { b = []int{7} }\n"
+         " a = append(a, 3); fmt.Println(len(b)) }\n",
          "unsupported"),
     ]
     for code, want_code in go_bad2:

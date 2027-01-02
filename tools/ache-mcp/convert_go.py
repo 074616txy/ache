@@ -1550,6 +1550,16 @@ class Converter:
         self.loop_post = []    # stack of post-stmt emitters
         self.cur_ret = None
         self.switch_depth = 0
+        # May-alias groups of slice variables, identity ->
+        # frozenset of identities sharing one backing array.
+        # Ache arrays grow/shrink in place, so append and
+        # truncation are refused while another variable may
+        # alias the target (Go would keep the alias's length).
+        # Element writes stay shared, as in Go.
+        self.slice_alias = {}
+        self.global_slice_alias = {}
+        self.externally_aliased_globals = set()
+        self._scope_keepalive = []
 
     def diag(self, line, code, message):
         self.diags.append(Diag(line, code, message))
@@ -1621,6 +1631,7 @@ class Converter:
                     lines += self.emit_global(d)
                 except Refuse:
                     pass
+        self._scan_global_slice_aliases(decls)
         for d in decls:
             if d["kind"] == "funcdecl":
                 try:
@@ -1951,6 +1962,7 @@ class Converter:
                     lines.append("let %s = %s" % (tmp, code))
                 codes = [(t, ty) for t, (_, ty)
                          in zip(temps, codes)]
+            alias_pairs = []
             for idx, name in enumerate(names):
                 ty = decl["type"]
                 expr = exprs[idx] if idx < len(exprs) else None
@@ -1999,6 +2011,15 @@ class Converter:
                               "%s redeclared at package level"
                               % name)
                 self.globals[name] = ty
+                if ty.startswith("[]") and \
+                        d["kind"] != "constdecl":
+                    source = None
+                    if expr is not None and \
+                            expr["kind"] == "ident" and \
+                            expr["name"] in env[0]:
+                        source = ("global", expr["name"])
+                    alias_pairs.append(
+                        (("global", name), source))
                 if d["kind"] == "constdecl":
                     self.consts[name] = ty
                     v = self.const_int(expr)
@@ -2011,6 +2032,9 @@ class Converter:
                                  % (self.ache_name(name),
                                     self.bind_code(expr, code,
                                                    ty)))
+            self.slice_alias = dict(self.global_slice_alias)
+            self._slice_rebind(alias_pairs)
+            self.global_slice_alias = dict(self.slice_alias)
         lines.append("")
         return lines
 
@@ -2044,6 +2068,7 @@ class Converter:
                   "type %s is not converted" % ty)
 
     def emit_func(self, d):
+        self.slice_alias = dict(self.global_slice_alias)
         receiver = d["receiver"]
         if receiver:
             rname, rtype = receiver
@@ -2133,6 +2158,171 @@ class Converter:
             if name in scope:
                 return scope[name]
         return None
+
+    # ----- slice may-alias tracking -----
+    def _var_id(self, env, name):
+        for idx in range(len(env) - 1, -1, -1):
+            if name in env[idx]:
+                if idx == 0:
+                    return ("global", name)
+                # Keep the scope dict alive so its id cannot
+                # be recycled for a later scope.
+                self._scope_keepalive.append(env[idx])
+                return (id(env[idx]), name)
+        return None
+
+    def _new_var_id(self, env, name):
+        self._scope_keepalive.append(env[-1])
+        return (id(env[-1]), name)
+
+    def _slice_rebind(self, pairs):
+        """Simultaneous rebind: [(target_id, source_id|None)].
+        A target bound from an identifier joins that
+        identifier's group; any other binding is fresh."""
+        if not pairs:
+            return
+        targets = {t for t, _ in pairs}
+        old = self.slice_alias
+        state = {}
+        for var, group in old.items():
+            if var not in targets:
+                state[var] = group - targets
+        for target, source in pairs:
+            if source is not None:
+                base = set(old.get(source, {source}))
+            else:
+                base = {target}
+            group = (base - targets) | {target}
+            for var in list(state):
+                if state[var] & group:
+                    group |= state.pop(var)
+            frozen = frozenset(group)
+            for var in group:
+                state[var] = frozen
+        self.slice_alias = state
+
+    def _check_slice_alias(self, env, name, line, what):
+        var = self._var_id(env, name)
+        if var is None:
+            return
+        if var[0] == "global" and \
+                name in self.externally_aliased_globals:
+            self.diag(line, "unsupported",
+                      "%s %s is not converted: another "
+                      "variable aliases it somewhere in the "
+                      "program (backing-array aliasing); "
+                      "element writes still convert"
+                      % (what, name))
+        visible = {id(scope) for scope in env}
+        for other in self.slice_alias.get(var, {var}):
+            if other != var and (other[0] == "global"
+                                 or other[0] in visible):
+                self.diag(line, "unsupported",
+                          "%s %s while %s aliases it is not "
+                          "converted (backing-array aliasing: "
+                          "the alias would keep its old length "
+                          "in Go); element writes still convert"
+                          % (what, name, other[1]))
+
+    def _merge_slice_alias(self, *states):
+        parent = {}
+
+        def find(x):
+            parent.setdefault(x, x)
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        for state in states:
+            for var, group in state.items():
+                for other in group:
+                    parent[find(var)] = find(other)
+        comps = {}
+        for var in parent:
+            comps.setdefault(find(var), set()).add(var)
+        self.slice_alias = {
+            var: frozenset(comps[find(var)]) for var in parent}
+
+    def _loop_alias_preunion(self, env, *bodies):
+        """Union alias pairs assigned inside a loop body
+        before emitting it: on the second iteration an
+        append above the assignment already sees the alias
+        the previous iteration created. Only assignments to
+        variables declared outside the loop count; a fresh
+        declaration inside is a new variable each time."""
+        pairs = []
+
+        def walk(x):
+            if isinstance(x, list):
+                for y in x:
+                    walk(y)
+                return
+            if not isinstance(x, dict):
+                return
+            if x.get("kind") == "assign":
+                for lhs, rhs in zip(x.get("lhs", []),
+                                    x.get("rhs", [])):
+                    if lhs.get("kind") == "ident" and \
+                            rhs.get("kind") == "ident" and \
+                            lhs["name"] != "_" and \
+                            rhs["name"] != "_":
+                        lty = self.lookup(env, lhs["name"])
+                        rty = self.lookup(env, rhs["name"])
+                        if lty and lty.startswith("[]") and \
+                                rty and rty.startswith("[]"):
+                            pairs.append(
+                                (self._var_id(env, lhs["name"]),
+                                 self._var_id(env, rhs["name"])))
+            for v in x.values():
+                walk(v)
+
+        for body in bodies:
+            walk(body)
+        for target, source in pairs:
+            if target is None or source is None:
+                continue
+            group = set(self.slice_alias.get(target, {target}))
+            group |= self.slice_alias.get(source, {source})
+            frozen = frozenset(group)
+            for var in group:
+                self.slice_alias[var] = frozen
+
+    def _scan_global_slice_aliases(self, decls):
+        """Mark package-level slices aliased anywhere: a
+        local alias in one function makes an append to the
+        global in another function (called while the alias
+        is live) change the alias's length in Ache only."""
+        def note(lhs_name, rhs_name):
+            for name in (lhs_name, rhs_name):
+                ty = self.globals.get(name)
+                if ty and ty.startswith("[]"):
+                    self.externally_aliased_globals.add(name)
+
+        def walk(x):
+            if isinstance(x, list):
+                for y in x:
+                    walk(y)
+                return
+            if not isinstance(x, dict):
+                return
+            if x.get("kind") in ("assign", "shortdecl"):
+                for lhs, rhs in zip(x.get("lhs", []),
+                                    x.get("rhs", [])):
+                    if lhs.get("kind") == "ident" and \
+                            rhs.get("kind") == "ident" and \
+                            lhs["name"] != "_" and \
+                            rhs["name"] != "_":
+                        note(lhs["name"], rhs["name"])
+            elif "names" in x and "exprs" in x:
+                for name, expr in zip(x["names"], x["exprs"]):
+                    if name != "_" and \
+                            expr.get("kind") == "ident":
+                        note(name, expr["name"])
+            for v in x.values():
+                walk(v)
+
+        walk(decls)
 
     def block(self, stmts, env, indent):
         env.append({})
@@ -2367,6 +2557,21 @@ class Converter:
                 lines.append("%slet %s = %s" % (pad, tmp, code))
             codes = [(t, ty) for t, (_, ty)
                      in zip(temps, codes)]
+        alias_pairs = []
+        if not const:
+            for idx, name in enumerate(names):
+                if name == "_":
+                    continue
+                ty = decl["type"] or (
+                    codes[idx][1] if idx < len(codes) else None)
+                if ty and ty.startswith("[]"):
+                    expr = exprs[idx] if idx < len(exprs) \
+                        else None
+                    source = self._var_id(env, expr["name"]) \
+                        if expr is not None and \
+                        expr["kind"] == "ident" else None
+                    alias_pairs.append(
+                        (self._new_var_id(env, name), source))
         for idx, name in enumerate(names):
             ty = decl["type"]
             expr = exprs[idx] if idx < len(exprs) else None
@@ -2424,6 +2629,7 @@ class Converter:
                 code = self.bind_code(expr, code, ty)
             lines.append("%s%s %s = %s"
                          % (pad, kw, self.ache_name(name), code))
+        self._slice_rebind(alias_pairs)
         return lines
 
     def shortdecl(self, s, env, indent):
@@ -2469,6 +2675,19 @@ class Converter:
                 lines.append("%slet %s = %s" % (pad, tmp, code))
             codes = [(t, ty) for t, (_, ty)
                      in zip(temps, codes)]
+        alias_pairs = []
+        for target, expr, (code, ty) in zip(lhs, rhs, codes):
+            name = target["name"]
+            if name == "_":
+                continue
+            want = env[-1].get(name, ty)
+            if want and want.startswith("[]"):
+                tid = self._var_id(env, name) \
+                    if name in env[-1] else \
+                    self._new_var_id(env, name)
+                source = self._var_id(env, expr["name"]) \
+                    if expr["kind"] == "ident" else None
+                alias_pairs.append((tid, source))
         for target, expr, (code, ty) in zip(lhs, rhs, codes):
             name = target["name"]
             if name == "_":
@@ -2489,6 +2708,7 @@ class Converter:
                 lines.append("%s%s = %s"
                              % (pad, self.ache_name(name),
                                 self.bind_code(expr, code, ty)))
+        self._slice_rebind(alias_pairs)
         return lines
 
     def _is_call_to(self, e, pkg, name):
@@ -2644,6 +2864,9 @@ class Converter:
                 hi = rhs[0]["hi"]
                 if hi is None:
                     return []
+                self._check_slice_alias(
+                    env, lhs[0]["name"], s["line"],
+                    "truncating")
                 self.hoist = []
                 hcode, hty = self.expr(hi, env)
                 lines = [pad + h for h in self.hoist]
@@ -2689,6 +2912,18 @@ class Converter:
             lines += self.assign_target(
                 target, code, ty, env, indent, s["line"],
                 expr=expr, plan=plan)
+        alias_pairs = []
+        for target, expr in zip(lhs, rhs):
+            if target["kind"] != "ident" or \
+                    target["name"] == "_":
+                continue
+            ty = self.lookup(env, target["name"])
+            if ty and ty.startswith("[]"):
+                source = self._var_id(env, expr["name"]) \
+                    if expr["kind"] == "ident" else None
+                alias_pairs.append(
+                    (self._var_id(env, target["name"]), source))
+        self._slice_rebind(alias_pairs)
         return lines
 
     def prepare_target(self, target, env, indent, line):
@@ -2978,10 +3213,16 @@ class Converter:
             self.diag(s["line"], "type-mismatch",
                       "if condition must be bool, not %s" % cty)
         lines.append("%sif %s {" % (pad, ccode))
+        before = dict(self.slice_alias)
         lines += self.block(s["body"], env, indent + 1)
+        then_state = dict(self.slice_alias)
+        self.slice_alias = dict(before)
         if s["els"] is not None:
             lines.append(pad + "} else {")
             lines += self.block(s["els"], env, indent + 1)
+        # Either branch may have run: keep every alias
+        # either one leaves possible.
+        self._merge_slice_alias(then_state, self.slice_alias)
         lines.append(pad + "}")
         env.pop()
         return lines
@@ -3007,11 +3248,19 @@ class Converter:
         else:
             lines.append(pad + "while true {")
         post = s["post"]
+        before = dict(self.slice_alias)
+        self._loop_alias_preunion(env, s["body"], post)
 
         def emit_post(env2, ind2, post=post, env=env):
             if post is None:
                 return []
-            return self.stmt(post, env, ind2)
+            # Emitted at a continue: its alias effects must
+            # not leak into the rest of the body emission.
+            saved = dict(self.slice_alias)
+            try:
+                return self.stmt(post, env, ind2)
+            finally:
+                self.slice_alias = saved
 
         self.loop_post.append(emit_post if post else None)
         saved_switch = self.switch_depth
@@ -3021,6 +3270,8 @@ class Converter:
         self.loop_post.pop()
         if post is not None:
             lines += self.stmt(post, env, indent + 1)
+        # The loop may run zero times.
+        self._merge_slice_alias(before, self.slice_alias)
         lines.append(pad + "}")
         env.pop()
         return lines
@@ -3104,11 +3355,16 @@ class Converter:
         ety = self.type_of(s["expr"], env)
         lines = []
         env.append({})
+        before = dict(self.slice_alias)
+        self._loop_alias_preunion(env, s["body"])
         try:
-            return self._range_stmt(s, env, indent, vars_, ety,
-                                    lines)
+            result = self._range_stmt(s, env, indent, vars_,
+                                      ety, lines)
         finally:
             env.pop()
+        # The loop may run zero times.
+        self._merge_slice_alias(before, self.slice_alias)
+        return result
 
     def _range_stmt(self, s, env, indent, vars_, ety, lines):
         pad = "    " * indent
@@ -3331,11 +3587,14 @@ class Converter:
 
         def emit_cases(idx, ind):
             p = "    " * ind
+            before = dict(self.slice_alias)
             if idx >= len(cases):
                 if default is not None:
                     self.switch_depth += 1
                     out = self.block(default, env, ind)
                     self.switch_depth -= 1
+                    self._merge_slice_alias(
+                        before, self.slice_alias)
                     return out
                 return []
             cond, body = cases[idx]
@@ -3343,7 +3602,11 @@ class Converter:
             self.switch_depth += 1
             out += self.block(body, env, ind + 1)
             self.switch_depth -= 1
+            case_state = dict(self.slice_alias)
+            self.slice_alias = dict(before)
             rest = emit_cases(idx + 1, ind + 1)
+            self._merge_slice_alias(case_state,
+                                    self.slice_alias)
             if rest:
                 out.append(p + "} else {")
                 out += rest
@@ -4366,6 +4629,11 @@ class Converter:
                 self.diag(call["line"], "type-mismatch",
                           "cannot assign %s to %s (%s)"
                           % (src_ty, target["name"], known))
+            # push grows the shared Ache array; an alias
+            # would grow too, where Go keeps its length.
+            self._check_slice_alias(
+                env, target["name"], call["line"],
+                "appending to")
         lines = []
         # Source first, then every value into a temp, then the
         # copy/push: append(ys, f()) where f mutates ys copies
@@ -4406,6 +4674,12 @@ class Converter:
                          % (pad, tmp, scode, name, tmp))
         for tmp in temps:
             lines.append("%spush(%s, %s)" % (pad, name, tmp))
+        if declare and not blank:
+            self._slice_rebind(
+                [(self._new_var_id(env, target["name"]), None)])
+        elif not blank and not same:
+            self._slice_rebind(
+                [(self._var_id(env, target["name"]), None)])
         return lines
 
     # ---------- package calls ----------
