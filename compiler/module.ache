@@ -1132,11 +1132,15 @@ fn mod_cover_ctor(ctor: string, bind: int, guarded: int) {
     }
     // Alternatives of one arm duplicate each other even when
     // the arm is guarded and registers no cover for later arms.
+    // A partial alternative before a full one in the same arm
+    // (Some(1) | Some(_)) is legal, exactly as across arms;
+    // only an earlier full alternative duplicates. The partial
+    // branch below rejects the reverse order, as the checker
+    // does.
     if full == 1 {
         let mut ai = 1
         while ai < len(mod_arm_keys) {
-            if mod_arm_keys[ai] == ctor ||
-               starts_with(mod_arm_keys[ai], ctor + "#") {
+            if mod_arm_keys[ai] == ctor {
                 mod_ctx("duplicate match arm")
             }
             ai += 1
