@@ -2649,7 +2649,7 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-wordhash" "$T/ache-wordhash.c"
 grep -q 'memcpy(&w, p, 8)' "$T/ache-wordhash.c" || { echo "FAIL word-at-a-time hash missing"; exit 1; }
 check_diff "$T/ache-wordhash.ache"
 emit_diff "$T/ache-wordhash.ache"
-printf 'fn main() { let mut m = map_new() map_set(m, "alpha", 1) map_set(m, "beta", 2) let mut c = copy(m) print(map_get(c, "alp" + "ha")) print(map_has(c, "be" + "ta")) map_set(c, "alp" + "ha", 10) print(map_get(c, "alpha")) print(map_get(m, "alpha")) for i in 0..2000 { map_set(c, "k" + str(i), i) } let mut sum = 0 for i in 0..2000 { sum = sum + map_get(c, "k" + str(i)) } print(sum) print(map_len(c)) print(len(map_keys(c))) print(map_len(m)) }\n' > "$T/ache-mapcopy.ache"
+printf 'fn main() { let mut m = map_new(); map_set(m, "alpha", 1); map_set(m, "beta", 2); let mut c = copy(m); print(map_get(c, "alp" + "ha")); print(map_has(c, "be" + "ta")); map_set(c, "alp" + "ha", 10); print(map_get(c, "alpha")); print(map_get(m, "alpha")); for i in 0..2000 { map_set(c, "k" + str(i), i) } let mut sum = 0; for i in 0..2000 { sum = sum + map_get(c, "k" + str(i)) } print(sum); print(map_len(c)); print(len(map_keys(c))); print(map_len(m)) }\n' > "$T/ache-mapcopy.ache"
 "$SEED" emit-c "$T/ache-mapcopy.ache" > "$T/ache-mapcopy.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-mapcopy" "$T/ache-mapcopy.c"
 [ "$("$T/ache-mapcopy")" = "1
