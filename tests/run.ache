@@ -1974,6 +1974,7 @@ fn check_diff_minint_neg() {
         i += 1
     }
     print("PASS check_diff minint/neg corpus (proc_run)")
+}
 // Middle check_diff slice (run.sh lines 3524-3766):
 // the map_keys / map_values / map_remove fixtures,
 // match array/map results, join, argument and binary
