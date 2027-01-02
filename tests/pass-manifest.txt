@@ -180,6 +180,7 @@ pass	tests/native.sh	PASS native for-range past scan budget keeps slot limit
 pass	tests/native.sh	PASS native proc_run
 pass	tests/native.sh	PASS native compiler sources match seed
 pass	tests/native.sh	ALL NATIVE TESTS PASS
+pass	tests/native.sh	PASS native field-chain mutation
 pass	tests/run.ache	PASS builtin names sync
 pass	tests/run.ache	PASS reserved words sync
 pass	tests/run.ache	PASS reserved type names sync
