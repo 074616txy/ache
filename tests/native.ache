@@ -867,12 +867,56 @@ fn build_and_run(label: string, src: string,
 
 fn check_builds() {
     build_and_run("hello", "hello.ache", "hello\n")
+    // Small self-recursive functions expand a bounded
+    // number of levels at call sites; the shapes here pin
+    // the semantics that expansion must preserve: nested
+    // self calls in arguments, a shadowed parameter name,
+    // a mutable local assigned from a self call, constant
+    // stack for a tail-recursive function, and a caller
+    // defer running at the caller's return, not at an
+    // expanded return.
     write_or_fail(scratch + "/recur.ache",
         "fn fib(n: int) -> int {\n"
         + "    if n < 2 { return n }\n"
         + "    return fib(n - 1) + fib(n - 2)\n}\n"
-        + "fn main() {\n    print(fib(20))\n}\n")
-    build_and_run("recur", "recur.ache", "6765\n")
+        + "fn ack(m: int, n: int) -> int {\n"
+        + "    if m == 0 { return n + 1 }\n"
+        + "    if n == 0 { return ack(m - 1, 1) }\n"
+        + "    return ack(m - 1, ack(m, n - 1))\n}\n"
+        + "fn tak(x: int, y: int, z: int) -> int {\n"
+        + "    if y < x {\n"
+        + "        return tak(tak(x - 1, y, z),\n"
+        + "            tak(y - 1, z, x), tak(z - 1, x, y))\n"
+        + "    }\n"
+        + "    return z\n}\n"
+        + "fn shadow(n: int) -> int {\n"
+        + "    if n <= 0 { return 1 }\n"
+        + "    let n = n - 1\n"
+        + "    return shadow(n) + n\n}\n"
+        + "fn assigner(n: int) -> int {\n"
+        + "    if n <= 0 { return 0 }\n"
+        + "    let mut x = 0\n"
+        + "    x = assigner(n - 1) + n\n"
+        + "    return x\n}\n"
+        + "fn sum_tail(n: int, acc: int) -> int {\n"
+        + "    if n == 0 { return acc }\n"
+        + "    return sum_tail(n - 1, acc + n)\n}\n"
+        + "fn caller_defer(n: int) -> int {\n"
+        + "    defer print(777)\n"
+        + "    return fib(n) + 1\n}\n"
+        + "fn main() {\n"
+        + "    print(fib(20))\n"
+        + "    print(ack(3, 7))\n"
+        + "    print(tak(18, 12, 6))\n"
+        + "    print(shadow(10))\n"
+        + "    print(assigner(100))\n"
+        + "    print(sum_tail(100000, 0))\n"
+        + "    let n = 10\n"
+        + "    print(caller_defer(n) + n)\n"
+        + "    defer print(fib(12))\n"
+        + "    print(n)\n}\n")
+    build_and_run("recur", "recur.ache",
+        "6765\n1021\n7\n46\n5050\n5000050000\n777\n66\n10\n144\n")
     let arrays = read_file(join_path("examples/arrays.ache"))
     write_or_fail(scratch + "/arrays.ache", arrays)
     let want = read_file(join_path("tests/arrays.expected"))
