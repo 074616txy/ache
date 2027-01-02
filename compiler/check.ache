@@ -5581,10 +5581,18 @@ fn register_traits(prog: int) {
             let target = ntext[target_node]
             if !is_struct(target) {
                 check_node = target_node
+                // A bare container head is a known type here
+                // too, but the impl target takes no type
+                // arguments, so the spelling die_unknown_type
+                // would suggest cannot be written in this
+                // position; name the real requirement instead.
                 if is_enum(target) ||
                    is_scalar_ty(type_of_name(target)) ||
                    gen_find(target, "struct") > 0 ||
-                   trait_find(target) > 0 {
+                   trait_find(target) > 0 ||
+                   target == "map" || target == "Option" ||
+                   target == "Result" || target == "chan" ||
+                   target == "Future" {
                     check_die("impl target must be a struct type:", target)
                 }
                 die_unknown_type(target_node)

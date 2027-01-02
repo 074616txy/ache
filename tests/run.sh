@@ -2105,6 +2105,18 @@ for spec in \
     check_diff "$T/ache-barehead-bad.ache"
     emit_diff "$T/ache-barehead-bad.ache"
 done
+# In impl target position a bare container head gets no such
+# suggestion: the target takes no type arguments, so the
+# parameterized spelling cannot be written there. The stage0
+# seed still suggests it, so this runs the self-hosted
+# checker/emitter directly instead of check_diff/emit_diff.
+for head in map Option Result chan Future; do
+    printf 'trait A { fn m(self: Self) -> int } impl A for %s { fn m(self: %s) -> int { return 1 } } fn main() { print(1) }\n' "$head" "$head" > "$T/ache-implhead-bad.ache"
+    rc=0; "$T/ache-check" "$T/ache-implhead-bad.ache" > /dev/null 2> "$T/ache-implhead.err" || rc=$?
+    [ $rc -eq 1 ] && [ "$(cat "$T/ache-implhead.err")" = "error 1:48: impl target must be a struct type: '$head'" ] || { echo "FAIL impl head diagnostic: $head"; cat "$T/ache-implhead.err"; exit 1; }
+    rc=0; "$T/ache-emit" "$T/ache-implhead-bad.ache" > "$T/ache-implhead.c" 2> "$T/ache-implhead-emit.err" || rc=$?
+    [ $rc -eq 1 ] && [ ! -s "$T/ache-implhead.c" ] && cmp "$T/ache-implhead.err" "$T/ache-implhead-emit.err" || { echo "FAIL impl head emit diagnostic: $head"; cat "$T/ache-implhead-emit.err"; exit 1; }
+done
 # ? unwraps Some/Ok and returns None/Err from the enclosing
 # function: the payload type is independent of the function's
 # own, a Result's Err type must agree, and a half-known operand
