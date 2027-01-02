@@ -6986,6 +6986,33 @@ fn main() {
         eprint("error: cannot write " + output)
         exit(2)
     }
+    // Refuse to clobber the input or an imported module
+    // under another spelling (sub/../, a symlink or a
+    // hardlink): an existing output whose bytes are exactly
+    // the source is treated as that source, matching the
+    // unified dispatcher. An identical copy is a false
+    // positive, accepted rather than risk the source.
+    if is_file(output) && file_readable(output) &&
+       is_file(input) && file_readable(input) &&
+       file_size(output) == file_size(input) &&
+       read_file(output) == read_file(input) {
+        remove_file(tmp)
+        eprint("error: output is the input file")
+        exit(2)
+    }
+    let mut imp_i = 1
+    while imp_i < len(mod_seen_paths) {
+        let imp = mod_seen_paths[imp_i]
+        if is_file(output) && file_readable(output) &&
+           is_file(imp) && file_readable(imp) &&
+           file_size(output) == file_size(imp) &&
+           read_file(output) == read_file(imp) {
+            remove_file(tmp)
+            eprint("error: output is an imported module file")
+            exit(2)
+        }
+        imp_i += 1
+    }
     if !rename_file(tmp, output) {
         remove_file(tmp)
         eprint("error: cannot write " + output)
