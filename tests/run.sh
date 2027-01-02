@@ -9730,10 +9730,10 @@ $TO_LONG "$T/ache-encodingoracle" "$T/ache-encoding-driver" "$T" \
 # std/math.ache is pure Ache with no main of its own; use is by
 # concatenation, so the driver below is the library plus a main
 # taking a mode and one or two float arguments, printing the
-# result with str_float (exact round-trip) so the python block
-# can diff numerically against Python's math module. Semantics
-# are IEEE/C style where Python raises: the oracle translates
-# ValueError/OverflowError into the documented nan/inf values,
+# result with str_float (exact round-trip) so the pinned oracle
+# can diff numerically against Python math values. Semantics
+# are IEEE/C style where Python raises: the pinned values use
+# the documented nan/inf results for those domain cases,
 # and the pinned special cases (log(0) = -inf, gamma poles,
 # pow NaN exceptions, atan2 signed zeros, hypot(inf, nan) = inf)
 # are asserted explicitly. Transcendentals are compared at
@@ -9790,177 +9790,16 @@ fn main() {
 EOF
 emit_diff "$T/ache-math-driver.ache"
 "$SEED" build "$T/ache-math-driver.ache" -o "$T/ache-math-driver"
-command -v python3 > /dev/null 2>&1 || { echo "FAIL math differential needs python3"; exit 1; }
-python3 - "$T/ache-math-driver" <<'PYEOF' || { echo "FAIL math differential"; exit 1; }
-import math, random, subprocess, sys
-
-DRIVER = sys.argv[1]
-random.seed(42)
-total = 0
-fails = 0
-
-def run(mode, *args):
-    argv = [DRIVER, mode] + [repr(a) for a in args]
-    r = subprocess.run(argv, capture_output=True, text=True, timeout=30)
-    if r.returncode != 0:
-        return None
-    return float(r.stdout.strip())
-
-def check(mode, args, want, tol=2e-12):
-    global total, fails
-    total += 1
-    got = run(mode, *args)
-    if got is None:
-        fails += 1
-        print("FAIL math %s %r: driver failed" % (mode, args))
-        return
-    if math.isnan(want):
-        ok = math.isnan(got)
-    elif math.isinf(want):
-        ok = got == want
-    elif want == 0:
-        ok = got == 0 and math.copysign(1, got) == math.copysign(1, want)
-    else:
-        ok = (abs(got - want) <= tol * abs(want)
-              or abs(got - want) <= 1e-12)
-    if not ok:
-        fails += 1
-        print("FAIL math %s %r want %r got %r" % (mode, args, want, got))
-
-def py(f, *a):
-    try:
-        return f(*a)
-    except ValueError:
-        return math.nan
-    except OverflowError:
-        return math.inf
-
-unary = {
- "exp": (math.exp, [random.uniform(-745, 709) for _ in range(60)]
-         + [0, -0.0, 1, -1, 709.782712893384, 710,
-            -745.1332191019411, -746, math.inf, -math.inf, math.nan]),
- "expm1": (math.expm1, [random.uniform(-10, 10) for _ in range(40)]
-           + [0, -0.0, 1e-16, -1e-16, 710, -100]),
- "log": (math.log, [10 ** random.uniform(-308, 308) for _ in range(60)]
-         + [1, 5e-324, math.inf, math.nan]),
- "log2": (math.log2, [10 ** random.uniform(-300, 300) for _ in range(30)]
-          + [8, 0.5, 5e-324]),
- "log10": (math.log10, [10 ** random.uniform(-300, 300) for _ in range(30)]
-           + [1000, 0.001]),
- "log1p": (math.log1p, [random.uniform(-0.99, 10) for _ in range(40)]
-           + [0, -0.0, 1e-16]),
- "cbrt": (math.cbrt, [random.uniform(-1e6, 1e6) for _ in range(40)]
-          + [-8, 27, 0, -0.0, 1e308, -1e308]),
- "sin": (math.sin, [random.uniform(-1e6, 1e6) for _ in range(60)]
-         + [0, -0.0, math.pi, math.pi / 2, math.inf, math.nan]),
- "cos": (math.cos, [random.uniform(-1e6, 1e6) for _ in range(60)]
-         + [0, math.pi, math.pi / 2]),
- "tan": (math.tan, [random.uniform(-100, 100) for _ in range(60)]
-         + [0, -0.0, 1, math.pi / 4]),
- "asin": (math.asin, [random.uniform(-1, 1) for _ in range(40)]
-          + [1, -1, 2, 0, -0.0]),
- "acos": (math.acos, [random.uniform(-1, 1) for _ in range(40)]
-          + [1, -1, 0]),
- "atan": (math.atan, [random.uniform(-1e6, 1e6) for _ in range(40)]
-          + [0, -0.0, 1, math.inf, -math.inf]),
- "sinh": (math.sinh, [random.uniform(-710, 710) for _ in range(40)]
-          + [0, -0.0, 710.4758600739439, 711]),
- "cosh": (math.cosh, [random.uniform(-710, 710) for _ in range(40)]
-          + [0, 711]),
- "tanh": (math.tanh, [random.uniform(-30, 30) for _ in range(40)]
-          + [0, -0.0, 1e308, -1e308]),
- "asinh": (math.asinh, [random.uniform(-1e6, 1e6) for _ in range(30)]
-           + [0, -0.0, 1e308, -1e308]),
- "acosh": (math.acosh, [1 + random.uniform(0, 1e6) for _ in range(30)]
-           + [1, 0.5, 1e308]),
- "atanh": (math.atanh, [random.uniform(-0.999, 0.999) for _ in range(30)]
-           + [0, -0.0, 2]),
- "gamma": (math.gamma, [random.uniform(-30, 171) for _ in range(60)]
-           + [0.5, 5, 1, 2, -0.5, 171, 172, math.inf]),
- "lgamma": (math.lgamma, [random.uniform(-30, 1000) for _ in range(40)]
-            + [0.5, 5, -0.5, 172, 1e308]),
- "erf": (math.erf, [random.uniform(-6, 6) for _ in range(40)]
-         + [0, -0.0, 1, math.inf, -math.inf]),
- "erfc": (math.erfc, [random.uniform(-6, 10) for _ in range(40)]
-          + [0, 1, 3, 10, 27]),
- "trunc": (lambda v: math.copysign(math.floor(abs(v)), v),
-           [1.9, -1.9, 0.5, -0.5, 1e308]),
-}
-for mode, (f, xs) in unary.items():
-    for x in xs:
-        if mode in ("gamma", "lgamma") and math.isfinite(x) \
-                and abs(x - round(x)) < 0.05:
-            continue
-        check(mode, (x,), py(f, x))
-
-# IEEE-style domain results, pinned where Python raises.
-check("log", (0.0,), -math.inf)
-check("log", (-0.0,), -math.inf)
-check("log", (-1.0,), math.nan)
-check("log1p", (-1.0,), -math.inf)
-check("atanh", (1.0,), math.inf)
-check("atanh", (-1.0,), -math.inf)
-check("gamma", (0.0,), math.inf)
-check("gamma", (-0.0,), -math.inf)
-check("gamma", (-1.0,), math.nan)
-
-for a, b in [(2, 10), (-8, 3), (-8, 1 / 3), (0, 0), (0, -1),
-             (1, math.nan), (math.nan, 0), (10, 308), (10, 309),
-             (0.5, 1074), (0.5, 1075), (-0.0, 3), (-0.0, 2),
-             (1.5, 2.5), (0.9999999999999999, 1e16), (2, -3),
-             (1e308, 2), (-2, 0.5), (5, 0), (math.inf, -1),
-             (-math.inf, 3), (-math.inf, 2.5)]:
-    if a == 0 and b < 0:
-        want = math.inf
-    elif a < 0 and math.isfinite(a) and b != math.floor(b):
-        want = math.nan
-    else:
-        want = py(math.pow, a, b)
-    check("pow", (a, b), want)
-for a, b in [(3, 4), (3e200, 4e200), (3e-200, 4e-200),
-             (math.inf, math.nan), (0, 0), (5e-324, 5e-324)]:
-    check("hypot", (a, b), math.hypot(a, b))
-for a, b in [(1, 1), (1, -1), (-1, -1), (0, 0), (-0.0, 0), (0, -0.0),
-             (-0.0, -0.0), (math.inf, math.inf), (math.inf, -math.inf),
-             (1, 0), (-1, 0)]:
-    check("atan2", (a, b), math.atan2(a, b))
-for a, b in [(-5, 3), (5, -3), (5.5, 2), (math.inf, 2), (1, 0),
-             (1e308, 3), (1e308, 7), (5e-324, 2)]:
-    check("fmod", (a, b), py(math.fmod, a, b))
-for a, b in [(3, 2), (5, 2), (7, 2), (-3, 2), (1e308, 3),
-             (math.inf, 2), (1, 0)]:
-    check("remainder", (a, b), py(math.remainder, a, b))
-# Payne-Hanek path: trig stays accurate at huge arguments.
-for mode, f in [("sin", math.sin), ("cos", math.cos),
-                ("tan", math.tan)]:
-    for x in [1e16, 1e22, 1e100, 1e308, -1e308, 16777217.0]:
-        check(mode, (x,), f(x))
-for n in [0, 1, 5, 20, 170, 171, -1]:
-    if n < 0:
-        want = math.nan
-    elif n <= 170:
-        want = float(math.factorial(n))
-    else:
-        want = math.inf
-    check("factorial", (n,), want)
-# math_round is half away from zero, not Python's banker's rule.
-for x, want in [(2.5, 3.0), (-2.5, -3.0), (2.4, 2.0), (-2.4, -2.0)]:
-    check("round", (x,), want)
-# erfc tail: nonzero subnormals past 27 round to zero only past
-# about 27.23, and huge arguments must not overflow x*x. The
-# absolute tolerance in check() would hide subnormals, so pin
-# these exactly.
-for x in [27.1, 27.2, 27.22, 27.23, 27.3, 28.0, 1e200, -27.1]:
-    total += 1
-    got = run("erfc", x)
-    if got != math.erfc(x):
-        fails += 1
-        print("FAIL math erfc %r want %r got %r"
-              % (x, math.erfc(x), got))
-
-print("math differential: %d cases, %d failures" % (total, fails))
-sys.exit(1 if fails else 0)
-PYEOF
+# The oracle is tests/mathoracle.ache: pinned vectors
+# frozen from the old python3 differential, compared
+# against the driver above case by case. proc_run
+# postdates the seed, so it is built with the unified
+# compiler, like tests/run.ache.
+"$T/ache-unified" build --target linux-x86_64 \
+    tests/mathoracle.ache -o "$T/ache-mathoracle" \
+    || { echo "FAIL tests/mathoracle.ache build"; exit 1; }
+$TO_LONG "$T/ache-mathoracle" "$T/ache-math-driver" "$T" \
+    || { echo "FAIL math differential"; exit 1; }
 echo "PASS math differential"
 # std/fs.ache is pure Ache with no main of its own; use is by
 # concatenation, so the driver below is fs.ache plus a main that
