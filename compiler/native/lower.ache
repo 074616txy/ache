@@ -16866,7 +16866,14 @@ fn native_runtime() {
     // as in the C backend: byte_at and slice ask for the length on
     // every call, and rescanning made each loop over a long literal
     // quadratic. Only rax and rcx are touched, like the plain scan.
+    // Short strings are never inserted: rescanning at most 128
+    // bytes is a handful of word loads, while caching every short
+    // slice result evicted the long source string from its slot
+    // about once per 64 pieces, so slicing a long string piece by
+    // piece (text_wrap, JSON keys) rescanned the whole source
+    // again and again -- quadratic despite the cache.
     let scan = label_new()
+    let scan_done = label_new()
     let strlen_scan = label_new()
     emit_mov_imm64(rcx, 0x7f4a7c15, 0x9e3779b9)
     emit_imul_rr(rcx, rdi)
@@ -16883,8 +16890,11 @@ fn native_runtime() {
     emit_push(rcx)
     emit_call(strlen_scan)
     emit_pop(rcx)
+    emit_alu_imm32(7, rax, 128)
+    emit_jcc(14, scan_done)
     emit_mov_store_mem(rcx, 0, rdi)
     emit_mov_store_mem(rcx, 8, rax)
+    label_define(scan_done)
     emit_ret()
     label_define(strlen_scan)
     emit_strlen()
