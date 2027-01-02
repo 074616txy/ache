@@ -45,14 +45,34 @@ jobs:
           done < <(git ls-files -s -- '*.sh')
           exit "$fail"
 
-      - name: Install bubblewrap and libz3 for the MCP sandbox and proof tests
+      - name: Install bubblewrap, libz3, node and python3 for the MCP sandbox, proof, wasm and VS Code tests
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq bubblewrap libz3-4
+          sudo apt-get install -y -qq bubblewrap libz3-4 nodejs python3
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
+      # Same skip-must-fail rule as the native and
+      # bootstrap legs below, for the run.sh groups whose
+      # tools this job provisions: bubblewrap/python3 for
+      # the MCP server, python3 for the VS Code grammar,
+      # node for the extension syntax check and the wasm
+      # execution leg, GNU date for cold self-compile.
+      # Without these greps a runner image that dropped
+      # node or python3 would turn those groups into
+      # SKIPs and CI would stay green with the coverage
+      # gone. The qemu/freebsd groups stay conditional:
+      # this job does not provision them.
       - name: Run tests
-        run: ./tests/run.sh
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./tests/run.sh 2>&1 | tee "$RUNNER_TEMP/run.log"
+          grep -Fxq 'PASS vscode grammar' "$RUNNER_TEMP/run.log"
+          grep -Fxq 'PASS vscode extension.js syntax' "$RUNNER_TEMP/run.log"
+          grep -Fxq 'PASS wasm node execution' "$RUNNER_TEMP/run.log"
+          grep -Fxq 'PASS mcp server' "$RUNNER_TEMP/run.log"
+          grep -Eq '^PASS cold self-compile [0-9]+ms$' "$RUNNER_TEMP/run.log"
+          grep -Fxq 'ALL TESTS PASS' "$RUNNER_TEMP/run.log"
 
       # native.sh skips (exit 0) off Linux x86-64; in CI that skip
       # must be a failure, not a pass, so require its PASS lines.
