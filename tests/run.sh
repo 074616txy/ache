@@ -47,7 +47,7 @@ expect_fail() {
 SEED="$T/seed"
 # stage0 is the checked-in bootstrap compiler. Tests pin its
 # hash and never compile C to obtain a compiler.
-stage0_hash=233956ab67ef8ac19d447530b3485156fcdcad119ea609033d72843e98eeea4d
+stage0_hash=d5c8af8b77a296dd14257b610965e88ba36fe03910063a95a23fb34a18df26a9
 [ "$(sha256sum bootstrap/ache-linux-x86_64 | awk '{print $1}')" = "$stage0_hash" ] \
     || { echo "FAIL stage0 hash"; exit 1; }
 cp bootstrap/ache-linux-x86_64 "$SEED"
@@ -7046,6 +7046,17 @@ fn main() {
     print(json_stringify(dup))
     print(json_len(json_get(dup, "a")))
     print(json_stringify(moved))
+    let big = json_new_object()
+    let mut bi = 0
+    while bi < 2000 {
+        json_set(big, "k" + str(bi), json_new_int(bi))
+        bi = bi + 1
+    }
+    json_set(big, "k1999", json_new_int(7))
+    print(json_len(big))
+    print(json_int(json_get(big, "k0")))
+    print(json_int(json_get(big, "k1999")))
+    print(json_get(big, "k2000"))
     json_reset()
     let fresh = json_parse("[1]")
     print(json_stringify(fresh))
@@ -7074,6 +7085,10 @@ null
 {"a":[2]}
 1
 null
+2000
+0
+7
+-1
 [1]
 -1
 1

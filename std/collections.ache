@@ -1709,6 +1709,14 @@ fn bitset_new() -> int {
 }
 
 fn bitset_grow(h: int, need_words: int) {
+    // Same ceiling bitset_reserve and bitset_invert enforce on
+    // bit counts (2^62 bits = 2^56 words), applied here so
+    // every growth path -- set/flip by index, reserve, invert,
+    // binary ops, copy -- traps cleanly instead of trying to
+    // allocate an unbounded arena for a huge index.
+    if need_words < 0 || need_words > 72057594037927936 {
+        collections_trap("bitset: size out of range")
+    }
     if bitset_cap[h] >= need_words {
         return
     }

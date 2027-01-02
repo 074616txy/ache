@@ -914,6 +914,7 @@ HELPER_FN_NAMES = {
     "js_substring", "js_replace_first", "js_parse_int",
     "js_parse_float", "js_is_integer", "js_min_float",
     "js_max_float", "js_repeat", "js_iadd", "js_isub", "js_imul",
+    "js_pow_int", "js_pow_float",
 }
 JS_BUILTIN_GLOBALS = {
     "Math", "console", "Number", "Object", "Array", "JSON",
@@ -1764,20 +1765,25 @@ class JsConverter:
                 self.diag(n, "unsupported",
                           "** only with a small non-negative "
                           "integer literal exponent")
-            if e != 1 and not _is_pure(n["left"]):
-                self.diag(n, "unsupported",
-                          "** would evaluate its base %d times; "
-                          "assign the base to a variable first" % e)
             l = self.expr(n["left"], env, consts)
             if e == 0:
-                return "1.0" if lt == "float" else "1"
+                # Still evaluate the base once for its side
+                # effects, matching JS.
+                if _is_pure(n["left"]):
+                    return "1.0" if lt == "float" else "1"
+                h = "pow_float" if lt == "float" else "pow_int"
+                self.helpers.add(h)
+                return "js_%s(%s, 0)" % (h, l)
+            if e == 1:
+                return l
+            # A helper loop, not textual expansion: nested
+            # (x**64)**64 expanded the base 4096 times and
+            # deeper nesting grew the output exponentially.
             if lt == "int":
-                self.helpers.add("imul")
-                out = l
-                for _ in range(e - 1):
-                    out = "js_imul(%s, %s)" % (out, l)
-                return out
-            return "(" + " * ".join([l] * e) + ")"
+                self.helpers.add("pow_int")
+                return "js_pow_int(%s, %d)" % (l, e)
+            self.helpers.add("pow_float")
+            return "js_pow_float(%s, %d)" % (l, e)
         l = self.expr(n["left"], env, consts)
         r = self.expr(n["right"], env, consts)
         if op == "/":
@@ -2314,6 +2320,21 @@ class JsConverter:
                           "sort with a comparator callback is not "
                           "converted; write the comparison loop")
             if ot == "list-string":
+                # sort_strings needs a mutable binding and
+                # returns nothing; JS sort() returns the array.
+                # A helper cannot sort through an immutable
+                # array parameter, so value use is refused
+                # instead of silently dropping the result.
+                if getattr(self, "_stmt_call", None) is not n:
+                    self.diag(n, "unsupported",
+                              "sort() used as a value is not "
+                              "converted; sort as a statement, "
+                              "then use the array")
+                if n["func"]["obj"]["kind"] != "name":
+                    self.diag(n, "unsupported",
+                              "sort() on a non-variable receiver "
+                              "is not converted; assign it to a "
+                              "variable first")
                 return "sort_strings(%s)" % o
             self.diag(n, "unsupported",
                       "default sort() on numbers is lexicographic "
@@ -2321,6 +2342,16 @@ class JsConverter:
                       "is not converted silently — write the "
                       "numeric sort loop explicitly")
         if m == "reverse" and not args:
+            if getattr(self, "_stmt_call", None) is not n:
+                self.diag(n, "unsupported",
+                          "reverse() used as a value is not "
+                          "converted; reverse as a statement, "
+                          "then use the array")
+            if n["func"]["obj"]["kind"] != "name":
+                self.diag(n, "unsupported",
+                          "reverse() on a non-variable "
+                          "receiver is not converted; assign "
+                          "it to a variable first")
             return "reverse(%s)" % o
         if m in ("includes", "indexOf", "map", "filter", "reduce",
                  "forEach", "find", "some", "every", "slice",
@@ -2395,7 +2426,11 @@ class JsConverter:
                                            statement=True)]
             if v["kind"] == "assign":
                 return self.assign_stmt(v, env, consts, pad)
-            return [pad + self.expr(v, env, consts)]
+            self._stmt_call = v
+            try:
+                return [pad + self.expr(v, env, consts)]
+            finally:
+                self._stmt_call = None
         if k == "if":
             lines = ["%sif %s {" % (
                 pad, self.truthy(s["cond"], env, consts))]
@@ -3176,6 +3211,30 @@ class JsConverter:
             "}",
             "",
         ],
+        "pow_int": [
+            "fn js_pow_int(base: int, e: int) -> int {",
+            "    let mut r = 1",
+            "    let mut i = 0",
+            "    while i < e {",
+            "        r = js_imul(r, base)",
+            "        i = i + 1",
+            "    }",
+            "    return r",
+            "}",
+            "",
+        ],
+        "pow_float": [
+            "fn js_pow_float(base: float, e: int) -> float {",
+            "    let mut r = 1.0",
+            "    let mut i = 0",
+            "    while i < e {",
+            "        r = r * base",
+            "        i = i + 1",
+            "    }",
+            "    return r",
+            "}",
+            "",
+        ],
         "imul": [
             "fn js_imul(a: int, b: int) -> int {",
             "    if (a != 0) && (b != 0) {",
@@ -3406,6 +3465,8 @@ class JsConverter:
         for _, s in main_stmts:
             lines += self.stmt(s, env, consts, 1)
         lines += ["}", ""]
+        if "pow_int" in self.helpers:
+            self.helpers.add("imul")
         helper_lines = []
         for h in sorted(self.helpers):
             helper_lines += self.HELPERS[h]

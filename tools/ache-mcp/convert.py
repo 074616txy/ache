@@ -781,12 +781,13 @@ class Converter:
                 if exp == 1:
                     return ln
                 if exp <= 8 and lt == "float":
-                    if not self.is_pure(node.left) and \
-                            left_s is None:
-                        self.diag(node, "side-effect",
-                                  "** would duplicate its base; "
-                                  "bind it to a variable first")
-                    return "(" + " * ".join([ln] * exp) + ")"
+                    # Helper, not expansion: Python raises
+                    # OverflowError when float ** overflows
+                    # (1e308 ** 2), where Ache multiplication
+                    # would silently yield inf; nested powers
+                    # also expanded the base text exponentially.
+                    return "%s(%s, %s)" % (
+                        self.helper("pow_float"), ln, r)
                 if exp <= 8:
                     return "%s(%s, %s)" % (
                         self.helper("pow_int"), ln, r)
@@ -2738,6 +2739,22 @@ class Converter:
             "}",
             "",
         ],
+        "pow_float": [
+            "fn __py_pow_float(base: float, exp: int) -> float {",
+            "    let mut r = 1.0",
+            "    let mut i = 0",
+            "    while i < exp {",
+            "        r = r * base",
+            "        i += 1",
+            "    }",
+            "    if is_inf(r) && is_finite(base) {",
+            "        __py_trap(\"float power overflow "
+            "(Python OverflowError)\")",
+            "    }",
+            "    return r",
+            "}",
+            "",
+        ],
         "pow_int": [
             "fn __py_pow_int(base: int, exp: int) -> int {",
             "    if exp < 0 {",
@@ -3626,6 +3643,7 @@ class Converter:
         "upper": ["trap"],
         "lower": ["trap"],
         "pow_int": ["trap", "mul"],
+        "pow_float": ["trap"],
         "add": ["trap"], "sub": ["trap"], "mul": ["trap"],
         "neg": ["trap"], "abs_int": ["trap"],
         "lshift": ["trap"], "rshift": ["trap"], "floordiv": ["trap"],

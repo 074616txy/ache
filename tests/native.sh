@@ -57,7 +57,7 @@ cp examples/vision/hello.ache "$w/vision-hello.ache"
 # stage0 is the checked-in bootstrap compiler. Its hash is the
 # trust root: tests refuse a different binary, and stage0 must
 # rebuild the compiler sources to a byte-identical generation.
-stage0_hash=233956ab67ef8ac19d447530b3485156fcdcad119ea609033d72843e98eeea4d
+stage0_hash=d5c8af8b77a296dd14257b610965e88ba36fe03910063a95a23fb34a18df26a9
 [[ $(sha256sum bootstrap/ache-linux-x86_64 | awk '{print $1}') == "$stage0_hash" ]]
 cp bootstrap/ache-linux-x86_64 "$tmp/seed"
 chmod 755 "$tmp/seed"
@@ -9028,6 +9028,24 @@ fn main() -> int {
 PROBE_EOF
 run_probe simddead 0
 echo "PASS native simd dead function and huge start"
+# A for-range loop past the register scan budget must not
+# take a callee-saved limit register: no push placeholder was
+# reserved for this frame, so patching one in would overwrite
+# the first body instruction and the early return's leave.
+# The loop keeps its frame-slot limit and both paths agree
+# with the C reference.
+awk 'BEGIN {
+    print "fn f() -> int {"
+    print "    let mut s = 0"
+    for (i = 0; i < 6000; i++) printf "    let a%d = %d + 1\n", i, i % 100
+    print "    if s == 0 { return 111 }"
+    print "    for j in 0..10 { s += j }"
+    print "    return s"
+    print "}"
+    print "fn main() { print(f()) }"
+}' >bigfor.ache
+run_probe bigfor 0
+echo "PASS native for-range past scan budget keeps slot limit"
 # Full compiler sources: each standalone tool builds natively
 # and matches the C seed on stdout, stderr and exit status.
 # lower.ache and cli.ache are not complete programs; they are

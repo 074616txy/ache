@@ -57,6 +57,15 @@ let mut hot_names = [""]
 let mut hot_scores = [0]
 let mut hot_regs = [0]
 let mut cur_hot = 0
+// hot_allowed is prepare_regs' final word on whether this
+// frame reserved callee-saved placeholders; frame_hot is
+// that decision as reserve_frame acted on it. Allocation
+// after the prologue must never widen either one: the
+// scan budget can miss a late for loop, and a register
+// taken then would have no placeholder to patch, so
+// close_frame would overwrite real instructions.
+let mut hot_allowed = 0
+let mut frame_hot = 0
 let mut used_mask = 0
 let mut ra_calls = 0
 let mut ra_for = 0
@@ -259,7 +268,7 @@ fn emit_return_epilogue() {
     if ret_count == len(ret_sites) { push(ret_sites, len(code)) }
     else { ret_sites[ret_count] = len(code) }
     ret_count += 1
-    if cur_hot == 1 {
+    if frame_hot == 1 {
         let mut i = 0
         while i < 10 { emit_u8(0x90)
         i += 1 }
@@ -283,7 +292,7 @@ fn emit_tail_epilogue(label: int) {
     if ret_count == len(ret_sites) { push(ret_sites, len(code)) }
     else { ret_sites[ret_count] = len(code) }
     ret_count += 1
-    if cur_hot == 1 {
+    if frame_hot == 1 {
         let mut i = 0
         while i < 10 { emit_u8(0x90)
         i += 1 }
@@ -505,6 +514,7 @@ fn prepare_regs(fnode: int) {
     hot_scores = [0]
     hot_regs = [0]
     cur_hot = 0
+    hot_allowed = 0
     used_mask = 0
     ra_calls = 0
     ra_for = 0
@@ -545,9 +555,16 @@ fn prepare_regs(fnode: int) {
         if hot_scores[j] >= 10 { cur_hot = 1 }
         j += 1
     }
+    hot_allowed = cur_hot
 }
 
 fn alloc_free_reg_except(except: int) -> int {
+    // No placeholder was reserved for this frame (the scan
+    // budget may have missed the loop asking), so no
+    // callee-saved register may be taken now; callers keep
+    // their frame slot instead.
+    if hot_allowed == 0 {
+        return 0 }
     let mut cand = 0
     while cand < 5 {
         let r = reg_of_idx(cand)
@@ -559,7 +576,6 @@ fn alloc_free_reg_except(except: int) -> int {
             i += 1
         }
         if taken == 0 {
-            cur_hot = 1
             let mut bit = 1
             i = 0
             while i < 5 {
@@ -576,6 +592,8 @@ fn alloc_free_reg_except(except: int) -> int {
 }
 
 fn alloc_reg(name: string, k: int) -> int {
+    if hot_allowed == 0 {
+        return 0 }
     if k != 1 && k != 2 && k != 3 && k != 4 && k != 5 &&
        k != 6 && k != 8 {
         return 0 }
@@ -604,7 +622,6 @@ fn alloc_reg(name: string, k: int) -> int {
         return 0 }
         i += 1
     }
-    cur_hot = 1
     let mut bit = 1
     i = 0
     while i < 5 {
@@ -12761,7 +12778,8 @@ fn reserve_frame() -> int {
     locals_truncate_native(0)
     emit_prologue(1)
     let pos = len(code) - 4
-    if cur_hot == 1 {
+    frame_hot = cur_hot
+    if frame_hot == 1 {
         // Placeholder for the callee-saved pushes, patched by
         // close_frame once allocation is known. The pushes sit
         // below the frame, so slot displacements do not move.
@@ -12773,7 +12791,7 @@ fn reserve_frame() -> int {
 }
 
 fn close_frame(pos: int) {
-    if cur_hot == 1 {
+    if frame_hot == 1 {
         let mut saved_count = 0
         let mut i = 0
         while i < 5 {
@@ -13276,6 +13294,7 @@ fn lower_program(prog: int) {
     emit_syscall()
     label_define(init)
     cur_hot = 0
+    hot_allowed = 0
     used_mask = 0
     let start_patch = reserve_frame()
     // Runtime globals: the bignum pool starts as [0]; the two
