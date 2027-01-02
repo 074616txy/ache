@@ -922,10 +922,10 @@ fn mod_read_ast(depth: int, wide: int, in_loop: int, generic_ctx: int) -> int {
         mod_fail("corrupt .acheb: break/continue outside loop (" + kind + ")")
     }
     let flag = mod_read_varint()
+    // pack strips pub before writing, so the only flag bit a
+    // module can carry is mut on a let or async on a fn.
     let flag_ok = flag == 0 ||
-        ((kind == "let" || kind == "fn") && flag >= 0 && flag <= 3) ||
-        ((kind == "use" || kind == "struct" || kind == "enum" ||
-          kind == "trait" || kind == "impl") && flag == 2)
+        ((kind == "let" || kind == "fn") && flag == 1)
     if !flag_ok {
         mod_fail("corrupt .acheb: bad node flag " + str(flag))
     }
@@ -1009,7 +1009,8 @@ fn mod_read_ast(depth: int, wide: int, in_loop: int, generic_ctx: int) -> int {
                is_reserved_word(text) {
                 mod_fail("corrupt .acheb: bad node text (" + kind + ")")
             }
-            if (kind == "tparam" || kind == "typeapp") && text != "chan" &&
+            if (kind == "tparam" || kind == "typeapp" ||
+                kind == "trait") && text != "chan" &&
                (is_reserved_type_name(text) || is_reserved(text)) {
                 mod_fail("corrupt .acheb: bad node text (" + kind + ")")
             }
@@ -1102,6 +1103,79 @@ fn mod_subpattern_full(bind: int) -> int {
     return 0
 }
 
+let mut mod_seen_pairs = map_new()
+let mut mod_sub_keys = [""]
+
+fn mod_collect_sub_keys(bind: int) {
+    if nkind[bind] == "bin" && ntext[bind] == "|" {
+        mod_collect_sub_keys(nchild[bind])
+        mod_collect_sub_keys(nnext[nchild[bind]])
+        return
+    }
+    push(mod_sub_keys, mod_pattern_key(bind))
+}
+
+// Register one constructor alternative's cover. A binder or _
+// payload covers the whole constructor; a literal (or or of
+// literals) covers only those values, keyed by constructor
+// plus literal, so a repeated nested literal duplicates even
+// though neither arm covers the constructor. A guarded arm
+// checks against earlier cover but registers none.
+fn mod_cover_ctor(ctor: string, bind: int, guarded: int) {
+    let mut full = 1
+    if bind >= 0 {
+        full = mod_subpattern_full(bind)
+    }
+    if map_has(mod_seen_pairs, ctor) {
+        mod_ctx("duplicate match arm")
+    }
+    if full == 1 {
+        if guarded == 0 {
+            map_set(mod_seen_pairs, ctor, 1)
+        }
+        return
+    }
+    truncate(mod_sub_keys, 1)
+    mod_collect_sub_keys(bind)
+    let mut i = 1
+    while i < len(mod_sub_keys) {
+        let key = ctor + "#" + mod_sub_keys[i]
+        let mut j = 1
+        while j < i {
+            if mod_sub_keys[j] == mod_sub_keys[i] {
+                mod_ctx("duplicate match arm")
+            }
+            j += 1
+        }
+        if map_has(mod_seen_pairs, key) {
+            mod_ctx("duplicate match arm")
+        }
+        if guarded == 0 {
+            map_set(mod_seen_pairs, key, 1)
+        }
+        i += 1
+    }
+}
+
+fn mod_alt_binder(alt: int) -> string {
+    if nkind[alt] == "call" {
+        let f = nchild[alt]
+        if f >= 0 && (nkind[f] == "ident" || nkind[f] == "field") {
+            let bind = nnext[f]
+            if bind >= 0 && nkind[bind] == "ident" &&
+               ntext[bind] != "_" {
+                return ntext[bind]
+            }
+        }
+        return ""
+    }
+    if nkind[alt] == "ident" && ntext[alt] != "_" &&
+       ntext[alt] != "None" {
+        return ntext[alt]
+    }
+    return ""
+}
+
 fn mod_validate_match(idx: int) {
     // Only an unguarded arm covers: a guarded arm may repeat a
     // pattern an earlier guarded arm tried, but no arm may
@@ -1109,7 +1183,7 @@ fn mod_validate_match(idx: int) {
     // is partial cover, keyed by variant plus literal.
     let mut narms = 0
     let mut seen_lits = map_new()
-    let mut seen_pairs = map_new()
+    mod_seen_pairs = map_new()
     let mut c = nnext[nchild[idx]]
     while c >= 0 {
         narms += 1
@@ -1120,7 +1194,19 @@ fn mod_validate_match(idx: int) {
         if body >= 0 && nnext[body] >= 0 { guarded = 1 }
         let mut alt = pat
         if nkind[pat] == "orpat" { alt = nchild[pat] }
+        let mut arm_binder = ""
+        let mut first_alt = 1
         while alt >= 0 {
+            if nkind[pat] == "orpat" {
+                let binder = mod_alt_binder(alt)
+                if first_alt == 1 {
+                    arm_binder = binder
+                    first_alt = 0
+                } else if binder != arm_binder {
+                    mod_ctx("or-pattern alternatives must bind " +
+                            "the same name")
+                }
+            }
             if nkind[alt] == "ident" && ntext[alt] == "_" {
                 if nkind[pat] == "orpat" { mod_ctx("bad match pattern") }
             } else {
@@ -1145,33 +1231,14 @@ fn mod_validate_match(idx: int) {
                         map_set(seen_lits, key, 1)
                     }
                 } else if nkind[alt] == "ident" && ntext[alt] == "None" {
-                    if guarded == 1 {
-                        if map_has(seen_pairs, "ctor" + "#" + "None") {
-                            mod_ctx("duplicate match arm")
-                        }
-                    } else if map_has(seen_pairs, "ctor" + "#" + "None") {
-                        mod_ctx("duplicate match arm")
-                    } else {
-                        map_set(seen_pairs, "ctor" + "#" + "None", 1)
-                    }
+                    mod_cover_ctor("ctor" + "#" + "None", -1, guarded)
                 } else if nkind[alt] == "call" && nchild[alt] >= 0 &&
                           nkind[nchild[alt]] == "ident" &&
                           (ntext[nchild[alt]] == "Some" ||
                            ntext[nchild[alt]] == "Ok" ||
                            ntext[nchild[alt]] == "Err") {
-                    let cname = ntext[nchild[alt]]
-                    let full = mod_subpattern_full(nnext[nchild[alt]])
-                    if full == 1 {
-                        if guarded == 1 {
-                            if map_has(seen_pairs, "ctor" + "#" + cname) {
-                                mod_ctx("duplicate match arm")
-                            }
-                        } else if map_has(seen_pairs, "ctor" + "#" + cname) {
-                            mod_ctx("duplicate match arm")
-                        } else {
-                            map_set(seen_pairs, "ctor" + "#" + cname, 1)
-                        }
-                    }
+                    mod_cover_ctor("ctor" + "#" + ntext[nchild[alt]],
+                                   nnext[nchild[alt]], guarded)
                 } else {
                     let mut pf = alt
                     if nkind[alt] == "call" { pf = nchild[alt] }
@@ -1179,32 +1246,19 @@ fn mod_validate_match(idx: int) {
                        nkind[nchild[pf]] != "ident" {
                         mod_ctx("bad match pattern")
                     }
-                    let mut full = 1
-                    if nkind[alt] == "call" {
-                        full = mod_subpattern_full(nnext[pf])
+                    let base = ntext[nchild[pf]]
+                    let mut base_id = ""
+                    if map_has(mod_base_idx, base) {
+                        base_id = mod_base_canon[map_get(mod_base_idx, base)]
+                    } else {
+                        base_id = str(len(mod_base_canon))
+                        map_set(mod_base_idx, base, len(mod_base_canon))
+                        push(mod_base_canon, base_id)
                     }
-                    if full == 1 {
-                        let base = ntext[nchild[pf]]
-                        let variant = ntext[pf]
-                        let mut base_id = ""
-                        if map_has(mod_base_idx, base) {
-                            base_id = mod_base_canon[map_get(mod_base_idx, base)]
-                        } else {
-                            base_id = str(len(mod_base_canon))
-                            map_set(mod_base_idx, base, len(mod_base_canon))
-                            push(mod_base_canon, base_id)
-                        }
-                        let pair_key = base_id + "#" + variant
-                        if guarded == 1 {
-                            if map_has(seen_pairs, pair_key) {
-                                mod_ctx("duplicate match arm")
-                            }
-                        } else if map_has(seen_pairs, pair_key) {
-                            mod_ctx("duplicate match arm")
-                        } else {
-                            map_set(seen_pairs, pair_key, 1)
-                        }
-                    }
+                    let mut bind = -1
+                    if nkind[alt] == "call" { bind = nnext[pf] }
+                    mod_cover_ctor(base_id + "#" + ntext[pf],
+                                   bind, guarded)
                 }
             }
             if nkind[pat] == "orpat" { alt = nnext[alt] } else { alt = -1 }
@@ -1247,6 +1301,9 @@ fn mod_validate_context(idx: int, loop_depth: int) {
         let mut p = nchild[idx]
         while p >= 0 {
             if nkind[p] == "fn" {
+                if nflag[p] % 2 == 1 {
+                    mod_ctx("method cannot be async")
+                }
                 if map_has(methods, ntext[p]) { mod_ctx("duplicate method") }
                 map_set(methods, ntext[p], 1)
             }
@@ -1306,6 +1363,9 @@ fn mod_validate_module(prog: int) {
             if map_has(fns, ntext[c]) { mod_ctx("duplicate function") }
             map_set(fns, ntext[c], 1)
             if ntext[c] == "main" {
+                if nflag[c] % 2 == 1 {
+                    mod_ctx("main cannot be async")
+                }
                 let mut p = nchild[c]
                 while p >= 0 {
                     if nkind[p] == "tparam" {
