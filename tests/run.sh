@@ -2047,7 +2047,7 @@ for src in \
   'fn main() { let x = Ok(1) print(0) }' \
   'fn main() { let x: Option[int] = Some("s") print(0) }' \
   'fn main() { let x: Option[int] = None print(match x { Some(v) => v }) }' \
-  'fn main() { let x: Option[int] = None print(match x { Some(v) => v Some(w) => w, None => 0 }) }' \
+  'fn main() { let x: Option[int] = None print(match x { Some(v) => v, Some(w) => w, None => 0 }) }' \
   'fn main() { let x = Some print(0) }' \
   'fn main() { let x: Option[int] = None(1) print(0) }' \
   'fn main() { let x = Some([1]) print(0) }' \
@@ -2060,7 +2060,7 @@ for src in \
   'fn f() -> Option[int] { return Some(1) } fn main() { let x = f()? print(x) }' \
   'fn main() { let Some = 1 print(Some) }' \
   'fn None() -> int { return 0 } fn main() { print(0) }' \
-  'fn main() { let x: Option[int] = None print(match x { Ok(v) => v Err(e) => 0 }) }'; do
+  'fn main() { let x: Option[int] = None print(match x { Ok(v) => v, Err(e) => 0 }) }'; do
     printf '%s\n' "$src" > "$T/ache-option-bad.ache"
     expect_fail 1 "bad option program accepted: $src" "$SEED" check "$T/ache-option-bad.ache" 2>/dev/null
     check_diff "$T/ache-option-bad.ache"
@@ -2070,7 +2070,7 @@ done
 # function: the payload type is independent of the function's
 # own, a Result's Err type must agree, and a half-known operand
 # (None, Err) is refused because its yield type is unknown.
-printf 'let mut calls = 0\nfn div(a: int, b: int) -> Result[int,string] {\n    if b == 0 { return Err("zero") }\n    return Ok(a / b)\n}\nfn calc() -> Result[string,string] {\n    let x = div(84, 2)?\n    let y = div(x, 2)?\n    return Ok(str(y))\n}\nfn calc_bad() -> Result[string,string] {\n    let x = div(1, 0)?\n    calls = calls + 1\n    return Ok(str(x))\n}\nfn maybe(n: int) -> Option[int] {\n    calls = calls + 1\n    if n < 0 { return None }\n    return Some(n)\n}\nfn use_maybe() -> Option[string] {\n    let v = maybe(20)? + maybe(1)?\n    return Some(str(v))\n}\nfn use_none() -> Option[string] {\n    let v = maybe(0 - 1)? + maybe(99)?\n    return Some(str(v))\n}\nfn spin() -> Option[int] {\n    while true {\n        let v = maybe(0 - 2)?\n        print(v)\n    }\n    return Some(0)\n}\nfn half() -> Option[float] { return Some(1.5) }\nfn flag() -> Option[bool] { return Some(true) }\nfn word() -> Result[string,int] { return Ok("ache") }\nfn mixed() -> Result[int,int] {\n    let n = Ok(40)?\n    let w = word()?\n    return Ok(n + len(w))\n}\nfn kinds() -> Option[float] {\n    let f = half()?\n    if flag()? {\n        return Some(f + 0.5)\n    }\n    return None\n}\nfn main() {\n    print(match calc() { Ok(v) => v Err(e) => e })\n    print(match calc_bad() { Ok(v) => v Err(e) => e })\n    print(calls)\n    print(match use_maybe() { Some(v) => v, None => "none" })\n    print(match use_none() { Some(v) => v, None => "none" })\n    print(calls)\n    print(match spin() { Some(v) => str(v), None => "spun" })\n    print(match mixed() { Ok(v) => str(v), Err(e) => "err" })\n    print(match kinds() { Some(v) => v, None => 0.0 })\n}\n' > "$T/ache-try.ache"
+printf 'let mut calls = 0\nfn div(a: int, b: int) -> Result[int,string] {\n    if b == 0 { return Err("zero") }\n    return Ok(a / b)\n}\nfn calc() -> Result[string,string] {\n    let x = div(84, 2)?\n    let y = div(x, 2)?\n    return Ok(str(y))\n}\nfn calc_bad() -> Result[string,string] {\n    let x = div(1, 0)?\n    calls = calls + 1\n    return Ok(str(x))\n}\nfn maybe(n: int) -> Option[int] {\n    calls = calls + 1\n    if n < 0 { return None }\n    return Some(n)\n}\nfn use_maybe() -> Option[string] {\n    let v = maybe(20)? + maybe(1)?\n    return Some(str(v))\n}\nfn use_none() -> Option[string] {\n    let v = maybe(0 - 1)? + maybe(99)?\n    return Some(str(v))\n}\nfn spin() -> Option[int] {\n    while true {\n        let v = maybe(0 - 2)?\n        print(v)\n    }\n    return Some(0)\n}\nfn half() -> Option[float] { return Some(1.5) }\nfn flag() -> Option[bool] { return Some(true) }\nfn word() -> Result[string,int] { return Ok("ache") }\nfn mixed() -> Result[int,int] {\n    let n = Ok(40)?\n    let w = word()?\n    return Ok(n + len(w))\n}\nfn kinds() -> Option[float] {\n    let f = half()?\n    if flag()? {\n        return Some(f + 0.5)\n    }\n    return None\n}\nfn main() {\n    print(match calc() { Ok(v) => v, Err(e) => e })\n    print(match calc_bad() { Ok(v) => v, Err(e) => e })\n    print(calls)\n    print(match use_maybe() { Some(v) => v, None => "none" })\n    print(match use_none() { Some(v) => v, None => "none" })\n    print(calls)\n    print(match spin() { Some(v) => str(v), None => "spun" })\n    print(match mixed() { Ok(v) => str(v), Err(e) => "err" })\n    print(match kinds() { Some(v) => v, None => 0.0 })\n}\n' > "$T/ache-try.ache"
 check_diff "$T/ache-try.ache"
 emit_diff "$T/ache-try.ache"
 "$SEED" parse "$T/ache-try.ache" > "$T/ache-seed.ast"
