@@ -256,7 +256,7 @@ array `.length`, `.push`, `.pop`, `.join` (string arrays),
 | `==` / `!=` loose equality | Refused (`loose-equality`); use `===` / `!==`. `===` between provably different types folds to `false` |
 | Truthiness of computed values | Refused (`ambiguous-truthiness`); conditions must be boolean or a plain variable/literal of known type (`x !== 0`, `s.length > 0`). `&&`/`||` on non-booleans refused (JS returns an operand) |
 | `+` string coercion | Converted with explicit conversion when the other type is provable; arithmetic on strings/booleans otherwise refused |
-| Default `sort()` on numbers | Refused: JS sorts lexicographically (`[10, 9]` stays). Write the numeric loop. String arrays convert to `sort_strings` |
+| Default `sort()` on numbers | Refused: JS sorts lexicographically (`[10, 9]` stays). Write the numeric loop. String arrays convert to `sort_strings` as a statement; `sort()`/`reverse()` used as a value are refused (sort first, then use the array) |
 | Bitwise `<< >> & | ^ ~` | Refused: JS bitwise is 32-bit, Ache ints are 64-bit |
 | Float `%` | Refused; integer remainder converts directly (same truncating semantics). Integer `% 0` traps where JS yields `NaN`; float division by zero prints `Infinity`/`NaN` as in JS |
 | `null` / `undefined` / `?.` / `??` | Refused; Ache has no null |
@@ -364,7 +364,7 @@ Package subsets:
 | `fmt.Print` / `Printf` without trailing newline | Refused; Ache `print` always terminates the line |
 | Printing a slice/map/struct with `fmt` | Refused; loop and print elements/fields |
 | `delete(map, k)`, `cap`, `copy`, `clear` | Refused; no Ache equivalent yet |
-| Nil map/slice | Converts as an empty map/slice; writes succeed where Go would panic on a nil map |
+| Nil map | A zero-value `var m map[string]int` declaration is refused (writing to a nil map panics in Go); initialize with `make` or a literal. A nil slice converts as an empty slice |
 | Integer overflow | Wraps in both Go (int64) and Ache |
 
 ### What converts today (Rust)

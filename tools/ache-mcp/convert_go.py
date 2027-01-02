@@ -2062,6 +2062,13 @@ class Converter:
                                   "(Ache [] is an int array); "
                                   "initialize it in init or "
                                   "main")
+                    if ty == "map[string]int":
+                        self.diag(decl["line"], "unsupported",
+                                  "a nil map declaration is not "
+                                  "converted (writing to it "
+                                  "panics in Go); initialize "
+                                  "with make(map[string]int) or "
+                                  "a map literal")
                     code = self.zero_code(ty, decl["line"])
                 if ty is None:
                     self.diag(decl["line"], "ambiguous-type",
@@ -3278,6 +3285,17 @@ class Converter:
                                  % (pad, seed))
                     code = seed
                 else:
+                    if ty == "map[string]int":
+                        # A zero-value map is nil in Go: reads
+                        # and len work, but assignment panics.
+                        # map_new() would silently accept the
+                        # write, so refuse instead.
+                        self.diag(decl["line"], "unsupported",
+                                  "a nil map declaration is not "
+                                  "converted (writing to it "
+                                  "panics in Go); initialize "
+                                  "with make(map[string]int) or "
+                                  "a map literal")
                     code = self.zero_code(ty, decl["line"])
             if ty is None:
                 self.diag(decl["line"], "ambiguous-type",

@@ -152,6 +152,14 @@ def main():
         "let xs = [];\nxs.push(0);\n"
         "for (let i = 1; i < 4; i++) { xs[xs.length] = i; }\n"
         "console.log(xs.length, xs[3]);\n",
+        # Nested ** must not expand the base text
+        # exponentially; the base evaluates once.
+        "let x = 2;\nconsole.log((x ** 10) ** 2, x ** 3);\n",
+        "let c = 0;\nfunction f() { c += 1; return 3; }\n"
+        "console.log(f() ** 3, c);\n",
+        "let xs = [\"b\", \"a\", \"c\"];\nxs.sort();\n"
+        "console.log(xs[0], xs[2]);\nxs.reverse();\n"
+        "console.log(xs[0]);\n",
     ]
     for code in js_diff:
         diff = tool("differential_test",
@@ -192,8 +200,10 @@ def main():
          "console.log(n);\n", "unsupported"),
         ("console.log(-2 ** 2);\n", "syntax"),
         ("if (true) let x = 1;\n", "syntax"),
-        ("let c = 0;\nfunction f() { c += 1; return 3; }\n"
-         "console.log(f() ** 3, c);\n", "unsupported"),
+        ("let xs = [\"b\", \"a\"];\n"
+         "let ys = xs.sort();\n", "unsupported"),
+        ("let xs = [\"b\", \"a\"];\n"
+         "console.log(xs.reverse()[0]);\n", "unsupported"),
         # Negative index assignment is a property write in JS.
         ("let xs = [1, 2];\nxs[-1] = 3;\n", "unsupported"),
         # A huge integer literal reports int-range, it must not
@@ -579,6 +589,16 @@ def main():
          "var a = []int{1}\n"
          "func v() int { a = []int{9, 9}; return 2 }\n"
          "func main() { a[0] = v(); fmt.Println(a[0]) }\n",
+         "unsupported"),
+        # A nil map write panics in Go; map_new() would
+        # silently accept it.
+        ("package main\nimport \"fmt\"\n"
+         "func main() { var m map[string]int\n"
+         " m[\"x\"] = 1; fmt.Println(m[\"x\"]) }\n",
+         "unsupported"),
+        ("package main\nimport \"fmt\"\n"
+         "var m map[string]int\n"
+         "func main() { fmt.Println(len(m)) }\n",
          "unsupported"),
         ("package main\nimport \"fmt\"\n"
          "var m = make(map[string]int)\n"
@@ -2025,6 +2045,19 @@ def main():
              "    print(x + 1)\n"})
     assert not r["identical"], r
     print("PASS python int overflow")
+
+    # Python float ** raises OverflowError; converted code
+    # must trap, not print inf.
+    r = tool("convert_library", {"language": "python", "code":
+             "def f(x: float) -> float:\n"
+             "    return x ** 2\n"
+             "if __name__ == \"__main__\":\n"
+             "    print(f(1e308))\n"})
+    assert r["ok"], r
+    ran = tool("run_ache", {"code": r["ache_code"]})
+    assert ran["rc"] != 0, ran
+    assert "inf" not in ran["stdout"], ran
+    print("PASS python float pow overflow")
 
     hello = 'fn main() {\nprint("hi")\n}\n'
     assert tool("check_ache", {"code": hello})["ok"]
