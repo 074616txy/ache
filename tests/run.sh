@@ -16490,15 +16490,15 @@ for f in compiler/lex.ache compiler/parse.ache compiler/check.ache compiler/emit
     [ "$f" = compiler/lex.ache ] || want=2
     [ "$(grep -c 'let mut cap = 4194304' $f)" -eq $want ] || { echo "FAIL budget cap literal drift: $f"; exit 1; }
 done
-budget_reject "seed lex /dev/zero" "/dev/zero: source too large (limit 4194304 bytes)" "$SEED" lex /dev/zero
-budget_reject "seed check /dev/zero" "/dev/zero: source too large (limit 4194304 bytes)" "$SEED" check /dev/zero
-budget_reject "info /dev/zero" "/dev/zero: module too large (limit 16777216 bytes)" "$SEED" info /dev/zero
-budget_reject "dump /dev/zero" "/dev/zero: module too large (limit 16777216 bytes)" "$SEED" dump /dev/zero
+budget_reject "seed lex /dev/zero" "/dev/zero: not a regular file" "$SEED" lex /dev/zero
+budget_reject "seed check /dev/zero" "/dev/zero: not a regular file" "$SEED" check /dev/zero
+budget_reject "info /dev/zero" "/dev/zero: not a regular file" "$SEED" info /dev/zero
+budget_reject "dump /dev/zero" "/dev/zero: not a regular file" "$SEED" dump /dev/zero
 rm -f $T/ache-budget.acheb
-budget_reject "pack /dev/zero" "/dev/zero: source too large (limit 4194304 bytes)" "$SEED" pack /dev/zero $T/ache-budget.acheb
+budget_reject "pack /dev/zero" "/dev/zero: not a regular file" "$SEED" pack /dev/zero $T/ache-budget.acheb
 [ ! -e $T/ache-budget.acheb ] || { echo "FAIL budget pack left output"; exit 1; }
 printf 'sentinel\n' > $T/ache-budget.acheb
-budget_reject "pack /dev/zero sentinel" "/dev/zero: source too large (limit 4194304 bytes)" "$SEED" pack /dev/zero $T/ache-budget.acheb
+budget_reject "pack /dev/zero sentinel" "/dev/zero: not a regular file" "$SEED" pack /dev/zero $T/ache-budget.acheb
 [ "$(cat $T/ache-budget.acheb)" = "sentinel" ] || { echo "FAIL budget pack clobbered output"; exit 1; }
 # exact boundary at the default cap, then one byte past it
 { printf '//'; head -c 4194288 /dev/zero | tr '\0' x; printf '\nfn main() {}\n'; } > $T/ache-budget-exact.ache
