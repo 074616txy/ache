@@ -93,9 +93,9 @@ fn extract_names(rel: string, marker: string,
         fail("FAIL " + marker + " not found in " + rel)
     }
     let mut region_end = len(src)
-    let close = index_of_from(src, "\n}", start)
-    if close >= 0 {
-        let nl = index_of_from(src, "\n", close + 1)
+    let close_at = index_of_from(src, "\n}", start)
+    if close_at >= 0 {
+        let nl = index_of_from(src, "\n", close_at + 1)
         if nl >= 0 {
             region_end = nl
         }
