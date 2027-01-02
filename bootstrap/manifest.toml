@@ -1,0 +1,32 @@
+# Bootstrap contract manifest. See docs/build.md, "Bootstrap
+# contract", for the rules this file pins. tests/bootstrap.sh
+# reads the revisions below and rebuilds the current compiler
+# from the frozen seed through every bridge, in order; the
+# result must be byte-identical to the daily build path.
+#
+# The frozen seed is never regenerated. It is the historical
+# seed/native_build.c at frozen_seed_rev, compiled on its own
+# (cc -O1 -Dache_native_main=main), with no hand-written C
+# compiler involved. A bridge is a historical revision whose
+# assembled native compiler sources the previous stage can
+# build, and which can build the next stage. When the current
+# compiler sources outgrow minimum_direct_rev, add the last
+# revision that still builds them as a new bridge instead of
+# moving the frozen seed.
+
+frozen_seed_rev = "39a40993b57c4e5cb60e0f4b2dced7b12786d6a6"
+frozen_seed_file = "seed/native_build.c"
+
+# Revisions built in order after the frozen seed. The last
+# bridge must build the current compiler sources directly.
+bridges = [
+    "cad72a9ac7cde4b959b5e2d2058652291c15e0cc",
+]
+
+# Oldest compiler revision known to build the current
+# compiler sources in one step. Compiler sources may only
+# use language features this revision accepts (the Bootstrap
+# Subset); a new feature lands in the compiler first and is
+# used by the compiler sources only in a later change, after
+# this revision moves past it.
+minimum_direct_rev = "cad72a9ac7cde4b959b5e2d2058652291c15e0cc"
