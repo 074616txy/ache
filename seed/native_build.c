@@ -14535,6 +14535,7 @@ if ((ache_v_start > 0LL)) {
 (void)(ache_u_emit_call(ache_arr_get(ache_v_rt, 133LL)));
 (void)(ache_u_store_ident(ache_v_s_id));
 (void)((ache_v_simd_needed = 1LL));
+(void)(({ AcheArray* _a = ache_v_rt_used; int64_t _i = 102LL; int64_t _v = (int64_t)(uintptr_t)(1LL); ache_arr_set(_a, _i, _v); _v; }));
 return 1LL;
 }
 if (((((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_rhs)), "bin") == 0) && (strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_rhs)), "*") == 0)) && (ache_u_const_kind(ache_v_lo) == 1LL)) && (ache_u_const_value(ache_v_lo) == 0LL))) {
@@ -14568,6 +14569,7 @@ return 0LL;
 (void)(ache_u_emit_call(ache_arr_get(ache_v_rt, 134LL)));
 (void)(ache_u_store_ident(ache_v_s_id));
 (void)((ache_v_simd_needed = 1LL));
+(void)(({ AcheArray* _a = ache_v_rt_used; int64_t _i = 102LL; int64_t _v = (int64_t)(uintptr_t)(1LL); ache_arr_set(_a, _i, _v); _v; }));
 return 1LL;
 }
 return 0LL;
