@@ -675,6 +675,9 @@ fn mod_opt_type_ok(idx: int, generic_ctx: int) -> bool {
     let callee = nchild[idx]
     if callee < 0 || nkind[callee] != "ident" { return false }
     let a = nnext[callee]
+    if ntext[callee] == "chan" {
+        return a >= 0 && nnext[a] < 0 && mod_scalar_or_param(a, generic_ctx)
+    }
     if ntext[callee] == "Option" {
         return a >= 0 && nnext[a] < 0 && mod_scalar_or_param(a, generic_ctx)
     }
@@ -708,7 +711,7 @@ fn mod_type_ok(idx: int, mode: int, generic_ctx: int) -> bool {
         return inner >= 0 && nnext[inner] < 0 && mod_scalar_or_param(inner, generic_ctx)
     }
     if nkind[idx] == "typeapp" {
-        if is_reserved_type_name(ntext[idx]) || is_reserved(ntext[idx]) { return false }
+        if ntext[idx] != "chan" && (is_reserved_type_name(ntext[idx]) || is_reserved(ntext[idx])) { return false }
         let mut a = nchild[idx]
         let mut n = 0
         while a >= 0 {
@@ -992,10 +995,12 @@ fn mod_read_ast(depth: int, wide: int, in_loop: int, generic_ctx: int) -> int {
             }
             // Reserved-word rejection depends on the node kind, so
             // it stays outside the per-string cache.
-            if kind != "ident" && kind != "field" && is_reserved_word(text) {
+            if kind != "ident" && kind != "field" &&
+               !(kind == "typeapp" && text == "chan") &&
+               is_reserved_word(text) {
                 mod_fail("corrupt .acheb: bad node text (" + kind + ")")
             }
-            if (kind == "tparam" || kind == "typeapp") &&
+            if (kind == "tparam" || kind == "typeapp") && text != "chan" &&
                (is_reserved_type_name(text) || is_reserved(text)) {
                 mod_fail("corrupt .acheb: bad node text (" + kind + ")")
             }
