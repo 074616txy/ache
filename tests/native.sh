@@ -2,7 +2,8 @@
 # Native subset bootstrap: checker + encoder + lower + CLI, assembled
 # by markers, must rebuild itself byte for byte without a C toolchain
 # after the first generation. The assembled binary is the ache CLI:
-# ache build <file.ache> [-o <output>], --help and --version.
+# ache build <file.ache> [-o <output>], ache check <file.ache>,
+# --help and --version.
 # Linux x86-64 only.
 set -euo pipefail
 # A relative TMPDIR is relative to the caller's directory, not
@@ -156,6 +157,7 @@ fn main() {
 EOF
 printf '%s\n' \
     'usage: ache build <file.ache> [-o <output>]' \
+    '       ache check <file.ache>' \
     '       ache --version' \
     '       ache --help' >"$tmp/cli-usage.expected"
 : >"$tmp/cli-empty.expected"
@@ -204,6 +206,38 @@ expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
 run_cli build hello.ache --bogus
 expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
 echo "PASS native CLI version, help and usage errors"
+# check: a good file prints ok and exits 0, byte for byte as
+# the seed's check does; a type error exits 1 with the seed's
+# exact stdout and stderr; a missing file is the cannot-read
+# usage error; arity and flag misuse are usage errors.
+printf 'ok\n' >"$tmp/cli-ok.expected"
+run_cli check hello.ache
+expect_cli 0 "$tmp/cli-ok.expected" "$tmp/cli-empty.expected"
+"$tmp/seed" check hello.ache >"$tmp/cli-seed.out" 2>"$tmp/cli-seed.err"
+cmp "$tmp/cli-seed.out" "$tmp/cli.out"
+cmp "$tmp/cli-seed.err" "$tmp/cli.err"
+cat >typeerr.ache <<'EOF'
+fn main() {
+    let x: int = "s"
+    print(x)
+}
+EOF
+seed_status=0
+"$tmp/seed" check typeerr.ache \
+    >"$tmp/cli-seed.out" 2>"$tmp/cli-seed.err" || seed_status=$?
+run_cli check typeerr.ache
+[[ $seed_status == 1 ]]
+expect_cli 1 "$tmp/cli-seed.out" "$tmp/cli-seed.err"
+printf 'ache: cannot read nope.ache\n' >"$tmp/cli-err.expected"
+run_cli check nope.ache
+expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
+expect_usage_error check
+expect_usage_error check hello.ache recur.ache
+printf 'ache: unknown flag --bogus\n' >"$tmp/cli-err.expected"
+cat "$tmp/cli-usage.expected" >>"$tmp/cli-err.expected"
+run_cli check --bogus
+expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
+echo "PASS native CLI check against seed"
 # Plain builds through the CLI, then run what was built.
 run_cli build hello.ache -o hello.bin
 expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
