@@ -1,0 +1,1084 @@
+// Bounded deterministic mutation fuzz for the .acheb
+// loader, written in Ache (ported from the old Python
+// driver; the mutation corpus is byte-identical: the
+// Mersenne Twister stream below reproduces Python's
+// random.Random(20270101) draw for draw, including its
+// seeding, _randbelow rejection sampling and random()).
+//
+// Usage: acheb-fuzz <ache-binary> <module.acheb> [more]
+//        acheb-fuzz --selftest <module.acheb> [more]
+//
+// Mutations of packed modules -- truncations, byte flips,
+// splices, and checksum-repaired payload flips that reach
+// the semantic validators past the CRC gate -- must never
+// crash, hang, or leak partial output: info and dump
+// agree, exit 0 or 1 only, and exit 1 means empty stdout
+// with a diagnostic on stderr. The seed is fixed, so a
+// failure reproduces exactly; the failing case is kept at
+// a printed path. --selftest runs no child: it prints the
+// case count and a hash of the whole corpus (labels and
+// bytes), so corpus drift is visible without the loader.
+//
+// The amplification cases bound the child's memory. The
+// Python driver read the child's peak RSS from wait4
+// rusage; there is no child-rusage builtin, so this
+// driver instead runs info under a 48 MiB address-space
+// soft limit (rlimit_set, restored afterwards). Resident
+// memory cannot exceed mapped address space, so success
+// under the limit implies the old RSS bound; the limit
+// is the same 49152 KiB the RSS bound used.
+//
+// Building this file needs a current compiler (proc_run
+// and rlimit_set postdate the stage0 seed): the suite
+// builds it with the unified binary, like tests/run.ache.
+
+let mut mt = [0]
+let mut mt_index = 624
+let mut crc_table = [0]
+let mut exe_path = ""
+let mut case_dir = ""
+let mut case_path = ""
+let mut out_path = ""
+let mut err_path = ""
+let mut total_cases = 0
+let mut corpus_hash = 0
+let mut selftest = false
+let mut sec_crc_off = [0]
+let mut sec_payload_off = [0]
+let mut sec_lens = [0]
+let mut rv_value = 0
+let mut rv_next = 0
+// Builder buffers are globals: array parameters are
+// immutable, so the crafted-module builders accumulate
+// into these and reuse their capacity across cases.
+let mut ast_buf = [0]
+let mut sp_buf = [0]
+let mut mp_buf = [0]
+let mut out_buf = [0]
+let mut mut_buf = [0]
+let mut tmp_buf = [0]
+let mut buf_sel = 0
+let mut ast_presized = false
+
+// ---- Mersenne Twister, Python random.Random compatible ----
+
+fn mt_init_genrand(s: int) {
+    while len(mt) > 0 {
+        pop(mt)
+    }
+    push(mt, s & 4294967295)
+    let mut i = 1
+    while i < 624 {
+        push(mt, (1812433253 * (mt[i - 1] ^ (mt[i - 1] >> 30)) +
+            i) & 4294967295)
+        i += 1
+    }
+    mt_index = 624
+}
+
+// Python seeds an int by splitting its absolute value
+// into little-endian 32-bit words as the key; the fixed
+// seed 20270101 is a single word.
+fn mt_seed() {
+    mt_init_genrand(19650218)
+    let key = [20270101]
+    let mut i = 1
+    let mut j = 0
+    let mut k = 624
+    while k > 0 {
+        mt[i] = ((mt[i] ^ ((mt[i - 1] ^ (mt[i - 1] >> 30))
+            * 1664525)) + key[j] + j) & 4294967295
+        i += 1
+        j += 1
+        if i >= 624 {
+            mt[0] = mt[623]
+            i = 1
+        }
+        if j >= len(key) {
+            j = 0
+        }
+        k -= 1
+    }
+    k = 623
+    while k > 0 {
+        mt[i] = ((mt[i] ^ ((mt[i - 1] ^ (mt[i - 1] >> 30))
+            * 1566083941)) - i) & 4294967295
+        i += 1
+        if i >= 624 {
+            mt[0] = mt[623]
+            i = 1
+        }
+        k -= 1
+    }
+    mt[0] = 2147483648
+    mt_index = 624
+}
+
+fn mt_next() -> int {
+    if mt_index >= 624 {
+        let mut i = 0
+        while i < 624 {
+            let y = (mt[i] & 2147483648) +
+                (mt[(i + 1) % 624] & 2147483647)
+            let mut xa = y >> 1
+            if y % 2 == 1 {
+                xa = xa ^ 2567483615
+            }
+            mt[i] = mt[(i + 397) % 624] ^ xa
+            i += 1
+        }
+        mt_index = 0
+    }
+    let mut y = mt[mt_index]
+    mt_index += 1
+    y = y ^ (y >> 11)
+    y = y ^ ((y << 7) & 2636928640)
+    y = y ^ ((y << 15) & 4022730752)
+    y = y ^ (y >> 18)
+    return y & 4294967295
+}
+
+// Python _randbelow: draw bit_length(n) bits until the
+// value falls below n.
+fn randbelow(n: int) -> int {
+    if n == 0 {
+        return 0
+    }
+    let mut bits = 0
+    let mut t = n
+    while t > 0 {
+        bits += 1
+        t = t >> 1
+    }
+    while true {
+        let r = mt_next() >> (32 - bits)
+        if r < n {
+            return r
+        }
+    }
+    return 0
+}
+
+fn randint(lo: int, hi: int) -> int {
+    return lo + randbelow(hi - lo + 1)
+}
+
+// Python random() < 0.5, consuming both draws: the value
+// is ((a >> 5) * 2^26 + (b >> 6)) / 2^53, below one half
+// exactly when a < 2^31.
+fn random_lt_half() -> bool {
+    let a = mt_next()
+    mt_next()
+    return a < 2147483648
+}
+
+// ---- bytes ----
+
+fn crc_init() {
+    while len(crc_table) > 0 {
+        pop(crc_table)
+    }
+    let mut i = 0
+    while i < 256 {
+        let mut c = i
+        let mut k = 0
+        while k < 8 {
+            if c % 2 == 1 {
+                c = 3988292384 ^ (c >> 1)
+            } else {
+                c = c >> 1
+            }
+            k += 1
+        }
+        push(crc_table, c)
+        i += 1
+    }
+}
+
+fn crc32_range(data: [int], lo: int, hi: int) -> int {
+    let mut crc = 4294967295
+    let mut i = lo
+    while i < hi {
+        crc = crc_table[(crc ^ data[i]) & 255] ^ (crc >> 8)
+        i += 1
+    }
+    return crc ^ 4294967295
+}
+
+fn push_sel(b: int) {
+    if buf_sel == 0 {
+        push(sp_buf, b)
+    } else if buf_sel == 1 {
+        push(mp_buf, b)
+    } else {
+        push(out_buf, b)
+    }
+}
+
+fn reset_sel(sel: int) {
+    buf_sel = sel
+    if sel == 0 {
+        while len(sp_buf) > 0 {
+            pop(sp_buf)
+        }
+    } else if sel == 1 {
+        while len(mp_buf) > 0 {
+            pop(mp_buf)
+        }
+    } else {
+        while len(out_buf) > 0 {
+            pop(out_buf)
+        }
+    }
+}
+
+fn append_out(src: [int]) {
+    for b in src {
+        push(out_buf, b)
+    }
+}
+
+
+fn varint_sel(v: int) {
+    let mut rest = v
+    while true {
+        let c = rest & 127
+        rest = rest >> 7
+        if rest != 0 {
+            push_sel(c | 128)
+        } else {
+            push_sel(c)
+            return
+        }
+    }
+}
+
+fn read_varint(data: [int], at: int) {
+    let mut v = 0
+    let mut shift = 0
+    let mut pos = at
+    while true {
+        let c = data[pos]
+        pos += 1
+        v = v | ((c & 127) << shift)
+        if (c & 128) == 0 {
+            rv_value = v
+            rv_next = pos
+            return
+        }
+        shift += 7
+    }
+}
+
+// Section table of a packed module: per section, the CRC
+// offset in the table, the payload offset and the length.
+fn parse_sections(data: [int]) {
+    while len(sec_crc_off) > 0 {
+        pop(sec_crc_off)
+    }
+    while len(sec_payload_off) > 0 {
+        pop(sec_payload_off)
+    }
+    while len(sec_lens) > 0 {
+        pop(sec_lens)
+    }
+    read_varint(data, 10)
+    let nsec = rv_value
+    let mut at = rv_next
+    let mut i = 0
+    while i < nsec {
+        at += 1
+        read_varint(data, at)
+        push(sec_lens, rv_value)
+        at = rv_next
+        push(sec_crc_off, at)
+        push(sec_payload_off, 0)
+        at += 4
+        i += 1
+    }
+    i = 0
+    while i < nsec {
+        sec_payload_off[i] = at
+        at += sec_lens[i]
+        i += 1
+    }
+}
+
+fn repair_crc(entry: int) {
+    let crc = crc32_range(mut_buf, sec_payload_off[entry],
+        sec_payload_off[entry] + sec_lens[entry])
+    let at = sec_crc_off[entry]
+    mut_buf[at] = crc & 255
+    mut_buf[at + 1] = (crc >> 8) & 255
+    mut_buf[at + 2] = (crc >> 16) & 255
+    mut_buf[at + 3] = (crc >> 24) & 255
+}
+
+fn ast_reset() {
+    while len(ast_buf) > 0 {
+        pop(ast_buf)
+    }
+}
+
+fn ast_node(kind: int, tid: int, kids: int) {
+    push(ast_buf, kind)
+    // varint fields 0, 1, 1, tid, kids; the small values
+    // are single bytes, tid/kids go through the loop.
+    push(ast_buf, 0)
+    push(ast_buf, 1)
+    push(ast_buf, 1)
+    let mut rest = tid
+    while true {
+        let c = rest & 127
+        rest = rest >> 7
+        if rest != 0 {
+            push(ast_buf, c | 128)
+        } else {
+            push(ast_buf, c)
+            break
+        }
+    }
+    rest = kids
+    while true {
+        let c = rest & 127
+        rest = rest >> 7
+        if rest != 0 {
+            push(ast_buf, c | 128)
+        } else {
+            push(ast_buf, c)
+            break
+        }
+    }
+}
+
+fn ast_nodes_repeat(kind: int, tid: int, kids: int,
+    n: int) {
+    let mut i = 0
+    while i < n {
+        ast_node(kind, tid, kids)
+        i += 1
+    }
+}
+
+// A module pack cannot produce: string table, AST and
+// meta sections in that table order, version 5.0. The
+// AST is whatever ast_node accumulated in ast_buf; the
+// finished module is assembled in place in ast_buf
+// (header and string table shifted in front, meta
+// appended) and aliased as out_buf, so the 6 MB node-cap
+// AST never exists twice as byte-per-int arrays.
+fn module_bytes(strings: [string], nodes: int) {
+    reset_sel(0)
+    varint_sel(len(strings))
+    for str_item in strings {
+        varint_sel(len(str_item))
+        for b in to_bytes(str_item) {
+            push(sp_buf, b)
+        }
+    }
+    reset_sel(1)
+    let mut i = 0
+    while i < 8 {
+        push(mp_buf, 0)
+        i += 1
+    }
+    varint_sel(nodes)
+    // Header plus section table into tmp_buf.
+    while len(tmp_buf) > 0 {
+        pop(tmp_buf)
+    }
+    for b in [137, 65, 67, 72, 69, 13, 10, 26, 5, 0, 3] {
+        push(tmp_buf, b)
+    }
+    let types = [2, 1, 3]
+    i = 0
+    while i < 3 {
+        let mut payload_len = len(mp_buf)
+        let mut crc = crc32_range(mp_buf, 0, len(mp_buf))
+        if i == 0 {
+            payload_len = len(sp_buf)
+            crc = crc32_range(sp_buf, 0, len(sp_buf))
+        } else if i == 1 {
+            payload_len = len(ast_buf)
+            crc = crc32_range(ast_buf, 0, len(ast_buf))
+        }
+        push(tmp_buf, types[i])
+        let mut rest = payload_len
+        while true {
+            let c = rest & 127
+            rest = rest >> 7
+            if rest != 0 {
+                push(tmp_buf, c | 128)
+            } else {
+                push(tmp_buf, c)
+                break
+            }
+        }
+        push(tmp_buf, crc & 255)
+        push(tmp_buf, (crc >> 8) & 255)
+        push(tmp_buf, (crc >> 16) & 255)
+        push(tmp_buf, (crc >> 24) & 255)
+        i += 1
+    }
+    let shift = len(tmp_buf) + len(sp_buf)
+    let ast_len = len(ast_buf)
+    i = 0
+    while i < shift {
+        push(ast_buf, 0)
+        i += 1
+    }
+    i = ast_len - 1
+    while i >= 0 {
+        ast_buf[i + shift] = ast_buf[i]
+        i -= 1
+    }
+    i = 0
+    while i < len(tmp_buf) {
+        ast_buf[i] = tmp_buf[i]
+        i += 1
+    }
+    i = 0
+    while i < len(sp_buf) {
+        ast_buf[len(tmp_buf) + i] = sp_buf[i]
+        i += 1
+    }
+    for b in mp_buf {
+        push(ast_buf, b)
+    }
+    out_buf = ast_buf
+}
+
+// ---- case running ----
+
+fn hash_blob(label: string, blob: [int]) {
+    // FNV-1a 64 over label, length and bytes.
+    let mut h = corpus_hash
+    let mut i = 0
+    while i < len(label) {
+        h = (h ^ byte_at(label, i)) * 1099511628211
+        i += 1
+    }
+    h = (h ^ len(blob)) * 1099511628211
+    for b in blob {
+        h = (h ^ b) * 1099511628211
+    }
+    corpus_hash = h
+}
+
+fn hex64(v: int) -> string {
+    let digits = "0123456789abcdef"
+    let mut out = ""
+    let mut shift = 60
+    while shift >= 0 {
+        out += slice(digits, (v >> shift) & 15,
+            ((v >> shift) & 15) + 1)
+        shift -= 4
+    }
+    return out
+}
+
+// One command against the case file already written.
+// Returns "" on agreement with the contract, else the
+// failure text. want < 0 means either exit is accepted.
+fn run_one(label: string, cmd: string, want: int) -> string {
+    let rc = proc_run([exe_path, cmd, case_path],
+        "/dev/null", out_path, err_path, "", [], 5000, 0)
+    if rc == 124 {
+        return label + " " + cmd + ": timeout"
+    }
+    if rc != 0 && rc != 1 {
+        return label + " " + cmd + ": rc=" + str(rc)
+    }
+    let out_len = file_size(out_path)
+    let err_len = file_size(err_path)
+    if rc == 1 && (out_len != 0 || err_len == 0) {
+        return label + " " + cmd + ": rc=1 but stdout=" +
+            str(out_len) + "B stderr=" + str(err_len) + "B"
+    }
+    if cmd == "dump" && out_len > 4194304 {
+        return label + " dump: stdout=" + str(out_len) +
+            "B past the dump budget"
+    }
+    if want >= 0 && rc != want {
+        return label + " " + cmd + ": rc=" + str(rc) +
+            ", want " + str(want)
+    }
+    // Stash the exit code for the info/dump agreement
+    // check through the return of run_case below.
+    last_rc = rc
+    return ""
+}
+
+let mut last_rc = 0
+
+fn run_case(label: string, want: int,
+    info_only: bool) -> string {
+    let err = run_one(label, "info", want)
+    if err != "" {
+        return err
+    }
+    if info_only {
+        return ""
+    }
+    let info_rc = last_rc
+    let err2 = run_one(label, "dump", want)
+    if err2 != "" {
+        return err2
+    }
+    if info_rc != last_rc {
+        return label + ": info rc=" + str(info_rc) +
+            ", dump rc=" + str(last_rc)
+    }
+    return ""
+}
+
+// Amplification case: info must succeed under the
+// address-space bound (see the header note).
+fn run_bounded(label: string) -> string {
+    let bound = 50331648
+    let old = rlimit_get("as")
+    let mut lowered = false
+    if old < 0 || old > bound {
+        if !rlimit_set("as", bound) {
+            return label +
+                " info: cannot set address-space bound"
+        }
+        lowered = true
+    }
+    let err = run_case(label, 0, true)
+    if lowered && !rlimit_set("as", old) {
+        return label + " info: cannot restore address-space" +
+            " limit"
+    }
+    return err
+}
+
+fn fail_case(err: string) {
+    print("FAIL acheb fuzz seed=20270101 " + err +
+        " (case kept at " + case_path + ")")
+    exit(1)
+}
+
+// Judge the case file the caller just wrote.
+fn judge(label: string, want: int, bounded: bool) {
+    total_cases += 1
+    if selftest {
+        return
+    }
+    let mut err = ""
+    if bounded {
+        err = run_bounded(label)
+    } else {
+        err = run_case(label, want, false)
+    }
+    if err != "" {
+        fail_case(err)
+    }
+}
+
+fn write_case(blob: [int]) {
+    // write_bytes creates, never overwrites, and reports
+    // false for an empty array; remove the previous case
+    // first, and write the truncate-0 case as empty text.
+    if file_exists(case_path) && !remove_file(case_path) {
+        print("FAIL acheb fuzz: cannot remove case file "
+            + case_path)
+        exit(1)
+    }
+    let mut ok = false
+    if len(blob) == 0 {
+        ok = write_file(case_path, "")
+    } else {
+        ok = write_bytes(case_path, blob)
+    }
+    if !ok {
+        print("FAIL acheb fuzz: cannot write case file " +
+            case_path)
+        exit(1)
+    }
+}
+
+// ---- mutations ----
+
+fn mutate_one(data: [int], i: int) {
+    while len(mut_buf) > 0 {
+        pop(mut_buf)
+    }
+    for b in data {
+        push(mut_buf, b)
+    }
+    let mode = i % 4
+    if mode == 0 {
+        // Raw flips: mostly die at the CRC gate.
+        let n = randint(1, 8)
+        let mut k = 0
+        while k < n {
+            // The value draw precedes the index draw,
+            // matching the original assignment order.
+            let value = randbelow(256)
+            mut_buf[randbelow(len(mut_buf))] = value
+            k += 1
+        }
+    } else if mode == 1 {
+        // Repaired flips: reach semantic checks.
+        let entry = randbelow(len(sec_lens))
+        let n = randint(1, 6)
+        let mut k = 0
+        while k < n {
+            let at = sec_payload_off[entry] +
+                randbelow(sec_lens[entry])
+            mut_buf[at] = mut_buf[at] ^ (1 << randbelow(8))
+            k += 1
+        }
+        repair_crc(entry)
+    } else if mode == 2 {
+        // Repaired whole-byte sets.
+        let entry = randbelow(len(sec_lens))
+        let n = randint(1, 4)
+        let mut k = 0
+        while k < n {
+            let at = sec_payload_off[entry] +
+                randbelow(sec_lens[entry])
+            let choices = [0, 1, 127, 128, 255]
+            mut_buf[at] = choices[randbelow(5)]
+            k += 1
+        }
+        repair_crc(entry)
+    } else {
+        // Splice: delete or duplicate a slice.
+        let at = randbelow(len(mut_buf))
+        let span = randint(1, 24)
+        let mut hi = at + span
+        if hi > len(mut_buf) {
+            hi = len(mut_buf)
+        }
+        while len(tmp_buf) > 0 {
+            pop(tmp_buf)
+        }
+        let mut k = 0
+        while k < at {
+            push(tmp_buf, mut_buf[k])
+            k += 1
+        }
+        if random_lt_half() {
+            k = hi
+        } else {
+            k = at
+            while k < hi {
+                push(tmp_buf, mut_buf[k])
+                k += 1
+            }
+            k = at
+        }
+        while k < len(mut_buf) {
+            push(tmp_buf, mut_buf[k])
+            k += 1
+        }
+        while len(mut_buf) > 0 {
+            pop(mut_buf)
+        }
+        for b in tmp_buf {
+            push(mut_buf, b)
+        }
+    }
+}
+
+fn mutations_for(path: string, data: [int]) {
+    parse_sections(data)
+        let blob = slice(data, 0, len(data))
+        hash_blob(path + ":identity", blob)
+        write_case(blob)
+    judge(path + ":identity", -1, false)
+    let mut cut = 0
+    while cut < len(data) {
+        let label = path + ":truncate-" + str(cut)
+                let blob = slice(data, 0, cut)
+            hash_blob(label, blob)
+            write_case(blob)
+        judge(label, -1, false)
+        cut += 37
+    }
+        let mut blob = slice(data, 0, len(data))
+        push(blob, 0)
+        push(blob, 255)
+        hash_blob(path + ":append", blob)
+        write_case(blob)
+    judge(path + ":append", -1, false)
+    let mut i = 0
+    while i < 160 {
+        let label = path + ":mutate-" + str(i)
+                mutate_one(data, i)
+            hash_blob(label, mut_buf)
+            write_case(mut_buf)
+        judge(label, -1, false)
+        i += 1
+    }
+}
+
+// ---- crafted cases pack cannot produce ----
+
+fn crafted_float_amp() {
+    // One long float literal referenced 2000 times:
+    // validation is per distinct string, so this loads in
+    // well under the timeout instead of re-scanning per
+    // node.
+    let fl = "1." + repeat("0", 200000)
+    ast_reset()
+    ast_node(0, 0, 1)
+    ast_node(2, 1, 2)
+    ast_node(3, 2, 1)
+    ast_node(18, 3, 0)
+    ast_node(4, 0, 1)
+    ast_node(10, 0, 1)
+    ast_node(24, 0, 2000)
+    ast_nodes_repeat(20, 4, 0, 2000)
+    module_bytes(["main", "->", "int", fl], 2007)
+}
+
+fn crafted_int_amp() {
+    // Same shape with a long int literal of zeros.
+    let il = repeat("0", 200000)
+    ast_reset()
+    ast_node(0, 0, 1)
+    ast_node(2, 1, 2)
+    ast_node(3, 2, 1)
+    ast_node(18, 3, 0)
+    ast_node(4, 0, 1)
+    ast_node(10, 0, 1)
+    ast_node(24, 0, 2000)
+    ast_nodes_repeat(19, 4, 0, 2000)
+    module_bytes(["main", "->", "int", il], 2007)
+}
+
+fn crafted_use_node() {
+    // A top-level use node carries no text; context
+    // validation must not read through its null text
+    // pointer.
+    ast_reset()
+    ast_node(0, 0, 1)
+    ast_node(1, 0, 1)
+    ast_node(18, 1, 0)
+    module_bytes(["math"], 3)
+}
+
+fn crafted_arrow_ident() {
+    // The param "->" marker is not a name: the same
+    // string as an ident is corrupt even after a param
+    // validated it.
+    ast_reset()
+    ast_node(0, 0, 1)
+    ast_node(2, 1, 2)
+    ast_node(3, 2, 1)
+    ast_node(18, 3, 0)
+    ast_node(4, 0, 1)
+    ast_node(10, 0, 1)
+    ast_node(18, 2, 0)
+    module_bytes(["main", "->", "int"], 7)
+}
+
+// Context-validation amplification: one long interned
+// name or literal referenced by 1000 declarations/arms.
+// Duplicate checks key by interned identity, so peak
+// memory stays near the module size; copying the text
+// per reference retained about 100 MB here. The bounded
+// run asserts the memory bound for these labels.
+
+fn crafted_struct_field_amp() {
+    let name = "f" + repeat("f", 99999)
+    let mut strs = ["S0", name, "int"]
+    let mut i = 1
+    while i < 1000 {
+        push(strs, "S" + str(i))
+        i += 1
+    }
+    ast_reset()
+    ast_node(0, 0, 1000)
+    i = 0
+    while i < 1000 {
+        let mut tid = i + 3
+        if i == 0 {
+            tid = 1
+        }
+        ast_node(25, tid, 1)
+        ast_node(3, 2, 1)
+        ast_node(18, 3, 0)
+        i += 1
+    }
+    module_bytes(strs, 3001)
+}
+
+fn crafted_param_amp() {
+    let name = "f" + repeat("f", 99999)
+    let mut strs = ["f0", name, "f1", "int"]
+    let mut i = 2
+    while i < 1000 {
+        push(strs, "f" + str(i))
+        i += 1
+    }
+    ast_reset()
+    ast_node(0, 0, 1000)
+    i = 0
+    while i < 1000 {
+        let mut tid = i + 3
+        if i == 0 {
+            tid = 1
+        }
+        ast_node(2, tid, 2)
+        ast_node(3, 2, 1)
+        ast_node(18, 3, 0)
+        ast_node(4, 0, 0)
+        i += 1
+    }
+    module_bytes(strs, 4001)
+}
+
+fn crafted_variant_arm_amp() {
+    let base = "E" + repeat("e", 99999)
+    let mut strs = ["main", "x", "A0", base]
+    let mut i = 1
+    while i < 1000 {
+        push(strs, "A" + str(i))
+        i += 1
+    }
+    ast_reset()
+    ast_node(0, 0, 1)
+    ast_node(2, 1, 1)
+    ast_node(4, 0, 1)
+    ast_node(10, 0, 1)
+    ast_node(27, 0, 1001)
+    ast_node(18, 2, 0)
+    i = 0
+    while i < 1000 {
+        let mut tid = i + 4
+        if i == 0 {
+            tid = 3
+        }
+        ast_node(28, 0, 2)
+        ast_node(12, tid, 1)
+        ast_node(18, 4, 0)
+        ast_node(18, 2, 0)
+        i += 1
+    }
+    module_bytes(strs, 4006)
+}
+
+fn crafted_match_lit_amp() {
+    let lit = "\"" + repeat("a", 99998) + "\""
+    ast_reset()
+    ast_node(0, 0, 1)
+    ast_node(2, 1, 1)
+    ast_node(4, 0, 1)
+    ast_node(10, 0, 1)
+    ast_node(24, 0, 1000)
+    let mut i = 0
+    while i < 1000 {
+        ast_node(27, 0, 3)
+        ast_node(18, 2, 0)
+        ast_node(28, 0, 2)
+        ast_node(21, 3, 0)
+        ast_node(18, 2, 0)
+        ast_node(28, 0, 2)
+        ast_node(18, 4, 0)
+        ast_node(18, 2, 0)
+        i += 1
+    }
+    module_bytes(["main", "x", lit, "_"], 8005)
+}
+
+// Identity keying must not weaken duplicate detection:
+// the same long field twice in one struct, a repeated
+// variant arm, and two spellings of one string value all
+// reject.
+
+fn crafted_dup_long_field() {
+    let name = "f" + repeat("f", 99999)
+    ast_reset()
+    ast_node(0, 0, 1)
+    ast_node(25, 1, 2)
+    ast_node(3, 2, 1)
+    ast_node(18, 3, 0)
+    ast_node(3, 2, 1)
+    ast_node(18, 3, 0)
+    module_bytes(["S", name, "int"], 6)
+}
+
+fn crafted_dup_variant_arm() {
+    ast_reset()
+    ast_node(0, 0, 1)
+    ast_node(2, 1, 1)
+    ast_node(4, 0, 1)
+    ast_node(10, 0, 1)
+    ast_node(27, 0, 3)
+    ast_node(18, 2, 0)
+    let mut i = 0
+    while i < 2 {
+        ast_node(28, 0, 2)
+        ast_node(12, 3, 1)
+        ast_node(18, 2, 0)
+        ast_node(18, 2, 0)
+        i += 1
+    }
+    module_bytes(["main", "x", "A"], 14)
+}
+
+fn crafted_dup_string_spelling() {
+    ast_reset()
+    ast_node(0, 0, 1)
+    ast_node(2, 1, 1)
+    ast_node(4, 0, 1)
+    ast_node(10, 0, 1)
+    ast_node(27, 0, 3)
+    ast_node(18, 2, 0)
+    ast_node(28, 0, 2)
+    ast_node(21, 3, 0)
+    ast_node(18, 2, 0)
+    ast_node(28, 0, 2)
+    ast_node(21, 4, 0)
+    ast_node(18, 2, 0)
+    module_bytes(["main", "x", "\"a\\tb\"",
+        "\"a\tb\""], 12)
+}
+
+fn crafted_node_cap(nodes: int) {
+    // Node cap: past 1,000,000 nodes rejects whether the
+    // meta count admits it or lies about it (the cap is
+    // enforced as nodes are read, not from meta alone).
+    // One exact-size allocation up front: growing ast_buf
+    // to 6M entries by pushes would retain every doubled
+    // buffer it outgrew.
+    if !ast_presized {
+        ast_presized = true
+        ast_buf = to_bytes(repeat("x", 6000100))
+    }
+    ast_reset()
+    ast_node(0, 0, 1)
+    ast_node(2, 1, 1)
+    ast_node(4, 0, 999998)
+    ast_nodes_repeat(9, 0, 0, 999998)
+    module_bytes(["main"], nodes)
+}
+
+fn crafted_all() {
+        crafted_float_amp()
+        hash_blob("float-ref-amplification", out_buf)
+        write_case(out_buf)
+    judge("float-ref-amplification", 0, false)
+        crafted_int_amp()
+        hash_blob("int-ref-amplification", out_buf)
+        write_case(out_buf)
+    judge("int-ref-amplification", 0, false)
+        crafted_use_node()
+        hash_blob("use-node", out_buf)
+        write_case(out_buf)
+    judge("use-node", 0, false)
+        crafted_arrow_ident()
+        hash_blob("arrow-ident", out_buf)
+        write_case(out_buf)
+    judge("arrow-ident", 1, false)
+        crafted_struct_field_amp()
+        hash_blob("struct-field-amp", out_buf)
+        write_case(out_buf)
+    judge("struct-field-amp", 0, true)
+        crafted_param_amp()
+        hash_blob("param-amp", out_buf)
+        write_case(out_buf)
+    judge("param-amp", 0, true)
+        crafted_variant_arm_amp()
+        hash_blob("variant-arm-amp", out_buf)
+        write_case(out_buf)
+    judge("variant-arm-amp", 0, true)
+        crafted_match_lit_amp()
+        hash_blob("match-lit-amp", out_buf)
+        write_case(out_buf)
+    judge("match-lit-amp", 0, true)
+        crafted_dup_long_field()
+        hash_blob("dup-long-field", out_buf)
+        write_case(out_buf)
+    judge("dup-long-field", 1, false)
+        crafted_dup_variant_arm()
+        hash_blob("dup-variant-arm", out_buf)
+        write_case(out_buf)
+    judge("dup-variant-arm", 1, false)
+        crafted_dup_string_spelling()
+        hash_blob("dup-string-spelling", out_buf)
+        write_case(out_buf)
+    judge("dup-string-spelling", 1, false)
+        crafted_node_cap(1000001)
+        hash_blob("node-cap-over", out_buf)
+        write_case(out_buf)
+    judge("node-cap-over", 1, false)
+        crafted_node_cap(3)
+        hash_blob("node-cap-lying-meta", out_buf)
+        write_case(out_buf)
+    judge("node-cap-lying-meta", 1, false)
+}
+
+fn usage() {
+    eprint("usage: acheb-fuzz <ache-binary> <module.acheb>" +
+        " [more modules]")
+    eprint("       acheb-fuzz --selftest <module.acheb>" +
+        " [more modules]")
+    exit(2)
+}
+
+fn main() {
+    let mut first_module = 2
+    if arg_count() >= 2 && arg(1) == "--selftest" {
+        selftest = true
+        first_module = 2
+    } else if arg_count() >= 3 {
+        exe_path = arg(1)
+    } else {
+        usage()
+    }
+    if arg_count() <= first_module {
+        usage()
+    }
+    crc_init()
+    corpus_hash = -3750763034362895579
+    // Per-run case directory: mkdir is atomic, so parallel
+    // suite runs never share a case file, and a planted
+    // path is skipped rather than followed.
+    let mut base = env_get("TMPDIR")
+    if base == "" {
+        base = "/tmp"
+    }
+    let mut i = 0
+    while i < 100 && case_dir == "" {
+        let candidate = base + "/ache-fuzz-" + str(pid()) +
+            "-" + str(i)
+        if mkdir(candidate) {
+            case_dir = candidate
+        }
+        i += 1
+    }
+    if case_dir == "" {
+        print("FAIL acheb fuzz: cannot create case directory" +
+            " under " + base)
+        exit(1)
+    }
+    case_path = case_dir + "/case.acheb"
+    out_path = case_dir + "/out"
+    err_path = case_dir + "/err"
+    mt_seed()
+    i = first_module
+    while i < arg_count() {
+        let path = arg(i)
+        let data = read_bytes(path)
+        mutations_for(path, data)
+        i += 1
+    }
+    crafted_all()
+    if selftest {
+        print("PASS acheb fuzz selftest (" + str(total_cases) +
+            " cases, seed 20270101, corpus " +
+            hex64(corpus_hash) + ")")
+    } else {
+        print("PASS acheb fuzz (" + str(total_cases) +
+            " cases, seed 20270101)")
+    }
+    remove_file(case_path)
+    remove_file(out_path)
+    remove_file(err_path)
+    remove_dir(case_dir)
+}
