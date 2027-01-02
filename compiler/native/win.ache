@@ -35,7 +35,10 @@
 // equality) and match over int/string/bool/float/enum with
 // literal, variant-binder and wildcard arms, checked
 // exhaustive here; proc_run (see
-// emit_rt_proc for the Windows mapping) and
+// emit_rt_proc for the Windows mapping) and env_get,
+// env_has, env_set, env_unset, read_file, write_file,
+// append_file, file_exists, is_file, is_dir and
+// file_size (see the env/file runtime), and
 // arg/arg_count (see emit_rt_arg_init: the
 // GetCommandLineA string parsed with the standard
 // Windows quoting rules, so arguments proc_run quoted
@@ -180,6 +183,29 @@ let mut arg_iat_off = -1
 let mut arg_count_label = -1
 let mut arg_vec_label = -1
 let mut arg_empty_label = -1
+let mut envfile_used = 0
+let mut rt_env_get_label = -1
+let mut rt_env_has_label = -1
+let mut rt_env_set_label = -1
+let mut rt_env_unset_label = -1
+let mut rt_read_file_label = -1
+let mut rt_write_file_label = -1
+let mut rt_append_file_label = -1
+let mut rt_file_exists_label = -1
+let mut rt_is_file_label = -1
+let mut rt_is_dir_label = -1
+let mut rt_file_size_label = -1
+let mut ef_getenv_off = -1
+let mut ef_setenv_off = -1
+let mut ef_lasterr_off = -1
+let mut ef_create_off = -1
+let mut ef_read_off = -1
+let mut ef_close_off = -1
+let mut ef_attrs_off = -1
+let mut ef_size_off = -1
+let mut ef_seek_off = -1
+let mut trap_cannot_read = -1
+let mut trap_nul_pre = -1
 let mut trap_arg = -1
 let mut proc_path_label = -1
 let mut proc_nul_label = -1
@@ -3895,6 +3921,362 @@ fn emit_rt_proc() {
 // import GetCommandLineA or run this; every other
 // image is unchanged.
 
+
+// ---- env/file runtime ----
+// Selective: imports and helpers only enter programs
+// naming these builtins. Strings cross as ANSI bytes,
+// like proc_run. read_file failure is "cannot read
+// <path>" exit 2 and a NUL byte is "error: NUL byte in
+// <path>" exit 1, matching the other backends;
+// write/append failures return false. Frame: four
+// callee-saved pushes plus 120 bytes, so rsp % 16 == 0
+// before IAT calls, shadow space at +0..31, CreateFileA
+// stack arguments at +32/+40/+48, locals from +56.
+
+fn ef_prolog() {
+    emit_push(rbx)
+    emit_push(r12)
+    emit_push(r13)
+    emit_push(r14)
+    emit_sub_rsp(120)
+}
+
+fn ef_epilog() {
+    emit_add_rsp(120)
+    emit_pop(r14)
+    emit_pop(r13)
+    emit_pop(r12)
+    emit_pop(rbx)
+    emit_ret()
+}
+
+fn emit_rt_env_get() {
+    // in: rcx = name; out: rax = value or ""
+    label_define(rt_env_get_label)
+    ef_prolog()
+    emit_mov_rr(r12, rcx)
+    emit_xor_rr(rdx, rdx)
+    emit_xor_rr(r8, r8)
+    emit_call_iat(iat_label, ef_getenv_off)
+    pr_zext_eax()
+    emit_alu_rr(0x85, rax, rax)
+    let have = label_new()
+    emit_jcc(5, have)
+    emit_mov_imm32(rcx, 1)
+    emit_call_rel(rt_alloc_label)
+    ef_epilog()
+    label_define(have)
+    emit_mov_rr(r13, rax)
+    emit_mov_rr(rcx, rax)
+    emit_call_rel(rt_alloc_label)
+    emit_mov_rr(rbx, rax)
+    emit_mov_rr(rcx, r12)
+    emit_mov_rr(rdx, rbx)
+    emit_mov_rr(r8, r13)
+    emit_call_iat(iat_label, ef_getenv_off)
+    emit_mov_rr(rax, rbx)
+    ef_epilog()
+}
+
+fn emit_rt_env_has() {
+    label_define(rt_env_has_label)
+    ef_prolog()
+    emit_xor_rr(rdx, rdx)
+    emit_xor_rr(r8, r8)
+    emit_call_iat(iat_label, ef_getenv_off)
+    pr_zext_eax()
+    emit_alu_rr(0x85, rax, rax)
+    let yes = label_new()
+    emit_jcc(5, yes)
+    emit_call_iat(iat_label, ef_lasterr_off)
+    pr_zext_eax()
+    emit_alu_imm(7, rax, 203)
+    emit_setcc(5, rax)
+    emit_movzx_byte(rax, rax)
+    ef_epilog()
+    label_define(yes)
+    emit_mov_imm32(rax, 1)
+    ef_epilog()
+}
+
+fn emit_rt_env_set() {
+    // in: rcx = name, rdx = value; out: rax = bool
+    label_define(rt_env_set_label)
+    ef_prolog()
+    emit_call_iat(iat_label, ef_setenv_off)
+    pr_zext_eax()
+    ef_epilog()
+}
+
+fn emit_rt_env_unset() {
+    label_define(rt_env_unset_label)
+    ef_prolog()
+    emit_xor_rr(rdx, rdx)
+    emit_call_iat(iat_label, ef_setenv_off)
+    pr_zext_eax()
+    ef_epilog()
+}
+
+// Shared GetFileAttributesA probe: rcx = path, mode in
+// the compiler: 0 exists, 1 is_file, 2 is_dir.
+fn emit_rt_attrs(label: int, mode: int) {
+    label_define(label)
+    ef_prolog()
+    emit_call_iat(iat_label, ef_attrs_off)
+    // INVALID_FILE_ATTRIBUTES is a DWORD -1; compare
+    // eax, not the zero-extended rax.
+    emit_u8(0x83)
+    emit_u8(0xF8)
+    emit_u8(0xFF)
+    let missing = label_new()
+    emit_jcc(4, missing)
+    if mode == 0 {
+        emit_mov_imm32(rax, 1)
+    } else {
+        emit_alu_imm(4, rax, 16)
+        if mode == 2 {
+            emit_setcc(5, rax)
+        } else {
+            emit_setcc(4, rax)
+        }
+        emit_movzx_byte(rax, rax)
+    }
+    ef_epilog()
+    label_define(missing)
+    emit_xor_rr(rax, rax)
+    ef_epilog()
+}
+
+// Open helper emitted inline at each use site would
+// repeat the seven-argument setup; instead: in rcx =
+// path, rdx = access, r8 = disposition; out rax =
+// handle or -1. Share read/write/delete, no template.
+fn emit_ef_open() {
+    // CreateFileA: r9 = security attributes (NULL),
+    // disposition is the fifth argument on the stack.
+    emit_mov_store_mem(rsp, 32, r8)
+    emit_mov_imm32(r8, 7)
+    emit_xor_rr(r9, r9)
+    emit_mov_imm32(rax, 128)
+    emit_mov_store_mem(rsp, 40, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_mem(rsp, 48, rax)
+    emit_call_iat(iat_label, ef_create_off)
+}
+
+fn emit_rt_file_size() {
+    label_define(rt_file_size_label)
+    ef_prolog()
+    emit_mov_imm(rdx, -2147483648)
+    emit_mov_imm32(r8, 3)
+    emit_ef_open()
+    emit_alu_imm(7, rax, -1)
+    let bad = label_new()
+    emit_jcc(4, bad)
+    emit_mov_rr(rbx, rax)
+    emit_mov_rr(rcx, rax)
+    emit_lea_mem(rdx, rsp, 56)
+    emit_call_iat(iat_label, ef_size_off)
+    emit_mov_rr(r12, rax)
+    emit_mov_rr(rcx, rbx)
+    emit_call_iat(iat_label, ef_close_off)
+    pr_zext_eax()
+    emit_alu_rr(0x85, r12, r12)
+    emit_jcc(4, bad)
+    emit_mov_load_mem(rax, rsp, 56)
+    ef_epilog()
+    label_define(bad)
+    emit_mov_imm(rax, -1)
+    ef_epilog()
+}
+
+// Write "<pre><path>\n" to stderr and exit with code.
+// in: r12 = path; pre label/len and code are compiler
+// constants. Never returns.
+fn emit_ef_fail_naming(pre: int, pre_len: int,
+    exit_code: int) {
+    emit_lea_data(rcx, pre)
+    emit_mov_imm32(rdx, pre_len)
+    emit_mov_imm32(r8, 1)
+    emit_call_rel(rt_write_label)
+    emit_mov_rr(rcx, r12)
+    emit_call_rel(rt_strlen_label)
+    emit_mov_rr(rdx, rax)
+    emit_mov_rr(rcx, r12)
+    emit_mov_imm32(r8, 1)
+    emit_call_rel(rt_write_label)
+    emit_lea_data(rcx, nl_label)
+    emit_mov_imm32(rdx, 1)
+    emit_mov_imm32(r8, 1)
+    emit_call_rel(rt_write_label)
+    emit_mov_imm32(rcx, exit_code)
+    emit_call_iat(iat_label, 16)
+    emit_u8(0xCC)
+}
+
+fn emit_rt_read_file() {
+    // in: rcx = path; out: rax = contents
+    label_define(rt_read_file_label)
+    ef_prolog()
+    emit_mov_rr(r12, rcx)
+    emit_mov_imm(rdx, -2147483648)
+    emit_mov_imm32(r8, 3)
+    emit_ef_open()
+    emit_alu_imm(7, rax, -1)
+    let bad = label_new()
+    emit_jcc(4, bad)
+    emit_mov_rr(rbx, rax)
+    emit_mov_rr(rcx, rax)
+    emit_lea_mem(rdx, rsp, 56)
+    emit_call_iat(iat_label, ef_size_off)
+    pr_zext_eax()
+    emit_alu_rr(0x85, rax, rax)
+    emit_jcc(4, bad)
+    emit_mov_load_mem(r13, rsp, 56)
+    emit_mov_rr(rcx, r13)
+    emit_alu_imm(0, rcx, 1)
+    emit_call_rel(rt_alloc_label)
+    emit_mov_rr(r14, rax)
+    // Read loop: r13 = remaining, cursor at [rsp+64].
+    emit_mov_store_mem(rsp, 64, rax)
+    let top = label_new()
+    let done = label_new()
+    label_define(top)
+    emit_alu_rr(0x85, r13, r13)
+    emit_jcc(4, done)
+    emit_mov_rr(rcx, rbx)
+    emit_mov_load_mem(rdx, rsp, 64)
+    emit_mov_rr(r8, r13)
+    emit_lea_mem(r9, rsp, 72)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_mem(rsp, 32, rax)
+    emit_call_iat(iat_label, ef_read_off)
+    pr_zext_eax()
+    emit_alu_rr(0x85, rax, rax)
+    emit_jcc(4, bad)
+    emit_rex(false, false, false, false)
+    emit_u8(0x8B)
+    emit_modrm(2, rax, rsp)
+    emit_u8(0x24)
+    emit_u32(72)
+    emit_alu_rr(0x85, rax, rax)
+    emit_jcc(4, done)
+    emit_mov_load_mem(rcx, rsp, 64)
+    emit_alu_rr(0x01, rcx, rax)
+    emit_mov_store_mem(rsp, 64, rcx)
+    emit_alu_rr(0x29, r13, rax)
+    emit_jmp_rel(top)
+    label_define(done)
+    emit_mov_rr(rcx, rbx)
+    emit_call_iat(iat_label, ef_close_off)
+    // NUL scan over the bytes actually read: cursor
+    // end is at [rsp+64], buffer start in r14.
+    emit_mov_rr(rcx, r14)
+    let scan = label_new()
+    let clean = label_new()
+    let nul = label_new()
+    label_define(scan)
+    emit_mov_load_mem(rax, rsp, 64)
+    emit_alu_rr(0x39, rcx, rax)
+    emit_jcc(3, clean)
+    pr_load_byte(rax, rcx, 0)
+    emit_alu_rr(0x85, rax, rax)
+    emit_jcc(4, nul)
+    emit_alu_imm(0, rcx, 1)
+    emit_jmp_rel(scan)
+    label_define(nul)
+    emit_ef_fail_naming(trap_nul_pre, 19, 1)
+    label_define(clean)
+    emit_mov_rr(rax, r14)
+    ef_epilog()
+    label_define(bad)
+    emit_ef_fail_naming(trap_cannot_read, 12, 2)
+}
+
+// in: rcx = path, rdx = data; append selects
+// OPEN_ALWAYS plus seek-to-end over CREATE_ALWAYS.
+fn emit_rt_write_file(label: int, append: bool) {
+    label_define(label)
+    ef_prolog()
+    emit_mov_rr(r12, rcx)
+    emit_mov_rr(r13, rdx)
+    emit_mov_imm(rdx, 1073741824)
+    if append {
+        emit_mov_imm32(r8, 4)
+    } else {
+        emit_mov_imm32(r8, 2)
+    }
+    emit_ef_open()
+    emit_alu_imm(7, rax, -1)
+    let bad = label_new()
+    emit_jcc(4, bad)
+    emit_mov_rr(rbx, rax)
+    if append {
+        emit_mov_rr(rcx, rax)
+        emit_xor_rr(rdx, rdx)
+        emit_xor_rr(r8, r8)
+        emit_mov_imm32(r9, 2)
+        emit_call_iat(iat_label, ef_seek_off)
+        pr_zext_eax()
+        emit_alu_rr(0x85, rax, rax)
+        let seek_bad = label_new()
+        emit_jcc(4, seek_bad)
+        let seek_ok = label_new()
+        emit_jmp_rel(seek_ok)
+        label_define(seek_bad)
+        emit_mov_rr(rcx, rbx)
+        emit_call_iat(iat_label, ef_close_off)
+        emit_xor_rr(rax, rax)
+        ef_epilog()
+        label_define(seek_ok)
+    }
+    emit_mov_rr(rcx, r13)
+    emit_call_rel(rt_strlen_label)
+    emit_mov_rr(r14, rax)
+    emit_mov_store_mem(rsp, 64, r13)
+    let top = label_new()
+    let done = label_new()
+    label_define(top)
+    emit_alu_rr(0x85, r14, r14)
+    emit_jcc(4, done)
+    emit_mov_rr(rcx, rbx)
+    emit_mov_load_mem(rdx, rsp, 64)
+    emit_mov_rr(r8, r14)
+    emit_lea_mem(r9, rsp, 72)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_mem(rsp, 32, rax)
+    emit_call_iat(iat_label, 8)
+    pr_zext_eax()
+    emit_alu_rr(0x85, rax, rax)
+    let write_bad = label_new()
+    emit_jcc(4, write_bad)
+    emit_rex(false, false, false, false)
+    emit_u8(0x8B)
+    emit_modrm(2, rax, rsp)
+    emit_u8(0x24)
+    emit_u32(72)
+    emit_alu_rr(0x85, rax, rax)
+    emit_jcc(4, write_bad)
+    emit_mov_load_mem(rcx, rsp, 64)
+    emit_alu_rr(0x01, rcx, rax)
+    emit_mov_store_mem(rsp, 64, rcx)
+    emit_alu_rr(0x29, r14, rax)
+    emit_jmp_rel(top)
+    label_define(write_bad)
+    emit_mov_rr(rcx, rbx)
+    emit_call_iat(iat_label, ef_close_off)
+    emit_xor_rr(rax, rax)
+    ef_epilog()
+    label_define(done)
+    emit_mov_rr(rcx, rbx)
+    emit_call_iat(iat_label, ef_close_off)
+    emit_mov_imm32(rax, 1)
+    ef_epilog()
+    label_define(bad)
+    emit_xor_rr(rax, rax)
+    ef_epilog()
+}
+
 fn emit_rt_arg_init() {
     label_define(rt_arg_label)
     let have_src = label_new()
@@ -5613,6 +5995,74 @@ fn call_win(i: int, stmt_pos: bool) -> int {
         emit_mov_load_indexed(rax, rcx, rax, 3, 0)
         return 2
     }
+    if name == "env_get" || name == "env_has" ||
+       name == "env_unset" || name == "read_file" ||
+       name == "file_exists" || name == "is_file" ||
+       name == "is_dir" || name == "file_size" {
+        if nargs != 1 {
+            fail_win("arity " + name)
+        }
+        let t = expr_win(first_arg)
+        if t != 2 {
+            fail_win("argument type " + name)
+        }
+        emit_mov_rr(rcx, rax)
+        if name == "env_get" {
+            emit_rt_call(rt_env_get_label)
+            return 2
+        }
+        if name == "env_has" {
+            emit_rt_call(rt_env_has_label)
+            return 6
+        }
+        if name == "env_unset" {
+            emit_rt_call(rt_env_unset_label)
+            return 6
+        }
+        if name == "read_file" {
+            emit_rt_call(rt_read_file_label)
+            return 2
+        }
+        if name == "file_exists" {
+            emit_rt_call(rt_file_exists_label)
+            return 6
+        }
+        if name == "is_file" {
+            emit_rt_call(rt_is_file_label)
+            return 6
+        }
+        if name == "is_dir" {
+            emit_rt_call(rt_is_dir_label)
+            return 6
+        }
+        emit_rt_call(rt_file_size_label)
+        return 1
+    }
+    if name == "env_set" || name == "write_file" ||
+       name == "append_file" {
+        if nargs != 2 {
+            fail_win("arity " + name)
+        }
+        let t = expr_win(first_arg)
+        if t != 2 {
+            fail_win("argument type " + name)
+        }
+        lower_push(rax)
+        let t2 = expr_win(nnext[first_arg])
+        if t2 != 2 {
+            fail_win("argument type " + name)
+        }
+        emit_mov_rr(rdx, rax)
+        lower_pop(rcx)
+        if name == "env_set" {
+            emit_rt_call(rt_env_set_label)
+        } else if name == "write_file" {
+            emit_rt_call(rt_write_file_label)
+        } else {
+            emit_rt_call(rt_append_file_label)
+        }
+        return 6
+    }
     if name == "proc_run" {
         if nargs != 8 {
             fail_win("arity proc_run")
@@ -6558,6 +7008,46 @@ fn needs_arg_win() -> bool {
     return false
 }
 
+fn needs_envfile_win() -> bool {
+    let mut i = 1
+    while i < len(nkind) {
+        if nkind[i] == "call" {
+            let f = nchild[i]
+            if f >= 0 && nkind[f] == "ident" &&
+               (ntext[f] == "env_get" ||
+                ntext[f] == "env_has" ||
+                ntext[f] == "env_set" ||
+                ntext[f] == "env_unset" ||
+                ntext[f] == "read_file" ||
+                ntext[f] == "write_file" ||
+                ntext[f] == "append_file" ||
+                ntext[f] == "file_exists" ||
+                ntext[f] == "is_file" ||
+                ntext[f] == "is_dir" ||
+                ntext[f] == "file_size") {
+                return true
+            }
+        }
+        i += 1
+    }
+    return false
+}
+
+// Append a kernel32 import if absent (proc_run may
+// already carry CreateFileA and friends) and return
+// its IAT byte offset.
+fn add_import_win(name: string) -> int {
+    let mut i = 0
+    while i < len(import_names) {
+        if import_names[i] == name {
+            return 8 * i
+        }
+        i += 1
+    }
+    push(import_names, name)
+    return 8 * (len(import_names) - 1)
+}
+
 fn lower_program_win(prog: int) {
     if needs_float_win(prog) {
         splice_float_runtime_win(prog)
@@ -6598,6 +7088,22 @@ fn lower_program_win(prog: int) {
         // both call the right slot.
         push(import_names, "GetCommandLineA")
         arg_iat_off = 8 * (len(import_names) - 1)
+    }
+    if needs_envfile_win() {
+        envfile_used = 1
+        ef_getenv_off =
+            add_import_win("GetEnvironmentVariableA")
+        ef_setenv_off =
+            add_import_win("SetEnvironmentVariableA")
+        ef_lasterr_off = add_import_win("GetLastError")
+        ef_create_off = add_import_win("CreateFileA")
+        ef_read_off = add_import_win("ReadFile")
+        ef_close_off = add_import_win("CloseHandle")
+        ef_attrs_off =
+            add_import_win("GetFileAttributesA")
+        ef_size_off = add_import_win("GetFileSizeEx")
+        ef_seek_off =
+            add_import_win("SetFilePointerEx")
     }
     // .data layout: IAT, handle slots, trap messages,
     // globals, then string pool entries as lowering meets
@@ -6641,6 +7147,10 @@ fn lower_program_win(prog: int) {
         proc_path_label = pool_string("PATH")
         proc_nul_label = pool_string("NUL")
         proc_devnull_label = pool_string("/dev/null")
+    }
+    if envfile_used == 1 {
+        trap_cannot_read = pool_trap("cannot read ")
+        trap_nul_pre = pool_trap("error: NUL byte in ")
     }
     if arg_used == 1 {
         trap_arg = pool_trap("arg index out of bounds\n")
@@ -6695,6 +7205,17 @@ fn lower_program_win(prog: int) {
     rt_map_copy_label = label_new()
     rt_proc_label = label_new()
     rt_arg_label = label_new()
+    rt_env_get_label = label_new()
+    rt_env_has_label = label_new()
+    rt_env_set_label = label_new()
+    rt_env_unset_label = label_new()
+    rt_read_file_label = label_new()
+    rt_write_file_label = label_new()
+    rt_append_file_label = label_new()
+    rt_file_exists_label = label_new()
+    rt_is_file_label = label_new()
+    rt_is_dir_label = label_new()
+    rt_file_size_label = label_new()
     // Entry stub: rsp % 16 == 8 from the loader. A
     // frame register and a 48-byte frame (32 shadow
     // space plus alignment) make rsp % 16 == 0 before
@@ -6860,6 +7381,41 @@ fn lower_program_win(prog: int) {
     if arg_used == 1 {
         rt_begin = len(code)
         emit_rt_arg_init()
+        record_rt_unwind(rt_begin, len(code))
+    }
+    if envfile_used == 1 {
+        rt_begin = len(code)
+        emit_rt_env_get()
+        record_rt_unwind(rt_begin, len(code))
+        rt_begin = len(code)
+        emit_rt_env_has()
+        record_rt_unwind(rt_begin, len(code))
+        rt_begin = len(code)
+        emit_rt_env_set()
+        record_rt_unwind(rt_begin, len(code))
+        rt_begin = len(code)
+        emit_rt_env_unset()
+        record_rt_unwind(rt_begin, len(code))
+        rt_begin = len(code)
+        emit_rt_attrs(rt_file_exists_label, 0)
+        record_rt_unwind(rt_begin, len(code))
+        rt_begin = len(code)
+        emit_rt_attrs(rt_is_file_label, 1)
+        record_rt_unwind(rt_begin, len(code))
+        rt_begin = len(code)
+        emit_rt_attrs(rt_is_dir_label, 2)
+        record_rt_unwind(rt_begin, len(code))
+        rt_begin = len(code)
+        emit_rt_file_size()
+        record_rt_unwind(rt_begin, len(code))
+        rt_begin = len(code)
+        emit_rt_read_file()
+        record_rt_unwind(rt_begin, len(code))
+        rt_begin = len(code)
+        emit_rt_write_file(rt_write_file_label, false)
+        record_rt_unwind(rt_begin, len(code))
+        rt_begin = len(code)
+        emit_rt_write_file(rt_append_file_label, true)
         record_rt_unwind(rt_begin, len(code))
     }
     let mut i = nchild[prog]

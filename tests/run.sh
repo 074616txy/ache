@@ -14394,6 +14394,79 @@ PYEOF
 else
     echo "SKIP win arg structural (python3 not found)"
 fi
+# env/file builtins widen the subset the same opt-in
+# way: only programs naming them import the env/file
+# kernel32 set, appended after any proc_run/arg set
+# with duplicates shared.
+cat > "$T/ache-win-envfile.ache" <<'EOF'
+fn main() -> int {
+    print(env_has("ACHE_W6"))
+    print(env_set("ACHE_W6", "yes"))
+    print(env_get("ACHE_W6"))
+    print(write_file("w6.txt", "hello"))
+    print(append_file("w6.txt", " world"))
+    print(read_file("w6.txt"))
+    print(file_exists("w6.txt"))
+    print(is_file("w6.txt"))
+    print(is_dir("w6.txt"))
+    print(file_size("w6.txt"))
+    print(env_unset("ACHE_W6"))
+    return 0
+}
+EOF
+$TO "$T/ache-win" build --target windows-x86_64 \
+    "$T/ache-win-envfile.ache" -o "$T/ache-win-envfile.exe"
+$TO "$T/ache-win" build --target windows-x86_64 \
+    "$T/ache-win-envfile.ache" -o "$T/ache-win-envfile2.exe"
+cmp "$T/ache-win-envfile.exe" "$T/ache-win-envfile2.exe"
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-win-envfile.exe" <<'PYEOF' || { echo "FAIL win env/file structure"; exit 1; }
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+def u32(o): return struct.unpack_from("<I", d, o)[0]
+def u64(o): return struct.unpack_from("<Q", d, o)[0]
+pe = u32(0x3C); opt = pe + 24
+dirs = [(u32(opt + 112 + 8*i), u32(opt + 116 + 8*i))
+        for i in range(16)]
+secs = []
+for i in range(4):
+    so = opt + 240 + 40 * i
+    secs.append((u32(so + 8), u32(so + 12),
+                 u32(so + 16), u32(so + 20)))
+def rva_off(rva):
+    for vsize, va, raw, ptr in secs:
+        if va <= rva < va + max(vsize, raw):
+            return ptr + (rva - va)
+    raise SystemExit(f"RVA {rva:#x} unmapped")
+def cstr(rva):
+    off = rva_off(rva)
+    end = d.find(b"\0", off, off + 256)
+    return d[off:end].decode("ascii", "strict")
+off = rva_off(dirs[1][0])
+oft, stamp, fwd, name_rva, ft = \
+    struct.unpack_from("<IIIII", d, off)
+names = []
+ilt, iat = rva_off(oft), rva_off(ft)
+for j in range(32):
+    v, w = u64(ilt + 8*j), u64(iat + 8*j)
+    if w != v: raise SystemExit("ILT/IAT disagree")
+    if v == 0: break
+    names.append(cstr((v & 0x7FFFFFFF) + 2))
+want = ["GetStdHandle", "WriteFile", "ExitProcess",
+        "GetEnvironmentVariableA",
+        "SetEnvironmentVariableA", "GetLastError",
+        "CreateFileA", "ReadFile", "CloseHandle",
+        "GetFileAttributesA", "GetFileSizeEx",
+        "SetFilePointerEx"]
+if names != want:
+    raise SystemExit(f"env/file imports {names}")
+for needle in [b"cannot read ", b"error: NUL byte in "]:
+    if needle not in d:
+        raise SystemExit(f"{needle!r} not in image")
+PYEOF
+else
+    echo "SKIP win env/file structural (python3 not found)"
+fi
 echo "PASS windows target driver"
 # Mach-O writer: compiler/native/macho.ache lays out an arm64
 # macOS executable (LC_MAIN, dyld and libSystem declared, raw

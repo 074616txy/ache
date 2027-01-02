@@ -19,7 +19,7 @@ wrong machine.
 | Target | Output | Subset |
 | --- | --- | --- |
 | `linux-x86_64` | ELF64 executable | full native subset |
-| `windows-x86_64` | PE32+ executable | int/float/string/array/map/struct/enum/match/proc_run/arg/arg_count |
+| `windows-x86_64` | PE32+ executable | int/float/string/array/map/struct/enum/match/proc_run/arg/arg_count/env/file builtins |
 | `macos-arm64` | Mach-O executable, ad-hoc signed | int/float/string/array/map/struct/enum/match/proc_run/host builtins (arg, env_get, file probes) |
 | `linux-arm64` | ELF64 executable | int/string/array/map/proc_run |
 | `wasm32-wasi` | WebAssembly module (WASI preview1) | int/string/array/map |
