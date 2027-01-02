@@ -461,8 +461,10 @@ REFERENCE = {
                "starts_with/ends_with/contains, index_of, repeat, "
                "str(int), str_float(float), parse_int/parse_float.",
     "maps": "let mut m = map_new(); map_set(m, k, v); "
-            "map_get(m, k) traps on missing key; map_has, "
-            "map_len, map_keys (sorted). Values are int.",
+            "map_get(m, k) traps on missing key; "
+            "map_get_opt(m, k) -> Option[int] is Some(value) "
+            "or None; map_has, map_len, map_keys (sorted). "
+            "Values are int.",
     "arrays": "let mut xs = [1, 2]; push/pop/insert/remove_at/"
               "clear/sort/reverse; xs[i] bounds-checked; len(xs).",
     "memory": "Allocation is never freed except by the scoped "

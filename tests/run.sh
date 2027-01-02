@@ -1600,6 +1600,20 @@ mkdir -p $T/ache-difffuzz
 $TO "$T/ache-diff-fuzz" --selftest
 "$T/ache-diff-fuzz" "$SEED" $T/ache-lex $T/ache-parse $T/ache-check $T/ache-emit $T/ache-difffuzz
 echo "PASS differential fuzz"
+# adversarial optimizer differential corpus: embedded probes
+# (evaluation order, wrapping overflow, constant div/mod traps,
+# bounds traps, defer/? exits, aliasing mutation in loops,
+# inlining, recursion, float compare) built and run under both
+# the seed and the unified compiler, byte-compared. The driver
+# is Ache (tests/opt-diff.ache, built with the unified compiler
+# like tests/run.ache).
+"$T/ache-unified" build --target linux-x86_64 tests/opt-diff.ache \
+    -o "$T/ache-opt-diff" \
+    || { echo "FAIL tests/opt-diff.ache build"; exit 1; }
+mkdir -p $T/ache-optdiff
+$TO_LONG "$T/ache-opt-diff" "$SEED" "$T/ache-unified" $T/ache-optdiff \
+    || { echo "FAIL optimizer differential"; exit 1; }
+echo "PASS optimizer differential"
 printf 'struct A { b: B }\nstruct B { a: A }\nfn main() {}\n' > "$T/ache-diag-cyclic.ache"
 rc=0; "$SEED" check "$T/ache-diag-cyclic.ache" 2> "$T/ache-diag-cyclic.err" || rc=$?
 [ $rc -eq 1 ] && grep -qF "error: cyclic type definition" "$T/ache-diag-cyclic.err" || { echo "FAIL diag cyclic"; exit 1; }
@@ -1756,8 +1770,8 @@ for src in \
   'fn main() { let x: Option[int] = None print(match x { Some(v) => v, Some(w) => w, None => 0 }) }' \
   'fn main() { let x = Some print(0) }' \
   'fn main() { let x: Option[int] = None(1) print(0) }' \
-  'fn main() { let x = Some([1]) print(0) }' \
-  'fn main() { let x: Option[[int]] = None print(0) }' \
+  'fn main() { let x: Option[Option[int]] = None print(0) }' \
+  'fn main() { let x: Option[map[string,int]] = None print(0) }' \
   'fn f() -> Result[int] { return Ok(1) } fn main() { print(0) }' \
   'struct S { x: Option[int] } fn main() { print(0) }' \
   'enum E { A(Option[int]), B } fn main() { print(0) }' \
@@ -1769,6 +1783,84 @@ for src in \
   'fn main() { let x: Option[int] = None print(match x { Ok(v) => v, Err(e) => 0 }) }'; do
     printf '%s\n' "$src" > "$T/ache-option-bad.ache"
     expect_fail 1 "bad option program accepted: $src" "$SEED" check "$T/ache-option-bad.ache" 2>/dev/null
+done
+# Array payloads: Option[[int]] / Result[[int],string] and
+# friends. This postdates the seed, so the new checker, the C
+# emitter and the unified native compiler are the judges, not
+# $SEED. Constructors, annotations, parameters, returns,
+# globals, match binders, arm unification (None/Err halves
+# merge with the array half) and ? all carry the array type;
+# nested Option, struct and map payloads stay refused, and a
+# bare Some([]) is Option[[int]], so it does not fit an
+# Option[[string]] annotation.
+cat > "$T/ache-option-array.ache" <<'EOF'
+fn load(ok: bool) -> Result[[int], string] {
+    if ok { return Ok([10, 20, 30]) }
+    return Err("nope")
+}
+fn load2(ok: bool) -> Result[int, [string]] {
+    if ok { return Ok(9) }
+    return Err(["e1", "e2"])
+}
+fn names() -> Option[[string]] { return Some(["a", "bb"]) }
+fn take(o: Option[[bool]]) -> int {
+    return match o { Some(bs) => len(bs), None => 0 }
+}
+fn use_q() -> Result[[float], string] {
+    let xs = load(true)?
+    return Ok([1.5, 2.5])
+}
+fn bad_q() -> Result[[int], [string]] {
+    let v = load2(false)?
+    return Ok([v])
+}
+let g: Option[[int]] = Some([7])
+fn main() {
+    print(match load(true) { Ok(xs) => xs[0] + xs[2], Err(e) => 0 })
+    print(match load(false) { Ok(xs) => len(xs), Err(e) => len(e) })
+    print(match names() { Some(ns) => ns[1], None => "none" })
+    print(take(Some([true, false, true])))
+    print(take(None))
+    let inferred = Some([1, 2])
+    print(match inferred { Some(xs) => len(xs), None => 0 })
+    let merged = match 1 { 0 => None, _ => Some(["x", "y"]) }
+    print(match merged { Some(ns) => len(ns), None => 0 })
+    let rmerged = match 1 { 0 => Err(["e1", "e2"]), _ => Ok(3) }
+    print(match rmerged { Ok(v) => v, Err(es) => len(es) })
+    print(match use_q() { Ok(fs) => fs[1], Err(e) => 0.0 })
+    print(match bad_q() { Ok(xs) => xs[0], Err(es) => len(es) })
+    print(match g { Some(xs) => xs[0], None => 0 })
+    let mut r: Result[[int], [string]] = Err(["x"])
+    r = Ok([5, 6])
+    print(match r { Ok(xs) => xs[1], Err(es) => 0 })
+}
+EOF
+"$T/ache-check" "$T/ache-option-array.ache" > /dev/null
+"$T/ache-emit" "$T/ache-option-array.ache" > "$T/ache-option-array.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-option-array" "$T/ache-option-array.c"
+[ "$("$T/ache-option-array")" = "40
+4
+bb
+3
+0
+2
+2
+3
+2.5
+2
+7
+6" ] || { echo "FAIL option array payload output"; "$T/ache-option-array"; exit 1; }
+"$T/ache-unified" build --target linux-x86_64 "$T/ache-option-array.ache" -o "$T/ache-option-array-native"
+[ "$("$T/ache-option-array-native")" = "$("$T/ache-option-array")" ] || { echo "FAIL option array payload native output"; "$T/ache-option-array-native"; exit 1; }
+for src in \
+  'fn main() { let x: Option[[int]] = Some(["a"]); print(0) }' \
+  'fn main() { let x: Result[[int],string] = Err([1]); print(0) }' \
+  'fn main() { let x: Option[[string]] = Some([]); print(0) }' \
+  'struct P { x: int } fn main() { let x = Some(P(1)); print(0) }' \
+  'fn main() { let x = Some(map_new()); print(0) }' \
+  'fn main() { let x: Option[[int]] = Some([1]); let mut y = x; print(0) }'; do
+    printf '%s\n' "$src" > "$T/ache-option-array-bad.ache"
+    expect_fail 1 "bad option array program accepted: $src" "$T/ache-check" "$T/ache-option-array-bad.ache" 2>/dev/null
 done
 # Match arms unify with each other before any typed boundary:
 # a leading None or [] must not spell the whole match with a
@@ -6414,6 +6506,48 @@ reject "mutable alias payload construction" 'enum E { V([int]), N } fn main() { 
 reject "mutable alias field extraction" 'struct Bag { xs: [int] } fn main() { let mut b = Bag([1]); let mut xs = b.xs; push(xs, 2) }'
 reject "mutable alias match binder" 'enum E { V([int]), N } fn main() { let e = E.V([1]); let mut xs = match e { E.V(ys) => ys, E.N => [0] } push(xs, 2) }'
 reject "mutable alias call assignment" 'fn make() -> [int] { return [1] } fn main() { let mut xs = [0]; xs = make(); push(xs, 2) }'
+# A map field aliases exactly like an array field: a struct
+# holding only a map used to slip past the provenance check, so
+# an immutable struct, a parameter, a global, or a call result
+# could be rebound mutably and map_set through the alias wrote
+# into the original. The stage0 seed still accepts these, so
+# this runs the self-hosted checker directly, like the
+# copy-aggregate cases above.
+for spec in \
+    'struct Bag { m: map[string,int] } fn main() { let mut mm = map_new(); let b = Bag(mm); let mut c = b; map_set(c.m, "k", 1) }' \
+    'struct Bag { m: map[string,int] } fn main() { let mut mm = map_new(); let b = Bag(mm); let mut c = Bag(map_new()); c = b; map_set(c.m, "k", 1) }' \
+    'struct Bag { m: map[string,int] } fn f(b: Bag) -> int { let mut c = b; map_set(c.m, "k", 1); return map_len(c.m) } fn main() { print(f(Bag(map_new()))) }' \
+    'struct Bag { m: map[string,int] } fn make() -> Bag { return Bag(map_new()) } fn main() { let mut b = make(); map_set(b.m, "k", 1) }' \
+    'struct Inner { m: map[string,int] } struct Outer { inner: Inner } fn main() { let o = Outer(Inner(map_new())); let mut c = o; map_set(c.inner.m, "k", 1) }' \
+    'struct Bag { m: map[string,int] } let B = Bag(map_new()); fn main() { let mut c = B; map_set(c.m, "k", 1) }' \
+    'struct Bag { m: map[string,int] } fn main() { let m = map_new(); let mut b = Bag(m); map_set(b.m, "k", 1) }' \
+; do
+    printf '%s\n' "$spec" > "$T/ache-mapfield-alias.ache"
+    expect_fail 1 "mutable alias of map-field struct accepted: $spec" \
+        "$T/ache-check" "$T/ache-mapfield-alias.ache" 2>/dev/null
+done
+# The shared-reference ruling the docs pin: an immutable name is
+# a view that observes the owner's writes (array and map), a
+# user call result is bound immutably and copy() detaches it,
+# struct assignment is shallow (scalar fields split, container
+# fields share), and copying the fields detaches a copied
+# struct's containers.
+printf 'struct Bag { x: int, xs: [int], m: map[string,int] }\nfn make() -> [int] { return [1, 2] }\nfn main() {\n    let mut a = [1]\n    let view = a\n    push(a, 2)\n    a[0] = 9\n    print(len(view))\n    print(view[0])\n    let got = make()\n    let mut own = copy(got)\n    push(own, 3)\n    print(len(got))\n    print(len(own))\n    let mut mm = map_new()\n    map_set(mm, "k", 1)\n    let mview = mm\n    map_set(mm, "k", 7)\n    print(map_get(mview, "k"))\n    let mut b = Bag(1, a, mm)\n    let mut c = b\n    c.x = 9\n    push(c.xs, 3)\n    map_set(c.m, "j", 2)\n    print(b.x)\n    print(len(a))\n    print(map_len(mm))\n    let mut d = copy(b)\n    d.xs = copy(d.xs)\n    d.m = copy(d.m)\n    push(d.xs, 4)\n    map_set(d.m, "z", 3)\n    print(len(a))\n    print(map_len(mm))\n    print(len(d.xs))\n    print(map_len(d.m))\n}\n' > "$T/ache-alias-ruling.ache"
+"$SEED" build "$T/ache-alias-ruling.ache" -o "$T/ache-alias-ruling"
+[ "$("$T/ache-alias-ruling")" = "2
+9
+2
+3
+7
+1
+3
+2
+3
+2
+4
+3" ] || { echo "FAIL alias ruling output"; "$T/ache-alias-ruling"; exit 1; }
+"$T/ache-check" "$T/ache-alias-ruling.ache" > /dev/null \
+    || { echo "FAIL alias ruling rejected by checker"; exit 1; }
 # native backend: compiler/elf.ache encodes x86-64 itself (labels
 # with rel32 fixups), lays out an ELF64 executable around the code
 # (no cc/as/ld) and writes it with write_bytes. The demo program
@@ -7581,6 +7715,41 @@ fn main() -> int {
     }
     if mode == "count" {
         print(text_count_overlapping(input, arg(2)))
+        return 0
+    }
+    if mode == "utf8valid" {
+        print(text_utf8_valid(input))
+        return 0
+    }
+    if mode == "utf8count" {
+        print(text_utf8_count(input))
+        return 0
+    }
+    if mode == "utf8slice" {
+        print(text_utf8_slice(input, parse_int(arg(2)),
+            parse_int(arg(3))))
+        return 0
+    }
+    if mode == "utf8byteslice" {
+        print(text_utf8_byte_slice(input, parse_int(arg(2)),
+            parse_int(arg(3))))
+        return 0
+    }
+    if mode == "utf8truncate" {
+        print(text_utf8_truncate(input, parse_int(arg(2))))
+        return 0
+    }
+    if mode == "utf8boundary" {
+        print(text_utf8_boundary(input, parse_int(arg(2))))
+        return 0
+    }
+    if mode == "parse_int_opt" {
+        let r = text_parse_int_opt(input)
+        if r.ok {
+            print("ok " + str(r.value))
+        } else {
+            print("err")
+        }
         return 0
     }
     return 2

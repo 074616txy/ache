@@ -24,6 +24,7 @@
 #                       pinned so deleting it fails too>
 pass	tests/run.sh	PASS format constants
 pass	tests/run.sh	PASS differential fuzz
+pass	tests/run.sh	PASS optimizer differential
 pass	tests/run.sh	PASS read_line tty EOF cleared
 pass	tests/run.sh	PASS acheb fuzz
 pass	tests/run.sh	PASS lsp driver
@@ -88,7 +89,7 @@ pass	tests/native.ache	PASS native bool/void builtin positions (proc_run)
 pass	tests/native.ache	PASS native gcd/lcm/case/convert/parse-or/map_get_or probes (proc_run)
 pass	tests/native.ache	PASS native mkdir_all/copy_file against stage0 reference (proc_run)
 pass	tests/native.ache	PASS native last-eleven arity/kind rejections (proc_run)
-pass	tests/native.ache	PASS native builtin coverage: 141 of 141 reserved names dispatched (proc_run)
+pass	tests/native.ache	PASS native builtin coverage: 142 of 142 reserved names dispatched (proc_run)
 pass	tests/native.ache	PASS native final-twelve builtin probes (proc_run)
 pass	tests/native.ache	PASS native last-six builtin probes (proc_run)
 pass	tests/native.ache	PASS native last argument register probes (proc_run)
@@ -144,6 +145,7 @@ pass	tests/native.ache	PASS native proc_run (proc_run)
 pass	tests/native.ache	PASS native umask_set file mode (proc_run)
 pass	tests/native.ache	PASS native umask_set trap and rejections (proc_run)
 pass	tests/native.ache	PASS native symlink_create/fifo_create (proc_run)
+pass	tests/native.ache	PASS native map_get_opt (proc_run)
 pass	tests/native.ache	PASS native compiler sources match seed (proc_run)
 pass	tests/native.sh	PASS native fixed point: three identical generations
 pass	tests/native.sh	ALL NATIVE TESTS PASS
@@ -336,8 +338,8 @@ count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
 count	tests/run.ache	5	^[[:space:]]*check_emit_one\(
 count	tests/native.ache	352	^[[:space:]]*seed_reject\(
 count	tests/native.ache	25	^[[:space:]]*subset_reject\(
-count	tests/native.ache	191	^[[:space:]]*probe_out\(
-count	tests/native.ache	194	^[[:space:]]*probe_err\(
+count	tests/native.ache	192	^[[:space:]]*probe_out\(
+count	tests/native.ache	195	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
@@ -349,6 +351,8 @@ count	tests/native-reject.cases	271	^===[[:space:]]
 count	tests/platform-real.ache	11	^[[:space:]]*build_one\(target, "probe
 count	tests/platform-real.ache	11	^[[:space:]]*check_probe_run\(target, "probe
 pass	tests/diff-fuzz.ache	PASS differential fuzz (
+pass	tests/opt-diff.ache	PASS optimizer differential (
+count	tests/opt-diff.ache	121	^    probe\(
 pass	tests/diff-fuzz.ache	PASS native differential fuzz (
 pass	tests/diff-fuzz.ache	PASS differential fuzz selftest (
 pass	tests/acheb-fuzz.ache	PASS acheb fuzz (
