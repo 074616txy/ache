@@ -51,9 +51,9 @@
 //   early exit. Best effort only; see the warning above.
 // - crypto_hex_encode / crypto_hex_decode for byte arrays.
 //
-// Portability: the C backend and the linux-x86_64 native
-// backend build this file; the other native targets do not
-// support [int] parameters yet and reject it cleanly.
+// Portability: the linux-x86_64 native backend builds this
+// file; the other native targets do not support [int]
+// parameters yet and reject it cleanly.
 //
 // Errors: wrong key or nonce lengths, out-of-range bytes, bad
 // hex, an HKDF length outside 0..8160, and any authentication

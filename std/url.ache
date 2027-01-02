@@ -133,8 +133,8 @@
 // - One-shot only: a URL is held in one string, builders assemble
 //   with parts plus one join, and query accessors rescan the
 //   query each call, which is linear in its size per call.
-// - The native subset has no structs, so this file is for the
-//   C backend, like encoding.ache and time.ache.
+// - Structs are in the native subset, so this file builds
+//   with `ache build` like encoding.ache and time.ache.
 //
 // Errors: malformed URL text is a value, never a trap. Error
 // strings name the problem and carry an offset, and never echo
