@@ -1915,6 +1915,18 @@ s
 1.5
 0
 1" ] || { echo "FAIL annotated program output"; exit 1; }
+# A match whose every arm is [] has no element type either, so
+# it binds under an array annotation like the bare literal, and
+# fits typed boundaries; a scalar annotation still rejects it.
+printf 'fn names(n: int) -> [string] {\n    return match n { _ => [] }\n}\nfn main() {\n    let mut xs: [string] = match 0 {\n        0 => [],\n        _ => []\n    }\n    push(xs, "a")\n    print(xs[0])\n    print(len(names(1)))\n}\n' > "$T/ache-annot-match-empty.ache"
+check_diff "$T/ache-annot-match-empty.ache"
+emit_diff "$T/ache-annot-match-empty.ache"
+"$SEED" emit-c "$T/ache-annot-match-empty.ache" > "$T/ache-annot-match-empty.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-annot-match-empty" "$T/ache-annot-match-empty.c"
+[ "$("$T/ache-annot-match-empty")" = "a
+0" ] || { echo "FAIL match empty annotation output"; exit 1; }
+printf 'fn main() {\n    let x: int = match 0 { _ => [] }\n    print(x)\n}\n' > "$T/ache-diag-annotmatchempty.ache"
+diag_golden annotmatchempty 2:12 "$T/ache-diag-annotmatchempty.ache"
 # Annotations survive pack: info and dump read them back, and a
 # crafted module whose annotation names no type is corrupt,
 # however good its checksums are.
