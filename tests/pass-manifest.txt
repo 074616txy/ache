@@ -23,11 +23,13 @@
 #                       sub-check or unconditional skip,
 #                       pinned so deleting it fails too>
 conditional	tests/run.sh	PASS format constants	SKIP format constants
-conditional	tests/run.sh	PASS differential fuzz	SKIP differential fuzz
-conditional	tests/run.sh	PASS read_line tty EOF cleared	SKIP read_line tty
-conditional	tests/run.sh	PASS acheb fuzz	SKIP acheb fuzz
+pass	tests/run.sh	PASS differential fuzz
+pass	tests/run.sh	PASS read_line tty EOF cleared
+pass	tests/run.sh	PASS acheb fuzz
 pass	tests/run.sh	PASS lsp driver
+pass	tests/lspdriver.ache	PASS lsp framing, diagnostics, hover, symbols, formatting
 pass	tests/run.sh	PASS pkg driver
+pass	tests/pkgdriver.ache	PASS pkg manifest, vendor, lockfile, git, verify, cycle/conflict/injection rejection
 conditional	tests/run.sh	PASS vscode grammar	SKIP vscode grammar
 conditional	tests/run.sh	PASS vscode extension.js syntax	SKIP vscode extension.js syntax
 pass	tests/run.sh	PASS loader context validation
@@ -35,6 +37,7 @@ pass	tests/run.sh	PASS loader name classes
 pass	tests/run.sh	PASS loader declaration context
 pass	tests/run.sh	PASS crypto
 pass	tests/run.sh	PASS peak_rss_bytes and cpu_time_ms
+pass	tests/run.sh	PASS collections differential
 pass	tests/run.sh	PASS math differential
 pass	tests/run.sh	PASS fs differential
 pass	tests/run.sh	PASS url differential
@@ -65,29 +68,19 @@ pass	tests/run.sh	PASS compiler size
 conditional	tests/run.sh	PASS cold self-compile	SKIP cold self-compile
 pass	tests/run.sh	ALL TESTS PASS
 conditional	tests/native.sh	PASS z3 proof	SKIP z3 proof: python3 not found|SKIP z3 proof (libz3 not found)
-conditional	tests/native.sh	PASS native differential fuzz	SKIP native differential fuzz
+pass	tests/native.sh	PASS native differential fuzz
 pass	tests/native.sh	PASS native fixed point: three identical generations
-pass	tests/native.sh	PASS native struct probes against stage0 reference
-pass	tests/native.sh	PASS native match example
-pass	tests/native.sh	PASS native enums and types examples
-pass	tests/native.sh	PASS native enum/match probes against stage0 reference
-pass	tests/native.sh	PASS native float and reserved-name enum probes
-pass	tests/native.sh	PASS native string builtin probes against stage0 reference
-pass	tests/native.sh	PASS native parse_int traps
-pass	tests/native.sh	PASS native string search and shaping probes against stage0 reference
-pass	tests/native.sh	PASS native index_of_from out of bounds trap
-pass	tests/native.sh	PASS native repeat too large trap
-pass	tests/native.sh	PASS native pad/replace/fields probes against stage0 reference
-pass	tests/native.sh	PASS native pad traps
-pass	tests/native.sh	PASS native path builtins
-pass	tests/native.sh	PASS native time and abs/min/max probes against stage0 reference
-pass	tests/native.sh	PASS native array mutators
-pass	tests/native.sh	PASS native for-in shrink snapshot differential
-pass	tests/native.sh	PASS native sort/sort_strings/reverse probes against stage0 reference
-pass	tests/native.sh	PASS native env_get/env_has against stage0 reference
-pass	tests/native.sh	PASS native write_file/append_file against stage0 reference
-pass	tests/native.sh	PASS native list_dir/is_dir/mkdir against stage0 reference
-pass	tests/native.sh	PASS native list_dir open trap against stage0 reference
+pass	tests/native.ache	PASS native pad/replace/fields probes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native pad traps (proc_run)
+pass	tests/native.ache	PASS native path builtins (proc_run)
+pass	tests/native.ache	PASS native time and abs/min/max probes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native array mutators (proc_run)
+pass	tests/native.ache	PASS native for-in shrink snapshot differential (proc_run)
+pass	tests/native.ache	PASS native sort/sort_strings/reverse probes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native env_get/env_has against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native write_file/append_file against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native list_dir/is_dir/mkdir against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native list_dir open trap against stage0 reference (proc_run)
 pass	tests/native.sh	PASS native to_bytes/from_bytes against stage0 reference
 pass	tests/native.sh	PASS native from_bytes range trap against stage0 reference
 pass	tests/native.sh	PASS native stdin probes against stage0 reference
@@ -95,7 +88,7 @@ pass	tests/native.sh	PASS native bool/void builtin positions
 pass	tests/native.sh	PASS native gcd/lcm/case/convert/parse-or/map_get_or probes
 pass	tests/native.sh	PASS native mkdir_all/copy_file against stage0 reference
 pass	tests/native.sh	PASS native last-eleven arity/kind rejections
-pass	tests/native.sh	PASS native builtin coverage: 139 of 139 reserved names dispatched
+pass	tests/native.sh	PASS native builtin coverage: 141 of 141 reserved names dispatched
 pass	tests/native.sh	PASS native final-twelve builtin probes
 pass	tests/native.sh	PASS native last-six builtin probes
 pass	tests/native.sh	PASS native last argument register probes
@@ -150,6 +143,7 @@ pass	tests/native.sh	PASS native for-range past scan budget keeps slot limit
 pass	tests/native.sh	PASS native proc_run
 pass	tests/native.sh	PASS native umask_set file mode
 pass	tests/native.sh	PASS native umask_set trap and rejections
+pass	tests/native.sh	PASS native symlink_create/fifo_create
 pass	tests/native.sh	PASS native compiler sources match seed
 pass	tests/native.sh	ALL NATIVE TESTS PASS
 pass	tests/native.sh	PASS native field-chain mutation
@@ -175,6 +169,8 @@ pass	tests/run.ache	PASS check_diff minint/neg corpus (proc_run)
 pass	tests/run.ache	PASS check_diff map/eval corpus (proc_run)
 pass	tests/run.ache	PASS check_diff float/env corpus (proc_run)
 pass	tests/run.ache	PASS check_diff fs builtins corpus (proc_run)
+pass	tests/run.ache	PASS check_diff named mid corpus (proc_run)
+pass	tests/run.ache	PASS check_diff float/arena corpus (proc_run)
 pass	tests/run.ache	PASS source modules (proc_run)
 pass	tests/run.ache	PASS deep nesting rejection (proc_run)
 pass	tests/run.ache	PASS check_diff named early corpus (proc_run)
@@ -196,7 +192,7 @@ pass	tests/run.ache	PASS emit_diff sep corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff greedy corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff tail corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff map/string corpus (proc_run)
-pass	tests/run.ache	PASS emit_diff fs/sort corpus (proc_run)
+pass	tests/run.ache	PASS check_diff/emit_diff fs/sort corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff field/string corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff arena/literal corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff std driver corpus (proc_run)
@@ -289,6 +285,16 @@ pass	tests/native.ache	PASS native channel rejection (proc_run)
 pass	tests/native.ache	PASS native future rejection (proc_run)
 pass	tests/native.ache	PASS native float runtime name rejections (proc_run)
 pass	tests/native.ache	PASS native copy struct and enum (proc_run)
+pass	tests/native.ache	PASS native struct probes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native match example (proc_run)
+pass	tests/native.ache	PASS native enums and types examples (proc_run)
+pass	tests/native.ache	PASS native enum/match probes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native float and reserved-name enum probes (proc_run)
+pass	tests/native.ache	PASS native string builtin probes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native parse_int traps (proc_run)
+pass	tests/native.ache	PASS native string search and shaping probes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native index_of_from out of bounds trap (proc_run)
+pass	tests/native.ache	PASS native repeat too large trap (proc_run)
 pass	tests/native.ache	PASS tests/native.ache shadow checks
 pass	tests/platform-real.ache	PASS platform-real probe builds
 conditional	tests/platform-real.ache	PASS platform-real execution (recursion, array, map, exit code)	SKIP macos-arm64 execution|SKIP windows-x86_64 execution|SKIP linux-arm64 execution|SKIP platform-real: no requested target
@@ -319,22 +325,27 @@ skip	tests/run.sh	1	SKIP native suite
 skip	tests/run.sh	1	SKIP sanitizer
 skip	tests/native.sh	1	SKIP native: Linux x86-64 required
 skip	tests/platform-real.ache	3	SKIP
-count	tests/run.ache	396	^[[:space:]]*add_reject\(
-count	tests/run.ache	34	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )?check_diff_source\(
+count	tests/run.ache	406	^[[:space:]]*add_reject\(
+count	tests/run.ache	68	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )?check_diff_source\(
 count	tests/run.ache	22	^[[:space:]]*expect_seed\(
 count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
-count	tests/run.ache	4	^[[:space:]]*check_emit_one\(
+count	tests/run.ache	5	^[[:space:]]*check_emit_one\(
 count	tests/native.ache	295	^[[:space:]]*seed_reject\(
 count	tests/native.ache	25	^[[:space:]]*subset_reject\(
-count	tests/native.ache	72	^[[:space:]]*probe_out\(
-count	tests/native.ache	72	^[[:space:]]*probe_err\(
+count	tests/native.ache	147	^[[:space:]]*probe_out\(
+count	tests/native.ache	147	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
-count	tests/run.sh	336	^[[:space:]]*check_diff[[:space:]]
+count	tests/run.sh	107	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	79	^[[:space:]]*diag_golden\(
 count	tests/native.sh	34	^run_probe[[:space:]]
-count	tests/native.sh	77	^[a-z_]+_(probe|reject|trap)[[:space:]]
+count	tests/native.sh	38	^[a-z_]+_(probe|reject|trap)[[:space:]]
 count	tests/native.sh	11	^[[:space:]]*seed_reject[[:space:]]
 count	tests/native-reject.cases	271	^===[[:space:]]
 count	tests/platform-real.ache	11	^[[:space:]]*build_one\(target, "probe
 count	tests/platform-real.ache	11	^[[:space:]]*check_probe_run\(target, "probe
+pass	tests/diff-fuzz.ache	PASS differential fuzz (
+pass	tests/diff-fuzz.ache	PASS native differential fuzz (
+pass	tests/diff-fuzz.ache	PASS differential fuzz selftest (
+pass	tests/acheb-fuzz.ache	PASS acheb fuzz (
+pass	tests/acheb-fuzz.ache	PASS acheb fuzz selftest (

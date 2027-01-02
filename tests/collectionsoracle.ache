@@ -1,0 +1,1580 @@
+// Oracle for the std/collections.ache differential, written
+// in Ache: run the collections driver (std/collections.ache
+// plus the op-script main in tests/run.sh) once per case and
+// compare every printed line exactly. This replaces the
+// python3 heredoc that used to generate seeded random op
+// scripts and diff them against collections.deque, heapq
+// (with a sequence counter, pinning FIFO ties), an
+// OrderedDict LRU model, a reference union-find (partition
+// only; root identity is implementation-defined) and Python
+// int as a bitset.
+//
+// The seeded scripts are reproduced deterministically: the
+// MT19937 below is Python's random.Random seeding and
+// generation (init_by_array, random(), _randbelow-based
+// randrange/choice) reimplemented from the algorithm, and
+// each structure is modelled naively here (plain arrays,
+// linear scans, sorted drains) without calling
+// std/collections, so the oracle cannot agree with the
+// library by construction. The divergences stay pinned
+// exactly as the heredoc had them: deque index/remove
+// report absence as -1/false, priority ties are FIFO,
+// bitset invert is width-bounded, and empty-pop style
+// programmer errors trap, one process each in the trap
+// table. To keep the reproduction honest, every generated
+// mode, label, op and expected line (plus the trap names)
+// is folded into two rolling digests whose values are
+// pinned below from the Python original at port time: if
+// the generator or a model here drifts from what Python
+// produced, the digest check fails even when the driver
+// happens to agree with the drifted expectation. A behavior
+// change in the library likewise fails here until the pin
+// is updated on purpose.
+//
+// Usage: collectionsoracle DRIVER SCRATCH-DIR
+// Prints "collections differential: N cases, M failures"
+// and exits 1 when M is nonzero. Usage errors exit 2.
+// proc_run postdates the stage0 seed, so run.sh builds
+// this with the unified compiler, like tests/run.ache.
+
+let mut driver = ""
+let mut scratch = ""
+let mut total = 0
+let mut fails = 0
+let mut digest1 = 0
+let mut digest2 = 0
+let mut ops: [string] = []
+let mut want: [string] = []
+
+fn digest_str(s: string) {
+    let mut i = 0
+    while i < len(s) {
+        let b = byte_at(s, i)
+        digest1 = (digest1 * 31 + b + 1) % 1000000007
+        digest2 = (digest2 * 37 + b + 1) % 998244353
+        i += 1
+    }
+    digest1 = (digest1 * 31 + 11) % 1000000007
+    digest2 = (digest2 * 37 + 11) % 998244353
+}
+
+fn vis(s: string) -> string {
+    let mut t = replace(s, "\n", "\\n")
+    if len(t) > 160 {
+        t = slice(t, 0, 160) + "..."
+    }
+    return t
+}
+
+fn run_script(mode: string, label: string) {
+    total += 1
+    digest_str(mode)
+    digest_str(label)
+    for op in ops {
+        digest_str(op)
+    }
+    for w in want {
+        digest_str(w)
+    }
+    write_file(scratch + "/collectionsoracle.in",
+        join(ops, "\n") + "\n")
+    let rc = proc_run([driver, mode],
+        scratch + "/collectionsoracle.in",
+        scratch + "/collectionsoracle.out",
+        scratch + "/collectionsoracle.err", "", [], 30000, 0)
+    let got = read_file(scratch + "/collectionsoracle.out")
+    let err = read_file(scratch + "/collectionsoracle.err")
+    let want_text = join(want, "\n") + "\n"
+    if rc != 0 || len(err) != 0 || got != want_text {
+        fails += 1
+        print("FAIL collections " + mode + " " + label +
+            " rc=" + str(rc) + " err [" + vis(err) + "]")
+        let got_lines = split(got, "\n")
+        let mut i = 0
+        let mut shown = 0
+        while i < len(want) && shown == 0 {
+            let mut g = "<missing>"
+            if i < len(got_lines) {
+                g = got_lines[i]
+            }
+            if g != want[i] {
+                let mut op = "?"
+                if i < len(ops) {
+                    op = ops[i]
+                }
+                print("  op " + str(i) + " [" + op +
+                    "] want [" + vis(want[i]) + "] got [" +
+                    vis(g) + "]")
+                shown = 1
+            }
+            i += 1
+        }
+        if shown == 0 {
+            print("  want [" + vis(want_text) + "] got [" +
+                vis(got) + "]")
+        }
+    }
+}
+
+fn run_trap(name: string) {
+    total += 1
+    digest_str("trap")
+    digest_str(name)
+    write_file(scratch + "/collectionsoracle.in", "")
+    let rc = proc_run([driver, "trap", name],
+        scratch + "/collectionsoracle.in",
+        scratch + "/collectionsoracle.out",
+        scratch + "/collectionsoracle.err", "", [], 30000, 0)
+    let got = read_file(scratch + "/collectionsoracle.out")
+    let err = read_file(scratch + "/collectionsoracle.err")
+    if rc != 1 || len(err) == 0 || len(got) != 0 {
+        fails += 1
+        print("FAIL collections trap " + name + " rc=" +
+            str(rc) + " out [" + vis(got) + "] err [" +
+            vis(err) + "]")
+    }
+}
+
+fn record(op: string, line: string) {
+    push(ops, op)
+    push(want, line)
+}
+
+fn reset_script() {
+    ops = []
+    want = []
+}
+
+// ---- Python random.Random reproduction (MT19937) ----
+// State words are kept in 0..4294967295 in signed ints, so
+// right shifts are logical and the seeding multiplies stay
+// below 2^63.
+
+let mut mt: [int] = []
+let mut mt_index = 624
+
+fn mt_init_genrand(seed: int) {
+    mt = []
+    push(mt, seed & 4294967295)
+    let mut i = 1
+    while i < 624 {
+        let prev = mt[i - 1]
+        push(mt, (1812433253 * (prev ^ (prev >> 30)) + i) &
+            4294967295)
+        i += 1
+    }
+    mt_index = 624
+}
+
+fn mt_seed(seed: int) {
+    // random.Random(int) seeds via init_by_array over the
+    // little-endian 32-bit chunks; every seed here fits in
+    // one chunk.
+    mt_init_genrand(19650218)
+    let mut i = 1
+    let mut j = 0
+    let mut k = 624
+    while k > 0 {
+        let prev = mt[i - 1]
+        mt[i] = ((mt[i] ^ ((prev ^ (prev >> 30)) * 1664525)) +
+            seed + j) & 4294967295
+        i += 1
+        j += 1
+        if i >= 624 {
+            mt[0] = mt[623]
+            i = 1
+        }
+        if j >= 1 {
+            j = 0
+        }
+        k -= 1
+    }
+    k = 623
+    while k > 0 {
+        let prev = mt[i - 1]
+        mt[i] = ((mt[i] ^ ((prev ^ (prev >> 30)) * 1566083941)) -
+            i) & 4294967295
+        i += 1
+        if i >= 624 {
+            mt[0] = mt[623]
+            i = 1
+        }
+        k -= 1
+    }
+    mt[0] = 2147483648
+    mt_index = 624
+}
+
+fn mt_next() -> int {
+    if mt_index >= 624 {
+        let mut i = 0
+        while i < 624 {
+            let y = (mt[i] & 2147483648) |
+                (mt[(i + 1) % 624] & 2147483647)
+            let mut v = mt[(i + 397) % 624] ^ (y >> 1)
+            if (y & 1) == 1 {
+                v = v ^ 2567483615
+            }
+            mt[i] = v & 4294967295
+            i += 1
+        }
+        mt_index = 0
+    }
+    let mut y = mt[mt_index]
+    mt_index += 1
+    y = y ^ (y >> 11)
+    y = y ^ ((y << 7) & 2636928640)
+    y = y ^ ((y << 15) & 4022730752)
+    y = y ^ (y >> 18)
+    return y & 4294967295
+}
+
+fn rng_random() -> float {
+    let a = mt_next() >> 5
+    let b = mt_next() >> 6
+    return (a * 67108864.0 + b) / 9007199254740992.0
+}
+
+fn rng_below(n: int) -> int {
+    // _randbelow: draw bit_length(n) bits until below n.
+    let mut bits = 0
+    let mut t = n
+    while t > 0 {
+        bits += 1
+        t = t >> 1
+    }
+    while true {
+        let r = mt_next() >> (32 - bits)
+        if r < n {
+            return r
+        }
+    }
+    return 0
+}
+
+fn rng_range(lo: int, hi: int) -> int {
+    return lo + rng_below(hi - lo)
+}
+
+// ---- small array helpers (pure; models keep globals) ----
+
+fn ints_snap(xs: [int]) -> string {
+    let mut parts: [string] = []
+    for x in xs {
+        push(parts, str(x))
+    }
+    return "[" + join(parts, " ") + "]"
+}
+
+fn strs_snap(xs: [string]) -> string {
+    return "[" + join(xs, " ") + "]"
+}
+
+fn ints_copy(xs: [int]) -> [int] {
+    let mut out: [int] = []
+    for x in xs {
+        push(out, x)
+    }
+    return out
+}
+
+// ---- deque (int) model ----
+
+let mut dq: [int] = []
+let mut dq_max = -1
+
+
+fn dq_drop_first() {
+    let mut i = 0
+    while i + 1 < len(dq) {
+        dq[i] = dq[i + 1]
+        i += 1
+    }
+    let dropped = pop(dq)
+}
+
+fn dq_drop_last() {
+    let dropped = pop(dq)
+}
+
+fn dq_insert(at: int, v: int) {
+    push(dq, 0)
+    let mut i = len(dq) - 1
+    while i > at {
+        dq[i] = dq[i - 1]
+        i -= 1
+    }
+    dq[at] = v
+}
+
+fn dq_remove(at: int) {
+    let mut i = at
+    while i + 1 < len(dq) {
+        dq[i] = dq[i + 1]
+        i += 1
+    }
+    let dropped = pop(dq)
+}
+
+fn dq_append(v: int) {
+    if dq_max == 0 {
+        return
+    }
+    if dq_max > 0 && len(dq) >= dq_max {
+        dq_drop_first()
+    }
+    push(dq, v)
+}
+
+fn dq_appendleft(v: int) {
+    if dq_max == 0 {
+        return
+    }
+    if dq_max > 0 && len(dq) >= dq_max {
+        dq_drop_last()
+    }
+    dq_insert(0, v)
+}
+
+fn dq_rotate(k: int) {
+    let n = len(dq)
+    if n == 0 {
+        return
+    }
+    let mut kk = k % n
+    if kk < 0 {
+        kk += n
+    }
+    let mut out: [int] = []
+    let mut i = 0
+    while i < n {
+        push(out, dq[(i - kk + n) % n])
+        i += 1
+    }
+    dq = out
+}
+
+fn dq_index_of(v: int) -> int {
+    let mut i = 0
+    while i < len(dq) {
+        if dq[i] == v {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn deque_random(seed: int, maxlen: int, label: string) {
+    mt_seed(seed)
+    reset_script()
+    dq = []
+    dq_max = maxlen
+    record("init " + str(maxlen), "- []")
+    let mut step = 0
+    while step < 200 {
+        let r = rng_random()
+        let mut ret = "-"
+        let mut op = ""
+        if r < 0.30 {
+            let v = rng_below(10)
+            op = "append " + str(v)
+            dq_append(v)
+        } else if r < 0.50 {
+            let v = rng_below(10)
+            op = "appendleft " + str(v)
+            dq_appendleft(v)
+        } else if r < 0.62 {
+            op = "pop"
+            if len(dq) == 0 {
+                ret = "ERR"
+            } else {
+                ret = str(dq[len(dq) - 1])
+                dq_drop_last()
+            }
+        } else if r < 0.74 {
+            op = "popleft"
+            if len(dq) == 0 {
+                ret = "ERR"
+            } else {
+                ret = str(dq[0])
+                dq_drop_first()
+            }
+        } else if r < 0.78 {
+            let k = rng_range(-7, 8)
+            op = "rotate " + str(k)
+            dq_rotate(k)
+        } else if r < 0.81 {
+            op = "reverse"
+            let mut out: [int] = []
+            let mut i = len(dq) - 1
+            while i >= 0 {
+                push(out, dq[i])
+                i -= 1
+            }
+            dq = out
+        } else if r < 0.85 {
+            let v = rng_below(10)
+            op = "index " + str(v)
+            ret = str(dq_index_of(v))
+        } else if r < 0.88 {
+            let v = rng_below(10)
+            op = "count " + str(v)
+            let mut c = 0
+            for x in dq {
+                if x == v {
+                    c += 1
+                }
+            }
+            ret = str(c)
+        } else if r < 0.92 {
+            let v = rng_below(10)
+            op = "remove " + str(v)
+            let at = dq_index_of(v)
+            if at >= 0 {
+                dq_remove(at)
+                ret = "1"
+            } else {
+                ret = "0"
+            }
+        } else if r < 0.95 {
+            let i = rng_range(-len(dq) - 2, len(dq) + 3)
+            let v = rng_below(10)
+            op = "insert " + str(i) + " " + str(v)
+            if maxlen >= 0 && len(dq) >= maxlen {
+                ret = "ERR"
+            } else {
+                let mut at = i
+                if at < 0 {
+                    at += len(dq)
+                }
+                if at < 0 {
+                    at = 0
+                }
+                if at > len(dq) {
+                    at = len(dq)
+                }
+                dq_insert(at, v)
+            }
+        } else if r < 0.97 {
+            let i = rng_range(-len(dq) - 2, len(dq) + 2)
+            op = "get " + str(i)
+            let mut at = i
+            if at < 0 {
+                at += len(dq)
+            }
+            if at < 0 || at >= len(dq) {
+                ret = "ERR"
+            } else {
+                ret = str(dq[at])
+            }
+        } else if r < 0.98 {
+            op = "extend_self"
+            let snapshot = ints_copy(dq)
+            for v in snapshot {
+                dq_append(v)
+            }
+        } else if r < 0.99 {
+            op = "extendleft_self"
+            let snapshot = ints_copy(dq)
+            for v in snapshot {
+                dq_appendleft(v)
+            }
+        } else {
+            op = "copy_eq"
+            ret = "1"
+        }
+        record(op, ret + " " + ints_snap(dq))
+        step += 1
+    }
+    record("clear", "- []")
+    run_script("deque", label)
+}
+
+fn deque_hand() {
+    reset_script()
+    dq = []
+    dq_max = -1
+    record("init -1", "- []")
+    let mut i = 0
+    while i < 20 {
+        dq_append(i)
+        record("append " + str(i), "- " + ints_snap(dq))
+        i += 1
+    }
+    i = 0
+    while i < 15 {
+        let v = dq[0]
+        dq_drop_first()
+        record("popleft", str(v) + " " + ints_snap(dq))
+        i += 1
+    }
+    i = 20
+    while i < 40 {
+        dq_append(i)
+        record("append " + str(i), "- " + ints_snap(dq))
+        i += 1
+    }
+    dq_rotate(9223372036854775807)
+    record("rotate 9223372036854775807",
+        "- " + ints_snap(dq))
+    dq_rotate(-9223372036854775807 - 1)
+    record("rotate -9223372036854775808",
+        "- " + ints_snap(dq))
+    record("get -1",
+        str(dq[len(dq) - 1]) + " " + ints_snap(dq))
+    record("get 0", str(dq[0]) + " " + ints_snap(dq))
+    dq_insert(0, 99)
+    record("insert -100 99", "- " + ints_snap(dq))
+    dq_insert(len(dq), 98)
+    record("insert 100 98", "- " + ints_snap(dq))
+    record("index 99",
+        str(dq_index_of(99)) + " " + ints_snap(dq))
+    dq_remove(dq_index_of(99))
+    record("remove 99", "1 " + ints_snap(dq))
+    record("copy_eq", "1 " + ints_snap(dq))
+    run_script("deque", "hand-wrap")
+}
+
+fn deque_self(maxlen: int, seq: [int], ext: string) {
+    reset_script()
+    dq = []
+    dq_max = maxlen
+    record("init " + str(maxlen), "- []")
+    for v in seq {
+        dq_append(v)
+        record("append " + str(v), "- " + ints_snap(dq))
+    }
+    let snapshot = ints_copy(dq)
+    if ext == "extend_self" {
+        for v in snapshot {
+            dq_append(v)
+        }
+    } else {
+        for v in snapshot {
+            dq_appendleft(v)
+        }
+    }
+    record(ext, "- " + ints_snap(dq))
+    run_script("deque",
+        "self-" + ext + "-" + str(maxlen))
+}
+
+// ---- deque (string) model ----
+
+let mut dqs: [string] = []
+let mut dqs_max = -1
+
+
+fn dqs_drop_first() {
+    let mut i = 0
+    while i + 1 < len(dqs) {
+        dqs[i] = dqs[i + 1]
+        i += 1
+    }
+    let dropped = pop(dqs)
+}
+
+fn dqs_drop_last() {
+    let dropped = pop(dqs)
+}
+
+fn dqs_remove(at: int) {
+    let mut i = at
+    while i + 1 < len(dqs) {
+        dqs[i] = dqs[i + 1]
+        i += 1
+    }
+    let dropped = pop(dqs)
+}
+
+fn dqs_append(v: string) {
+    if dqs_max == 0 {
+        return
+    }
+    if dqs_max > 0 && len(dqs) >= dqs_max {
+        dqs_drop_first()
+    }
+    push(dqs, v)
+}
+
+fn dqs_appendleft(v: string) {
+    if dqs_max == 0 {
+        return
+    }
+    if dqs_max > 0 && len(dqs) >= dqs_max {
+        dqs_drop_last()
+    }
+    let mut out: [string] = [v]
+    for x in dqs {
+        push(out, x)
+    }
+    dqs = out
+}
+
+fn dqs_index_of(v: string) -> int {
+    let mut i = 0
+    while i < len(dqs) {
+        if dqs[i] == v {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn deque_str_random(seed: int, maxlen: int,
+        label: string) {
+    mt_seed(seed)
+    reset_script()
+    dqs = []
+    dqs_max = maxlen
+    let pool = ["a", "bb", "ccc", "a", "x"]
+    record("init " + str(maxlen), "- []")
+    let mut step = 0
+    while step < 150 {
+        let r = rng_random()
+        let mut ret = "-"
+        let mut op = ""
+        if r < 0.35 {
+            let v = pool[rng_below(5)]
+            op = "append " + v
+            dqs_append(v)
+        } else if r < 0.55 {
+            let v = pool[rng_below(5)]
+            op = "appendleft " + v
+            dqs_appendleft(v)
+        } else if r < 0.70 {
+            op = "pop"
+            if len(dqs) == 0 {
+                ret = "ERR"
+            } else {
+                ret = dqs[len(dqs) - 1]
+                dqs_drop_last()
+            }
+        } else if r < 0.85 {
+            op = "popleft"
+            if len(dqs) == 0 {
+                ret = "ERR"
+            } else {
+                ret = dqs[0]
+                dqs_drop_first()
+            }
+        } else if r < 0.90 {
+            let k = rng_range(-5, 6)
+            op = "rotate " + str(k)
+            let n = len(dqs)
+            if n > 0 {
+                let mut kk = k % n
+                if kk < 0 {
+                    kk += n
+                }
+                let mut out: [string] = []
+                let mut i = 0
+                while i < n {
+                    push(out, dqs[(i - kk + n) % n])
+                    i += 1
+                }
+                dqs = out
+            }
+        } else if r < 0.95 {
+            let v = pool[rng_below(5)]
+            op = "index " + v
+            ret = str(dqs_index_of(v))
+        } else {
+            let v = pool[rng_below(5)]
+            op = "remove " + v
+            let at = dqs_index_of(v)
+            if at >= 0 {
+                dqs_remove(at)
+                ret = "1"
+            } else {
+                ret = "0"
+            }
+        }
+        record(op, ret + " " + strs_snap(dqs))
+        step += 1
+    }
+    run_script("deque_str", label)
+}
+
+// ---- heap (int) model: a multiset; only len, peek, pop
+// order and drain order are observable ----
+
+let mut heap_xs: [int] = []
+
+fn heap_min_at() -> int {
+    let mut at = 0
+    let mut i = 1
+    while i < len(heap_xs) {
+        if heap_xs[i] < heap_xs[at] {
+            at = i
+        }
+        i += 1
+    }
+    return at
+}
+
+fn heap_pop_min() -> int {
+    let at = heap_min_at()
+    let v = heap_xs[at]
+    let mut i = at
+    while i + 1 < len(heap_xs) {
+        heap_xs[i] = heap_xs[i + 1]
+        i += 1
+    }
+    let dropped = pop(heap_xs)
+    return v
+}
+
+fn heap_line(ret: string) -> string {
+    if len(heap_xs) == 0 {
+        return ret + " len=0"
+    }
+    return ret + " len=" + str(len(heap_xs)) + " peek=" +
+        str(heap_xs[heap_min_at()])
+}
+
+fn heap_random(seed: int, label: string) {
+    mt_seed(seed)
+    reset_script()
+    heap_xs = []
+    record("init", "- len=0")
+    let mut i = 0
+    while i < 200 {
+        let r = rng_random()
+        if r < 0.15 {
+            let burst = rng_range(1, 8)
+            let mut b = 0
+            while b < burst {
+                let v = rng_range(-5, 20)
+                push(heap_xs, v)
+                record("load " + str(v),
+                    "- len=" + str(len(heap_xs)))
+                i += 1
+                b += 1
+            }
+            record("heapify", heap_line("-"))
+            i += 1
+        } else if r < 0.55 {
+            // The choice list is built first, so the
+            // randrange draw happens either way.
+            let drawn = rng_range(-5, 20)
+            let pick = rng_below(4)
+            let mut v = drawn
+            if pick == 1 {
+                v = -9223372036854775807 - 1
+            } else if pick == 2 {
+                v = 9223372036854775807
+            } else if pick == 3 {
+                v = 0
+            }
+            push(heap_xs, v)
+            record("push " + str(v), heap_line("-"))
+            i += 1
+        } else if r < 0.75 {
+            if len(heap_xs) == 0 {
+                record("pop", "ERR len=0")
+            } else {
+                let v = heap_pop_min()
+                record("pop", heap_line(str(v)))
+            }
+            i += 1
+        } else if r < 0.85 {
+            let v = rng_range(-5, 20)
+            push(heap_xs, v)
+            let out = heap_pop_min()
+            record("pushpop " + str(v), heap_line(str(out)))
+            i += 1
+        } else if r < 0.95 {
+            let v = rng_range(-5, 20)
+            if len(heap_xs) == 0 {
+                record("replace " + str(v), "ERR len=0")
+            } else {
+                let out = heap_pop_min()
+                push(heap_xs, v)
+                record("replace " + str(v),
+                    heap_line(str(out)))
+            }
+            i += 1
+        } else {
+            heap_xs = []
+            record("clear", "- len=0")
+            i += 1
+        }
+    }
+    let mut drained: [int] = []
+    while len(heap_xs) > 0 {
+        push(drained, heap_pop_min())
+    }
+    record("drain", ints_snap(drained) + " len=0")
+    run_script("heap", label)
+}
+
+// ---- priority queue model: entries ordered by
+// (priority, sequence), so equal priorities pop FIFO ----
+
+let mut pq_p: [int] = []
+let mut pq_seq: [int] = []
+let mut pq_item: [string] = []
+let mut pq_next = 0
+
+fn pq_min_at() -> int {
+    let mut at = 0
+    let mut i = 1
+    while i < len(pq_p) {
+        if pq_p[i] < pq_p[at] ||
+                (pq_p[i] == pq_p[at] &&
+                pq_seq[i] < pq_seq[at]) {
+            at = i
+        }
+        i += 1
+    }
+    return at
+}
+
+fn pq_entry(at: int) -> string {
+    return str(pq_p[at]) + ":" + pq_item[at]
+}
+
+fn pq_line(ret: string) -> string {
+    if len(pq_p) == 0 {
+        return ret + " len=0"
+    }
+    return ret + " len=" + str(len(pq_p)) + " peek=" +
+        pq_entry(pq_min_at())
+}
+
+fn pq_remove_at(at: int) {
+    let mut i = at
+    while i + 1 < len(pq_p) {
+        pq_p[i] = pq_p[i + 1]
+        pq_seq[i] = pq_seq[i + 1]
+        pq_item[i] = pq_item[i + 1]
+        i += 1
+    }
+    let dropped_p = pop(pq_p)
+    let dropped_s = pop(pq_seq)
+    let dropped_i = pop(pq_item)
+}
+
+fn pq_add(p: int, item: string) {
+    push(pq_p, p)
+    push(pq_seq, pq_next)
+    push(pq_item, item)
+    pq_next += 1
+}
+
+fn pq_pop_min() -> string {
+    let at = pq_min_at()
+    let out = pq_entry(at)
+    pq_remove_at(at)
+    return out
+}
+
+fn pq_random(seed: int, label: string) {
+    mt_seed(seed)
+    reset_script()
+    pq_p = []
+    pq_seq = []
+    pq_item = []
+    pq_next = 0
+    let letters = ["a", "b", "c", "d", "e", "f"]
+    record("init", "- len=0")
+    let mut i = 0
+    while i < 200 {
+        let r = rng_random()
+        if r < 0.15 {
+            let burst = rng_range(1, 8)
+            let mut b = 0
+            while b < burst {
+                let p = rng_below(4)
+                let it = letters[rng_below(6)]
+                pq_add(p, it)
+                record("load " + str(p) + " " + it,
+                    "- len=" + str(len(pq_p)))
+                i += 1
+                b += 1
+            }
+            record("heapify", pq_line("-"))
+            i += 1
+        } else if r < 0.55 {
+            let p = rng_below(4)
+            let it = letters[rng_below(6)]
+            pq_add(p, it)
+            record("push " + str(p) + " " + it, pq_line("-"))
+            i += 1
+        } else if r < 0.75 {
+            if len(pq_p) == 0 {
+                record("pop", "ERR len=0")
+            } else {
+                let out = pq_pop_min()
+                record("pop", pq_line(out))
+            }
+            i += 1
+        } else if r < 0.85 {
+            let p = rng_below(4)
+            let it = letters[rng_below(6)]
+            pq_add(p, it)
+            let out = pq_pop_min()
+            record("pushpop " + str(p) + " " + it,
+                pq_line(out))
+            i += 1
+        } else if r < 0.95 {
+            let p = rng_below(4)
+            let it = letters[rng_below(6)]
+            if len(pq_p) == 0 {
+                record("replace " + str(p) + " " + it,
+                    "ERR len=0")
+            } else {
+                let out = pq_pop_min()
+                pq_add(p, it)
+                record("replace " + str(p) + " " + it,
+                    pq_line(out))
+            }
+            i += 1
+        } else {
+            pq_p = []
+            pq_seq = []
+            pq_item = []
+            pq_next = 0
+            record("clear", "- len=0")
+            i += 1
+        }
+    }
+    let mut drained: [string] = []
+    while len(pq_p) > 0 {
+        push(drained, pq_pop_min())
+    }
+    record("drain", strs_snap(drained) + " len=0")
+    run_script("pq", label)
+}
+
+// ---- union-find model: the snapshot is the partition,
+// groups ordered by smallest member ----
+
+let mut uf_p: [int] = []
+let mut uf_s: [int] = []
+let mut uf_c = 0
+
+fn uf_reset(n: int) {
+    uf_p = []
+    uf_s = []
+    let mut i = 0
+    while i < n {
+        push(uf_p, i)
+        push(uf_s, 1)
+        i += 1
+    }
+    uf_c = n
+}
+
+fn uf_find(x: int) -> int {
+    if x < 0 || x >= len(uf_p) {
+        return -1
+    }
+    let mut root = x
+    while uf_p[root] != root {
+        root = uf_p[root]
+    }
+    let mut cur = x
+    while uf_p[cur] != root {
+        let nxt = uf_p[cur]
+        uf_p[cur] = root
+        cur = nxt
+    }
+    return root
+}
+
+fn uf_union(a: int, b: int) -> int {
+    if a < 0 || a >= len(uf_p) || b < 0 || b >= len(uf_p) {
+        return 0
+    }
+    let mut ra = uf_find(a)
+    let mut rb = uf_find(b)
+    if ra == rb {
+        return 0
+    }
+    if uf_s[ra] < uf_s[rb] ||
+            (uf_s[ra] == uf_s[rb] && rb < ra) {
+        let t = ra
+        ra = rb
+        rb = t
+    }
+    uf_p[rb] = ra
+    uf_s[ra] += uf_s[rb]
+    uf_s[rb] = 0
+    uf_c -= 1
+    return 1
+}
+
+fn uf_snap() -> string {
+    let mut seen: [int] = []
+    let mut i = 0
+    while i < len(uf_p) {
+        push(seen, 0)
+        i += 1
+    }
+    let mut parts: [string] = []
+    i = 0
+    while i < len(uf_p) {
+        if seen[i] == 0 {
+            let root = uf_find(i)
+            let mut members: [string] = []
+            let mut j = 0
+            while j < len(uf_p) {
+                if uf_find(j) == root {
+                    seen[j] = 1
+                    push(members, str(j))
+                }
+                j += 1
+            }
+            push(parts, join(members, ","))
+        }
+        i += 1
+    }
+    return "[" + join(parts, "|") + "] c=" + str(uf_c)
+}
+
+fn uf_grow_one() {
+    push(uf_p, len(uf_p))
+    push(uf_s, 1)
+    uf_c += 1
+}
+
+fn dsu_random(seed: int, n0: int, label: string) {
+    mt_seed(seed)
+    reset_script()
+    uf_reset(n0)
+    record("init " + str(n0), "- " + uf_snap())
+    let mut step = 0
+    while step < 200 {
+        let n = len(uf_p)
+        let r = rng_random()
+        let mut ret = "-"
+        let mut op = ""
+        if r < 0.45 {
+            let a = rng_range(-2, n + 2)
+            let b = rng_range(-2, n + 2)
+            op = "union " + str(a) + " " + str(b)
+            ret = str(uf_union(a, b))
+        } else if r < 0.60 {
+            let a = rng_range(-2, n + 2)
+            let b = rng_range(-2, n + 2)
+            op = "connected " + str(a) + " " + str(b)
+            if a >= 0 && a < n && b >= 0 && b < n &&
+                    uf_find(a) == uf_find(b) {
+                ret = "1"
+            } else {
+                ret = "0"
+            }
+        } else if r < 0.70 {
+            let a = rng_range(-2, n + 2)
+            op = "size " + str(a)
+            if a >= 0 && a < n {
+                ret = str(uf_s[uf_find(a)])
+            } else {
+                ret = "-1"
+            }
+        } else if r < 0.78 {
+            let a = rng_range(-2, n + 2)
+            op = "find " + str(a)
+            if a >= 0 && a < n {
+                ret = "1/1"
+            } else {
+                ret = "0/0"
+            }
+        } else if r < 0.88 {
+            op = "add"
+            ret = str(len(uf_p))
+            uf_grow_one()
+        } else if r < 0.96 {
+            let k = rng_range(-1, n + 6)
+            op = "ensure " + str(k)
+            if k < 0 {
+                ret = "0"
+            } else {
+                while len(uf_p) < k {
+                    uf_grow_one()
+                }
+                ret = "1"
+            }
+        } else {
+            op = "clear"
+            uf_reset(0)
+            ret = "-"
+        }
+        record(op, ret + " " + uf_snap())
+        step += 1
+    }
+    run_script("dsu", label)
+}
+
+fn dsu_kruskal() {
+    reset_script()
+    uf_reset(5)
+    record("init 5", "- " + uf_snap())
+    let pairs_a = [0, 1, 0, 2, 3, 1]
+    let pairs_b = [1, 2, 2, 3, 4, 4]
+    let mut i = 0
+    while i < 6 {
+        let ret = uf_union(pairs_a[i], pairs_b[i])
+        record("union " + str(pairs_a[i]) + " " +
+            str(pairs_b[i]), str(ret) + " " + uf_snap())
+        i += 1
+    }
+    record("size 0", "5 " + uf_snap())
+    run_script("dsu", "kruskal")
+}
+
+// ---- LRU model: keys ordered least to most recent ----
+
+let mut lru_keys: [string] = []
+let mut lru_vals: [int] = []
+let mut lru_cap = 0
+let mut lru_h = 0
+let mut lru_m = 0
+let mut lru_e = 0
+
+fn lru_reset(cap: int) {
+    lru_keys = []
+    lru_vals = []
+    lru_cap = cap
+    lru_h = 0
+    lru_m = 0
+    lru_e = 0
+}
+
+fn lru_at(k: string) -> int {
+    let mut i = 0
+    while i < len(lru_keys) {
+        if lru_keys[i] == k {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn lru_remove_both(at: int) {
+    let mut i = at
+    while i + 1 < len(lru_keys) {
+        lru_keys[i] = lru_keys[i + 1]
+        lru_vals[i] = lru_vals[i + 1]
+        i += 1
+    }
+    let dropped_k = pop(lru_keys)
+    let dropped_v = pop(lru_vals)
+}
+
+fn lru_move_end(at: int) {
+    let k = lru_keys[at]
+    let v = lru_vals[at]
+    lru_remove_both(at)
+    push(lru_keys, k)
+    push(lru_vals, v)
+}
+
+fn lru_snap() -> string {
+    let mut parts: [string] = []
+    let mut i = 0
+    while i < len(lru_keys) {
+        push(parts, lru_keys[i] + "=" + str(lru_vals[i]))
+        i += 1
+    }
+    return "[" + join(parts, " ") + "] h=" + str(lru_h) +
+        " m=" + str(lru_m) + " e=" + str(lru_e)
+}
+
+fn lru_get(k: string) -> string {
+    let at = lru_at(k)
+    if at >= 0 {
+        lru_h += 1
+        let v = lru_vals[at]
+        lru_move_end(at)
+        return "1:" + str(v)
+    }
+    lru_m += 1
+    return "0:0"
+}
+
+fn lru_put(k: string, v: int) -> string {
+    if lru_cap == 0 {
+        return "0"
+    }
+    let at = lru_at(k)
+    if at >= 0 {
+        lru_vals[at] = v
+        lru_move_end(at)
+    } else {
+        push(lru_keys, k)
+        push(lru_vals, v)
+    }
+    if lru_cap > 0 && len(lru_keys) > lru_cap {
+        lru_remove_both(0)
+        lru_e += 1
+    }
+    return "1"
+}
+
+fn lru_random(seed: int, cap: int, label: string) {
+    mt_seed(seed)
+    reset_script()
+    lru_reset(cap)
+    let mut pool_size = 12
+    if cap > 0 {
+        pool_size = cap * 3
+        if pool_size < 3 {
+            pool_size = 3
+        }
+    }
+    let mut pool: [string] = []
+    let mut i = 0
+    while i < pool_size {
+        push(pool, "k" + str(i))
+        i += 1
+    }
+    record("init " + str(cap), "- " + lru_snap())
+    let mut step = 0
+    while step < 300 {
+        let r = rng_random()
+        let k = pool[rng_below(pool_size)]
+        let mut ret = "-"
+        let mut op = ""
+        if r < 0.45 {
+            op = "get " + k
+            ret = lru_get(k)
+        } else if r < 0.85 {
+            // The choice list is built first, so the
+            // randrange draw happens either way.
+            let drawn = rng_below(100)
+            let pick = rng_below(3)
+            let mut v = 0
+            if pick == 1 {
+                v = -1
+            } else if pick == 2 {
+                v = drawn
+            }
+            op = "put " + k + " " + str(v)
+            ret = lru_put(k, v)
+        } else if r < 0.90 {
+            op = "peek " + k
+            let at = lru_at(k)
+            if at >= 0 {
+                ret = "1:" + str(lru_vals[at])
+            } else {
+                ret = "0:0"
+            }
+        } else if r < 0.94 {
+            op = "has " + k
+            if lru_at(k) >= 0 {
+                ret = "1"
+            } else {
+                ret = "0"
+            }
+        } else if r < 0.98 {
+            op = "remove " + k
+            let at = lru_at(k)
+            if at >= 0 {
+                lru_remove_both(at)
+                ret = "1"
+            } else {
+                ret = "0"
+            }
+        } else {
+            op = "clear"
+            lru_keys = []
+            lru_vals = []
+            lru_h = 0
+            lru_m = 0
+            lru_e = 0
+            ret = "-"
+        }
+        record(op, ret + " " + lru_snap())
+        step += 1
+    }
+    run_script("lru", label)
+}
+
+fn lru_tombstone() {
+    reset_script()
+    lru_reset(3)
+    record("init 3", "- " + lru_snap())
+    let mut i = 0
+    while i < 2000 {
+        let k = "key" + str(i)
+        let ret = lru_put(k, i)
+        record("put " + k + " " + str(i),
+            ret + " " + lru_snap())
+        if i % 97 == 0 {
+            let got0 = lru_get("key0")
+            record("get key0", got0 + " " + lru_snap())
+            let gotk = lru_get(k)
+            record("get " + k, gotk + " " + lru_snap())
+        }
+        i += 1
+    }
+    run_script("lru", "tombstone")
+}
+
+// ---- bitset model: fixed 0/1 arrays wide enough for the
+// largest index the scripts draw (1000) ----
+
+let mut bs_a: [int] = []
+let mut bs_b: [int] = []
+
+fn bs_reset() {
+    bs_a = []
+    bs_b = []
+    let mut i = 0
+    while i < 1001 {
+        push(bs_a, 0)
+        push(bs_b, 0)
+        i += 1
+    }
+}
+
+fn bs_snap(xs: [int]) -> string {
+    let mut parts: [string] = []
+    let mut i = 0
+    while i < len(xs) {
+        if xs[i] == 1 {
+            push(parts, str(i))
+        }
+        i += 1
+    }
+    return "[" + join(parts, " ") + "]"
+}
+
+fn bitset_random(seed: int, label: string) {
+    mt_seed(seed)
+    reset_script()
+    bs_reset()
+    let bounds = [0, 1, 62, 63, 64, 65, 127, 128, 129, 199,
+        200, 1000]
+    let combine = ["and", "or", "xor", "andnot"]
+    let invert_ns = [0, 1, 63, 64, 65, 128, 201]
+    let all_ns = [0, 1, 64, 65, 200]
+    let mut step = 0
+    while step < 200 {
+        let r = rng_random()
+        let mut idx = 0
+        if rng_random() < 0.5 {
+            idx = bounds[rng_below(12)]
+        } else {
+            idx = rng_below(220)
+        }
+        if r < 0.30 {
+            bs_a[idx] = 1
+            record("set " + str(idx), "- " + bs_snap(bs_a))
+        } else if r < 0.42 {
+            bs_a[idx] = 0
+            record("clear_bit " + str(idx),
+                "- " + bs_snap(bs_a))
+        } else if r < 0.54 {
+            bs_a[idx] = 1 - bs_a[idx]
+            record("flip " + str(idx), "- " + bs_snap(bs_a))
+        } else if r < 0.62 {
+            record("test " + str(idx),
+                str(bs_a[idx]) + " " + bs_snap(bs_a))
+        } else if r < 0.72 {
+            bs_b[idx] = 1
+            record("setb " + str(idx),
+                "- " + bs_snap(bs_a) + " b=" + bs_snap(bs_b))
+        } else if r < 0.76 {
+            let mut i = 0
+            while i < len(bs_b) {
+                bs_b[i] = 0
+                i += 1
+            }
+            record("clearb",
+                "- " + bs_snap(bs_a) + " b=" + bs_snap(bs_b))
+        } else if r < 0.84 {
+            let op = combine[rng_below(4)]
+            let mut i = 0
+            while i < len(bs_a) {
+                if op == "and" {
+                    if bs_b[i] == 0 {
+                        bs_a[i] = 0
+                    }
+                } else if op == "or" {
+                    if bs_b[i] == 1 {
+                        bs_a[i] = 1
+                    }
+                } else if op == "xor" {
+                    bs_a[i] = bs_a[i] ^ bs_b[i]
+                } else {
+                    if bs_b[i] == 1 {
+                        bs_a[i] = 0
+                    }
+                }
+                i += 1
+            }
+            record(op, "- " + bs_snap(bs_a))
+        } else if r < 0.88 {
+            let n = invert_ns[rng_below(7)]
+            let mut i = 0
+            while i < len(bs_a) {
+                if i < n {
+                    bs_a[i] = 1 - bs_a[i]
+                } else {
+                    bs_a[i] = 0
+                }
+                i += 1
+            }
+            record("invert " + str(n), "- " + bs_snap(bs_a))
+        } else if r < 0.92 {
+            let mut c = 0
+            for x in bs_a {
+                c += x
+            }
+            record("count", str(c) + " " + bs_snap(bs_a))
+        } else if r < 0.95 {
+            let n = all_ns[rng_below(5)]
+            let mut ok = 1
+            let mut i = 0
+            while i < n {
+                if bs_a[i] == 0 {
+                    ok = 0
+                }
+                i += 1
+            }
+            record("all " + str(n),
+                str(ok) + " " + bs_snap(bs_a))
+        } else if r < 0.97 {
+            let mut ok = 1
+            let mut i = 0
+            while i < len(bs_a) {
+                if bs_a[i] == 1 && bs_b[i] == 0 {
+                    ok = 0
+                }
+                i += 1
+            }
+            record("subset", str(ok) + " " + bs_snap(bs_a))
+        } else if r < 0.99 {
+            let mut ok = 1
+            let mut i = 0
+            while i < len(bs_a) {
+                if bs_a[i] == 1 && bs_b[i] == 1 {
+                    ok = 0
+                }
+                i += 1
+            }
+            record("disjoint", str(ok) + " " + bs_snap(bs_a))
+        } else {
+            let mut top = len(bs_a) - 1
+            while top > 0 && bs_a[top] == 0 {
+                top -= 1
+            }
+            let mut text = ""
+            let mut i = top
+            while i >= 0 {
+                text = text + str(bs_a[i])
+                i -= 1
+            }
+            record("tostr", text + " " + bs_snap(bs_a))
+        }
+        step += 1
+    }
+    run_script("bitset", label)
+}
+
+fn main() {
+    if arg_count() != 3 {
+        eprint("usage: collectionsoracle DRIVER SCRATCH-DIR")
+        exit(2)
+    }
+    driver = arg(1)
+    scratch = arg(2)
+
+    deque_random(20270101, -1, "random0")
+    deque_random(20270102, 0, "random1")
+    deque_random(20270103, 1, "random2")
+    deque_random(20270104, 2, "random3")
+    deque_random(20270105, 3, "random4")
+    deque_random(20270106, 8, "random5")
+    deque_random(20270107, -1, "random6")
+    deque_random(20270108, 5, "random7")
+    deque_hand()
+    deque_self(3, [1, 2], "extend_self")
+    deque_self(3, [1, 2], "extendleft_self")
+    deque_self(3, [1, 2, 3], "extend_self")
+    deque_self(3, [1, 2, 3], "extendleft_self")
+    deque_self(0, [1], "extend_self")
+    deque_self(0, [1], "extendleft_self")
+    deque_self(1, [7], "extend_self")
+    deque_self(1, [7], "extendleft_self")
+
+    deque_str_random(20270201, -1, "random0")
+    deque_str_random(20270202, 3, "random1")
+    deque_str_random(20270203, 0, "random2")
+
+    heap_random(20270301, "random0")
+    heap_random(20270302, "random1")
+    heap_random(20270303, "random2")
+    heap_random(20270304, "random3")
+    heap_random(20270305, "random4")
+    heap_random(20270306, "random5")
+
+    pq_random(20270401, "random0")
+    pq_random(20270402, "random1")
+    pq_random(20270403, "random2")
+    pq_random(20270404, "random3")
+    pq_random(20270405, "random4")
+    pq_random(20270406, "random5")
+    reset_script()
+    record("init", "- len=0")
+    record("push 1 b", "- len=1 peek=1:b")
+    record("push 1 a", "- len=2 peek=1:b")
+    record("push 1 c", "- len=3 peek=1:b")
+    record("drain", "[1:b 1:a 1:c] len=0")
+    run_script("pq", "tie-fifo")
+
+    dsu_random(20270501, 0, "random0")
+    dsu_random(20270502, 1, "random1")
+    dsu_random(20270503, 5, "random2")
+    dsu_random(20270504, 16, "random3")
+    dsu_random(20270505, 16, "random4")
+    dsu_kruskal()
+
+    lru_random(20270601, 0, "random0")
+    lru_random(20270602, 1, "random1")
+    lru_random(20270603, 2, "random2")
+    lru_random(20270604, 3, "random3")
+    lru_random(20270605, 5, "random4")
+    lru_random(20270606, 16, "random5")
+    lru_random(20270607, -1, "random6")
+    lru_tombstone()
+
+    bitset_random(20270701, "random0")
+    bitset_random(20270702, "random1")
+    bitset_random(20270703, "random2")
+    bitset_random(20270704, "random3")
+    bitset_random(20270705, "random4")
+    bitset_random(20270706, "random5")
+
+    let traps = ["deque_pop", "deque_popleft",
+        "deque_insert_full", "deque_bad_maxlen",
+        "deque_get_oob", "deque_bad_handle",
+        "deque_wrong_kind", "deque_str_pop", "heap_pop",
+        "heap_peek", "heap_replace", "heap_dirty_pop",
+        "heap_wrong_kind", "pq_pop", "pq_dirty_push",
+        "dsu_bad_new", "dsu_bad_handle", "lru_bad_cap",
+        "lru_bad_handle", "bitset_neg_set", "bitset_neg_test",
+        "bitset_neg_invert", "bitset_bad_handle"]
+    for name in traps {
+        run_trap(name)
+    }
+
+    if digest1 != 910428073 || digest2 != 104601545 {
+        fails += 1
+        print("FAIL collections digest want 910428073/" +
+            "104601545 got " + str(digest1) + "/" +
+            str(digest2))
+    }
+    print("collections differential: " + str(total) +
+        " cases, " + str(fails) + " failures")
+    if fails != 0 {
+        exit(1)
+    }
+}

@@ -58,10 +58,17 @@
 //     map_values / map_remove through equality-condition
 //     fixtures), the floats through env fixtures after
 //     them, the env/arg through file_size fixtures after
-//     those, the lambda-bad reject list, and the
+//     those, the swap through byte-predicate fixtures
+//     after those, the lambda-bad reject list, the
 //     initializer/assignment/pattern/trim fixtures after
-//     it. Exit code, stdout and stderr must match
-//     exactly, and the exit code must be 0 or 1.
+//     it, the enum-builtin through insert fs/sort
+//     fixtures after those (carried by the fs/sort corpus
+//     below; their reject neighbours ride the reject
+//     corpus), and the float-classification through
+//     trim_chars fixtures (their reject sites ride
+//     the reject corpus). Exit code, stdout and
+//     stderr must match exactly, and the exit code
+//     must be 0 or 1.
 //   - emit_diff differential: the self-hosted emitter
 //     (compiler/emit.ache built by the seed) against seed
 //     check on the named fixtures of the first emit blocks
@@ -792,9 +799,9 @@ fn check_reject_corpus() {
     // Exact size, so a dropped reject_cases group or
     // case fails here instead of shrinking the corpus.
     // Bump when adding cases.
-    if len(reject_labels) != 396 {
+    if len(reject_labels) != 406 {
         fail("FAIL reject corpus size "
-            + str(len(reject_labels)) + " want 396")
+            + str(len(reject_labels)) + " want 406")
     }
     let mut i = 0
     while i < len(reject_labels) {
@@ -1354,6 +1361,22 @@ fn reject_cases_4() {
         "fn main() { let m = arena_mark(); print(env_set(\"A\", \"b\")); arena_reset(m) }", true)
     add_reject("arena eprint float",
         "fn main() { let m = arena_mark(); eprint(1.5); arena_reset(m) }", true)
+    add_reject("arena promoted reassign",
+        "fn main() { let m = arena_mark(); let mut s = arena_promote(\"safe\"); s = repeat(\"A\", 3); arena_reset(m); print(s) }", true)
+    add_reject("arena promoted compound",
+        "fn main() { let mut keep = \"\"; let m = arena_mark(); keep += arena_promote(repeat(\"A\", 3)); arena_reset(m); print(keep) }", true)
+    add_reject("arena defer while live",
+        "fn main() { let m = arena_mark(); let s = repeat(\"A\", 3); defer print(s); arena_reset(m) }", true)
+    add_reject("arena spawn while live",
+        "async fn w() { print(1) } fn main() { let m = arena_mark(); spawn w(); arena_reset(m) }", true)
+    add_reject("arena send while live",
+        "fn main() { let c = chan[string](1); let m = arena_mark(); send(c, repeat(\"A\", 3)); arena_reset(m) }", true)
+    add_reject("arena yield while live",
+        "async fn w() { let m = arena_mark(); yield; arena_reset(m) } fn main() { spawn w() }", true)
+    add_reject("arena env via helper",
+        "fn stash(s: string) { print(env_set(\"K\", s)) } fn main() { let m = arena_mark(); stash(repeat(\"A\", 3)); arena_reset(m) }", true)
+    add_reject("arena float print via helper",
+        "fn show(x: float) { print(x) } fn main() { let m = arena_mark(); show(1.5); arena_reset(m) }", true)
     add_reject("arena env via late generic instance",
         "fn safe(s: string) { print(len(s)) } fn evil[T](x: T) { print(env_set(\"K\", \"v\")) } fn warm() { let m = arena_mark(); safe(repeat(\"x\", 2)); arena_reset(m) } fn main() { warm(); let m = arena_mark(); evil(repeat(\"A\", 8)); arena_reset(m) }", true)
     add_reject("arena env via generic forwarding",
@@ -1370,6 +1393,10 @@ fn reject_cases_4() {
         "fn show[T](x: T) { let y = x; print(y) } fn main() { let m = arena_mark(); show(1.5); arena_reset(m) }", true)
     add_reject("arena float interp via generic container",
         "struct Box[T] { v: T } fn show[T](b: Box[T]) -> string { return f\"{b.v}\" } fn main() { let m = arena_mark(); let b = Box(1.5); print(show(b)); arena_reset(m) }", true)
+    add_reject("arena shadowed mark reset",
+        "fn main() { let m = arena_mark(); let s = repeat(\"A\", 3); let n = arena_mark(); let n = 0; arena_reset(n); arena_reset(m); print(s) }", true)
+    add_reject("arena forged mark reset",
+        "fn main() { let m = arena_mark(); let s = repeat(\"A\", 3); let m2 = arena_mark(); let m3 = 0; arena_reset(m3); arena_reset(m); print(s) }", true)
     add_reject("arena assign to live mark",
         "fn main() { let mut m = arena_mark(); m = 3; arena_reset(m) }", true)
     add_reject("arena_promote type",
@@ -2876,6 +2903,247 @@ fn check_diff_fs_builtins() {
     pass("PASS check_diff fs builtins corpus (proc_run)")
 }
 
+// Next check_diff stretch of run.sh (the swap through
+// is_hex_digit fixtures): swap, the hash-index scale
+// fixtures (many functions, globals, locals and
+// parameters, plus the duplicate-parameter twin), the
+// same-name and unknown field/variant owners, the wide
+// owner, the typename-shadow pair, the initializer
+// summary diagnostics (frame, shadow-blind, stamp,
+// cover and its reverse, ring), the leading-zero match
+// arms and their duplicate, global shadowing, and the
+// string fixtures from replace-big through the byte
+// predicates. Sources are the shell fixtures verbatim,
+// in shell order; the awk-built scale sources are
+// rebuilt with join and the leading zeros with repeat,
+// byte for byte. Verdicts are pinned, not parity-only.
+// The forty-seven reject-file check_diff sites inside
+// this range (the truncate, swap, ends_with/replace,
+// split/starts_with, strip, index_of, last_index_of,
+// index_of_from, count and byte-predicate rejects) are
+// already ported by the reject corpus above with
+// diff=true, so they are not duplicated here. The shell
+// check_diff lines for this stretch are deleted; this
+// corpus and the reject corpus own them now. Build/run
+// assertions stay in the shell.
+fn check_diff_named_mid() {
+    expect_rc("swap", 0, check_diff_source("swap", "fn main() { let mut xs = [10, 20, 30]; swap(xs, 0, 2); print(xs[0]); print(xs[2]); swap(xs, 1, 1); print(xs[1]); let mut ws = [\"a\", \"b\", \"c\"]; swap(ws, 0, 1); print(join(ws, \"|\")); let mut zs = [10, 20, 30, 40]; swap(zs, 0, pop(zs) - 38); print(zs[0]); print(zs[2]); print(len(zs)) }\n"))
+    let mut manyfns = split("", ",")
+    for i in 0..4000 {
+        push(manyfns, "fn f" + str(i)
+            + "(x: int) -> int { return x + "
+            + str(i) + " }\n")
+    }
+    push(manyfns, "fn main() {\n")
+    let mut fi = 3999
+    while fi >= 0 {
+        push(manyfns, "print(f" + str(fi) + "(1))\n")
+        fi -= 1
+    }
+    push(manyfns, "}\n")
+    expect_rc("manyfns", 0, check_diff_source("manyfns", join(manyfns, "")))
+    let mut manyglobals = split("", ",")
+    for i in 0..4000 {
+        push(manyglobals,
+            "let g" + str(i) + " = " + str(i) + "\n")
+    }
+    push(manyglobals, "fn main() {\n")
+    let mut gi = 3999
+    while gi >= 0 {
+        push(manyglobals, "print(g" + str(gi) + ")\n")
+        gi -= 1
+    }
+    push(manyglobals, "}\n")
+    expect_rc("manyglobals", 0, check_diff_source("manyglobals", join(manyglobals, "")))
+    let mut manylocals = split("", ",")
+    push(manylocals, "fn main() {\n")
+    for i in 0..20000 {
+        push(manylocals,
+            "let v" + str(i) + " = " + str(i) + "\n")
+    }
+    for i in 0..20000 {
+        push(manylocals, "print(v" + str(i) + ")\n")
+    }
+    push(manylocals, "}\n")
+    expect_rc("manylocals", 0, check_diff_source("manylocals", join(manylocals, "")))
+    let mut params = split("", ",")
+    for i in 0..20000 {
+        let mut piece = "p" + str(i) + ": int"
+        if i > 0 {
+            piece = ", " + piece
+        }
+        push(params, piece)
+    }
+    let param_list = join(params, "")
+    expect_rc("manyparams", 0, check_diff_source("manyparams", "fn f(" + param_list + ") -> int { return p0 }\nfn main() { print(1) }\n"))
+    expect_rc("manyparams-dup", 1, check_diff_source("manyparams-dup", "fn f(" + param_list + ", p0: int) -> int { return p0 }\nfn main() { print(1) }\n"))
+    expect_rc("field-same", 0, check_diff_source("field-same", "struct P { x: int, v: int }\nstruct Q { x: string, v: string }\nfn main() { let p = P(1, 2); let q = Q(\"a\", \"b\"); print(p.x + p.v); print(q.x + q.v) }\n"))
+    expect_rc("variant-same", 0, check_diff_source("variant-same", "enum A { X(int), Y }\nenum B { X(string), Y }\nfn main() { print(match A.X(3) { A.X(v) => v, A.Y => 0 }); print(match B.X(\"s\") { B.X(v) => v, B.Y => \"z\" }) }\n"))
+    expect_rc("field-unknown", 1, check_diff_source("field-unknown", "struct P { x: int }\nstruct Q { zzz: int }\nfn main() { let p = P(1); print(p.zzz) }\n"))
+    expect_rc("variant-unknown", 1, check_diff_source("variant-unknown", "enum A { X(int) }\nenum B { Z }\nfn main() { let b = B.X(1) }\n"))
+    let mut wide = split("", ",")
+    push(wide, "struct W {")
+    for j in 0..60 {
+        let mut piece = " f" + str(j) + ": int"
+        if j < 59 {
+            piece += ","
+        }
+        push(wide, piece)
+    }
+    push(wide, " }\nenum V {")
+    for j in 0..60 {
+        let mut piece = " V" + str(j) + "(int)"
+        if j < 59 {
+            piece += ","
+        }
+        push(wide, piece)
+    }
+    push(wide, " }\nfn main() { let w = W(")
+    for j in 0..60 {
+        let mut piece = str(j)
+        if j < 59 {
+            piece += ", "
+        }
+        push(wide, piece)
+    }
+    push(wide, ")\nprint(w.f59 + w.f0)\n")
+    push(wide, "print(match V.V59(7) {")
+    for j in 0..60 {
+        let mut piece = " V.V" + str(j) +
+            "(x) => x + " + str(j)
+        if j < 59 {
+            piece += ","
+        }
+        push(wide, piece)
+    }
+    push(wide, " }) }\n")
+    expect_rc("field-wide", 0, check_diff_source("field-wide", join(wide, "")))
+    expect_rc("typename-shadow", 0, check_diff_source("typename-shadow", "struct A { f: A2, x: int }\nstruct A2 { x: int }\nstruct B { f: B2, y: int }\nstruct B2 { y: int }\nfn main() { let v = A(A2(1), 2); print(v.f.x); if true { let v = B(B2(3), 4); print(v.f.y) } print(v.f.x) }\n"))
+    expect_rc("typename-shadow-bad", 1, check_diff_source("typename-shadow-bad", "struct A { f: A2, x: int }\nstruct A2 { x: int }\nstruct B { f: B2, y: int }\nstruct B2 { y: int }\nfn main() { let v = A(A2(1), 2); print(v.f.x); if true { let v = B(B2(3), 4); print(v.f.x) } }\n"))
+    expect_rc("init-frame", 1, check_diff_source("init-frame", "fn f() -> int { return late }\nfn g() -> int { let late = 1 return f() }\nlet a = g()\nlet late = 2\nfn main() { print(a) }\n"))
+    expect_rc("init-shadowblind", 1, check_diff_source("init-shadowblind", "fn g() -> int { return late }\nfn f() -> int { let g = 1 return g() }\nlet a = f()\nlet late = 2\nfn main() { print(a) }\n"))
+    let mut stamp = split("", ",")
+    push(stamp, "fn f() -> int { return h0() }\n")
+    for i in 0..700 {
+        let mut nxt = "1"
+        if i < 699 {
+            nxt = "h" + str(i + 1) + "()"
+        }
+        push(stamp, "fn h" + str(i)
+            + "() -> int { return " + nxt + " }\n")
+    }
+    for i in 0..700 {
+        let mut nxt = "f()"
+        if i < 699 {
+            nxt = "g" + str(i + 1) + "()"
+        }
+        push(stamp, "fn g" + str(i)
+            + "() -> int { return " + nxt + " }\n")
+    }
+    push(stamp, "let a = f() + g0()\n"
+        + "fn main() { print(a) }\n")
+    expect_rc("init-stamp", 0, check_diff_source("init-stamp", join(stamp, "")))
+    let mut cover = split("", ",")
+    for i in 0..1300 {
+        let mut nxt = "1"
+        if i < 1299 {
+            nxt = "f" + str(i + 1) + "()"
+        }
+        push(cover, "fn f" + str(i)
+            + "() -> int { return " + nxt + " }\n")
+    }
+    let cover_fns = join(cover, "")
+    let deep = repeat("abs(", 200) + "f1()" +
+        repeat(")", 200)
+    expect_rc("init-cover", 0, check_diff_source("init-cover", cover_fns + "let a = f0() + " + deep + "\nfn main() { print(a) }\n"))
+    expect_rc("init-cover-rev", 1, check_diff_source("init-cover-rev", cover_fns + "let a = " + deep + " + f0()\nfn main() { print(a) }\n"))
+    let mut ring = split("", ",")
+    push(ring, "let g0 = 1\n")
+    for i in 0..600 {
+        push(ring, "fn r" + str(i)
+            + "() -> int { if g0 > 100 { return r"
+            + str((i + 1) % 600)
+            + "() } return 1+1+1+1+1+1+1+1+1+1"
+            + "+1+1+1+1+1+1+1+1+1+1 }\n")
+    }
+    for i in 1..51 {
+        push(ring, "let g" + str(i) + " = r0()\n")
+    }
+    push(ring, "fn main() { print(g1) }\n")
+    expect_rc("init-ring", 0, check_diff_source("init-ring", join(ring, "")))
+    expect_rc("patzeros", 0, check_diff_source("patzeros", "fn main() { print(match 1 { " + repeat("0", 200000) + "1 => 1, _ => 0 }) }\n"))
+    expect_rc("patzeros-dup", 1, check_diff_source("patzeros-dup", "fn main() { print(match 1 { " + repeat("0", 200000) + "1 => 1, 1 => 2, _ => 0 }) }\n"))
+    expect_rc("globalshadow", 0, check_diff_source("globalshadow", "struct P { x: int }\nlet mut counter = 1\nlet p = P(7)\nlet doubled = counter + p.x\nfn bump() -> int { counter += 1; return counter }\nfn main() { print(doubled); print(bump()); let counter = 100; print(counter); if true { let p = P(9); print(p.x) } print(p.x); print(counter) }\n"))
+    expect_rc("replace-big", 0, check_diff_source("replace-big", "fn main() { let s = repeat(\"the quick brown fox. \", 5000); print(len(replace(s, \"fox\", \"wolf\"))); print(slice(replace(s, \"fox\", \"wolf\"), 10, 20)); print(len(replace(s, \"the\", \"a\"))); print(len(replace(s, \"fox\", \"\"))); print(len(replace(s, \"zebra\", \"wolf\"))); print(replace(repeat(\"ab\", 5000), \"ab\", \"ba\") == repeat(\"ba\", 5000)); print(replace(repeat(\"a\", 10000), \"aa\", \"b\") == repeat(\"b\", 5000)); print(len(replace(s, \"the\", repeat(\"x\", 100)))) }\n"))
+    expect_rc("strpred", 0, check_diff_source("strpred", "fn main() { print(ends_with(\"hello.ache\", \".ache\")); print(ends_with(\"hello\", \"\")); print(ends_with(\"hi\", \"hello\")); print(ends_with(\"hello\", \"hello\")); print(ends_with(\"\", \"\")); print(ends_with(\"Hello\", \"hello\")); print(replace(\"aaa\", \"aa\", \"b\")); print(replace(\"abc\", \"\", \"x\")); print(replace(\"abc\", \"z\", \"x\")); print(replace(\"a-b-c\", \"-\", \"\")); print(replace(\"aaa\", \"a\", \"bb\")); print(len(replace(\"hello world\", \"o\", \"0\"))); print(replace(\"abab\", \"ab\", \"ba\")) }\n"))
+    expect_rc("splitedges", 0, check_diff_source("splitedges", "fn main() { print(len(split(\"\", \",\"))); print(join(split(\"a,,b\", \",\"), \"|\")); print(len(split(\"a,,b\", \",\"))); print(join(split(\",a,\", \",\"), \"|\")); print(len(split(\",a,\", \",\"))); print(join(split(\"abc\", \"\"), \"|\")); print(len(split(\"abc\", \"\"))); print(join(split(\"abc\", \"abcd\"), \"|\")); print(join(split(\"aaa\", \"aa\"), \"|\")); print(len(split(\"aaa\", \"aa\"))); print(join(split(\"aaaa\", \"aa\"), \"|\")); print(len(split(\"aaaa\", \"aa\"))); print(join(split(\",\", \",\"), \"|\")); print(len(split(\",\", \",\"))); print(join(split(\"aXXbXXc\", \"XX\"), \"|\")) }\n"))
+    expect_rc("startswith", 0, check_diff_source("startswith", "fn main() { print(starts_with(\"hello\", \"\")); print(starts_with(\"\", \"\")); print(starts_with(\"\", \"a\")); print(starts_with(\"hi\", \"hello\")); print(starts_with(\"hello\", \"hello\")); print(starts_with(\"Hello\", \"hello\")); print(starts_with(\"hello\", \"helloo\")); print(starts_with(\"hello.ache\", \"hello\")) }\n"))
+    expect_rc("strip", 0, check_diff_source("strip", "fn main() { print(strip_prefix(\"hello.ache\", \"hello.\")); print(strip_prefix(\"hello\", \"x\")); print(strip_prefix(\"hi\", \"hello\")); print(strip_prefix(\"hello\", \"\")); print(len(strip_prefix(\"hello\", \"hello\"))); print(strip_prefix(\"aaa\", \"a\")); print(strip_prefix(\"Hello\", \"hello\")); print(len(strip_prefix(\"\", \"\"))); print(strip_suffix(\"hello.ache\", \".ache\")); print(strip_suffix(\"hello\", \"x\")); print(strip_suffix(\"hi\", \"hello\")); print(strip_suffix(\"hello\", \"\")); print(len(strip_suffix(\"hello\", \"hello\"))); print(strip_suffix(\"aaa\", \"a\")); print(strip_suffix(\"file.tar.gz\", \".gz\")); print(strip_prefix(strip_suffix(\"src/main.ache\", \".ache\"), \"src/\")) }\n"))
+    expect_rc("indexof", 0, check_diff_source("indexof", "fn main() { print(index_of(\"hello world\", \"world\")); print(index_of(\"hello\", \"z\")); print(index_of(\"hello\", \"\")); print(index_of(\"\", \"\")); print(index_of(\"\", \"a\")); print(index_of(\"aaa\", \"aa\")); print(index_of(\"abcabc\", \"bc\")); print(index_of(\"hello\", \"hello!\")); print(slice(\"hello world\", index_of(\"hello world\", \"world\"), 11)) }\n"))
+    expect_rc("lastindexof", 0, check_diff_source("lastindexof", "fn main() { print(last_index_of(\"hello world hello\", \"hello\")); print(last_index_of(\"hello\", \"z\")); print(last_index_of(\"hello\", \"\")); print(last_index_of(\"\", \"\")); print(last_index_of(\"\", \"a\")); print(last_index_of(\"aaa\", \"aa\")); print(last_index_of(\"abcabc\", \"bc\")); print(last_index_of(\"hello\", \"hello!\")); print(last_index_of(\"/a/b/c\", \"/\")); print(slice(\"/a/b/c\", last_index_of(\"/a/b/c\", \"/\") + 1, 6)) }\n"))
+    expect_rc("indexfrom", 0, check_diff_source("indexfrom", "fn main() { print(index_of_from(\"abcabc\", \"bc\", 0)); print(index_of_from(\"abcabc\", \"bc\", 2)); print(index_of_from(\"abcabc\", \"bc\", 5)); print(index_of_from(\"hello\", \"\", 3)); print(index_of_from(\"hello\", \"\", 5)); print(index_of_from(\"hello\", \"o\", 5)); print(index_of_from(\"\", \"\", 0)); print(index_of_from(\"aaa\", \"aa\", 1)); print(index_of_from(\"aaa\", \"aa\", 2)) }\n"))
+    expect_rc("count", 0, check_diff_source("count", "fn main() { print(count(\"hello world hello\", \"hello\")); print(count(\"aaaa\", \"aa\")); print(count(\"aaa\", \"aa\")); print(count(\"hello\", \"z\")); print(count(\"hello\", \"\")); print(count(\"\", \"\")); print(count(\"\", \"a\")); print(count(\"abcabcabc\", \"abc\")); print(count(\"a,b,c\", \",\")) }\n"))
+    expect_rc("pred", 0, check_diff_source("pred", "fn main() { print(is_digit(48)); print(is_digit(57)); print(is_digit(47)); print(is_digit(58)); print(is_alpha(65)); print(is_alpha(90)); print(is_alpha(97)); print(is_alpha(122)); print(is_alpha(95)); print(is_alpha(91)); print(is_space(32)); print(is_space(9)); print(is_space(10)); print(is_space(13)); print(is_space(11)); print(is_space(12)); print(is_digit(-1)); print(is_alpha(200)); print(is_space(0)) }\n"))
+    expect_rc("pred2", 0, check_diff_source("pred2", "fn main() { print(is_upper(65)); print(is_upper(90)); print(is_upper(64)); print(is_upper(91)); print(is_upper(97)); print(is_lower(97)); print(is_lower(122)); print(is_lower(96)); print(is_lower(123)); print(is_lower(65)); print(is_hex_digit(48)); print(is_hex_digit(57)); print(is_hex_digit(65)); print(is_hex_digit(70)); print(is_hex_digit(71)); print(is_hex_digit(97)); print(is_hex_digit(102)); print(is_hex_digit(103)); print(is_hex_digit(47)); print(is_upper(-1)); print(is_lower(200)); print(is_hex_digit(0)); let mut u = 0; let mut l = 0; let mut h = 0; let mut bad = 0; let mut c = 0; while c < 128 { if is_upper(c) { u += 1 } if is_lower(c) { l += 1 } if is_hex_digit(c) { h += 1 } if is_alpha(c) != (is_upper(c) || is_lower(c)) { bad += 1 } c += 1 } print(u); print(l); print(h); print(bad) }\n"))
+    pass("PASS check_diff named mid corpus (proc_run)")
+}
+
+// Float/arena check_diff stretch of run.sh (the
+// is_nan/is_inf/is_finite classification through
+// trim_chars fixtures): floatclass, floorceil,
+// tointfloat, sqrt, sqrt-exact, strlencache,
+// case, repeat, arena, arena-generic-ok and
+// trimchars, sources verbatim from the shell
+// printf/heredoc fixtures, in shell order; every
+// fixture accepts. The sixty-six reject-file
+// check_diff sites inside this range ride the
+// reject corpus above with diff=true (ten arena
+// rejects the corpus was missing are added
+// there), so they are not duplicated here. The
+// shell check_diff lines for this stretch are
+// deleted; this corpus and the reject corpus
+// own them now.
+fn check_diff_float_arena() {
+    let labels = [
+        "floatclass",
+        "floorceil",
+        "tointfloat",
+        "sqrt",
+        "sqrt-exact",
+        "strlencache",
+        "case",
+        "repeat",
+        "arena",
+        "arena-generic-ok",
+        "trimchars"]
+    let sources = [
+        "fn main() { let nan = 0.0 / 0.0; let inf = parse_float(\"inf\"); print(is_nan(nan)); print(is_nan(1.5)); print(is_nan(inf)); print(is_inf(inf)); print(is_inf(-inf)); print(is_inf(parse_float(\"1.7976931348623157e308\"))); print(is_inf(0.0)); print(is_finite(1.5)); print(is_finite(-0.0)); print(is_finite(inf)); print(is_finite(nan)); print(is_finite(parse_float(\"5e-324\"))) }\n",
+        "fn main() { print(floor(1.5)); print(floor(-1.5)); print(ceil(1.5)); print(ceil(-1.5)); print(floor(-0.5)); print(ceil(-0.5)); print(floor(0.5)); print(ceil(0.5)); print(floor(-0.0)); print(ceil(-0.0)); print(floor(2.0)); print(ceil(-2.0)); print(floor(4503599627370495.5)); print(ceil(-4503599627370495.5)); print(floor(parse_float(\"1e308\"))); print(is_nan(floor(0.0 / 0.0))); print(is_inf(ceil(parse_float(\"inf\")))); print(floor(parse_float(\"5e-324\"))); print(ceil(parse_float(\"-5e-324\"))) }\n",
+        "fn half(x: float) -> int { return to_int(x / 2.0) }\nfn bump(x: int) -> float { return to_float(x) + 0.5 }\nfn main() { print(to_int(1.9)); print(to_int(-1.9)); print(to_int(1.5)); print(to_int(-0.9)); print(to_int(0.0)); print(to_int(-0.0)); print(to_int(floor(-1.5))); print(to_int(ceil(-1.5))); print(to_float(3)); print(to_float(-7)); print(to_float(0)); print(to_int(to_float(42))); print(to_float(to_int(2.75))); print(half(7.0)); print(bump(1)); print(to_int(4503599627370495.5)); print(to_int(-9223372036854775808.0)); print(to_float(9007199254740993)); print(to_int(to_float(9007199254740992))) }\n",
+        "fn main() { print(sqrt(2.0)); print(sqrt(4.0)); print(sqrt(0.25)); print(sqrt(0.0)); print(sqrt(-0.0)); print(is_nan(sqrt(-1.0))); print(sqrt(parse_float(\"inf\"))); print(sqrt(1e308)); print(sqrt(parse_float(\"5e-324\"))); print(sqrt(152399025.0)) }\n",
+        "fn main() { print(str_float(sqrt(2.0))); print(str_float(sqrt(3.0))); print(str_float(sqrt(5.0))); print(str_float(sqrt(10.0))); print(str_float(sqrt(0.1))); print(str_float(sqrt(1e300))); print(str_float(sqrt(1e-300))); print(str_float(sqrt(parse_float(\"1.7976931348623157e308\")))); print(str_float(sqrt(parse_float(\"2.2250738585072014e-308\")))); print(str_float(sqrt(parse_float(\"5e-324\") * 3.0))); print(str_float(sqrt(parse_float(\"5e-324\") * 1000000.0))); print(str_float(sqrt(4503599627370496.0))); print(str_float(sqrt(9007199254740992.0))); print(str_float(sqrt(123456789.0 * 123456789.0))); let mut total = 0.0; for i in 1..100000 { total = total + sqrt(i * 0.37) }; print(str_float(total)); let mut total2 = 0.0; let mut v = 1.0; for i in 0..600 { total2 = total2 + sqrt(v); v = v * 1.5 }; print(str_float(total2)); let mut total3 = 0.0; let mut w = 1.0; for i in 0..600 { total3 = total3 + sqrt(w); w = w / 1.5 }; print(str_float(total3)) }\n",
+        "fn main() { let a = \"hello\"; let b = \"hi\"; let mut i = 0; let mut sum = 0; while i < 1000 { sum += len(a) + len(b) + byte_at(a, 4) + byte_at(b, 1); i += 1 } print(sum); print(slice(a, 1, 3)); print(slice(b, 0, 2)); print(len(\"\")); print(len(a + b)) }\n",
+        "fn main() { let s = \"Hello, World! 123\"; print(upper(s)); print(lower(s)); print(s); print(upper(\"\")); print(lower(\"ABC xyz\")); print(upper(\"a-z A-Z\")) }\n",
+        "fn main() { print(repeat(\"ab\", 3)); print(repeat(\"x\", 1)); print(len(repeat(\"ab\", 0))); print(len(repeat(\"ab\", -2))); print(len(repeat(\"\", 5))); print(repeat(\"-\", 5)) }\n",
+        "fn main() {\n    let mut keep = \"\"\n    let mut total = 0\n    let mut i = 0\n    while i < 100 {\n        let m = arena_mark()\n        let buf = repeat(\"x\", 4096)\n        total += byte_at(buf, 4095)\n        if i == 42 {\n            keep = arena_promote(\"kept-\" + str(i))\n        }\n        arena_reset(m)\n        i += 1\n    }\n    print(keep)\n    print(total)\n    let outer = arena_mark()\n    let a = repeat(\"a\", 100)\n    let inner = arena_mark()\n    let b = repeat(\"b\", 100)\n    print(len(a) + len(b))\n    arena_reset(inner)\n    print(len(a))\n    arena_reset(outer)\n    let m2 = arena_mark()\n    let mut xs = [1, 2, 3]\n    push(xs, 4)\n    let mut mp = map_new()\n    map_set(mp, \"k\" + str(7), 9)\n    print(xs[3] + map_get(mp, \"k7\"))\n    arena_reset(m2)\n    print(\"done\")\n}\n",
+        "struct Box[T] { v: T } fn show[T](b: Box[T]) { print(b.v) } fn main() { let m = arena_mark(); let b = Box(repeat(\"A\", 3)); show(b); arena_reset(m); print(\"done\") }\n",
+        "fn main() { print(trim_chars(\"xxhelloxy\", \"xy\")); print(trim_chars(\"  hi  \", \"\")); print(len(trim_chars(\"aaa\", \"a\"))); print(trim_chars(\"abca\", \"ac\")); print(trim_chars(\"\", \"x\")) }\n"]
+    let wants = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    if len(labels) != len(sources)
+    || len(labels) != len(wants) {
+        fail("FAIL check_diff float/arena length drift")
+    }
+    let mut i = 0
+    while i < len(labels) {
+        let rc = check_diff_source("float/arena "
+            + labels[i], sources[i])
+        expect_rc("float/arena " + labels[i],
+            wants[i], rc)
+        i += 1
+    }
+    pass("PASS check_diff float/arena corpus (proc_run)")
+}
+
 fn check_check_diff_corpus() {
     build_ache_check()
     check_diff_tree_files()
@@ -2887,6 +3155,8 @@ fn check_check_diff_corpus() {
     check_diff_map_eval()
     check_diff_float_env()
     check_diff_fs_builtins()
+    check_diff_named_mid()
+    check_diff_float_arena()
     check_diff_named_early()
     check_diff_named_types()
     check_emit_lambda_bad()
@@ -5152,9 +5422,20 @@ fn check_emit_named_map() {
 // paths become this runner's scratch directory), the
 // sort/pop/insert/remove fixtures, and the awk-built
 // manyfns/manyglobals/manylocals sources, rebuilt
-// here with join over generated lines. Build/run and
-// check_diff assertions stay in the shell; only the
-// emit_diff lines move, verdicts pinned.
+// here with join over generated lines. Build/run
+// assertions stay in the shell; verdicts pinned. The
+// checks array also carries the check_diff sites of
+// the enum-builtin through insert stretch: those
+// sixteen named fixtures get seed-vs-self-hosted
+// check parity here, and the fifty-six reject-file
+// check_diff sites between them were already ported
+// by the reject corpus above with diff=true, so the
+// shell lines for the whole stretch are deleted. The
+// stdin through file_size fixtures keep checks=0
+// because the fs builtins corpus above already
+// check_diffs them; the trap fixtures and the clear
+// stretch onward keep checks=0 because their shell
+// check_diff sites (where any) have not moved yet.
 fn check_emit_named_fs() {
     let labels = [
         "stdin",
@@ -5243,14 +5524,16 @@ fn check_emit_named_fs() {
         "fn main() { let mut ws = [\"a\"]; ws[0 - 1] = \"b\" }\n"
     ]
     let wants = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let checks = [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     if len(labels) != len(sources)
-    || len(labels) != len(wants) {
+    || len(labels) != len(wants)
+    || len(labels) != len(checks) {
         fail("FAIL check_emit_named_fs corpus length drift")
     }
     let mut i = 0
     while i < len(labels) {
-        expect_rc("emit " + labels[i], wants[i],
-            emit_diff_source(labels[i], sources[i]))
+        check_emit_one(labels[i], sources[i], wants[i],
+            checks[i] == 1)
         i += 1
     }
     let mut manyfns = split("", ",")
@@ -5294,7 +5577,7 @@ fn check_emit_named_fs() {
     push(manylocals, "}\n")
     expect_rc("emit manylocals", 0, emit_diff_source(
         "manylocals", join(manylocals, "")))
-    pass("PASS emit_diff fs/sort corpus (proc_run)")
+    pass("PASS check_diff/emit_diff fs/sort corpus (proc_run)")
 }
 
 // The field-same through repeat emit_diff sites of
@@ -5680,11 +5963,11 @@ fn check_proc_corpus() {
     check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
-    if check_diff_count != 731
+    if check_diff_count != 791
     || emit_diff_count != 674 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 731/674")
+            + str(emit_diff_count) + " want 791/674")
     }
 }
 
@@ -5728,9 +6011,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 46 {
+    if pass_count != 48 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 46")
+            + " want 47")
     }
     print("PASS tests/run.ache shadow checks")
 }

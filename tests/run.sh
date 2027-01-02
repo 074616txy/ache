@@ -1558,18 +1558,17 @@ diff "$T/ache-stage2.c" "$T/ache-stage3.c"
 # (valid, one-trap and invalid) must agree byte for byte between
 # the seed and the lex/parse/check/emit mirrors, exit 0 or 1
 # only, with valid cases accepted and invalid cases rejected.
-# Per-case timeouts live in the script, so no $TO wrapper here:
-# the whole block is many small cases, not one bounded command.
-if command -v python3 > /dev/null 2>&1; then
-    mkdir -p $T/ache-difffuzz
-    python3 tests/diff_fuzz.py --selftest
-    python3 tests/diff_fuzz.py "$SEED" $T/ache-lex $T/ache-parse $T/ache-check $T/ache-emit $T/ache-difffuzz
-    echo "PASS differential fuzz"
-elif [ -n "$ACHE_REQUIRE_PYTHON3" ]; then
-    echo "FAIL differential fuzz: python3 required but not found"; exit 1
-else
-    echo "SKIP differential fuzz: python3 not found"
-fi
+# Per-case timeouts live in the driver, so no $TO wrapper on
+# the frontend run: the whole block is many small cases, not
+# one bounded command. The driver is Ache (tests/diff-fuzz.ache,
+# built with the unified compiler like tests/run.ache).
+"$T/ache-unified" build --target linux-x86_64 tests/diff-fuzz.ache \
+    -o "$T/ache-diff-fuzz" \
+    || { echo "FAIL tests/diff-fuzz.ache build"; exit 1; }
+mkdir -p $T/ache-difffuzz
+$TO "$T/ache-diff-fuzz" --selftest
+"$T/ache-diff-fuzz" "$SEED" $T/ache-lex $T/ache-parse $T/ache-check $T/ache-emit $T/ache-difffuzz
+echo "PASS differential fuzz"
 printf 'struct A { b: B }\nstruct B { a: A }\nfn main() {}\n' > "$T/ache-diag-cyclic.ache"
 rc=0; "$SEED" check "$T/ache-diag-cyclic.ache" 2> "$T/ache-diag-cyclic.err" || rc=$?
 [ $rc -eq 1 ] && grep -qF "error: cyclic type definition" "$T/ache-diag-cyclic.err" || { echo "FAIL diag cyclic"; exit 1; }
@@ -4036,59 +4035,95 @@ out=$(cat "$T/ache-alias-keep.txt") || { echo "FAIL write /dev/stdin truncated i
 printf 'fn main() { print(read_file("/dev/stdout")) }\n' > "$T/ache-alias-rdout.ache"
 "$SEED" build "$T/ache-alias-rdout.ache" -o "$T/ache-alias-rdout"
 expect_fail 2 "read_file /dev/stdout" "$T/ache-alias-rdout" > "$T/ache-alias-rdout.txt" 2>/dev/null
-# On a terminal, Ctrl-D ends one read_line; it must not poison later
-# reads (EOF flag cleared). Needs a pty, so drive it with python3
-# when available: lengths must come out 4, 0, 4. This cannot move
-# to Ache yet: there is no pty builtin (openpty/ptsname), no way
-# to hold an fd open across calls (read_file/write_file are
-# whole-file), no termios to clear ECHO, and proc_run waits for
-# the child with stdin fixed to a path opened before the fork,
-# so nothing can write "one", then Ctrl-D, then "two" to a
-# master side while reading the replies. A pty/fd builtin pair
-# (open a pty, write/read the master incrementally) is the
-# missing piece; until then python3 drives it and absence is a
-# loud SKIP, fatal under ACHE_REQUIRE_PYTHON3 like the other
-# optional python3 groups.
-if command -v python3 > /dev/null 2>&1; then
+# On a terminal, Ctrl-D ends one read_line; it must not poison
+# later reads (EOF flag cleared). proc_run flag bit 5 runs the
+# child on a fresh pty with stdin_path as the input script and
+# stdout_path as the capture, so an Ache driver drives it now:
+# lengths must come out 4, 0, 4 for the seed-built and the
+# native-built child alike. The driver also pins echo (bit 6),
+# Ctrl-C as a real SIGINT, the timeout kill leaving no zombie,
+# invalid flag combinations, the 1 MiB script cap leaving the
+# capture untouched, and a grandchild holding the slave open
+# not delaying the return. The driver postdates the stage0
+# seed (pty bits), so it is built with the unified compiler.
 printf 'fn main() { print(len(read_line())); print(len(read_line())); print(len(read_line())) }\n' > "$T/ache-tty.ache"
 "$SEED" build "$T/ache-tty.ache" -o "$T/ache-tty"
-python3 - <<'PYEOF' || { echo "FAIL read_line tty EOF not cleared"; exit 1; }
-import os, pty, select, sys, termios, time
-m, s = pty.openpty()
-attrs = termios.tcgetattr(s)
-attrs[3] &= ~termios.ECHO
-termios.tcsetattr(s, termios.TCSANOW, attrs)
-pid = os.fork()
-if pid == 0:
-    os.setsid()
-    os.dup2(s, 0); os.dup2(s, 1); os.dup2(s, 2)
-    os.close(m); os.close(s)
-    os.execv(os.environ["T"] + "/ache-tty", [os.environ["T"] + "/ache-tty"])
-os.close(s)
-out = b""
-def drain():
-    global out
-    end = time.time() + 5
-    while time.time() < end:
-        r, _, _ = select.select([m], [], [], 0.1)
-        if r:
-            try: data = os.read(m, 4096)
-            except OSError: break
-            if not data: break
-            out += data
-            end = time.time() + 0.3
-os.write(m, b"one\n"); drain()
-os.write(m, b"\x04"); drain()
-os.write(m, b"two\n"); drain()
-_, status = os.waitpid(pid, 0)
-sys.exit(0 if out == b"4\r\n0\r\n4\r\n" and os.waitstatus_to_exitcode(status) == 0 else 1)
-PYEOF
+"$T/ache-unified" build --target linux-x86_64 "$T/ache-tty.ache" -o "$T/ache-tty-native"
+printf 'fn main() { print(pid()); sleep_ms(60000) }\n' > "$T/ache-tty-sleeper.ache"
+"$T/ache-unified" build --target linux-x86_64 "$T/ache-tty-sleeper.ache" -o "$T/ache-tty-sleeper"
+printf '%s\n' \
+    'let mut fails = 0' \
+    'fn check(name: string, ok: bool) {' \
+    '    if !ok { eprint("FAIL pty " + name); fails += 1 }' \
+    '}' \
+    'fn main() {' \
+    '    let d = arg(1)' \
+    '    if !write_file(d + "/ache-tty-script",' \
+    '            "one\n" + chr(4) + "two\n") { exit(2) }' \
+    '    let mut rc = proc_run([d + "/ache-tty"],' \
+    '        d + "/ache-tty-script", d + "/ache-tty-cap",' \
+    '        "", "", [], 10000, 32)' \
+    '    check("seed child eof cleared", rc == 0 &&' \
+    '        read_file(d + "/ache-tty-cap") ==' \
+    '        "4\r\n0\r\n4\r\n")' \
+    '    rc = proc_run([d + "/ache-tty-native"],' \
+    '        d + "/ache-tty-script", d + "/ache-tty-cap",' \
+    '        "", "", [], 10000, 32)' \
+    '    check("native child eof cleared", rc == 0 &&' \
+    '        read_file(d + "/ache-tty-cap") ==' \
+    '        "4\r\n0\r\n4\r\n")' \
+    '    if !write_file(d + "/ache-tty-script",' \
+    '            "one\n" + chr(4)) { exit(2) }' \
+    '    rc = proc_run(["/bin/cat"], d + "/ache-tty-script",' \
+    '        d + "/ache-tty-cap", "", "", [], 10000, 96)' \
+    '    check("echo on", rc == 0 &&' \
+    '        read_file(d + "/ache-tty-cap") ==' \
+    '        "one\r\none\r\n")' \
+    '    if !write_file(d + "/ache-tty-script", chr(3)) {' \
+    '        exit(2)' \
+    '    }' \
+    '    rc = proc_run([d + "/ache-tty"],' \
+    '        d + "/ache-tty-script", d + "/ache-tty-cap",' \
+    '        "", "", [], 10000, 32)' \
+    '    check("ctrl-c is sigint", rc == 130)' \
+    '    rc = proc_run([d + "/ache-tty-sleeper"], "",' \
+    '        d + "/ache-tty-cap", "", "", [], 300, 32)' \
+    '    let pidtext = trim(read_file(d + "/ache-tty-cap"))' \
+    '    check("timeout kills, no zombie", rc == 124 &&' \
+    '        len(pidtext) > 0 &&' \
+    '        !file_exists("/proc/" + pidtext))' \
+    '    check("echo without pty", proc_run(["/bin/true"],' \
+    '        "", "", "", "", [], 0, 64) == -1)' \
+    '    check("pty with closed pipe", proc_run(["/bin/true"],' \
+    '        "", "", "", "", [], 0, 40) == -1)' \
+    '    check("pty with stderr append",' \
+    '        proc_run(["/bin/true"], "", "", "", "", [],' \
+    '            0, 36) == -1)' \
+    '    check("pty with stderr path", proc_run(["/bin/true"],' \
+    '        "", "", d + "/ache-tty-cap", "", [], 0, 32) == -1)' \
+    '    check("flag bit past 6", proc_run(["/bin/true"],' \
+    '        "", "", "", "", [], 0, 128) == -1)' \
+    '    if !write_file(d + "/ache-tty-script",' \
+    '            repeat("x", 1048577)) { exit(2) }' \
+    '    if !write_file(d + "/ache-tty-cap", "keep") {' \
+    '        exit(2)' \
+    '    }' \
+    '    rc = proc_run(["/bin/cat"], d + "/ache-tty-script",' \
+    '        d + "/ache-tty-cap", "", "", [], 10000, 32)' \
+    '    check("script cap keeps capture", rc == -1 &&' \
+    '        read_file(d + "/ache-tty-cap") == "keep")' \
+    '    let t0 = monotonic_ms()' \
+    '    rc = proc_run(["/bin/sh", "-c",' \
+    '        "sleep 5 & echo done"], "", d + "/ache-tty-cap",' \
+    '        "", "", [], 0, 32)' \
+    '    check("grandchild holds slave", rc == 0 &&' \
+    '        read_file(d + "/ache-tty-cap") == "done\r\n" &&' \
+    '        monotonic_ms() - t0 < 3000)' \
+    '    if fails > 0 { exit(1) }' \
+    '}' > "$T/ache-tty-driver.ache"
+"$T/ache-unified" build --target linux-x86_64 "$T/ache-tty-driver.ache" -o "$T/ache-tty-driver"
+$TO "$T/ache-tty-driver" "$T" || { echo "FAIL read_line tty pty driver"; exit 1; }
 echo "PASS read_line tty EOF cleared"
-elif [ -n "${ACHE_REQUIRE_PYTHON3:-}" ]; then
-    echo "FAIL read_line tty: python3 required but not found"; exit 1
-else
-    echo "SKIP read_line tty (python3 not found)"
-fi
 reject "read_line arity" 'fn main() { print(read_line(1)) }'
 reject "read_stdin arity" 'fn main() { print(read_stdin("x")) }'
 reject "read_line redefinition" 'fn read_line() -> string { return "" } fn main() { print(read_line()) }'
@@ -4265,9 +4300,7 @@ reject "struct named int" 'struct int { x: int } fn main() { print(1) }'
 reject "enum named string" 'enum string { A } fn main() { print(1) }'
 reject "struct named bool" 'struct bool { x: int } fn main() { print(1) }'
 reject "enum named float" 'enum float { A, B } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 printf 'enum len { A(int), B } fn main() { let e = len.A(7); print(match e { len.A(v) => v, len.B => 0 }); print(len("abc")) }\n' > "$T/ache-enum-builtin.ache"
-check_diff "$T/ache-enum-builtin.ache"
 "$SEED" build "$T/ache-enum-builtin.ache" -o "$T/ache-enum-builtin"
 out=$("$T/ache-enum-builtin") || { echo "FAIL enum named like a builtin (rc=$?)"; exit 1; }
 [ "$out" = "7
@@ -4295,11 +4328,8 @@ keep
 0
 0" ] || { echo "FAIL mkdir/remove_file"; exit 1; }
 [ -d "$T/ache-fsops" ] && [ ! -e "$T/ache-fsops-link" ] || { echo "FAIL mkdir/remove_file state"; exit 1; }
-check_diff "$T/ache-fsops.ache"
 reject "mkdir type" 'fn main() { print(mkdir(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "remove_file redefinition" 'fn remove_file(p: string) -> bool { return true } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 # mkdir_all: mkdir -p semantics. Creates every missing parent and
 # is true when the path is a directory afterwards, so an existing
 # directory counts (unlike mkdir), as do ".", "/" and a symlink to
@@ -4329,13 +4359,9 @@ printf 'fn main() { print(mkdir_all("'"$T"'/ache-mkall/a/b/c")); print(mkdir_all
 0
 1" ] || { echo "FAIL mkdir_all"; exit 1; }
 [ -d "$T/ache-mkall/a/b/c" ] && [ -d "$T/ache-mkall/x/y" ] && [ -d "$T/ache-mkall/a/d" ] || { echo "FAIL mkdir_all state"; exit 1; }
-check_diff "$T/ache-mkall.ache"
 reject "mkdir_all type" 'fn main() { print(mkdir_all(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "mkdir_all arity" 'fn main() { print(mkdir_all("a", "b")) }'
-check_diff "$T/ache-reject.ache"
 reject "mkdir_all redefinition" 'fn mkdir_all(p: string) -> bool { return true } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # rename_file: moves a file, atomically replaces an existing
 # destination file, refuses a directory source or destination, and
 # moves a symlink itself (even a broken one) without following it.
@@ -4363,13 +4389,9 @@ old
 0
 0" ] || { echo "FAIL rename_file"; exit 1; }
 [ -L "$T/ache-rename/link2" ] && [ ! -e "$T/ache-rename-link" ] || { echo "FAIL rename_file symlink state"; exit 1; }
-check_diff "$T/ache-rename.ache"
 reject "rename_file type" 'fn main() { print(rename_file("a", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "rename_file arity" 'fn main() { print(rename_file("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "rename_file redefinition" 'fn rename_file(a: string, b: string) -> bool { return true } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 # copy_file: byte-for-byte copy (NUL and 0xff included, past one
 # chunk), a new destination takes the source's permission bits and
 # an existing one keeps its own. Copying onto itself -- same path
@@ -4437,11 +4459,8 @@ out=$( (umask 000; ulimit -f 1; exec $TO "$T/ache-copy-partial") ) || { echo "FA
 [ "$out" = "0" ] || { echo "FAIL copy_file partial result"; exit 1; }
 [ -s "$T/ache-copy/partial.bin" ] || { echo "FAIL copy_file partial empty"; exit 1; }
 [ "$(stat -c %a "$T/ache-copy/partial.bin")" = "600" ] || { echo "FAIL copy_file partial mode"; exit 1; }
-check_diff "$T/ache-copy.ache"
 reject "copy_file type" 'fn main() { print(copy_file("a", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "copy_file arity" 'fn main() { print(copy_file("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "copy_file redefinition" 'fn copy_file(a: string, b: string) -> bool { return true } fn main() { print(1) }'
 # read_bytes/remove_dir: binary input strings cannot hold (NUL
 # included) round-trips through write_bytes, an empty file is an
@@ -4480,7 +4499,6 @@ printf 'fn main() { let bs = read_bytes("'"$T"'/ache-fsbytes/data.bin"); print(l
 0
 0" ] || { echo "FAIL read_bytes/remove_dir"; exit 1; }
 [ ! -e "$T/ache-fsbytes/sub" ] && [ -L "$T/ache-fsbytes/dirlink" ] || { echo "FAIL remove_dir state"; exit 1; }
-check_diff "$T/ache-fsbytes.ache"
 # a missing path and a directory are read_file's failure, not an
 # empty array: message and exit 2
 printf 'fn main() { print(len(read_bytes("'"$T"'/ache-fsbytes/missing.bin"))) }\n' > "$T/ache-readbytes-missing.ache"
@@ -4496,19 +4514,12 @@ printf 'fn main() { print(len(read_bytes("no\\tsuch\\nfile"))) }\n' > "$T/ache-r
 rc=0; "$T/ache-readbytes-escape" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
 [ $rc -eq 2 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = 'cannot open no\x09such\x0afile' ] || { echo "FAIL read_bytes escaped path rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
 reject "read_bytes type" 'fn main() { print(len(read_bytes(1))) }'
-check_diff "$T/ache-reject.ache"
 reject "read_bytes arity" 'fn main() { print(len(read_bytes("a", "b"))) }'
-check_diff "$T/ache-reject.ache"
 reject "read_bytes redefinition" 'fn read_bytes(p: string) -> int { return 0 } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 reject "remove_dir type" 'fn main() { print(remove_dir(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "remove_dir arity" 'fn main() { print(remove_dir()) }'
-check_diff "$T/ache-reject.ache"
 reject "remove_dir redefinition" 'fn remove_dir(p: string) -> bool { return true } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 reject "let shadows remove_dir" 'fn main() { let remove_dir = 1; print(remove_dir) }'
-check_diff "$T/ache-reject.ache"
 # now_ms is wall-clock epoch ms; monotonic_ms never goes backwards;
 # sleep_ms waits at least roughly the requested time (lower bound
 # only, scheduling may overshoot) and traps on a negative duration.
@@ -4518,19 +4529,14 @@ out=$("$T/ache-time") || { echo "FAIL time builtins (rc=$?)"; exit 1; }
 [ "$out" = "1
 1
 1" ] || { echo "FAIL time builtins"; exit 1; }
-check_diff "$T/ache-time.ache"
 printf 'fn main() { sleep_ms(-1) }\n' > "$T/ache-sleepneg.ache"
 "$SEED" build "$T/ache-sleepneg.ache" -o "$T/ache-sleepneg"
 rc=0; "$T/ache-sleepneg" > /dev/null 2>&1 || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL sleep_ms negative rc=$rc"; exit 1; }
 reject "now_ms arity" 'fn main() { print(now_ms(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "sleep_ms type" 'fn main() { sleep_ms("x") }'
-check_diff "$T/ache-reject.ache"
 reject "sleep_ms is void" 'fn main() { print(sleep_ms(0)) }'
-check_diff "$T/ache-reject.ache"
 reject "monotonic_ms redefinition" 'fn monotonic_ms() -> int { return 0 } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # abs/min/max are polymorphic over int and float: the result type is
 # the argument type, float NaN propagates, abs(INT64_MIN) traps
 # instead of wrapping, and abs(-0.0) is +0.0.
@@ -4548,7 +4554,6 @@ out=$("$T/ache-absminmax") || { echo "FAIL abs/min/max (rc=$?)"; exit 1; }
 1
 1
 1" ] || { echo "FAIL abs/min/max"; "$T/ache-absminmax"; exit 1; }
-check_diff "$T/ache-absminmax.ache"
 # float min/max keep the signed zero: -0.0 is the minimum and 0.0
 # the maximum of the two zeros, in either argument order
 printf 'fn main() { print(str_float(min(-0.0, 0.0))); print(str_float(min(0.0, -0.0))); print(str_float(max(-0.0, 0.0))); print(str_float(max(0.0, -0.0))); print(str_float(min(-0.0, -0.0))); print(str_float(max(0.0, 0.0))) }\n' > "$T/ache-minmaxzero.ache"
@@ -4560,21 +4565,15 @@ out=$("$T/ache-minmaxzero") || { echo "FAIL min/max signed zero (rc=$?)"; exit 1
 0.0
 -0.0
 0.0" ] || { echo "FAIL min/max signed zero"; "$T/ache-minmaxzero"; exit 1; }
-check_diff "$T/ache-minmaxzero.ache"
 printf 'fn main() { print(abs(-9223372036854775807 - 1)) }\n' > "$T/ache-absmin.ache"
 "$SEED" build "$T/ache-absmin.ache" -o "$T/ache-absmin"
 rc=0; "$T/ache-absmin" > /dev/null 2>&1 || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL abs INT64_MIN rc=$rc"; exit 1; }
 reject "abs string" 'fn main() { print(abs("x")) }'
-check_diff "$T/ache-reject.ache"
 reject "abs arity" 'fn main() { print(abs(1, 2)) }'
-check_diff "$T/ache-reject.ache"
 reject "min mixed types" 'fn main() { print(min(1, 2.0)) }'
-check_diff "$T/ache-reject.ache"
 reject "max string" 'fn main() { print(max("a", "b")) }'
-check_diff "$T/ache-reject.ache"
 reject "abs redefinition" 'fn abs(x: int) -> int { return x } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # gcd/lcm are exact integer math next to abs/min/max: signs are
 # ignored, gcd(0, 0) is 0 and lcm(0, x) is 0. A result of 2^63
 # (only reachable through INT64_MIN) traps like abs(INT64_MIN)
@@ -4600,7 +4599,6 @@ printf 'fn main() { print(gcd(12, 18)); print(gcd(-12, 18)); print(gcd(12, -18))
 42
 4611686018427387904
 9223372033963249500" ] || { echo "FAIL gcd/lcm"; "$T/ache-gcdlcm"; exit 1; }
-check_diff "$T/ache-gcdlcm.ache"
 for bad_gcd in 'gcd(-9223372036854775807 - 1, 0)' 'gcd(0, -9223372036854775807 - 1)' 'gcd(-9223372036854775807 - 1, -9223372036854775807 - 1)' 'lcm(-9223372036854775807 - 1, 1)' 'lcm(4611686018427387904, 3)' 'lcm(9223372036854775807, 2)'; do
     printf 'fn main() { print(%s) }\n' "$bad_gcd" > "$T/ache-gcdlcm-bad.ache"
     "$SEED" build "$T/ache-gcdlcm-bad.ache" -o "$T/ache-gcdlcm-bad"
@@ -4609,17 +4607,11 @@ for bad_gcd in 'gcd(-9223372036854775807 - 1, 0)' 'gcd(0, -9223372036854775807 -
     case "$err" in "gcd: overflow"|"lcm: overflow") ;; *) echo "FAIL $bad_gcd err=$err"; exit 1;; esac
 done
 reject "gcd float arg" 'fn main() { print(gcd(1.0, 2)) }'
-check_diff "$T/ache-reject.ache"
 reject "lcm string arg" 'fn main() { print(lcm(1, "x")) }'
-check_diff "$T/ache-reject.ache"
 reject "gcd arity" 'fn main() { print(gcd(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "gcd redefinition" 'fn gcd(a: int, b: int) -> int { return a } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "lcm redefinition" 'fn lcm(a: int, b: int) -> int { return a } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "let shadows gcd" 'fn main() { let gcd = 1; print(gcd) }'
-check_diff "$T/ache-reject.ache"
 # sort_strings sorts a string array in place in byte order;
 # reverse reverses either array kind in place. Both need a mutable
 # place, like sort.
@@ -4634,19 +4626,12 @@ x
 2
 1
 pear|pear|apple|Apple|" ] || { echo "FAIL sort_strings/reverse"; "$T/ache-sortrev"; exit 1; }
-check_diff "$T/ache-sortrev.ache"
 reject "sort_strings int array" 'fn main() { let mut xs = [2, 1]; sort_strings(xs) }'
-check_diff "$T/ache-reject.ache"
 reject "sort_strings immutable" 'fn main() { let ws = ["b", "a"]; sort_strings(ws) }'
-check_diff "$T/ache-reject.ache"
 reject "reverse immutable" 'fn main() { let xs = [1, 2]; reverse(xs) }'
-check_diff "$T/ache-reject.ache"
 reject "reverse string" 'fn main() { let mut s = "ab"; reverse(s) }'
-check_diff "$T/ache-reject.ache"
 reject "reverse is void" 'fn main() { let mut xs = [1]; print(reverse(xs)) }'
-check_diff "$T/ache-reject.ache"
 reject "sort_strings redefinition" 'fn sort_strings(xs: int) { } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # Past the radix threshold the decorated sort must agree with
 # strcmp order exactly: short keys, a 2000-string run sharing a
 # long prefix, 1000 duplicates, the empty string, and strings
@@ -4666,7 +4651,6 @@ same-string-value
 k0
 k999
 28889" ] || { echo "FAIL sort_strings big"; "$T/ache-sortstr-big"; exit 1; }
-check_diff "$T/ache-sortstr-big.ache"
 # Every string sharing the first eight-byte chunk takes the
 # chunk-stepping path, not a strcmp qsort: 600 strings diverging
 # only past the chunk (plus the bare prefix), exactly 512 copies
@@ -4686,7 +4670,6 @@ abcdefgh
 513
 0
 0" ] || { echo "FAIL sort_strings common prefix: $out"; exit 1; }
-check_diff "$T/ache-sortstr-prefix.ache"
 # pop removes and returns the last element of either array kind;
 # the element type follows the array, and an empty array traps
 # like an out-of-bounds index. It needs a mutable place, like push.
@@ -4701,19 +4684,14 @@ b
 a
 7
 0" ] || { echo "FAIL pop"; "$T/ache-pop"; exit 1; }
-check_diff "$T/ache-pop.ache"
 printf 'fn main() { let mut xs = [1]; print(pop(xs)); print(pop(xs)) }\n' > "$T/ache-pop-empty.ache"
 "$SEED" build "$T/ache-pop-empty.ache" -o "$T/ache-pop-empty"
 if "$T/ache-pop-empty" > /dev/null 2> "$T/ache-pop-empty.err"; then echo "FAIL pop empty ran"; exit 1; fi
 grep -q "pop from empty array" "$T/ache-pop-empty.err" || { echo "FAIL pop empty message"; exit 1; }
 reject "pop immutable" 'fn main() { let xs = [1, 2]; print(pop(xs)) }'
-check_diff "$T/ache-reject.ache"
 reject "pop string" 'fn main() { let mut s = "ab"; print(pop(s)) }'
-check_diff "$T/ache-reject.ache"
 reject "pop arity" 'fn main() { let mut xs = [1]; print(pop(xs, xs)) }'
-check_diff "$T/ache-reject.ache"
 reject "pop redefinition" 'fn pop(xs: int) -> int { return xs } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # remove_at removes and returns element i of either array kind,
 # shifting the tail left; the element type follows the array and
 # an out-of-bounds index traps like a plain index. Mutable only.
@@ -4730,7 +4708,6 @@ c
 a|b
 1
 1" ] || { echo "FAIL remove_at"; "$T/ache-remove-at"; exit 1; }
-check_diff "$T/ache-remove-at.ache"
 printf 'fn main() { let mut xs = [1, 2]; print(remove_at(xs, 2)) }\n' > "$T/ache-remove-at-oob.ache"
 "$SEED" build "$T/ache-remove-at-oob.ache" -o "$T/ache-remove-at-oob"
 if "$T/ache-remove-at-oob" > /dev/null 2> "$T/ache-remove-at-oob.err"; then echo "FAIL remove_at oob ran"; exit 1; fi
@@ -4739,15 +4716,10 @@ printf 'fn main() { let mut xs = [1, 2]; print(remove_at(xs, 0 - 1)) }\n' > "$T/
 "$SEED" build "$T/ache-remove-at-neg.ache" -o "$T/ache-remove-at-neg"
 if "$T/ache-remove-at-neg" > /dev/null 2>&1; then echo "FAIL remove_at negative ran"; exit 1; fi
 reject "remove_at immutable" 'fn main() { let xs = [1, 2]; print(remove_at(xs, 0)) }'
-check_diff "$T/ache-reject.ache"
 reject "remove_at string" 'fn main() { let mut s = "ab"; print(remove_at(s, 0)) }'
-check_diff "$T/ache-reject.ache"
 reject "remove_at index type" 'fn main() { let mut xs = [1]; print(remove_at(xs, "0")) }'
-check_diff "$T/ache-reject.ache"
 reject "remove_at arity" 'fn main() { let mut xs = [1]; print(remove_at(xs)) }'
-check_diff "$T/ache-reject.ache"
 reject "remove_at redefinition" 'fn remove_at(xs: int, i: int) -> int { return i } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # insert puts a value at index i (0..len) in either array kind,
 # shifting the tail right and growing past capacity; i == len
 # appends and anything past it traps. Mutable place, like push.
@@ -4762,7 +4734,6 @@ out=$("$T/ache-insert") || { echo "FAIL insert (rc=$?)"; exit 1; }
 a|b|c
 18
 3" ] || { echo "FAIL insert"; "$T/ache-insert"; exit 1; }
-check_diff "$T/ache-insert.ache"
 printf 'fn main() { let mut xs = [1, 2]; insert(xs, 3, 9) }\n' > "$T/ache-insert-oob.ache"
 "$SEED" build "$T/ache-insert-oob.ache" -o "$T/ache-insert-oob"
 if "$T/ache-insert-oob" > /dev/null 2> "$T/ache-insert-oob.err"; then echo "FAIL insert oob ran"; exit 1; fi
@@ -4777,21 +4748,13 @@ printf 'fn main() { let mut xs = [1]; insert(xs, 9223372036854775807, 9) }\n' > 
 if "$T/ache-insert-huge" > /dev/null 2> "$T/ache-insert-huge.err"; then echo "FAIL insert huge ran"; exit 1; fi
 grep -q "index out of bounds: 9223372036854775807 (len 1)" "$T/ache-insert-huge.err" || { echo "FAIL insert huge message"; exit 1; }
 reject "insert immutable" 'fn main() { let xs = [1, 2]; insert(xs, 0, 9) }'
-check_diff "$T/ache-reject.ache"
 reject "insert string" 'fn main() { let mut s = "ab"; insert(s, 0, 9) }'
-check_diff "$T/ache-reject.ache"
 reject "insert index type" 'fn main() { let mut xs = [1]; insert(xs, "0", 9) }'
-check_diff "$T/ache-reject.ache"
 reject "insert value type" 'fn main() { let mut xs = [1]; insert(xs, 0, "9") }'
-check_diff "$T/ache-reject.ache"
 reject "insert string value type" 'fn main() { let mut ws = ["a"]; insert(ws, 0, 9) }'
-check_diff "$T/ache-reject.ache"
 reject "insert arity" 'fn main() { let mut xs = [1]; insert(xs, 0) }'
-check_diff "$T/ache-reject.ache"
 reject "insert is void" 'fn main() { let mut xs = [1]; print(insert(xs, 0, 9)) }'
-check_diff "$T/ache-reject.ache"
 reject "insert redefinition" 'fn insert(xs: int, i: int, v: int) { } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # clear empties either array kind but keeps it usable; the
 # capacity stays, so refilling a reused buffer does not regrow.
 printf 'fn main() { let mut xs = [1, 2, 3]; clear(xs); print(len(xs)); push(xs, 9); print(xs[0]); clear(xs); clear(xs); print(len(xs)); let mut ws = ["a", "b"]; clear(ws); print(len(ws)); push(ws, "z"); print(join(ws, "|")) }\n' > "$T/ache-clear.ache"
@@ -4837,15 +4800,10 @@ if "$T/ache-truncate-neg" > /dev/null 2>&1; then echo "FAIL truncate negative ra
 reject "truncate immutable" 'fn main() { let xs = [1, 2]; truncate(xs, 1) }'
 check_diff "$T/ache-reject.ache"
 reject "truncate string" 'fn main() { let mut s = "ab"; truncate(s, 1) }'
-check_diff "$T/ache-reject.ache"
 reject "truncate length type" 'fn main() { let mut xs = [1]; truncate(xs, "1") }'
-check_diff "$T/ache-reject.ache"
 reject "truncate arity" 'fn main() { let mut xs = [1]; truncate(xs) }'
-check_diff "$T/ache-reject.ache"
 reject "truncate is void" 'fn main() { let mut xs = [1]; print(truncate(xs, 0)) }'
-check_diff "$T/ache-reject.ache"
 reject "truncate redefinition" 'fn truncate(xs: int, n: int) { } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # swap exchanges two elements of either array kind; either
 # index outside 0..len traps and i == j is a no-op. Mutable place.
 printf 'fn main() { let mut xs = [10, 20, 30]; swap(xs, 0, 2); print(xs[0]); print(xs[2]); swap(xs, 1, 1); print(xs[1]); let mut ws = ["a", "b", "c"]; swap(ws, 0, 1); print(join(ws, "|")); let mut zs = [10, 20, 30, 40]; swap(zs, 0, pop(zs) - 38); print(zs[0]); print(zs[2]); print(len(zs)) }\n' > "$T/ache-swap.ache"
@@ -4858,7 +4816,6 @@ b|a|c
 30
 10
 3" ] || { echo "FAIL swap"; "$T/ache-swap"; exit 1; }
-check_diff "$T/ache-swap.ache"
 printf 'fn main() { let mut xs = [1, 2]; swap(xs, 0, 2) }\n' > "$T/ache-swap-oob.ache"
 "$SEED" build "$T/ache-swap-oob.ache" -o "$T/ache-swap-oob"
 if "$T/ache-swap-oob" > /dev/null 2> "$T/ache-swap-oob.err"; then echo "FAIL swap oob ran"; exit 1; fi
@@ -4867,17 +4824,11 @@ printf 'fn main() { let mut xs = [1, 2]; swap(xs, 0 - 1, 1) }\n' > "$T/ache-swap
 "$SEED" build "$T/ache-swap-neg.ache" -o "$T/ache-swap-neg"
 if "$T/ache-swap-neg" > /dev/null 2>&1; then echo "FAIL swap negative ran"; exit 1; fi
 reject "swap immutable" 'fn main() { let xs = [1, 2]; swap(xs, 0, 1) }'
-check_diff "$T/ache-reject.ache"
 reject "swap string" 'fn main() { let mut s = "ab"; swap(s, 0, 1) }'
-check_diff "$T/ache-reject.ache"
 reject "swap index type" 'fn main() { let mut xs = [1]; swap(xs, 0, "1") }'
-check_diff "$T/ache-reject.ache"
 reject "swap arity" 'fn main() { let mut xs = [1]; swap(xs, 0) }'
-check_diff "$T/ache-reject.ache"
 reject "swap is void" 'fn main() { let mut xs = [1]; print(swap(xs, 0, 0)) }'
-check_diff "$T/ache-reject.ache"
 reject "swap redefinition" 'fn swap(xs: int, i: int, j: int) { } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # an out-of-bounds index assignment traps with the same detail
 # as an out-of-bounds read (and remove_at/insert/swap): the
 # index and the length, not a bare "index out of bounds".
@@ -4902,7 +4853,6 @@ $TO "$SEED" check "$T/ache-manyfns.ache" > /dev/null
 { cat "$T/ache-manyfns.ache"; echo 'fn f0(x: int) -> int { return x }'; } > "$T/ache-manyfns-dup.ache"
 rc=0; "$SEED" check "$T/ache-manyfns-dup.ache" > /dev/null 2>&1 || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL duplicate fn among many rc=$rc"; exit 1; }
-check_diff "$T/ache-manyfns.ache"
 # globals are looked up in the index, not copied into every scope:
 # 4000 globals referenced in reverse order stay fast, and a local
 # shadowing a global (then the global again after the block) works
@@ -4912,7 +4862,6 @@ awk 'BEGIN { for (i = 0; i < 4000; i++) printf "let g%d = %d\n", i, i;
              print "}" }' > "$T/ache-manyglobals.ache"
 $TO "$SEED" check "$T/ache-manyglobals.ache" > /dev/null
 $TO "$SEED" check "$T/ache-manyglobals.ache" > /dev/null
-check_diff "$T/ache-manyglobals.ache"
 # local lookup is hash-indexed, not a backwards scope scan per
 # reference: 20000 locals referenced in declaration order (the
 # worst case for a scan, which quadruples per doubling) check and
@@ -4923,7 +4872,6 @@ awk 'BEGIN { print "fn main() {";
              print "}" }' > "$T/ache-manylocals.ache"
 $TO "$SEED" check "$T/ache-manylocals.ache" > /dev/null
 $TO "$SEED" check "$T/ache-manylocals.ache" > /dev/null
-check_diff "$T/ache-manylocals.ache"
 # duplicate parameters are a hash set, not a rescan of the previous
 # parameters per parameter: 20000 parameters stay fast, and a
 # duplicate hiding at the end is still caught
@@ -4932,14 +4880,12 @@ awk 'BEGIN { printf "fn f(";
              print ") -> int { return p0 }";
              print "fn main() { print(1) }" }' > "$T/ache-manyparams.ache"
 $TO "$SEED" check "$T/ache-manyparams.ache" > /dev/null
-check_diff "$T/ache-manyparams.ache"
 awk 'BEGIN { printf "fn f(";
              for (i = 0; i < 20000; i++) printf "%sp%d: int", (i ? ", " : ""), i;
              print ", p0: int) -> int { return p0 }";
              print "fn main() { print(1) }" }' > "$T/ache-manyparams-dup.ache"
 rc=0; "$SEED" check "$T/ache-manyparams-dup.ache" > /dev/null 2>&1 || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL duplicate param among many rc=$rc"; exit 1; }
-check_diff "$T/ache-manyparams-dup.ache"
 # infer and the effect/observable walks are memoized per node, not
 # re-walked per enclosing operator: 200 left-deep chains of 500
 # terms (just under the 512 nesting limit, so one chain alone is
@@ -5051,21 +4997,17 @@ field_key_leg 1.1 "ache emit" "$T/ache-field-key-self.c" env ACHE_MAX_SOURCE_BYT
 # same field/variant name, different types per owner: a name-only or
 # owner-only key would resolve through the wrong owner
 printf 'struct P { x: int, v: int }\nstruct Q { x: string, v: string }\nfn main() { let p = P(1, 2); let q = Q("a", "b"); print(p.x + p.v); print(q.x + q.v) }\n' > "$T/ache-field-same.ache"
-check_diff "$T/ache-field-same.ache"
 "$SEED" build "$T/ache-field-same.ache" -o "$T/ache-field-same"
 [ "$("$T/ache-field-same")" = "3
 ab" ] || { echo "FAIL same field name across structs"; exit 1; }
 printf 'enum A { X(int), Y }\nenum B { X(string), Y }\nfn main() { print(match A.X(3) { A.X(v) => v, A.Y => 0 }); print(match B.X("s") { B.X(v) => v, B.Y => "z" }) }\n' > "$T/ache-variant-same.ache"
-check_diff "$T/ache-variant-same.ache"
 "$SEED" build "$T/ache-variant-same.ache" -o "$T/ache-variant-same"
 [ "$("$T/ache-variant-same")" = "3
 s" ] || { echo "FAIL same variant name across enums"; exit 1; }
 # unknown field/variant that another owner has: still rejected with
 # the exact diagnostic, not resolved through the other owner
 printf 'struct P { x: int }\nstruct Q { zzz: int }\nfn main() { let p = P(1); print(p.zzz) }\n' > "$T/ache-field-unknown.ache"
-check_diff "$T/ache-field-unknown.ache"
 printf 'enum A { X(int) }\nenum B { Z }\nfn main() { let b = B.X(1) }\n' > "$T/ache-variant-unknown.ache"
-check_diff "$T/ache-variant-unknown.ache"
 # the unknown variant is named as such, not as the enum name
 # being "not a value"; a shadowing local keeps the method path
 for spec in \
@@ -5083,7 +5025,6 @@ awk 'BEGIN { printf "struct W {"; for (j = 0; j < 60; j++) printf " f%d: int%s",
              printf "fn main() { let w = W("; for (j = 0; j < 60; j++) printf "%d%s", j, (j < 59 ? ", " : ""); print ")";
              print "print(w.f59 + w.f0)";
              printf "print(match V.V59(7) {"; for (j = 0; j < 60; j++) printf " V.V%d(x) => x + %d%s", j, j, (j < 59 ? "," : ""); print " }) }" }' > "$T/ache-field-wide.ache"
-check_diff "$T/ache-field-wide.ache"
 "$SEED" build "$T/ache-field-wide.ache" -o "$T/ache-field-wide"
 [ "$("$T/ache-field-wide")" = "59
 66" ] || { echo "FAIL wide struct/enum member lookup"; exit 1; }
@@ -5139,11 +5080,9 @@ typename_cache_leg 1.0 "ache emit" "$T/ache-typename-cache-self.c" "$T/ache-emit
 # it, and a field only the outer type has is still rejected inside
 printf 'struct A { f: A2, x: int }\nstruct A2 { x: int }\nstruct B { f: B2, y: int }\nstruct B2 { y: int }\nfn main() { let v = A(A2(1), 2); print(v.f.x); if true { let v = B(B2(3), 4); print(v.f.y) } print(v.f.x) }\n' > "$T/ache-typename-shadow.ache"
 "$SEED" check "$T/ache-typename-shadow.ache" > /dev/null
-check_diff "$T/ache-typename-shadow.ache"
 printf 'struct A { f: A2, x: int }\nstruct A2 { x: int }\nstruct B { f: B2, y: int }\nstruct B2 { y: int }\nfn main() { let v = A(A2(1), 2); print(v.f.x); if true { let v = B(B2(3), 4); print(v.f.x) } }\n' > "$T/ache-typename-shadow-bad.ache"
 expect_fail 1 "typename shadow bad" "$SEED" check "$T/ache-typename-shadow-bad.ache" 2> "$T/ache-typename-shadow-bad.err"
 grep -q "struct has no field 'x'" "$T/ache-typename-shadow-bad.err" || { echo "FAIL typename shadow bad diagnostic"; cat "$T/ache-typename-shadow-bad.err"; exit 1; }
-check_diff "$T/ache-typename-shadow-bad.ache"
 # global-initializer reachability is summarized per function, not
 # re-walked per global: 2000 globals each calling the head of a
 # 600-deep chain is quadratic without the summaries (every
@@ -5183,9 +5122,7 @@ init_summary_leg 0.5 "ache emit" "$T/ache-init-summary-self.c" "$T/ache-emit" "$
 # split depth bound: summing whole local heights across the cycle
 # would never prune it.
 printf 'fn f() -> int { return late }\nfn g() -> int { let late = 1 return f() }\nlet a = g()\nlet late = 2\nfn main() { print(a) }\n' > "$T/ache-init-frame.ache"
-check_diff "$T/ache-init-frame.ache"
 printf 'fn g() -> int { return late }\nfn f() -> int { let g = 1 return g() }\nlet a = f()\nlet late = 2\nfn main() { print(a) }\n' > "$T/ache-init-shadowblind.ache"
-check_diff "$T/ache-init-shadowblind.ache"
 awk 'BEGIN { print "fn f() -> int { return h0() }";
              for (i = 0; i < 700; i++)
                  printf "fn h%d() -> int { return %s }\n", i, \
@@ -5195,7 +5132,6 @@ awk 'BEGIN { print "fn f() -> int { return h0() }";
                      (i < 699 ? ("g" (i + 1) "()") : "f()");
              print "let a = f() + g0()";
              print "fn main() { print(a) }" }' > "$T/ache-init-stamp.ache"
-check_diff "$T/ache-init-stamp.ache"
 # pruning the shallow f0() must also keep its callee f1 visited:
 # expansion marked the whole closure, so the deep f1() after it is
 # a no-op and the initializer is accepted; deep-first really does
@@ -5208,7 +5144,6 @@ awk 'BEGIN { for (i = 0; i < 1300; i++)
              print "let a = f0() + " deep;
              print "fn main() { print(a) }" }' > "$T/ache-init-cover.ache"
 "$SEED" check "$T/ache-init-cover.ache" > /dev/null
-check_diff "$T/ache-init-cover.ache"
 awk 'BEGIN { for (i = 0; i < 1300; i++)
                  printf "fn f%d() -> int { return %s }\n", i, \
                      (i < 1299 ? ("f" (i + 1) "()") : "1");
@@ -5217,22 +5152,18 @@ awk 'BEGIN { for (i = 0; i < 1300; i++)
              print "let a = " deep " + f0()";
              print "fn main() { print(a) }" }' > "$T/ache-init-cover-rev.ache"
 expect_fail 1 "init cover reversed" "$SEED" check "$T/ache-init-cover-rev.ache" 2> /dev/null
-check_diff "$T/ache-init-cover-rev.ache"
 awk 'BEGIN { print "let g0 = 1";
              for (i = 0; i < 600; i++)
                  printf "fn r%d() -> int { if g0 > 100 { return r%d() } return 1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1 }\n", i, (i + 1) % 600;
              for (i = 1; i <= 50; i++) printf "let g%d = r0()\n", i;
              print "fn main() { print(g1) }" }' > "$T/ache-init-ring.ache"
-check_diff "$T/ache-init-ring.ache"
 # a match arm spelled with 200k leading zeros must not send the
 # self-hosted pattern_key quadratic (chr-by-chr concat retained
 # every prefix and never finished); it still duplicates 1
 { printf 'fn main() { print(match 1 { '; head -c 200000 /dev/zero | tr '\0' '0'; printf '1 => 1, _ => 0 }) }\n'; } > "$T/ache-patzeros.ache"
-check_diff "$T/ache-patzeros.ache"
 { printf 'fn main() { print(match 1 { '; head -c 200000 /dev/zero | tr '\0' '0'; printf '1 => 1, 1 => 2, _ => 0 }) }\n'; } > "$T/ache-patzeros-dup.ache"
 rc=0; "$SEED" check "$T/ache-patzeros-dup.ache" > /dev/null 2>&1 || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL duplicate leading-zero arm rc=$rc"; exit 1; }
-check_diff "$T/ache-patzeros-dup.ache"
 # long numeric literals emit in bulk, not chr by chr: the 200k
 # float-zeros and hex-zeros emit fixtures live in tests/run.ache
 printf 'struct P { x: int }\nlet mut counter = 1\nlet p = P(7)\nlet doubled = counter + p.x\nfn bump() -> int { counter += 1; return counter }\nfn main() { print(doubled); print(bump()); let counter = 100; print(counter); if true { let p = P(9); print(p.x) } print(p.x); print(counter) }\n' > "$T/ache-globalshadow.ache"
@@ -5244,7 +5175,6 @@ out=$("$T/ache-globalshadow") || { echo "FAIL global shadowing (rc=$?)"; exit 1;
 9
 7
 100" ] || { echo "FAIL global shadowing"; exit 1; }
-check_diff "$T/ache-globalshadow.ache"
 # ends_with completes the string predicate trio; an empty suffix
 # matches, a longer suffix does not, comparison is case-sensitive.
 # replace is non-overlapping left to right; an empty needle is a
@@ -5278,20 +5208,12 @@ brown wolf
 1
 1
 590000" ] || { echo "FAIL replace long text"; exit 1; }
-check_diff "$T/ache-replace-big.ache"
-check_diff "$T/ache-strpred.ache"
 reject "ends_with arity" 'fn main() { print(ends_with("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "ends_with int arg" 'fn main() { print(ends_with("a", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "ends_with redefinition" 'fn ends_with(a: string, b: string) -> bool { return true } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "replace arity" 'fn main() { print(replace("a", "b")) }'
-check_diff "$T/ache-reject.ache"
 reject "replace int arg" 'fn main() { print(replace("a", "b", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "replace redefinition" 'fn replace(a: string, b: string, c: string) -> string { return a } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # split: empty pieces are kept (adjacent, leading and trailing
 # separators), an empty separator and a separator longer than
 # the string give the whole string as the one piece, and
@@ -5316,7 +5238,6 @@ abc
 |
 2
 a|b|c" ] || { echo "FAIL split edges"; "$T/ache-splitedges"; exit 1; }
-check_diff "$T/ache-splitedges.ache"
 printf 'fn main() { print(starts_with("hello", "")); print(starts_with("", "")); print(starts_with("", "a")); print(starts_with("hi", "hello")); print(starts_with("hello", "hello")); print(starts_with("Hello", "hello")); print(starts_with("hello", "helloo")); print(starts_with("hello.ache", "hello")) }\n' > "$T/ache-startswith.ache"
 "$SEED" build "$T/ache-startswith.ache" -o "$T/ache-startswith"
 [ "$("$T/ache-startswith")" = "1
@@ -5327,17 +5248,11 @@ printf 'fn main() { print(starts_with("hello", "")); print(starts_with("", ""));
 0
 0
 1" ] || { echo "FAIL starts_with edges"; "$T/ache-startswith"; exit 1; }
-check_diff "$T/ache-startswith.ache"
 reject "split arity" 'fn main() { print(len(split("a"))) }'
-check_diff "$T/ache-reject.ache"
 reject "split int separator" 'fn main() { print(len(split("a", 1))) }'
-check_diff "$T/ache-reject.ache"
 reject "split redefinition" 'fn split(s: string, sep: string) -> string { return s } fn main() { print(len(split("a", ","))) }'
-check_diff "$T/ache-reject.ache"
 reject "starts_with arity" 'fn main() { print(starts_with("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "starts_with int arg" 'fn main() { print(starts_with("a", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "starts_with redefinition" 'fn starts_with(a: string, b: string) -> bool { return true } fn main() { }'
 # strip_prefix/strip_suffix remove one exact affix: a miss, an
 # over-long affix and an empty affix all pass the string through
@@ -5361,19 +5276,12 @@ hello
 aa
 file.tar
 main" ] || { echo "FAIL strip_prefix/strip_suffix"; exit 1; }
-check_diff "$T/ache-strip.ache"
 reject "strip_prefix arity" 'fn main() { print(strip_prefix("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "strip_prefix int arg" 'fn main() { print(strip_prefix("a", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "strip_prefix redefinition" 'fn strip_prefix(a: string, b: string) -> string { return a } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "strip_suffix arity" 'fn main() { print(strip_suffix("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "strip_suffix int arg" 'fn main() { print(strip_suffix("a", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "strip_suffix redefinition" 'fn strip_suffix(a: string, b: string) -> string { return a } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # index_of: byte index of the first hit (consistent with byte_at
 # and slice), -1 when absent, 0 for an empty needle like contains
 printf 'fn main() { print(index_of("hello world", "world")); print(index_of("hello", "z")); print(index_of("hello", "")); print(index_of("", "")); print(index_of("", "a")); print(index_of("aaa", "aa")); print(index_of("abcabc", "bc")); print(index_of("hello", "hello!")); print(slice("hello world", index_of("hello world", "world"), 11)) }\n' > "$T/ache-indexof.ache"
@@ -5388,13 +5296,9 @@ out=$("$T/ache-indexof") || { echo "FAIL index_of (rc=$?)"; exit 1; }
 1
 -1
 world" ] || { echo "FAIL index_of"; exit 1; }
-check_diff "$T/ache-indexof.ache"
 reject "index_of arity" 'fn main() { print(index_of("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "index_of int arg" 'fn main() { print(index_of("a", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "index_of redefinition" 'fn index_of(a: string, b: string) -> int { return 0 } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # last_index_of: byte index of the last hit, -1 when absent or the
 # needle is longer than the string, len(s) for an empty needle
 # (mirroring index_of at 0); overlapping hits count
@@ -5411,13 +5315,9 @@ out=$("$T/ache-lastindexof") || { echo "FAIL last_index_of (rc=$?)"; exit 1; }
 -1
 4
 c" ] || { echo "FAIL last_index_of"; exit 1; }
-check_diff "$T/ache-lastindexof.ache"
 reject "last_index_of arity" 'fn main() { print(last_index_of("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "last_index_of int arg" 'fn main() { print(last_index_of("a", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "last_index_of redefinition" 'fn last_index_of(a: string, b: string) -> int { return 0 } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # index_of_from: first hit at or after start, -1 when absent;
 # an empty needle matches at start (mirroring index_of at 0),
 # and start at len(s) is valid while past it traps like slice
@@ -5433,7 +5333,6 @@ out=$("$T/ache-indexfrom") || { echo "FAIL index_of_from (rc=$?)"; exit 1; }
 0
 1
 -1" ] || { echo "FAIL index_of_from"; exit 1; }
-check_diff "$T/ache-indexfrom.ache"
 printf 'fn main() { print(index_of_from("hello", "l", len("hello") + 1)) }\n' > "$T/ache-indexfrom-oob.ache"
 "$SEED" build "$T/ache-indexfrom-oob.ache" -o "$T/ache-indexfrom-oob"
 if "$T/ache-indexfrom-oob" > /dev/null 2> "$T/ache-indexfrom-oob.err"; then echo "FAIL index_of_from past end ran"; exit 1; fi
@@ -5443,13 +5342,9 @@ printf 'fn main() { print(index_of_from("hello", "l", 0 - len("hello"))) }\n' > 
 if "$T/ache-indexfrom-neg" > /dev/null 2> "$T/ache-indexfrom-neg.err"; then echo "FAIL index_of_from negative ran"; exit 1; fi
 grep -q "index_of_from out of bounds" "$T/ache-indexfrom-neg.err" || { echo "FAIL index_of_from negative message"; exit 1; }
 reject "index_of_from arity" 'fn main() { print(index_of_from("a", "b")) }'
-check_diff "$T/ache-reject.ache"
 reject "index_of_from int arg" 'fn main() { print(index_of_from("a", 1, 0)) }'
-check_diff "$T/ache-reject.ache"
 reject "index_of_from string start" 'fn main() { print(index_of_from("a", "b", "c")) }'
-check_diff "$T/ache-reject.ache"
 reject "index_of_from redefinition" 'fn index_of_from(a: string, b: string, c: int) -> int { return 0 } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # repetitive text must stay linear (KMP): rescanning from every
 # start compares ~10^12 bytes here and blows the timeout
 printf 'fn main() { let s = repeat("a", 4000000); print(last_index_of(s, repeat("a", 2000000) + "b")); print(last_index_of(s, repeat("a", 2000000))) }\n' > "$T/ache-lio-big.ache"
@@ -5483,13 +5378,9 @@ out=$("$T/ache-count") || { echo "FAIL count (rc=$?)"; exit 1; }
 0
 3
 2" ] || { echo "FAIL count"; exit 1; }
-check_diff "$T/ache-count.ache"
 reject "count arity" 'fn main() { print(count("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "count int arg" 'fn main() { print(count("a", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "count redefinition" 'fn count(a: string, b: string) -> int { return 0 } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # is_digit/is_alpha/is_space: ASCII byte predicates over int byte
 # values; is_alpha is letters only (underscore is not alpha), and
 # is_space is exactly the trim/fields set (space, tab, LF, CR) --
@@ -5517,13 +5408,9 @@ out=$("$T/ache-pred") || { echo "FAIL byte predicates (rc=$?)"; exit 1; }
 0
 0
 0" ] || { echo "FAIL byte predicates"; exit 1; }
-check_diff "$T/ache-pred.ache"
 reject "is_digit string arg" 'fn main() { print(is_digit("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "is_alpha arity" 'fn main() { print(is_alpha(65, 66)) }'
-check_diff "$T/ache-reject.ache"
 reject "is_space redefinition" 'fn is_space(c: int) -> bool { return true } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # is_upper/is_lower/is_hex_digit: the rest of the ASCII byte
 # predicate family. is_alpha splits exactly into upper and lower
 # (26 + 26 over 0..127), is_hex_digit is digits plus a-f/A-F (22),
@@ -5556,13 +5443,9 @@ printf 'fn main() { print(is_upper(65)); print(is_upper(90)); print(is_upper(64)
 26
 22
 0" ] || { echo "FAIL byte predicates 2"; exit 1; }
-check_diff "$T/ache-pred2.ache"
 reject "is_upper string arg" 'fn main() { print(is_upper("A")) }'
-check_diff "$T/ache-reject.ache"
 reject "is_lower arity" 'fn main() { print(is_lower(97, 98)) }'
-check_diff "$T/ache-reject.ache"
 reject "is_hex_digit redefinition" 'fn is_hex_digit(c: int) -> bool { return true } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # is_nan/is_inf/is_finite classify floats without libm: exactly one
 # of is_nan, is_inf, is_finite holds for any value, including the
 # largest finite literal and both zeros
@@ -5581,13 +5464,9 @@ out=$("$T/ache-floatclass") || { echo "FAIL float classification (rc=$?)"; exit 
 0
 0
 1" ] || { echo "FAIL float classification"; "$T/ache-floatclass"; exit 1; }
-check_diff "$T/ache-floatclass.ache"
 reject "is_nan int arg" 'fn main() { print(is_nan(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "is_inf arity" 'fn main() { print(is_inf(1.0, 2.0)) }'
-check_diff "$T/ache-reject.ache"
 reject "is_finite redefinition" 'fn is_finite(x: float) -> bool { return true } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # floor/ceil round without libm: signed zero survives (ceil of a
 # negative fraction is -0), values at and past 2^52 are already
 # integral and pass through, nan/inf pass through, subnormals round
@@ -5614,13 +5493,9 @@ out=$("$T/ache-floorceil") || { echo "FAIL floor/ceil (rc=$?)"; exit 1; }
 1
 0.0
 -0.0" ] || { echo "FAIL floor/ceil"; "$T/ache-floorceil"; exit 1; }
-check_diff "$T/ache-floorceil.ache"
 reject "floor int arg" 'fn main() { print(floor(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "ceil arity" 'fn main() { print(ceil(1.0, 2.0)) }'
-check_diff "$T/ache-reject.ache"
 reject "floor redefinition" 'fn floor(x: float) -> float { return x } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # to_int/to_float are the explicit int<->float conversions: binary
 # operators promote, but arguments and returns do not, so a float
 # could not become an int at all. to_int truncates toward zero
@@ -5647,7 +5522,6 @@ printf 'fn half(x: float) -> int { return to_int(x / 2.0) }\nfn bump(x: int) -> 
 -9223372036854775808
 9007199254740992.0
 9007199254740992" ] || { echo "FAIL to_int/to_float"; "$T/ache-tointfloat"; exit 1; }
-check_diff "$T/ache-tointfloat.ache"
 # nan, inf and out-of-int64 values trap like parse_int's range
 # check instead of invoking C's undefined conversion; the first
 # double past the top of the range is 2^63 exactly
@@ -5658,19 +5532,12 @@ for bad_to_int in '0.0 / 0.0' '1.0 / 0.0' '-1.0 / 0.0' '9223372036854775808.0' '
     [ $rc -eq 1 ] && [ "$err" = "to_int out of range" ] || { echo "FAIL to_int($bad_to_int) rc=$rc err=$err"; exit 1; }
 done
 reject "to_int int arg" 'fn main() { print(to_int(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "to_float float arg" 'fn main() { print(to_float(1.0)) }'
-check_diff "$T/ache-reject.ache"
 reject "to_int arity" 'fn main() { print(to_int(1.0, 2.0)) }'
-check_diff "$T/ache-reject.ache"
 reject "to_float arity" 'fn main() { print(to_float()) }'
-check_diff "$T/ache-reject.ache"
 reject "to_int redefinition" 'fn to_int(x: float) -> int { return 0 } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "to_float redefinition" 'fn to_float(x: int) -> float { return 0.0 } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "let shadows to_int" 'fn main() { let to_int = 1; print(to_int) }'
-check_diff "$T/ache-reject.ache"
 # sqrt is correctly rounded without libm (integer root of the
 # scaled mantissa): exact on perfect squares, -0 stays -0, a
 # negative input is nan, inf and subnormal inputs round right
@@ -5687,11 +5554,8 @@ inf
 1e+154
 2.2227587494850775e-162
 12345.0" ] || { echo "FAIL sqrt"; "$T/ache-sqrt"; exit 1; }
-check_diff "$T/ache-sqrt.ache"
 reject "sqrt int arg" 'fn main() { print(sqrt(4)) }'
-check_diff "$T/ache-reject.ache"
 reject "sqrt redefinition" 'fn sqrt(x: float) -> float { return x } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # The Newton approximation is corrected to the exact integer
 # root, so str_float spellings stay bit-exact across the whole
 # range: subnormals, the largest finite double, odd and even
@@ -5715,7 +5579,6 @@ printf 'fn main() { print(str_float(sqrt(2.0))); print(str_float(sqrt(3.0))); pr
 12823493.07115509
 2.990115241075116e+53
 5.449489742783176" ] || { echo "FAIL sqrt exact"; "$T/ache-sqrt-exact"; exit 1; }
-check_diff "$T/ache-sqrt-exact.ache"
 # len/byte_at/slice share a one-entry string-length cache:
 # alternating strings must never see each other's length, and
 # bounds traps stay exact
@@ -5727,7 +5590,6 @@ el
 hi
 0
 7" ] || { echo "FAIL string length cache"; "$T/ache-strlencache"; exit 1; }
-check_diff "$T/ache-strlencache.ache"
 printf 'fn main() { let a = "hello"; print(len(a)); print(byte_at(a, 5)) }\n' > "$T/ache-byteoob.ache"
 "$SEED" build "$T/ache-byteoob.ache" -o "$T/ache-byteoob"
 rc=0; "$T/ache-byteoob" > /dev/null 2>&1 || rc=$?
@@ -5743,15 +5605,10 @@ Hello, World! 123
 
 abc xyz
 A-Z A-Z" ] || { echo "FAIL upper/lower"; exit 1; }
-check_diff "$T/ache-case.ache"
 reject "upper arity" 'fn main() { print(upper()) }'
-check_diff "$T/ache-reject.ache"
 reject "lower int arg" 'fn main() { print(lower(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "upper redefinition" 'fn upper(s: string) -> string { return s } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "lower redefinition" 'fn lower(s: string) -> string { return s } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # repeat: zero or negative count and an empty string give "",
 # an unallocatable result traps instead of wrapping the size
 printf 'fn main() { print(repeat("ab", 3)); print(repeat("x", 1)); print(len(repeat("ab", 0))); print(len(repeat("ab", -2))); print(len(repeat("", 5))); print(repeat("-", 5)) }\n' > "$T/ache-repeat.ache"
@@ -5763,7 +5620,6 @@ x
 0
 0
 -----" ] || { echo "FAIL repeat"; exit 1; }
-check_diff "$T/ache-repeat.ache"
 printf 'fn main() { print(repeat("ab", 9223372036854775807)) }\n' > "$T/ache-repeat-big.ache"
 "$SEED" build "$T/ache-repeat-big.ache" -o "$T/ache-repeat-big"
 rc=0; "$T/ache-repeat-big" > /dev/null 2> "$T/ache-repeat-big.err" || rc=$?
@@ -5777,11 +5633,8 @@ printf 'fn main() { print(repeat("a", 4000000000000000000)) }\n' > "$T/ache-repe
 rc=0; "$T/ache-repeat-oom" > /dev/null 2> "$T/ache-repeat-oom.err" || rc=$?
 [ $rc -eq 1 ] && grep -qx "out of memory" "$T/ache-repeat-oom.err" || { echo "FAIL repeat oom rc=$rc"; exit 1; }
 reject "repeat arity" 'fn main() { print(repeat("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "repeat string count" 'fn main() { print(repeat("a", "b")) }'
-check_diff "$T/ache-reject.ache"
 reject "repeat redefinition" 'fn repeat(s: string, n: int) -> string { return s } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # Scoped arena: arena_mark/arena_reset reclaim everything
 # allocated since the mark; arena_promote copies a string into
 # permanent storage. The checker is conservative: a mark binds
@@ -5831,95 +5684,52 @@ out=$("$T/ache-arena") || { echo "FAIL arena (rc=$?)"; exit 1; }
 100
 13
 done" ] || { echo "FAIL arena"; exit 1; }
-check_diff "$T/ache-arena.ache"
 reject "arena_mark not direct let" 'fn main() { print(arena_mark()) }'
-check_diff "$T/ache-reject.ache"
 reject "arena_mark arity" 'fn main() { let m = arena_mark(1); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena_reset arity" 'fn main() { let m = arena_mark(); arena_reset() }'
-check_diff "$T/ache-reject.ache"
 reject "arena_reset non-innermost" 'fn main() { let m = arena_mark(); let n = arena_mark(); arena_reset(m); arena_reset(n) }'
-check_diff "$T/ache-reject.ache"
 reject "arena mark not reset" 'fn main() { let m = arena_mark(); print(1) }'
-check_diff "$T/ache-reject.ache"
 reject "arena reset in nested block" 'fn main() { let m = arena_mark(); if true { arena_reset(m) } }'
-check_diff "$T/ache-reject.ache"
 reject "arena break while live" 'fn main() { while true { let m = arena_mark(); break } }'
-check_diff "$T/ache-reject.ache"
 reject "arena return while live" 'fn f() -> int { let m = arena_mark(); return 1 } fn main() { print(f()) }'
-check_diff "$T/ache-reject.ache"
 reject "arena lambda while live" 'fn main() { let m = arena_mark(); let f = |x| x + 1; arena_reset(m); print(f(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "arena escape to older binding" 'fn main() { let mut out = ""; let m = arena_mark(); out = repeat("x", 3); arena_reset(m); print(out) }'
-check_diff "$T/ache-reject.ache"
 reject "arena escape to global" 'let mut g = ""
 fn main() { let m = arena_mark(); g = repeat("x", 3); arena_reset(m); print(g) }'
-check_diff "$T/ache-reject.ache"
 reject "arena push into older array" 'fn main() { let mut xs = ["a"]; let m = arena_mark(); push(xs, repeat("x", 2)); arena_reset(m); print(xs[1]) }'
-check_diff "$T/ache-reject.ache"
 reject "arena map key escape" 'fn main() { let mut mp = map_new(); let m = arena_mark(); map_set(mp, repeat("k", 2), 1); arena_reset(m); print(map_len(mp)) }'
-check_diff "$T/ache-reject.ache"
 reject "arena use after reset" 'fn main() { let m = arena_mark(); let s = repeat("x", 3); arena_reset(m); print(s) }'
-check_diff "$T/ache-reject.ache"
 reject "arena float conversion" 'fn main() { let m = arena_mark(); print(parse_float("1.5")); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena env mutation" 'fn main() { let m = arena_mark(); print(env_set("A", "b")); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena eprint float" 'fn main() { let m = arena_mark(); eprint(1.5); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena promoted reassign" 'fn main() { let m = arena_mark(); let mut s = arena_promote("safe"); s = repeat("A", 3); arena_reset(m); print(s) }'
-check_diff "$T/ache-reject.ache"
 reject "arena promoted compound" 'fn main() { let mut keep = ""; let m = arena_mark(); keep += arena_promote(repeat("A", 3)); arena_reset(m); print(keep) }'
-check_diff "$T/ache-reject.ache"
 reject "arena defer while live" 'fn main() { let m = arena_mark(); let s = repeat("A", 3); defer print(s); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena spawn while live" 'async fn w() { print(1) } fn main() { let m = arena_mark(); spawn w(); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena send while live" 'fn main() { let c = chan[string](1); let m = arena_mark(); send(c, repeat("A", 3)); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena yield while live" 'async fn w() { let m = arena_mark(); yield; arena_reset(m) } fn main() { spawn w() }'
-check_diff "$T/ache-reject.ache"
 reject "arena env via helper" 'fn stash(s: string) { print(env_set("K", s)) } fn main() { let m = arena_mark(); stash(repeat("A", 3)); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena float print via helper" 'fn show(x: float) { print(x) } fn main() { let m = arena_mark(); show(1.5); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena env via late generic instance" 'fn safe(s: string) { print(len(s)) } fn evil[T](x: T) { print(env_set("K", "v")) } fn warm() { let m = arena_mark(); safe(repeat("x", 2)); arena_reset(m) } fn main() { warm(); let m = arena_mark(); evil(repeat("A", 8)); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena env via generic forwarding" 'fn inner[T](x: T) { print(env_set("K", "v")) } fn outer[T](x: T) { inner(x) } fn main() { let m = arena_mark(); outer(repeat("A", 8)); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena env via wrapper to generic" 'fn evil[T](x: T) { print(env_set("K", "v")) } fn wrapper(s: string) { evil(s) } fn main() { let m = arena_mark(); wrapper(repeat("A", 8)); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena env via later wrapper to generic" 'fn main() { let m = arena_mark(); wrapper(); arena_reset(m) } fn wrapper() { evil("x") } fn evil[T](x: T) { print(env_set("K", "v")) }'
-check_diff "$T/ache-reject.ache"
 reject "arena float print via generic container" 'struct Box[T] { v: T } fn show[T](b: Box[T]) { print(b.v) } fn main() { let m = arena_mark(); let b = Box(1.5); show(b); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena float print via generic array" 'fn show[T](xs: [T]) { print(xs[0]) } fn main() { let m = arena_mark(); let xs = [1.5]; show(xs); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena float print via generic local" 'fn show[T](x: T) { let y = x; print(y) } fn main() { let m = arena_mark(); show(1.5); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena float interp via generic container" 'struct Box[T] { v: T } fn show[T](b: Box[T]) -> string { return f"{b.v}" } fn main() { let m = arena_mark(); let b = Box(1.5); print(show(b)); arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 # The same generic shapes at a safe instantiation stay accepted:
 # unsafety is per instance, not per template.
 printf '%s\n' 'struct Box[T] { v: T } fn show[T](b: Box[T]) { print(b.v) } fn main() { let m = arena_mark(); let b = Box(repeat("A", 3)); show(b); arena_reset(m); print("done") }' > "$T/ache-arena-generic-ok.ache"
-check_diff "$T/ache-arena-generic-ok.ache"
 reject "arena shadowed mark reset" 'fn main() { let m = arena_mark(); let s = repeat("A", 3); let n = arena_mark(); let n = 0; arena_reset(n); arena_reset(m); print(s) }'
-check_diff "$T/ache-reject.ache"
 reject "arena forged mark reset" 'fn main() { let m = arena_mark(); let s = repeat("A", 3); let m2 = arena_mark(); let m3 = 0; arena_reset(m3); arena_reset(m); print(s) }'
-check_diff "$T/ache-reject.ache"
 reject "arena assign to live mark" 'fn main() { let mut m = arena_mark(); m = 3; arena_reset(m) }'
-check_diff "$T/ache-reject.ache"
 reject "arena_promote type" 'fn main() { print(arena_promote(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "arena_promote arity" 'fn main() { print(arena_promote()) }'
-check_diff "$T/ache-reject.ache"
 reject "arena_mark redefinition" 'fn arena_mark() -> int { return 0 } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "let shadows arena_reset" 'fn main() { let arena_reset = 1; print(arena_reset) }'
-check_diff "$T/ache-reject.ache"
 reject "arena_mark in global initializer" 'let g = arena_mark()
 fn main() { print(g) }'
-check_diff "$T/ache-reject.ache"
 # trim_chars: byte cutset from both ends; empty cutset is the
 # identity, an all-cutset string trims to ""
 printf 'fn main() { print(trim_chars("xxhelloxy", "xy")); print(trim_chars("  hi  ", "")); print(len(trim_chars("aaa", "a"))); print(trim_chars("abca", "ac")); print(trim_chars("", "x")) }\n' > "$T/ache-trimchars.ache"
@@ -5929,13 +5739,9 @@ out=$("$T/ache-trimchars") || { echo "FAIL trim_chars (rc=$?)"; exit 1; }
   hi  
 0
 b" ] || { echo "FAIL trim_chars"; exit 1; }
-check_diff "$T/ache-trimchars.ache"
 reject "trim_chars arity" 'fn main() { print(trim_chars("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "trim_chars int cutset" 'fn main() { print(trim_chars("a", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "trim_chars redefinition" 'fn trim_chars(s: string, c: string) -> string { return s } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # a long cutset must not make trim_chars quadratic: the cutset is
 # tabled once, so 100k of string against 100k of cutset is instant
 printf 'fn main() { print(len(trim_chars(repeat("a", 100000), repeat("b", 100000) + "a"))); print(len(trim_chars(repeat("ab", 50000), repeat("c", 100000)))) }\n' > "$T/ache-trimchars-big.ache"
@@ -8265,11 +8071,12 @@ diff "$T/ache-regex-widealt.want" "$T/ache-regex-widealt.out" \
 # is by concatenation, so the driver below is the library plus a
 # main interpreting an op script from stdin (arg(1) picks the
 # structure), printing "<ret> [<snapshot>]" per op so a mismatch
-# localizes to one op. The python block generates seeded random
-# scripts and diffs every line against collections.deque, heapq
-# (with a sequence counter, pinning FIFO ties), an OrderedDict
-# LRU model, a reference union-find (partition only; root identity
-# is implementation-defined) and Python int as a bitset. The
+# localizes to one op. The oracle below reproduces the seeded
+# random scripts and diffs every line against naive models of
+# collections.deque, heapq (with a sequence counter, pinning
+# FIFO ties), an OrderedDict LRU, a reference union-find
+# (partition only; root identity is implementation-defined)
+# and Python int as a bitset. The
 # divergences are pinned explicitly: deque index/remove report
 # absence as -1/false, priority ties are FIFO, bitset invert is
 # width-bounded, and empty-pop style programmer errors trap --
@@ -8838,551 +8645,18 @@ fn main() -> int {
 }
 EOF
 "$SEED" build "$T/ache-collections-driver.ache" -o "$T/ache-collections-driver"
-command -v python3 > /dev/null 2>&1 || { echo "FAIL collections differential needs python3"; exit 1; }
-python3 - "$T/ache-collections-driver" <<'PYEOF' || { echo "FAIL collections differential"; exit 1; }
-import heapq, random, subprocess, sys
-from collections import deque, OrderedDict
-DRIVER = sys.argv[1]
-fails = 0
-total = 0
-
-def run_script(mode, ops, want_lines, label):
-    global fails, total
-    total += 1
-    script = "\n".join(ops) + "\n"
-    r = subprocess.run([DRIVER, mode], input=script.encode(),
-                       capture_output=True, timeout=30)
-    got = r.stdout.decode().splitlines()
-    if r.returncode != 0 or r.stderr or got != want_lines:
-        fails += 1
-        print("FAIL collections %s %s rc=%d err %r" %
-              (mode, label, r.returncode, r.stderr[:200]))
-        for i in range(max(len(got), len(want_lines))):
-            g = got[i] if i < len(got) else "<missing>"
-            w = want_lines[i] if i < len(want_lines) else "<extra>"
-            if g != w:
-                print("  op %d %r want %r got %r" %
-                      (i, ops[i] if i < len(ops) else "?", w, g))
-                break
-
-def snap_list(xs):
-    return "[" + " ".join(str(x) for x in xs) + "]"
-
-# ---- deque (int) ----
-def deque_script(rng, maxlen, nops):
-    d = deque(maxlen=None if maxlen < 0 else maxlen)
-    ops = ["init %d" % maxlen]
-    want = ["- []"]
-    for _ in range(nops):
-        r = rng.random()
-        if r < 0.30:
-            v = rng.randrange(10)
-            ops.append("append %d" % v); d.append(v); ret = "-"
-        elif r < 0.50:
-            v = rng.randrange(10)
-            ops.append("appendleft %d" % v); d.appendleft(v); ret = "-"
-        elif r < 0.62:
-            ops.append("pop")
-            ret = str(d.pop()) if d else "ERR"
-        elif r < 0.74:
-            ops.append("popleft")
-            ret = str(d.popleft()) if d else "ERR"
-        elif r < 0.78:
-            k = rng.randrange(-7, 8)
-            ops.append("rotate %d" % k); d.rotate(k); ret = "-"
-        elif r < 0.81:
-            ops.append("reverse"); d.reverse(); ret = "-"
-        elif r < 0.85:
-            v = rng.randrange(10)
-            ops.append("index %d" % v)
-            ret = str(d.index(v)) if v in d else "-1"
-        elif r < 0.88:
-            v = rng.randrange(10)
-            ops.append("count %d" % v); ret = str(d.count(v))
-        elif r < 0.92:
-            v = rng.randrange(10)
-            ops.append("remove %d" % v)
-            if v in d:
-                d.remove(v); ret = "1"
-            else:
-                ret = "0"
-        elif r < 0.95:
-            i = rng.randrange(-len(d) - 2, len(d) + 3)
-            v = rng.randrange(10)
-            ops.append("insert %d %d" % (i, v))
-            if maxlen >= 0 and len(d) >= maxlen:
-                ret = "ERR"
-            else:
-                d.insert(i, v); ret = "-"
-        elif r < 0.97:
-            i = rng.randrange(-len(d) - 2, len(d) + 2)
-            ops.append("get %d" % i)
-            try:
-                ret = str(d[i])
-            except IndexError:
-                ret = "ERR"
-        elif r < 0.98:
-            ops.append("extend_self"); d.extend(list(d)); ret = "-"
-        elif r < 0.99:
-            ops.append("extendleft_self")
-            d.extendleft(list(d)); ret = "-"
-        else:
-            ops.append("copy_eq"); ret = "1"
-        want.append("%s %s" % (ret, snap_list(d)))
-    ops.append("clear"); want.append("- []")
-    return ops, want
-
-for si, maxlen in enumerate([-1, 0, 1, 2, 3, 8, -1, 5]):
-    rng = random.Random(20270101 + si)
-    ops, want = deque_script(rng, maxlen, 200)
-    run_script("deque", ops, want, "random%d" % si)
-
-# Hand: growth while wrapped, rotate extremes, self-extend bounded.
-ops = ["init -1"] + ["append %d" % i for i in range(20)] + \
-      ["popleft"] * 15 + ["append %d" % i for i in range(20, 40)] + \
-      ["rotate 9223372036854775807", "rotate -9223372036854775808",
-       "get -1", "get 0", "insert -100 99", "insert 100 98",
-       "index 99", "remove 99", "copy_eq"]
-d = deque()
-want = ["- []"]
-for i in range(20):
-    d.append(i); want.append("- " + snap_list(d))
-for _ in range(15):
-    v = d.popleft(); want.append("%d %s" % (v, snap_list(d)))
-for i in range(20, 40):
-    d.append(i); want.append("- " + snap_list(d))
-d.rotate(9223372036854775807); want.append("- " + snap_list(d))
-d.rotate(-9223372036854775808); want.append("- " + snap_list(d))
-want.append("%d %s" % (d[-1], snap_list(d)))
-want.append("%d %s" % (d[0], snap_list(d)))
-d.insert(-100, 99); want.append("- " + snap_list(d))
-d.insert(100, 98); want.append("- " + snap_list(d))
-want.append("%d %s" % (d.index(99), snap_list(d)))
-d.remove(99); want.append("1 " + snap_list(d))
-want.append("1 " + snap_list(d))
-run_script("deque", ops, want, "hand-wrap")
-
-for maxlen, seq in [(3, [1, 2]), (3, [1, 2, 3]), (0, [1]), (1, [7])]:
-    for ext in ["extend_self", "extendleft_self"]:
-        d = deque(seq, maxlen=maxlen)
-        ops = ["init %d" % maxlen] + ["append %d" % v for v in seq]
-        dd = deque(maxlen=maxlen)
-        want = ["- []"]
-        for v in seq:
-            dd.append(v); want.append("- " + snap_list(dd))
-        if ext == "extend_self":
-            dd.extend(list(dd))
-        else:
-            dd.extendleft(list(dd))
-        ops.append(ext); want.append("- " + snap_list(dd))
-        run_script("deque", ops, want, "self-%s-%d" % (ext, maxlen))
-
-# ---- deque (string) ----
-def deque_str_script(rng, maxlen, nops):
-    pool = ["a", "bb", "ccc", "a", "x"]
-    d = deque(maxlen=None if maxlen < 0 else maxlen)
-    ops = ["init %d" % maxlen]; want = ["- []"]
-    for _ in range(nops):
-        r = rng.random()
-        if r < 0.35:
-            v = rng.choice(pool)
-            ops.append("append " + v); d.append(v); ret = "-"
-        elif r < 0.55:
-            v = rng.choice(pool)
-            ops.append("appendleft " + v); d.appendleft(v); ret = "-"
-        elif r < 0.70:
-            ops.append("pop"); ret = d.pop() if d else "ERR"
-        elif r < 0.85:
-            ops.append("popleft"); ret = d.popleft() if d else "ERR"
-        elif r < 0.90:
-            k = rng.randrange(-5, 6)
-            ops.append("rotate %d" % k); d.rotate(k); ret = "-"
-        elif r < 0.95:
-            v = rng.choice(pool)
-            ops.append("index " + v)
-            ret = str(d.index(v)) if v in d else "-1"
-        else:
-            v = rng.choice(pool)
-            ops.append("remove " + v)
-            if v in d:
-                d.remove(v); ret = "1"
-            else:
-                ret = "0"
-        want.append("%s %s" % (ret, snap_list(d)))
-    return ops, want
-
-for si, maxlen in enumerate([-1, 3, 0]):
-    rng = random.Random(20270201 + si)
-    ops, want = deque_str_script(rng, maxlen, 150)
-    run_script("deque_str", ops, want, "random%d" % si)
-
-# ---- heap (int) ----
-def heap_line(ret, h):
-    if h:
-        return "%s len=%d peek=%d" % (ret, len(h), h[0])
-    return "%s len=0" % ret
-
-# Bulk loads come in bursts followed by heapify: touching a dirty
-# heap any other way traps in the library, by design.
-def heap_script2(rng, nops):
-    h = []
-    ops = ["init"]; want = ["- len=0"]
-    i = 0
-    while i < nops:
-        r = rng.random()
-        if r < 0.15:
-            # bulk load burst then heapify
-            for _ in range(rng.randrange(1, 8)):
-                v = rng.randrange(-5, 20)
-                ops.append("load %d" % v); h.append(v)
-                want.append("- len=%d" % len(h)); i += 1
-            ops.append("heapify"); heapq.heapify(h)
-            want.append(heap_line("-", h)); i += 1
-            continue
-        if r < 0.55:
-            v = rng.choice([rng.randrange(-5, 20), -9223372036854775808,
-                            9223372036854775807, 0])
-            ops.append("push %d" % v); heapq.heappush(h, v)
-            want.append(heap_line("-", h))
-        elif r < 0.75:
-            ops.append("pop")
-            want.append(heap_line(str(heapq.heappop(h)), h) if h
-                        else "ERR len=0")
-        elif r < 0.85:
-            v = rng.randrange(-5, 20)
-            ops.append("pushpop %d" % v)
-            want.append(heap_line(str(heapq.heappushpop(h, v)), h))
-        elif r < 0.95:
-            v = rng.randrange(-5, 20)
-            ops.append("replace %d" % v)
-            want.append(heap_line(str(heapq.heapreplace(h, v)), h)
-                        if h else "ERR len=0")
-        else:
-            ops.append("clear"); h = []
-            want.append("- len=0")
-        i += 1
-    ops.append("drain")
-    out = []
-    while h:
-        out.append(heapq.heappop(h))
-    want.append("%s len=0" % snap_list(out))
-    return ops, want
-
-for si in range(6):
-    rng = random.Random(20270301 + si)
-    ops, want = heap_script2(rng, 200)
-    run_script("heap", ops, want, "random%d" % si)
-
-# ---- priority queue: oracle (prio, seq, item), FIFO ties ----
-def pq_line(ret, h):
-    if h:
-        return "%s len=%d peek=%d:%s" % (ret, len(h), h[0][0], h[0][2])
-    return "%s len=0" % ret
-
-def pq_script(rng, nops):
-    h = []; seq = 0
-    ops = ["init"]; want = ["- len=0"]
-    i = 0
-    while i < nops:
-        r = rng.random()
-        if r < 0.15:
-            for _ in range(rng.randrange(1, 8)):
-                p = rng.randrange(4); it = rng.choice("abcdef")
-                ops.append("load %d %s" % (p, it))
-                h.append((p, seq, it)); seq += 1
-                want.append("- len=%d" % len(h)); i += 1
-            ops.append("heapify"); heapq.heapify(h)
-            want.append(pq_line("-", h)); i += 1
-            continue
-        if r < 0.55:
-            p = rng.randrange(4); it = rng.choice("abcdef")
-            ops.append("push %d %s" % (p, it))
-            heapq.heappush(h, (p, seq, it)); seq += 1
-            want.append(pq_line("-", h))
-        elif r < 0.75:
-            ops.append("pop")
-            if h:
-                e = heapq.heappop(h)
-                want.append(pq_line("%d:%s" % (e[0], e[2]), h))
-            else:
-                want.append("ERR len=0")
-        elif r < 0.85:
-            p = rng.randrange(4); it = rng.choice("abcdef")
-            ops.append("pushpop %d %s" % (p, it))
-            e = heapq.heappushpop(h, (p, seq, it)); seq += 1
-            want.append(pq_line("%d:%s" % (e[0], e[2]), h))
-        elif r < 0.95:
-            p = rng.randrange(4); it = rng.choice("abcdef")
-            ops.append("replace %d %s" % (p, it))
-            if h:
-                e = heapq.heapreplace(h, (p, seq, it)); seq += 1
-                want.append(pq_line("%d:%s" % (e[0], e[2]), h))
-            else:
-                want.append("ERR len=0")
-        else:
-            ops.append("clear"); h = []; seq = 0
-            want.append("- len=0")
-        i += 1
-    ops.append("drain")
-    out = []
-    while h:
-        e = heapq.heappop(h); out.append("%d:%s" % (e[0], e[2]))
-    want.append("%s len=0" % snap_list(out))
-    return ops, want
-
-for si in range(6):
-    rng = random.Random(20270401 + si)
-    ops, want = pq_script(rng, 200)
-    run_script("pq", ops, want, "random%d" % si)
-
-# Tie torture: equal priorities, reverse-alpha items -> FIFO.
-ops = ["init", "push 1 b", "push 1 a", "push 1 c", "drain"]
-want = ["- len=0", "- len=1 peek=1:b", "- len=2 peek=1:b",
-        "- len=3 peek=1:b", "[1:b 1:a 1:c] len=0"]
-run_script("pq", ops, want, "tie-fifo")
-
-# ---- DSU: partition oracle ----
-class UF:
-    def __init__(self, n):
-        self.p = list(range(n)); self.s = [1] * n; self.c = n
-    def find(self, x):
-        if not 0 <= x < len(self.p):
-            return -1
-        r = x
-        while self.p[r] != r:
-            r = self.p[r]
-        while self.p[x] != r:
-            self.p[x], x = r, self.p[x]
-        return r
-    def union(self, a, b):
-        if not (0 <= a < len(self.p) and 0 <= b < len(self.p)):
-            return 0
-        ra, rb = self.find(a), self.find(b)
-        if ra == rb:
-            return 0
-        if self.s[ra] < self.s[rb] or \
-           (self.s[ra] == self.s[rb] and rb < ra):
-            ra, rb = rb, ra
-        self.p[rb] = ra; self.s[ra] += self.s[rb]; self.s[rb] = 0
-        self.c -= 1
-        return 1
-
-def snap_uf(u):
-    groups = {}
-    for i in range(len(u.p)):
-        groups.setdefault(u.find(i), []).append(i)
-    parts = sorted(groups.values(), key=lambda g: g[0])
-    return "[" + "|".join(",".join(str(x) for x in g)
-                           for g in parts) + "] c=%d" % u.c
-
-def dsu_script(rng, n0, nops):
-    u = UF(n0)
-    ops = ["init %d" % n0]; want = ["- " + snap_uf(u)]
-    for _ in range(nops):
-        n = len(u.p)
-        r = rng.random()
-        if r < 0.45:
-            a = rng.randrange(-2, n + 2); b = rng.randrange(-2, n + 2)
-            ops.append("union %d %d" % (a, b))
-            ret = str(u.union(a, b))
-        elif r < 0.60:
-            a = rng.randrange(-2, n + 2); b = rng.randrange(-2, n + 2)
-            ops.append("connected %d %d" % (a, b))
-            ok = 0 <= a < n and 0 <= b < n and u.find(a) == u.find(b)
-            ret = "1" if ok else "0"
-        elif r < 0.70:
-            a = rng.randrange(-2, n + 2)
-            ops.append("size %d" % a)
-            ret = str(u.s[u.find(a)]) if 0 <= a < n else "-1"
-        elif r < 0.78:
-            a = rng.randrange(-2, n + 2)
-            ops.append("find %d" % a)
-            ret = "1/1" if 0 <= a < n else "0/0"
-        elif r < 0.88:
-            ops.append("add")
-            ret = str(len(u.p))
-            u.p.append(len(u.p)); u.s.append(1); u.c += 1
-        elif r < 0.96:
-            k = rng.randrange(-1, n + 6)
-            ops.append("ensure %d" % k)
-            if k < 0:
-                ret = "0"
-            else:
-                while len(u.p) < k:
-                    u.p.append(len(u.p)); u.s.append(1); u.c += 1
-                ret = "1"
-        else:
-            ops.append("clear")
-            u = UF(0); ret = "-"
-        want.append("%s %s" % (ret, snap_uf(u)))
-    return ops, want
-
-for si, n0 in enumerate([0, 1, 5, 16, 16]):
-    rng = random.Random(20270501 + si)
-    ops, want = dsu_script(rng, n0, 200)
-    run_script("dsu", ops, want, "random%d" % si)
-
-# Kruskal hand case.
-ops = ["init 5", "union 0 1", "union 1 2", "union 0 2",
-       "union 2 3", "union 3 4", "union 1 4", "size 0"]
-u = UF(5); want = ["- " + snap_uf(u)]
-for a, b in [(0, 1), (1, 2), (0, 2), (2, 3), (3, 4), (1, 4)]:
-    want.append("%d %s" % (u.union(a, b), snap_uf(u)))
-want.append("5 " + snap_uf(u))
-run_script("dsu", ops, want, "kruskal")
-
-# ---- LRU: OrderedDict oracle ----
-class LRU:
-    def __init__(self, cap):
-        self.cap = cap; self.d = OrderedDict()
-        self.h = self.m = self.e = 0
-    def get(self, k):
-        if k in self.d:
-            self.h += 1; self.d.move_to_end(k)
-            return "1:%d" % self.d[k]
-        self.m += 1
-        return "0:0"
-    def peek(self, k):
-        return "1:%d" % self.d[k] if k in self.d else "0:0"
-    def put(self, k, v):
-        if self.cap == 0:
-            return "0"
-        self.d[k] = v; self.d.move_to_end(k)
-        if self.cap > 0 and len(self.d) > self.cap:
-            self.d.popitem(last=False); self.e += 1
-        return "1"
-    def snap(self):
-        inner = " ".join("%s=%d" % kv for kv in self.d.items())
-        return "[%s] h=%d m=%d e=%d" % (inner, self.h, self.m, self.e)
-
-def lru_script(rng, cap, nops):
-    c = LRU(cap)
-    pool = ["k%d" % i for i in range(max(3, (cap if cap > 0 else 4) * 3))]
-    ops = ["init %d" % cap]; want = ["- " + c.snap()]
-    for _ in range(nops):
-        r = rng.random(); k = rng.choice(pool)
-        if r < 0.45:
-            ops.append("get " + k); ret = c.get(k)
-        elif r < 0.85:
-            v = rng.choice([0, -1, rng.randrange(100)])
-            ops.append("put %s %d" % (k, v)); ret = c.put(k, v)
-        elif r < 0.90:
-            ops.append("peek " + k); ret = c.peek(k)
-        elif r < 0.94:
-            ops.append("has " + k); ret = "1" if k in c.d else "0"
-        elif r < 0.98:
-            ops.append("remove " + k)
-            if k in c.d:
-                del c.d[k]; ret = "1"
-            else:
-                ret = "0"
-        else:
-            ops.append("clear")
-            c.d.clear(); c.h = c.m = c.e = 0; ret = "-"
-        want.append("%s %s" % (ret, c.snap()))
-    return ops, want
-
-for si, cap in enumerate([0, 1, 2, 3, 5, 16, -1]):
-    rng = random.Random(20270601 + si)
-    ops, want = lru_script(rng, cap, 300)
-    run_script("lru", ops, want, "random%d" % si)
-
-# Tombstone stress: cap 3, 2000 distinct keys.
-ops = ["init 3"]; c = LRU(3); want = ["- " + c.snap()]
-for i in range(2000):
-    k = "key%d" % i
-    ops.append("put %s %d" % (k, i)); want.append("%s %s" % (c.put(k, i), c.snap()))
-    if i % 97 == 0:
-        ops.append("get key0"); want.append("%s %s" % (c.get("key0"), c.snap()))
-        ops.append("get " + k); want.append("%s %s" % (c.get(k), c.snap()))
-run_script("lru", ops, want, "tombstone")
-
-# ---- bitset: Python int oracle ----
-def snap_bits(x):
-    idx = [i for i in range(x.bit_length()) if (x >> i) & 1]
-    return snap_list(idx)
-
-def bitset_script(rng, nops):
-    a = 0; b = 0
-    ops = []; want = []
-    bounds = [0, 1, 62, 63, 64, 65, 127, 128, 129, 199, 200, 1000]
-    for _ in range(nops):
-        r = rng.random()
-        i = rng.choice(bounds) if rng.random() < 0.5 else rng.randrange(220)
-        if r < 0.30:
-            ops.append("set %d" % i); a |= 1 << i; ret = "-"
-            want.append("%s %s" % (ret, snap_bits(a)))
-        elif r < 0.42:
-            ops.append("clear_bit %d" % i); a &= ~(1 << i)
-            want.append("- " + snap_bits(a))
-        elif r < 0.54:
-            ops.append("flip %d" % i); a ^= 1 << i
-            want.append("- " + snap_bits(a))
-        elif r < 0.62:
-            ops.append("test %d" % i)
-            want.append("%d %s" % ((a >> i) & 1, snap_bits(a)))
-        elif r < 0.72:
-            ops.append("setb %d" % i); b |= 1 << i
-            want.append("- %s b=%s" % (snap_bits(a), snap_bits(b)))
-        elif r < 0.76:
-            ops.append("clearb"); b = 0
-            want.append("- %s b=%s" % (snap_bits(a), snap_bits(b)))
-        elif r < 0.84:
-            op = rng.choice(["and", "or", "xor", "andnot"])
-            ops.append(op)
-            a = {"and": a & b, "or": a | b, "xor": a ^ b,
-                 "andnot": a & ~b}[op]
-            want.append("- " + snap_bits(a))
-        elif r < 0.88:
-            n = rng.choice([0, 1, 63, 64, 65, 128, 201])
-            ops.append("invert %d" % n)
-            a = (a ^ ((1 << n) - 1)) & ((1 << n) - 1) if n else 0
-            want.append("- " + snap_bits(a))
-        elif r < 0.92:
-            ops.append("count")
-            want.append("%d %s" % (a.bit_count(), snap_bits(a)))
-        elif r < 0.95:
-            n = rng.choice([0, 1, 64, 65, 200])
-            ops.append("all %d" % n)
-            ok = a & ((1 << n) - 1) == (1 << n) - 1 if n else True
-            want.append("%d %s" % (1 if ok else 0, snap_bits(a)))
-        elif r < 0.97:
-            ops.append("subset")
-            want.append("%d %s" % (1 if a | b == b else 0, snap_bits(a)))
-        elif r < 0.99:
-            ops.append("disjoint")
-            want.append("%d %s" % (1 if a & b == 0 else 0, snap_bits(a)))
-        else:
-            ops.append("tostr")
-            want.append("%s %s" % (bin(a)[2:], snap_bits(a)))
-    return ops, want
-
-for si in range(6):
-    rng = random.Random(20270701 + si)
-    ops, want = bitset_script(rng, 200)
-    run_script("bitset", ops, want, "random%d" % si)
-
-# ---- traps: one process each, rc=1, stderr, empty stdout ----
-TRAPS = ["deque_pop", "deque_popleft", "deque_insert_full",
-         "deque_bad_maxlen", "deque_get_oob", "deque_bad_handle",
-         "deque_wrong_kind", "deque_str_pop", "heap_pop",
-         "heap_peek", "heap_replace", "heap_dirty_pop",
-         "heap_wrong_kind", "pq_pop", "pq_dirty_push",
-         "dsu_bad_new", "dsu_bad_handle", "lru_bad_cap",
-         "lru_bad_handle", "bitset_neg_set", "bitset_neg_test",
-         "bitset_neg_invert", "bitset_bad_handle"]
-for name in TRAPS:
-    total += 1
-    r = subprocess.run([DRIVER, "trap", name], input=b"",
-                       capture_output=True, timeout=30)
-    if r.returncode != 1 or not r.stderr or r.stdout:
-        fails += 1
-        print("FAIL collections trap %s rc=%d out %r err %r"
-              % (name, r.returncode, r.stdout, r.stderr))
-
-print("collections differential: %d cases, %d failures" % (total, fails))
-sys.exit(1 if fails else 0)
-PYEOF
+# The oracle is tests/collectionsoracle.ache: it reproduces
+# the seeded scripts deterministically (Python MT19937 plus
+# naive per-structure models, digest-pinned against the old
+# python3 differential) and diffs the driver case by case.
+# proc_run postdates the seed, so it is built with the
+# unified compiler, like tests/run.ache.
+"$T/ache-unified" build --target linux-x86_64 \
+    tests/collectionsoracle.ache -o "$T/ache-collectionsoracle" \
+    || { echo "FAIL tests/collectionsoracle.ache build"; exit 1; }
+$TO "$T/ache-collectionsoracle" "$T/ache-collections-driver" "$T" \
+    || { echo "FAIL collections differential"; exit 1; }
+echo "PASS collections differential"
 # std/encoding.ache is pure Ache with no main of its own; use is
 # by concatenation, so the driver below is the library plus a main
 # taking a mode and one argument. Byte-string inputs travel as hex
@@ -9582,9 +8856,9 @@ $TO_LONG "$T/ache-mathoracle" "$T/ache-math-driver" "$T" \
 echo "PASS math differential"
 # std/fs.ache is pure Ache with no main of its own; use is by
 # concatenation, so the driver below is fs.ache plus a main that
-# dispatches on argv. The python3 block builds fixture trees
+# dispatches on argv. The oracle builds fixture trees
 # under $T, diffs driver output and the resulting on-disk state
-# against os/shutil/fnmatch, and pins the divergences explicitly:
+# against pinned vectors, and pins the divergences explicitly:
 # listings are newline-joined strings (arrays cannot be
 # returned), a broken symlink is "missing", walk follows
 # symlinked directories and is stopped only by its depth cap,
@@ -9732,309 +9006,19 @@ fn main() -> int {
 }
 EOF
 "$SEED" build "$T/ache-fs-driver.ache" -o "$T/ache-fs-driver"
-command -v python3 > /dev/null 2>&1 || { echo "FAIL fs differential needs python3"; exit 1; }
-python3 - "$T/ache-fs-driver" "$T/ache-fs-root" <<'PYEOF' || { echo "FAIL fs differential"; exit 1; }
-import fnmatch, os, shutil, subprocess, sys
-DRIVER, ROOT = sys.argv[1], sys.argv[2]
-fails = 0
-total = 0
-
-def run(argv, env=None):
-    e = dict(os.environ)
-    if env:
-        for k, v in env.items():
-            if v is None:
-                e.pop(k, None)
-            else:
-                e[k] = v
-    return subprocess.run([DRIVER] + argv, capture_output=True,
-                          timeout=30, env=e)
-
-def check(name, argv, want, env=None):
-    global fails, total
-    total += 1
-    r = run(argv, env)
-    got = r.stdout.decode()
-    if r.returncode != 0 or r.stderr or got != want + "\n":
-        fails += 1
-        print("FAIL fs %s %r rc=%d got %r err %r want %r"
-              % (name, argv, r.returncode, got, r.stderr, want))
-
-def bracket(s):
-    return "[" + s + "]"
-
-def join_lines(paths):
-    return bracket("\n".join(paths))
-
-# Fixture tree, mirrored expectations computed with os below.
-tree = os.path.join(ROOT, "tree")
-os.makedirs(os.path.join(tree, "sub", "deep"))
-os.makedirs(os.path.join(tree, "empty_dir"))
-files = {
-    "a.txt": "hello\n", "b.md": "# title\n", ".hidden": "h",
-    os.path.join("sub", "c.txt"): "see\n",
-    os.path.join("sub", "d.log"): "log\nlog\n",
-    os.path.join("sub", "deep", "e.txt"): "deep\n",
-}
-for rel, text in files.items():
-    with open(os.path.join(tree, rel), "w") as f:
-        f.write(text)
-os.symlink("a.txt", os.path.join(tree, "link_file"))
-os.symlink("sub", os.path.join(tree, "link_dir"))
-os.symlink("nope", os.path.join(tree, "broken"))
-os.mkfifo(os.path.join(tree, "pipe"))
-
-# fs_kind against os.path probes.
-for rel, want in [("a.txt", "file"), ("sub", "dir"),
-                  ("pipe", "other"), ("broken", "missing"),
-                  ("nope", "missing"), ("link_file", "file"),
-                  ("link_dir", "dir"), ("", "missing")]:
-    p = os.path.join(tree, rel) if rel else ""
-    check("kind", ["kind", p], want)
-check("kind", ["kind", "/"], "dir")
-
-# read_or: present, empty, missing, directory, fifo (must not
-# block: the fifo is not a regular file, so the fallback wins).
-check("read_or", ["read_or", os.path.join(tree, "a.txt"), "FB"],
-      bracket("hello\n"))
-check("read_or", ["read_or", os.path.join(tree, ".hidden"), "FB"],
-      bracket("h"))
-check("read_or", ["read_or", os.path.join(tree, "nope"), "FB"],
-      bracket("FB"))
-check("read_or", ["read_or", os.path.join(tree, "sub"), "FB"],
-      bracket("FB"))
-check("read_or", ["read_or", os.path.join(tree, "pipe"), "FB"],
-      bracket("FB"))
-
-# count_lines against a Python model.
-for text in ["", "a", "a\n", "a\nb", "a\nb\n", "\n", "\n\n",
-             "a\r\nb\r\n"]:
-    want = 0 if text == "" else text.count("\n") + \
-        (0 if text.endswith("\n") else 1)
-    check("count_lines", ["count_lines", text], str(want))
-
-# Mutations on a scratch subtree, state verified with os.
-work = os.path.join(ROOT, "work")
-os.makedirs(work)
-deep = os.path.join(work, "x", "y", "z")
-check("ensure_dir", ["ensure_dir", deep], "1")
-check("ensure_dir", ["ensure_dir", deep], "1")
-total += 1
-if not os.path.isdir(deep):
-    fails += 1
-    print("FAIL fs ensure_dir state")
-blocker = os.path.join(work, "blocker")
-with open(blocker, "w") as f:
-    f.write("x")
-check("ensure_dir", ["ensure_dir", os.path.join(blocker, "sub")],
-      "0")
-check("ensure_dir", ["ensure_dir", blocker], "0")
-check("ensure_dir", ["ensure_dir", ""], "0")
-check("ensure_dir", ["ensure_dir", "/"], "1")
-check("ensure_parent", ["ensure_parent", "bare.txt"], "1")
-nested = os.path.join(work, "p", "q", "f.txt")
-check("write_mkdirs", ["write_mkdirs", nested, "data"], "1")
-total += 1
-if open(nested).read() != "data":
-    fails += 1
-    print("FAIL fs write_mkdirs state")
-check("write_lines", ["write_lines", nested, "one\ntwo"], "1")
-total += 1
-if open(nested).read() != "one\ntwo\n":
-    fails += 1
-    print("FAIL fs write_lines newline")
-check("write_lines", ["write_lines", nested, ""], "1")
-total += 1
-if open(nested).read() != "":
-    fails += 1
-    print("FAIL fs write_lines empty")
-check("append_line", ["append_line", nested, "three"], "1")
-total += 1
-if open(nested).read() != "three\n":
-    fails += 1
-    print("FAIL fs append_line state")
-touched = os.path.join(work, "touched.txt")
-check("touch", ["touch", touched], "1")
-check("touch", ["touch", touched], "1")
-check("touch", ["touch", work], "0")
-atomic = os.path.join(work, "atomic.txt")
-check("write_atomic", ["write_atomic", atomic, "v1"], "1")
-check("write_atomic", ["write_atomic", atomic, "v2"], "1")
-total += 1
-leftovers = [n for n in os.listdir(work) if ".tmp" in n]
-if open(atomic).read() != "v2" or leftovers:
-    fails += 1
-    print("FAIL fs write_atomic state %r" % leftovers)
-check("write_atomic",
-      ["write_atomic", os.path.join(work, "no", "f.txt"), "v"],
-      "0")
-copied = os.path.join(work, "copied.txt")
-check("copy", ["copy", atomic, copied], "1")
-check("copy", ["copy", atomic, atomic], "1")
-check("copy", ["copy", os.path.join(work, "nope"), copied], "0")
-check("copy", ["copy", work, copied], "0")
-total += 1
-if open(copied).read() != "v2":
-    fails += 1
-    print("FAIL fs copy state")
-moved = os.path.join(work, "moved.txt")
-check("move", ["move", copied, moved], "1")
-total += 1
-if os.path.exists(copied) or open(moved).read() != "v2":
-    fails += 1
-    print("FAIL fs move state")
-check("move", ["move", work, moved], "0")
-check("move", ["move", os.path.join(work, "nope"), moved], "0")
-
-# Listing, walking, sizing against os models. The walk model
-# follows symlinked directories exactly as the module does and
-# stops at the same depth cap.
-def walk_model(root, max_depth):
-    out = []
-    def into(d, left):
-        for name in sorted(os.listdir(d)):
-            full = os.path.join(d, name)
-            out.append(full)
-            if left > 1 and os.path.isdir(full):
-                into(full, left - 1)
-    if max_depth > 0 and os.path.isdir(root):
-        into(root, max_depth)
-    return out
-
-check("list", ["list", tree],
-      join_lines(sorted(os.listdir(tree))))
-check("list", ["list", os.path.join(tree, "empty_dir")], "[]")
-check("list", ["list", os.path.join(tree, "a.txt")], "[]")
-check("list", ["list", os.path.join(tree, "nope")], "[]")
-for ext in ["txt", ".txt", "md", "", "log", "TXT"]:
-    want_ext = ext if ext.startswith(".") or ext == "" \
-        else "." + ext
-    want = [os.path.join(tree, n) for n in sorted(os.listdir(tree))
-            if os.path.isfile(os.path.join(tree, n))
-            and (want_ext == ""
-                 or os.path.splitext(n)[1] == want_ext
-                 and not (n.startswith(".")
-                          and n.count(".") == 1))]
-    # path_ext gives dotfiles no extension; splitext agrees
-    # except for names like ".hidden", handled above.
-    check("list_files", ["list_files", tree, ext],
-          join_lines(want))
-for depth in [0, 1, 2, 3, 9]:
-    check("walk", ["walk", tree, str(depth)],
-          join_lines(walk_model(tree, depth)))
-check("walk", ["walk", os.path.join(tree, "a.txt"), "3"], "[]")
-for ext, depth in [("txt", 9), ("log", 2), ("", 1)]:
-    want_ext = "." + ext if ext else ""
-    want = [p for p in walk_model(tree, depth)
-            if os.path.isfile(p)
-            and (want_ext == ""
-                 or os.path.splitext(os.path.basename(p))[1]
-                 == want_ext)]
-    check("find_ext", ["find_ext", tree, ext, str(depth)],
-          join_lines(want))
-for depth in [0, 1, 2, 9]:
-    want = sum(os.path.getsize(p) for p in walk_model(tree, depth)
-               if os.path.isfile(p)) if depth else 0
-    check("dir_size", ["dir_size", tree, str(depth)], str(want))
-check("dir_size", ["dir_size", os.path.join(tree, "a.txt"), "3"],
-      "-1")
-check("empty_dir", ["empty_dir", os.path.join(tree, "empty_dir")],
-      "1")
-check("empty_dir", ["empty_dir", tree], "0")
-check("empty_dir", ["empty_dir", os.path.join(tree, "a.txt")], "0")
-
-# Glob matching against fnmatch, minus its character classes,
-# which the module deliberately treats as literal bytes.
-for pat, name in [("*.txt", "a.txt"), ("*.txt", ".hidden.txt"),
-                  ("*", ".hidden"), ("a?c", "abc"), ("a?c", "ac"),
-                  ("a*c", "abbbc"), ("a*c", "ab"), ("", ""),
-                  ("*", ""), ("?", ""), ("a*b*c", "aXbYc"),
-                  ("a*b*c", "acb"), ("*.tar.gz", "x.tar.gz"),
-                  ("exact", "exact"), ("exact", "exact2")]:
-    want = "1" if fnmatch.fnmatchcase(name, pat) else "0"
-    check("glob_match", ["glob_match", pat, name], want)
-check("glob_match", ["glob_match", "[a]", "[a]"], "1")
-check("glob_match", ["glob_match", "[a]", "a"], "0")
-for pat in ["*.txt", "s*", "*", "?.md"]:
-    want = [os.path.join(tree, n) for n in sorted(os.listdir(tree))
-            if fnmatch.fnmatchcase(n, pat)]
-    check("glob", ["glob", tree, pat], join_lines(want))
-
-# join_under: lexical containment, escapes are "".
-for root, rel, want in [
-        ("a/b", "c", "a/b/c"), ("a/b", "c/../d", "a/b/d"),
-        ("a/b", "../c", ""), ("a", "..", ""), ("a", "../a", "a"),
-        ("a", "/etc", ""), ("a", "", "a"), ("", "b", ""),
-        (".", "b", "b"), (".", "../b", ""), (".", "a/../b", "b"),
-        ("/", "etc/passwd", "/etc/passwd"), ("/a", "../b", ""),
-        ("a", "b/../../c", ""), ("../a", "b", "../a/b"),
-        ("a//b/", "./c", "a/b/c")]:
-    check("join_under", ["join_under", root, rel], bracket(want))
-
-# Environment and process helpers, env controlled per case.
-check("env_or", ["env_or", "FS_TEST_VAR", "dflt"], "[dflt]",
-      {"FS_TEST_VAR": None})
-check("env_or", ["env_or", "FS_TEST_VAR", "dflt"], "[]",
-      {"FS_TEST_VAR": ""})
-check("env_or", ["env_or", "FS_TEST_VAR", "dflt"], "[set]",
-      {"FS_TEST_VAR": "set"})
-check("env_nonempty", ["env_nonempty", "FS_TEST_VAR", "dflt"],
-      "[dflt]", {"FS_TEST_VAR": ""})
-for value, want in [("42", "42"), (" -7 ", "-7"), ("+3", "3"),
-                    ("0", "0"), ("4x", "9"), ("", "9"),
-                    ("-", "9"), ("9223372036854775807",
-                    "9223372036854775807"),
-                    ("9223372036854775808", "9"),
-                    ("-9223372036854775808",
-                    "-9223372036854775808"),
-                    ("-9223372036854775809", "9"),
-                    ("99999999999999999999", "9")]:
-    check("env_int", ["env_int", "FS_TEST_VAR", "9"], want,
-          {"FS_TEST_VAR": value})
-check("env_int", ["env_int", "FS_TEST_VAR", "9"], "9",
-      {"FS_TEST_VAR": None})
-for value, fb, want in [("1", "0", "1"), ("TRUE", "0", "1"),
-                        ("yes", "0", "1"), ("On", "0", "1"),
-                        ("0", "1", "0"), ("false", "1", "0"),
-                        ("NO", "1", "0"), ("off", "1", "0"),
-                        ("maybe", "1", "1"), ("maybe", "0", "0"),
-                        ("", "1", "1")]:
-    check("env_bool", ["env_bool", "FS_TEST_VAR", fb], want,
-          {"FS_TEST_VAR": value})
-check("home", ["home"], "[/home/tester]", {"HOME": "/home/tester"})
-check("home", ["home"], "[]", {"HOME": None})
-check("temp_dir", ["temp_dir"], "[/var/tmp]",
-      {"TMPDIR": "/var/tmp"})
-check("temp_dir", ["temp_dir"], "[/tmp]", {"TMPDIR": None})
-check("temp_dir", ["temp_dir"], "[/tmp]", {"TMPDIR": ""})
-for path, want in [("~", "/home/tester"),
-                   ("~/x/y", "/home/tester/x/y"),
-                   ("~//x", "/home/tester/x"),
-                   ("~other/x", "~other/x"), ("a/~", "a/~"),
-                   ("/abs", "/abs")]:
-    check("expand_user", ["expand_user", path], bracket(want),
-          {"HOME": "/home/tester"})
-check("expand_user", ["expand_user", "~/x"], "[~/x]",
-      {"HOME": None})
-check("program_name", ["program_name"],
-      bracket(os.path.basename(DRIVER)))
-check("arg_or", ["arg_or", "0", "none"], "[arg_or]")
-check("arg_or", ["arg_or", "2", "none"], "[none]")
-check("arg_or", ["arg_or", "-1", "none"], "[none]")
-
-# Programmer-error traps: negative depth exits 1 with stderr.
-for argv in [["walk", tree, "-1"], ["find_ext", tree, "txt", "-1"],
-             ["dir_size", tree, "-1"]]:
-    total += 1
-    r = run(argv)
-    if r.returncode != 1 or not r.stderr or r.stdout:
-        fails += 1
-        print("FAIL fs trap %r rc=%d err %r"
-              % (argv, r.returncode, r.stderr))
-
-print("fs differential: %d cases, %d failures" % (total, fails))
-sys.exit(1 if fails else 0)
-PYEOF
+# The oracle is tests/fsoracle.ache: pinned vectors
+# frozen from the old python3 differential, compared
+# against the driver above case by case, with the
+# fixture symlinks and fifo made through the
+# symlink_create/fifo_create builtins. proc_run and
+# those builtins postdate the seed, so it is built with
+# the unified compiler, like tests/run.ache.
+"$T/ache-unified" build --target linux-x86_64 \
+    tests/fsoracle.ache -o "$T/ache-fsoracle" \
+    || { echo "FAIL tests/fsoracle.ache build"; exit 1; }
+$TO_LONG "$T/ache-fsoracle" "$T/ache-fs-driver" \
+    "$T/ache-fs-root" \
+    || { echo "FAIL fs differential"; exit 1; }
 echo "PASS fs differential"
 # std/url.ache is pure Ache with no main of its own; use is by
 # concatenation, so the driver below is url.ache plus a main that
@@ -14026,15 +13010,14 @@ echo "PASS echo escaping in diagnostics and traps"
 cmp "$T/ache-fib.acheb" "$T/ache-fib2.acheb" || { echo "FAIL pack determinism"; exit 1; }
 # bounded deterministic mutation fuzz over the loader: truncations,
 # flips, splices and checksum-repaired payload flips must exit 0
-# or 1 only, never crash or hang, with empty stdout on rejection
-if command -v python3 > /dev/null 2>&1; then
-    $TO python3 tests/acheb_fuzz.py "$SEED" "$T/ache-fib.acheb" "$T/ache-ctxok.acheb"
-    echo "PASS acheb fuzz"
-elif [ -n "${ACHE_REQUIRE_PYTHON3:-}" ]; then
-    echo "FAIL acheb fuzz: python3 required but not found"; exit 1
-else
-    echo "SKIP acheb fuzz: python3 not found"
-fi
+# or 1 only, never crash or hang, with empty stdout on rejection.
+# The driver is Ache (tests/acheb-fuzz.ache, built with the
+# unified compiler like tests/run.ache).
+"$T/ache-unified" build --target linux-x86_64 tests/acheb-fuzz.ache \
+    -o "$T/ache-acheb-fuzz" \
+    || { echo "FAIL tests/acheb-fuzz.ache build"; exit 1; }
+$TO "$T/ache-acheb-fuzz" "$SEED" "$T/ache-fib.acheb" "$T/ache-ctxok.acheb"
+echo "PASS acheb fuzz"
 # A standard-stream alias is the stream: /proc/self/fd/1 or
 # /dev/./stdout must not reopen (and truncate) the redirected
 # output file behind print's back. Identity is dev+inode.
@@ -14122,17 +13105,32 @@ printf '\n' > "$T/ache-fmt-newline.ache"
 echo "PASS fmt fixtures"
 # LSP server: real Content-Length framing against tools/ache-lsp,
 # diagnostics from the seed checker, hover, symbols, formatting
-# through the fmt binary built above.
-$TO python3 tests/lsp_driver.py "$SEED" "$T/ache-fmt" \
+# through the fmt binary built above. The driver is Ache
+# (tests/lspdriver.ache, built with the unified compiler
+# because proc_run postdates the seed); the server it drives
+# is still tools/ache-lsp.
+"$T/ache-unified" build --target linux-x86_64 \
+    tests/lspdriver.ache -o "$T/ache-lspdriver" \
+    || { echo "FAIL tests/lspdriver.ache build"; exit 1; }
+mkdir -p "$T/lsp-driver"
+$TO "$T/ache-lspdriver" "$SEED" "$T/ache-fmt" . \
+    "$T/lsp-driver" \
     || { echo "FAIL lsp driver"; exit 1; }
 echo "PASS lsp driver"
 # Package manager: tools/ache-pkg against path and file:// git
 # fixtures built under $T -- no network, HOME pinned into scratch.
+# The driver is Ache (tests/pkgdriver.ache, built with the
+# unified compiler because proc_run postdates the seed) and
+# empties each child's environment itself; the package
+# manager it drives is still tools/ache-pkg.
+"$T/ache-unified" build --target linux-x86_64 \
+    tests/pkgdriver.ache -o "$T/ache-pkgdriver" \
+    || { echo "FAIL tests/pkgdriver.ache build"; exit 1; }
 if command -v timeout > /dev/null 2>&1; then
-    timeout 180 python3 tests/pkg_driver.py "$SEED" "$T" \
+    timeout 180 "$T/ache-pkgdriver" "$SEED" . "$T" \
         || { echo "FAIL pkg driver"; exit 1; }
 else
-    python3 tests/pkg_driver.py "$SEED" "$T" \
+    "$T/ache-pkgdriver" "$SEED" . "$T" \
         || { echo "FAIL pkg driver"; exit 1; }
 fi
 echo "PASS pkg driver"

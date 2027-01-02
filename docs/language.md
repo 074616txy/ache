@@ -366,7 +366,7 @@ ache
 
 ## Builtins
 
-There are 139 builtin functions. Their names are reserved: you
+There are 141 builtin functions. Their names are reserved: you
 cannot declare a function, variable, field, or variant with one
 of these names. Signatures below use `[int]` and `[string]` for
 the two array types and `map[string,int]` for the string-to-int
@@ -470,6 +470,18 @@ Files, paths, environment, time:
   `rename_file(from, to) -> bool`,
   `copy_file(from, to) -> bool`,
   `make_executable(path) -> bool`
+- `symlink_create(target, path) -> bool` -- create a symbolic
+  link at `path` holding `target` verbatim: the target need
+  not exist (a dangling link is a success) and is never
+  resolved or rewritten, so a relative target stays relative
+  to the link's directory. `fifo_create(path) -> bool` --
+  create a named pipe with mode 0666 (umask applies). Both
+  are `false`, never a trap, when the path already exists
+  (file, directory, link or fifo), the parent is missing or
+  not writable, or either string is empty; neither replaces
+  anything. Linux x86-64 native and the C backend only: the
+  other native targets reserve both names and reject them as
+  outside their subset
 - `path_join(a, b) -> string`, `path_dir(p) -> string`,
   `path_base(p) -> string`, `path_ext(p) -> string`,
   `path_stem(p) -> string`
@@ -533,12 +545,44 @@ Files, paths, environment, time:
   ignores SIGPIPE at startup, reports the failed write as
   usual; the parent is never killed by the child's pipe.
   Combining a closed-pipe bit with a path or append bit
-  for the same stream, or setting any flag bit past 4,
+  for the same stream returns -1 with no child started
+  and nothing opened. Flag bit 5 runs the child on a
+  fresh pseudo-terminal instead of the redirect files:
+  the child always starts in its own session with the
+  terminal as its controlling tty on stdin, stdout and
+  stderr together (so `stderr_path` must be `""` and
+  bits 2, 3 and 4 must be clear), at 80x24 with the
+  fresh-pty defaults -- canonical input, ISIG, output
+  post-processing (`\n` becomes `\r\n`) -- except that
+  ECHO is cleared unless flag bit 6 keeps it. In this
+  mode `stdin_path` is not the child's stdin but an
+  input script: the file is read whole in the parent
+  before the fork (at most 1 MiB; over that is -1 with
+  no child started, and `""` feeds nothing) and its
+  bytes are written to the terminal as the child reads,
+  while everything the terminal outputs -- the child's
+  stdout and stderr merged, plus echo when bit 6 is set
+  -- is captured to `stdout_path` (append with bit 1)
+  or to the parent's own stdout when `stdout_path` is
+  `""`. The script is read before the capture file is
+  opened, so a bad script does not truncate it. The
+  terminal stays open after the script is fed, so the
+  only EOF a reading child sees is the script's own
+  Ctrl-D (which ends one `read_line` without poisoning
+  later reads, as on a real terminal); a script byte
+  like Ctrl-C is a real signal to the child's process
+  group. If writing the capture fails, the group is
+  killed and the result is -1 rather than leaving the
+  child blocked on a terminal nobody drains. The
+  timeout below applies as usual in this mode, with
+  terminal output still captured through the grace
+  period. Bit 6
+  without bit 5, or setting any flag bit past 6,
   returns -1 with no child started and nothing opened.
-  Bits 3 and 4 are Linux x86-64 native and the C backend
-  only: the other `proc_run` targets return -1 for any
-  flag bit past 2. `timeout_ms` 0 waits forever; otherwise the
-  child runs in its own session and on expiry its process
+  Bits 3, 4, 5 and 6 are Linux x86-64 native and the C
+  backend only: the other `proc_run` targets return -1
+  for any flag bit past 2. `timeout_ms` 0 waits forever;
+  otherwise the child runs in its own session and on expiry its process
   group gets SIGTERM, about a second of grace, then SIGKILL.
   Redirect paths are opened in the parent before the fork,
   so opening a fifo with no reader blocks there; the timeout

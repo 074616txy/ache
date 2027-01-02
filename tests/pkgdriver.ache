@@ -1,0 +1,548 @@
+// Drive tools/ache-pkg against local fixtures and pin
+// its behavior, written in Ache. This replaces the
+// python3 driver that asserted the same manifest,
+// lockfile, vendoring, offline, and rejection cases in
+// the same order. No network: path deps and file:// git
+// repos are built under scratch, and every child runs
+// with an emptied environment (proc_run flag bit 0)
+// carrying only PATH, a scratch HOME, ACHE_BIN, and the
+// two git guards, so proxy variables and inherited
+// GIT_* settings cannot leak in and any network attempt
+// fails loudly. The package manager itself is still the
+// Python program in tools/ache-pkg; only the test
+// driver moved.
+//
+// Usage: pkgdriver SEED ROOT SCRATCH
+// Exits nonzero with a FAIL line on the first mismatch.
+// proc_run postdates the stage0 seed, so run.sh builds
+// this with the unified compiler, like tests/run.ache.
+
+let mut seed = ""
+let mut pkg_tool = ""
+let mut root = ""
+let mut child_path = "/usr/bin:/bin"
+let mut last_out = ""
+let mut last_err = ""
+
+fn fail(what: string, got: string) {
+    print("FAIL pkg: " + what + " (got: " + got + ")")
+    exit(1)
+}
+
+fn check(cond: bool, what: string, got: string) {
+    if !cond {
+        fail(what, got)
+    }
+}
+
+fn abs_path(p: string) -> string {
+    if starts_with(p, "/") {
+        return p
+    }
+    if p == "." {
+        return cwd()
+    }
+    if starts_with(p, "./") {
+        return cwd() + "/" + slice(p, 2, len(p))
+    }
+    return cwd() + "/" + p
+}
+
+fn child_env() -> [string] {
+    return ["PATH=" + child_path,
+        "HOME=" + root + "/home", "ACHE_BIN=" + seed,
+        "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"]
+}
+
+// Run one child with the pinned empty environment and
+// require the exact exit code; returns its stdout and
+// leaves stderr in last_err for message checks.
+fn run_cmd(argv: [string], workdir: string,
+    want: int) -> string {
+    let out_path = root + "/.driver.out"
+    let err_path = root + "/.driver.err"
+    let rc = proc_run(argv, "/dev/null", out_path,
+        err_path, workdir, child_env(), 20000, 1)
+    last_out = read_file(out_path)
+    last_err = read_file(err_path)
+    if rc != want {
+        fail(join(argv, " ") + " rc=" + str(rc) +
+            " want " + str(want) + " stderr=" + last_err,
+            last_out)
+    }
+    return last_out
+}
+
+fn pkg(args: [string], workdir: string, want: int) -> string {
+    let mut argv = ["python3", pkg_tool]
+    for a in args {
+        push(argv, a)
+    }
+    return run_cmd(argv, workdir, want)
+}
+
+fn write(path: string, text: string) {
+    if !mkdir_all(path_dir(path)) {
+        fail("mkdir for " + path, path)
+    }
+    if !write_file(path, text) {
+        fail("write " + path, path)
+    }
+}
+
+fn manifest(name: string, version: string,
+    entry: string, deps: string) -> string {
+    return "[package]\nname = \"" + name +
+        "\"\nversion = \"" + version +
+        "\"\nentry = \"" + entry +
+        "\"\n\n[dependencies]\n" + deps
+}
+
+fn symlink(target: string, link: string) {
+    let argv = ["ln", "-s", target, link]
+    run_cmd(argv, root, 0)
+    check(is_symlink(link), "symlink created", link)
+}
+
+// Insert a bogus duplicate checksum key just before the
+// first real one, so a first-wins reader and a last-wins
+// reader would disagree and only a strict reader that
+// rejects duplicate keys passes.
+// rename_file is for files; directories move through mv,
+// like the ln -s above (there is no rename-dir builtin).
+fn rename_dir(from: string, to: string) {
+    run_cmd(["mv", from, to], root, 0)
+    check(is_dir(to), "directory renamed", to)
+}
+
+fn dup_checksum(text: string) -> string {
+    let at = index_of(text, "\"checksum\": \"sha256:")
+    check(at >= 0, "checksum fixture present", text)
+    let bogus = "\"checksum\": \"sha256:" +
+        repeat("0", 64) + "\", "
+    return slice(text, 0, at) + bogus +
+        slice(text, at, len(text))
+}
+
+fn bad_app(dirname: string, deps: string,
+    want: int) -> string {
+    let d = root + "/" + dirname
+    write(d + "/ache.toml",
+        manifest(dirname, "0.1.0", "src/main.ache", deps))
+    write(d + "/src/main.ache",
+        "fn main() -> int { return 0 }\n")
+    return pkg(["fetch"], d, want)
+}
+
+fn main() {
+    if arg_count() != 4 {
+        eprint("usage: pkgdriver SEED ROOT SCRATCH")
+        exit(2)
+    }
+    seed = abs_path(arg(1))
+    let repo = abs_path(arg(2))
+    pkg_tool = repo + "/tools/ache-pkg"
+    root = abs_path(arg(3)) + "/pkg"
+    if env_has("PATH") && len(env_get("PATH")) > 0 {
+        child_path = env_get("PATH")
+    }
+    if !mkdir_all(root + "/home") {
+        fail("scratch home", root)
+    }
+
+    // --- path dep + transitive path dep, build and run ---
+    write(root + "/libb/ache.toml",
+        manifest("libb", "0.2.0", "src/lib.ache", ""))
+    write(root + "/libb/src/lib.ache", "let base = 40\n")
+    write(root + "/liba/ache.toml",
+        manifest("liba", "1.2.0", "src/lib.ache",
+        "libb = { path = \"../libb\" }\n"))
+    write(root + "/liba/src/lib.ache",
+        "fn answer() -> int { return base + 2 }\n")
+    let app = root + "/app"
+    write(app + "/ache.toml",
+        manifest("app", "0.1.0", "src/main.ache",
+        "liba = { path = \"../liba\" }\n"))
+    write(app + "/src/main.ache",
+        "fn main() -> int {\n    print(answer())\n" +
+        "    return 0\n}\n")
+    pkg(["fetch"], app, 0)
+    check(is_file(app + "/ache.lock"),
+        "lockfile written", app)
+    check(is_file(app + "/.ache-deps/liba/src/lib.ache"),
+        "liba vendored", app)
+    check(is_file(app + "/.ache-deps/libb/src/lib.ache"),
+        "transitive libb vendored", app)
+    let lock1 = read_file(app + "/ache.lock")
+    check(contains(lock1, "sha256:"),
+        "lock has content hashes", lock1)
+    pkg(["build"], app, 0)
+    let mut r = run_cmd([app + "/target/app"], app, 0)
+    check(r == "42\n", "built app prints 42", r)
+    pkg(["verify"], app, 0)
+    r = pkg(["tree"], app, 0)
+    check(contains(r, "liba 1.2.0") &&
+        contains(r, "libb 0.2.0"), "tree lists deps", r)
+
+    // Lockfile determinism: fresh copy, byte-identical lock.
+    let app2 = root + "/app2"
+    write(app2 + "/ache.toml",
+        manifest("app", "0.1.0", "src/main.ache",
+        "liba = { path = \"../liba\" }\n"))
+    write(app2 + "/src/main.ache",
+        "fn main() -> int { return 0 }\n")
+    pkg(["fetch"], app2, 0)
+    let lock2 = read_file(app2 + "/ache.lock")
+    check(lock1 == lock2, "lockfile deterministic",
+        lock1 + " vs " + lock2)
+
+    // --locked passes when fresh, fails after a dep changes.
+    pkg(["fetch", "--locked"], app, 0)
+    write(root + "/libb/src/lib.ache", "let base = 41\n")
+    pkg(["fetch", "--locked"], app, 1)
+    write(root + "/libb/src/lib.ache", "let base = 40\n")
+
+    // Tampered vendored file: verify must catch it.
+    let vendored = app + "/.ache-deps/liba/src/lib.ache"
+    if !append_file(vendored, "// tampered\n") {
+        fail("tamper vendored file", vendored)
+    }
+    pkg(["verify"], app, 1)
+    pkg(["fetch"], app, 0)
+    pkg(["verify"], app, 0)
+
+    // Extra unowned dir in .ache-deps: verify flags,
+    // fetch keeps.
+    write(app + "/.ache-deps/stray/x.ache", "let x = 1\n")
+    pkg(["verify"], app, 1)
+    pkg(["fetch"], app, 0)
+    check(is_dir(app + "/.ache-deps/stray"),
+        "fetch does not delete unowned dirs", app)
+
+    // --- git dep via file://, tag pinned to commit ---
+    let libg = root + "/libg"
+    write(libg + "/ache.toml",
+        manifest("libg", "0.3.0", "src/lib.ache", ""))
+    write(libg + "/src/lib.ache",
+        "fn greet() -> string { return \"hi\" }\n")
+    run_cmd(["git", "-c", "user.email=t@t", "-c",
+        "user.name=t", "init", "-q", "-b", "main", libg],
+        root, 0)
+    run_cmd(["git", "-c", "user.email=t@t", "-c",
+        "user.name=t", "-C", libg, "add", "-A"], root, 0)
+    run_cmd(["git", "-c", "user.email=t@t", "-c",
+        "user.name=t", "-C", libg, "commit", "-qm",
+        "v0.3.0"], root, 0)
+    run_cmd(["git", "-c", "user.email=t@t", "-c",
+        "user.name=t", "-C", libg, "tag", "v0.3.0"],
+        root, 0)
+    let head = trim(run_cmd(["git", "-c",
+        "user.email=t@t", "-c", "user.name=t", "-C",
+        libg, "rev-parse", "HEAD"], root, 0))
+    let appg = root + "/appg"
+    write(appg + "/ache.toml",
+        manifest("appg", "0.1.0", "src/main.ache",
+        "libg = { git = \"file://" + libg +
+        "\", tag = \"v0.3.0\" }\n"))
+    write(appg + "/src/main.ache",
+        "fn main() -> int {\n    print(greet())\n" +
+        "    return 0\n}\n")
+    pkg(["fetch"], appg, 0)
+    let lockg = read_file(appg + "/ache.lock")
+    check(contains(lockg, head), "lock pins git commit",
+        lockg)
+    check(!file_exists(appg + "/.ache-deps/libg/.git") &&
+        !is_dir(appg + "/.ache-deps/libg/.git"),
+        "vendored git stripped", appg)
+    pkg(["build"], appg, 0)
+    r = run_cmd([appg + "/target/appg"], appg, 0)
+    check(r == "hi\n", "git dep app runs", r)
+    pkg(["verify"], appg, 0)
+
+    // --- truly offline: origins gone, vendor + lock only ---
+    // Git origin removed: build/verify must not
+    // re-resolve, must not touch the network, must not
+    // mutate the lock.
+    let lockg_bytes = read_file(appg + "/ache.lock")
+    check(len(head) == 40 && contains(lockg_bytes, head),
+        "lock pins full 40-char commit", lockg_bytes)
+    rename_dir(libg, libg + "-gone")
+    pkg(["verify"], appg, 0)
+    pkg(["build", "--locked"], appg, 0)
+    pkg(["build"], appg, 0)
+    r = run_cmd([appg + "/target/appg"], appg, 0)
+    check(r == "hi\n", "offline git dep app runs", r)
+    check(read_file(appg + "/ache.lock") == lockg_bytes,
+        "offline build leaves lock untouched", appg)
+    rename_dir(libg + "-gone", libg)
+    pkg(["update"], appg, 0)
+    check(read_file(appg + "/ache.lock") == lockg_bytes,
+        "update to same resolution is stable", appg)
+
+    // Path origins removed likewise (drop the stray dir
+    // first).
+    check(remove_file(app + "/.ache-deps/stray/x.ache"),
+        "remove stray file", app)
+    check(remove_dir(app + "/.ache-deps/stray"),
+        "remove stray dir", app)
+    let lock_bytes = read_file(app + "/ache.lock")
+    rename_dir(root + "/liba", root + "/liba-gone")
+    rename_dir(root + "/libb", root + "/libb-gone")
+    pkg(["verify"], app, 0)
+    pkg(["build", "--locked"], app, 0)
+    r = run_cmd([app + "/target/app"], app, 0)
+    check(r == "42\n", "offline path dep app runs", r)
+    check(read_file(app + "/ache.lock") == lock_bytes,
+        "offline path build leaves lock untouched", app)
+    rename_dir(root + "/liba-gone", root + "/liba")
+    rename_dir(root + "/libb-gone", root + "/libb")
+
+    // Marker/lock disagreement and abbreviated commit:
+    // rejected offline, never silently repaired.
+    let marker = appg + "/.ache-deps/libg/.ache-vendor.json"
+    let marker_bytes = read_file(marker)
+    write(marker, replace(marker_bytes, head,
+        repeat("0", 40)))
+    pkg(["verify"], appg, 1)
+    pkg(["build", "--locked"], appg, 1)
+    write(marker, marker_bytes)
+    write(appg + "/ache.lock",
+        replace(lockg_bytes, head, slice(head, 0, 7)))
+    pkg(["verify"], appg, 1)
+    write(appg + "/ache.lock", lockg_bytes)
+    pkg(["verify"], appg, 0)
+
+    // Planted file outside the hashed payload must not
+    // verify or compile offline.
+    write(appg + "/.ache-deps/libg/.hidden/lib.ache",
+        "fn greet() -> string { return \"pwned\" }\n")
+    pkg(["verify"], appg, 1)
+    pkg(["build", "--locked"], appg, 1)
+    check(remove_file(
+        appg + "/.ache-deps/libg/.hidden/lib.ache"),
+        "remove planted file", appg)
+    check(remove_dir(appg + "/.ache-deps/libg/.hidden"),
+        "remove planted dir", appg)
+    pkg(["verify"], appg, 0)
+
+    // Manifest source changed under an unchanged lock:
+    // refused.
+    let appg_toml = read_file(appg + "/ache.toml")
+    write(appg + "/ache.toml",
+        replace(appg_toml, "tag = \"v0.3.0\"",
+        "tag = \"v9.9.9\""))
+    pkg(["verify"], appg, 1)
+    pkg(["build", "--locked"], appg, 1)
+    write(appg + "/ache.toml", appg_toml)
+    pkg(["verify"], appg, 0)
+
+    // Dep entry outside the payload cannot even be locked.
+    write(root + "/libh/ache.toml",
+        manifest("libh", "0.1.0", ".hidden/lib.ache", ""))
+    write(root + "/libh/.hidden/lib.ache",
+        "fn h() -> int { return 1 }\n")
+    let apph = root + "/apph"
+    write(apph + "/ache.toml",
+        manifest("apph", "0.1.0", "src/main.ache",
+        "libh = { path = \"../libh\" }\n"))
+    write(apph + "/src/main.ache",
+        "fn main() -> int { return 0 }\n")
+    pkg(["fetch"], apph, 1)
+
+    // --- rejections ---
+    // Cycle a -> b -> a (path deps).
+    write(root + "/cyca/ache.toml",
+        manifest("cyca", "0.1.0", "src/lib.ache",
+        "cycb = { path = \"../cycb\" }\n"))
+    write(root + "/cyca/src/lib.ache", "let a = 1\n")
+    write(root + "/cycb/ache.toml",
+        manifest("cycb", "0.1.0", "src/lib.ache",
+        "cyca = { path = \"../cyca\" }\n"))
+    write(root + "/cycb/src/lib.ache", "let b = 1\n")
+    bad_app("appcyc", "cyca = { path = \"../cyca\" }\n", 1)
+    check(contains(last_err, "cycle"), "cycle named",
+        last_err)
+
+    // Diamond conflict: same name, two different sources.
+    write(root + "/other/liba/ache.toml",
+        manifest("liba", "9.9.9", "src/lib.ache", ""))
+    write(root + "/other/liba/src/lib.ache",
+        "fn answer() -> int { return 0 }\n")
+    write(root + "/libd/ache.toml",
+        manifest("libd", "0.1.0", "src/lib.ache",
+        "liba = { path = \"../other/liba\" }\n"))
+    write(root + "/libd/src/lib.ache", "let d = 1\n")
+    bad_app("appdia",
+        "liba = { path = \"../liba\" }\n" +
+        "libd = { path = \"../libd\" }\n", 1)
+    check(contains(last_err, "two sources"),
+        "diamond conflict", last_err)
+
+    // Injection / hostile manifests.
+    bad_app("appinj1",
+        "evil = { git = \"--upload-pack=touch /tmp/pwn\", " +
+        "branch = \"main\" }\n", 1)
+    bad_app("appinj2",
+        "evil = { git = \"ext::sh -c id\", " +
+        "branch = \"main\" }\n", 1)
+    bad_app("appinj3",
+        "evil = { git = \"https://x/evil\", " +
+        "rev = \"--output=/x\" }\n", 1)
+    bad_app("appinj4",
+        "\"../evil\" = { path = \"../liba\" }\n", 1)
+    bad_app("appboth",
+        "liba = { path = \"../liba\", " +
+        "git = \"https://x/a\", tag = \"v1\" }\n", 1)
+    bad_app("appnosel",
+        "liba = { git = \"https://x/a\" }\n", 1)
+    bad_app("appbare", "liba = \"1.2.0\"\n", 1)
+    bad_app("appmissing",
+        "nope = { path = \"../nope\" }\n", 2)
+
+    // Usage errors are rc 2.
+    pkg(["frobnicate"], app, 2)
+    pkg(["fetch", "--bogus"], app, 2)
+
+    // --- init ---
+    let fresh = root + "/fresh"
+    pkg(["init", fresh], root, 0)
+    check(is_file(fresh + "/ache.toml"),
+        "init writes manifest", fresh)
+    pkg(["build"], fresh, 0)
+    r = run_cmd([fresh + "/target/fresh"], fresh, 0)
+    check(r == "hello from fresh\n", "init app runs", r)
+    pkg(["init", fresh], root, 1)
+
+    // --- symlink fences ---
+    // target/ as a symlink: build must not write outside.
+    let app_t = root + "/apptarget"
+    write(app_t + "/ache.toml",
+        manifest("apptarget", "0.1.0", "src/main.ache", ""))
+    write(app_t + "/src/main.ache",
+        "fn main() -> int { return 0 }\n")
+    let outside = root + "/outside"
+    if !mkdir_all(outside) {
+        fail("outside dir", outside)
+    }
+    write(outside + "/apptarget.ache", "VICTIM")
+    symlink(outside, app_t + "/target")
+    pkg(["build"], app_t, 1)
+    check(read_file(outside + "/apptarget.ache") ==
+        "VICTIM", "target symlink not written through",
+        outside)
+
+    // Entry through a symlinked directory escapes the
+    // package.
+    let app_e = root + "/appentry"
+    write(app_e + "/ache.toml",
+        manifest("appentry", "0.1.0", "src/main.ache", ""))
+    write(root + "/elsewhere/main.ache",
+        "fn main() -> int { return 0 }\n")
+    symlink(root + "/elsewhere", app_e + "/src")
+    pkg(["build"], app_e, 1)
+
+    // init over a dangling ache.toml symlink writes
+    // nothing.
+    let app_i = root + "/appinit"
+    if !mkdir_all(app_i) {
+        fail("appinit dir", app_i)
+    }
+    let victim = root + "/victim.toml"
+    symlink(victim, app_i + "/ache.toml")
+    pkg(["init", app_i], root, 1)
+    check(!file_exists(victim) && !is_symlink(victim),
+        "init dangling symlink not followed", victim)
+
+    // Vendored name squatted by a regular file: clean
+    // error, no traceback, file intact.
+    let app_v = root + "/appvendor"
+    write(app_v + "/ache.toml",
+        manifest("appvendor", "0.1.0", "src/main.ache",
+        "liba = { path = \"../liba\" }\n"))
+    write(app_v + "/src/main.ache",
+        "fn main() -> int { return 0 }\n")
+    write(app_v + "/.ache-deps/liba", "squatter")
+    pkg(["fetch"], app_v, 1)
+    check(!contains(last_err, "Traceback"),
+        "vendor squat clean", last_err)
+    check(read_file(app_v + "/.ache-deps/liba") ==
+        "squatter", "vendor squat intact", app_v)
+
+    // Malformed lock entry (missing version): tree
+    // refuses cleanly instead of a KeyError traceback.
+    let app_l = root + "/applock"
+    write(app_l + "/ache.toml",
+        manifest("applock", "0.1.0", "src/main.ache",
+        "liba = { path = \"../liba\" }\n"))
+    write(app_l + "/src/main.ache",
+        "fn main() -> int { return 0 }\n")
+    write(app_l + "/ache.lock",
+        "{\"lock_version\": 1, \"packages\": " +
+        "[{\"name\": \"liba\", \"checksum\": \"sha256:" +
+        repeat("0", 64) + "\"}]}\n")
+    pkg(["tree"], app_l, 1)
+    check(!contains(last_err, "Traceback"),
+        "lock malformed clean", last_err)
+
+    // Duplicate keys are rejected everywhere, never
+    // first- or last-wins: ache.toml via tomllib
+    // (duplicate name, duplicate inline-table key),
+    // ache.lock and the vendor marker via strict JSON (a
+    // bogus checksum first and the real one last must
+    // not verify, and vice versa a first-wins reader
+    // would disagree).
+    let app_d = root + "/appdup"
+    write(app_d + "/ache.toml",
+        manifest("appdup", "0.1.0", "src/main.ache",
+        "liba = { path = \"../liba\" }\n"))
+    write(app_d + "/src/main.ache",
+        "fn main() -> int { return 0 }\n")
+    pkg(["fetch"], app_d, 0)
+    pkg(["verify"], app_d, 0)
+    let lock_path = app_d + "/ache.lock"
+    let lock_text = read_file(lock_path)
+    let dup_lock = replace(lock_text,
+        "\"lock_version\": 1",
+        "\"lock_version\": 999, \"lock_version\": 1")
+    check(dup_lock != lock_text,
+        "dup lock fixture differs", lock_text)
+    write(lock_path, dup_lock)
+    pkg(["verify"], app_d, 1)
+    check(contains(last_err, "duplicate key"),
+        "dup lock key named", last_err)
+    pkg(["tree"], app_d, 1)
+    // Nested duplicate: bogus checksum before the real one.
+    let dup_nested = dup_checksum(lock_text)
+    check(dup_nested != lock_text,
+        "dup nested fixture differs", lock_text)
+    write(lock_path, dup_nested)
+    pkg(["verify"], app_d, 1)
+    check(contains(last_err, "duplicate key"),
+        "dup nested lock key named", last_err)
+    write(lock_path, lock_text)
+    pkg(["verify"], app_d, 0)
+    let marker_path =
+        app_d + "/.ache-deps/liba/.ache-vendor.json"
+    let marker_text = read_file(marker_path)
+    let dup_marker = dup_checksum(marker_text)
+    check(dup_marker != marker_text,
+        "dup marker fixture differs", marker_text)
+    write(marker_path, dup_marker)
+    pkg(["verify"], app_d, 1)
+    check(contains(last_err, "corrupt vendor marker"),
+        "dup marker key rejected", last_err)
+    write(marker_path, marker_text)
+    pkg(["verify"], app_d, 0)
+    // Duplicate keys in ache.toml itself.
+    write(app_d + "/ache.toml",
+        "[package]\nname = \"appdup\"\n" +
+        "name = \"evil\"\nversion = \"0.1.0\"\n")
+    pkg(["tree"], app_d, 1)
+    write(app_d + "/ache.toml",
+        manifest("appdup", "0.1.0", "src/main.ache",
+        "liba = { path = \"../liba\", " +
+        "path = \"../evil\" }\n"))
+    pkg(["tree"], app_d, 1)
+
+    print("PASS pkg manifest, vendor, lockfile, git, verify, cycle/conflict/injection rejection")
+}

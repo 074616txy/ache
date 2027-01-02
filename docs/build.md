@@ -276,6 +276,27 @@ See the bootstrap contract below.)
   arm64 host is the one residual, because no unified
   compiler binary exists for that host yet.
 
+- `tests/lspdriver.ache` and `tests/pkgdriver.ache`
+  are authoritative for the LSP and package-manager
+  groups in `tests/run.sh`: the first frames a whole
+  editor conversation with `Content-Length` headers
+  and checks every reply frame field by field, the
+  second builds the path/git fixtures under scratch
+  and runs each child with an emptied environment.
+  The programs they drive, `tools/ache-lsp` and
+  `tools/ache-pkg`, are still Python, as are the MCP
+  server and its converters under `tools/ache-mcp/`
+  (including the `.py` sample libraries, which are
+  conversion inputs, not drivers). Two Python test
+  drivers remain in this area: `tools/ache-mcp/
+  test_mcp.py`, a large conversion corpus whose cases
+  are embedded source programs in five languages with
+  per-section assertions, and
+  `editors/vscode/test/check_grammar.py`, whose
+  simplified TextMate engine needs the lookahead
+  patterns in the grammar (`(?=...)`, `(?<!...)`)
+  that `std/regex.ache` deliberately rejects.
+
 The shadows drive child processes through the
 `proc_run` builtin, dispatched on five targets:
 

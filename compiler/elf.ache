@@ -3223,6 +3223,36 @@ fn emit_set_file_mode() {
     emit_ret()
 }
 
+// symlink_create(target, path) / fifo_create(path): create
+// a symbolic link holding target verbatim (dangling is a
+// success; the target is never resolved) or a named pipe
+// with mode 0666, umask applying, like mkdir's 0777. The
+// symlink(88) and mknod(133, S_IFIFO|0666, dev 0) syscalls
+// fail on an existing path of any kind, a missing or
+// unwritable parent, and an empty target or path, so every
+// failure is false with nothing created or replaced, never
+// a trap and never a silent success. No calls, so stack
+// alignment does not matter.
+fn emit_symlink_create() {
+    emit_mov_imm32(rax, 88)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_mov_imm32(rax, 0)
+    emit_setcc(4, rax)
+    emit_ret()
+}
+
+fn emit_fifo_create() {
+    emit_mov_imm32(rsi, 4534)
+    emit_xor_rr(rdx, rdx)
+    emit_mov_imm32(rax, 133)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_mov_imm32(rax, 0)
+    emit_setcc(4, rax)
+    emit_ret()
+}
+
 // rlimit_get(name) / rlimit_set(name, value): the soft
 // resource limit, for shell-style programs that lower a
 // limit before proc_run (children inherit it). Only four
