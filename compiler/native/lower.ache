@@ -3650,13 +3650,19 @@ fn bin_native(i: int) -> int {
                     else if op == "|=" { emit_or_rr(dreg, dreg) }
                     else { emit_xor_rr(dreg, dreg) }
                 } else {
-                    load_ident(rcx, rid)
-                    if op == "+=" { emit_add_rr(dreg, rcx) }
-                    else if op == "-=" { emit_sub_rr(dreg, rcx) }
-                    else if op == "*=" { emit_imul_rr(dreg, rcx) }
-                    else if op == "&=" { emit_and_rr(dreg, rcx) }
-                    else if op == "|=" { emit_or_rr(dreg, rcx) }
-                    else { emit_xor_rr(dreg, rcx) }
+                    // A register-resident right side is already
+                    // the operand; only a slot or global loads
+                    // through rcx.
+                    let mut sreg = rcx
+                    if rid > 0 && local_regs[rid] != 0 {
+                        sreg = local_regs[rid]
+                    } else { load_ident(rcx, rid) }
+                    if op == "+=" { emit_add_rr(dreg, sreg) }
+                    else if op == "-=" { emit_sub_rr(dreg, sreg) }
+                    else if op == "*=" { emit_imul_rr(dreg, sreg) }
+                    else if op == "&=" { emit_and_rr(dreg, sreg) }
+                    else if op == "|=" { emit_or_rr(dreg, sreg) }
+                    else { emit_xor_rr(dreg, sreg) }
                 }
                 emit_mov_rr(rax, dreg)
                 return k
@@ -3687,6 +3693,41 @@ fn bin_native(i: int) -> int {
                 }
             }
             if op != "=" {
+                // Two-address form for a general right side:
+                // a register-resident int destination operates
+                // on the right value in rax in place, with no
+                // rsi/rdi staging and no store back. The
+                // destination register is callee-saved, so it
+                // still holds the old value after the right
+                // side runs, provided the right side neither
+                // assigns nor rebinds the name (assigns_name
+                // is budgeted and conservative, so an
+                // over-budget or shadowing right side keeps
+                // the snapshot path). A trap on the right
+                // leaves the binding untouched either way,
+                // and division, modulo and shifts keep the
+                // checked combine path.
+                let mut two_addr = 0
+                if k == 1 && dest_id > 0 &&
+                   local_regs[dest_id] != 0 &&
+                   (op == "+=" || op == "-=" || op == "*=" ||
+                    op == "&=" || op == "|=" || op == "^=") {
+                    defer_visits = 0
+                    if assigns_name(b, ntext[a]) == 0 {
+                        two_addr = 1
+                    }
+                }
+                if two_addr == 1 {
+                    let dreg = local_regs[dest_id]
+                    if op == "+=" { emit_add_rr(dreg, rax) }
+                    else if op == "-=" { emit_sub_rr(dreg, rax) }
+                    else if op == "*=" { emit_imul_rr(dreg, rax) }
+                    else if op == "&=" { emit_and_rr(dreg, rax) }
+                    else if op == "|=" { emit_or_rr(dreg, rax) }
+                    else { emit_xor_rr(dreg, rax) }
+                    emit_mov_rr(rax, dreg)
+                    return k
+                }
                 emit_mov_rr(rsi, rax)
                 if defer_old == 1 { load_ident(rdi, dest_id) }
                 else { emit_mov_load_rbp(rdi, old) }
@@ -3817,6 +3858,24 @@ fn bin_native(i: int) -> int {
     }
     let slot = save_result()
     let right = expr_native(b)
+    // A commutative int operator folds the spilled left
+    // value straight into the right value in rax as a
+    // memory operand, instead of staging both sides
+    // through rsi and rdi for combine. Kinds are checked
+    // here exactly as combine would: both int, and the
+    // operator is one int arithmetic accepts, so no
+    // rejection moves or disappears. Non-commutative and
+    // checked operators keep the combine path.
+    if left == 1 && right == 1 &&
+       (op == "+" || op == "*" || op == "&" || op == "|" ||
+        op == "^") {
+        if op == "+" { emit_add_mem(rax, rbp, slot) }
+        else if op == "*" { emit_imul_mem(rax, rbp, slot) }
+        else if op == "&" { emit_alu_mem(0x23, rax, rbp, slot) }
+        else if op == "|" { emit_alu_mem(0x0B, rax, rbp, slot) }
+        else { emit_alu_mem(0x33, rax, rbp, slot) }
+        return 1
+    }
     emit_mov_rr(rsi, rax)
     emit_mov_load_rbp(rdi, slot)
     return combine(op, left, right)
@@ -6567,12 +6626,29 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
             }
             if nkind[a] == "ident" && nkind[b] == "ident" &&
                name_is_var(ntext[a]) && name_is_var(ntext[b]) {
+                // Two int identifiers compare straight from
+                // their storage, register, slot or global:
+                // loads neither trap nor run user code, so
+                // no spill slot stages the left value while
+                // the right side is materialized. Other
+                // kinds keep the general path and its
+                // validation order.
                 let reg_lid = native_find(ntext[a])
                 let reg_rid = native_find(ntext[b])
-                if reg_lid > 0 && reg_rid > 0 &&
-                   local_regs[reg_lid] != 0 && local_regs[reg_rid] != 0 &&
-                   ident_kind(reg_lid) == 1 && ident_kind(reg_rid) == 1 {
-                    emit_cmp_rr(local_regs[reg_lid], local_regs[reg_rid])
+                if ident_kind(reg_lid) == 1 &&
+                   ident_kind(reg_rid) == 1 {
+                    if reg_lid > 0 && reg_rid > 0 &&
+                       local_regs[reg_lid] != 0 &&
+                       local_regs[reg_rid] != 0 {
+                        emit_cmp_rr(local_regs[reg_lid],
+                                    local_regs[reg_rid])
+                    } else {
+                        load_ident(rdi, reg_lid)
+                        if reg_rid == reg_lid {
+                            emit_mov_rr(rsi, rdi)
+                        } else { load_ident(rsi, reg_rid) }
+                        emit_cmp_rr(rdi, rsi)
+                    }
                     emit_jcc(branch_cc(op, sense), label)
                     return
                 }
@@ -13050,6 +13126,16 @@ fn emit_psllq_imm(dst: int, imm: int) {
 fn emit_add_mem(reg: int, ptr: int, disp: int) {
     emit_rex(true, reg >= 8, false, ptr >= 8)
     emit_u8(0x03)
+    emit_modrm(disp_mod(ptr, disp), reg, ptr)
+    if (ptr & 7) == 4 { emit_u8(0x24) }
+    emit_disp(ptr, disp)
+}
+
+// alu reg, [ptr + disp] for the reg, r/m opcode forms
+// (add 0x03, or 0x0B, and 0x23, xor 0x33).
+fn emit_alu_mem(op: int, reg: int, ptr: int, disp: int) {
+    emit_rex(true, reg >= 8, false, ptr >= 8)
+    emit_u8(op)
     emit_modrm(disp_mod(ptr, disp), reg, ptr)
     if (ptr & 7) == 4 { emit_u8(0x24) }
     emit_disp(ptr, disp)
