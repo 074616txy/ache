@@ -7725,6 +7725,7 @@ elif [[ -n ${ACHE_REQUIRE_PYTHON3:-} ]]; then
     exit 1
 else
     echo "SKIP native differential fuzz: python3 not found"
+fi
 # Finish semantics: SIGPIPE/SIGXFSZ are ignored and a failed
 # print/eprint never traps or stops the program; it surfaces
 # only when main or exit() ends with a low byte of 0, as exit 2
