@@ -7296,9 +7296,14 @@ fn check_call(idx: int) {
         if t == 13 {
             want = 2
         }
-        // [float] stays out for now: search equality for NaN and
-        // -0.0 is undecided, unlike bool where it is exact.
-        if (t != 3 && t != 6 && t != 9 && t != 13 && t != 5) ||
+        if t == 12 {
+            want = 1
+        }
+        // [float] search equality is IEEE ==, like scalar and
+        // enum-payload equality: NaN never matches, not even
+        // itself, and -0.0 matches 0.0.
+        if (t != 3 && t != 6 && t != 9 && t != 12 && t != 13 &&
+            t != 5) ||
            (vt != 5 && vt != want) {
             check_die("argument type mismatch in call to", name)
         }
@@ -12297,11 +12302,23 @@ fn gen_call(idx: int) {
                                ntext[f] == "last_index_of" ||
                                ntext[f] == "count") &&
        (infer(nnext[f]) == 6 || infer(nnext[f]) == 9 ||
-        infer(nnext[f]) == 13) {
+        infer(nnext[f]) == 12 || infer(nnext[f]) == 13) {
         let a = nnext[f]
         let seq = gen_arg_temps(a)
         w3("ache_arr_", ntext[f], "(")
-        if seq {
+        // A float value rides in the slot as its bit pattern,
+        // like [float] elements; the runtime compares with
+        // IEEE ==, so NaN never matches and -0.0 matches 0.0.
+        if infer(a) == 12 {
+            if seq {
+                w("_a0, ache_f2i(_a1), ")
+            } else {
+                gen_expr(a)
+                w(", ache_f2i(")
+                gen_expr(nnext[a])
+                w("), ")
+            }
+        } else if seq {
             w("_a0, (int64_t)(uintptr_t)(_a1), ")
         } else {
             gen_expr(a)
@@ -12311,6 +12328,8 @@ fn gen_call(idx: int) {
         }
         if infer(a) == 9 {
             w("1)")
+        } else if infer(a) == 12 {
+            w("2)")
         } else {
             w("0)")
         }
@@ -16193,26 +16212,30 @@ fn emit_prelude() {
     w("}\n")
     w("/* Array search shares the string search names: contains,\n")
     w("   index_of and last_index_of answer -1/absent the same way, and\n")
-    w("   count counts equal elements. String elements compare by\n")
-    w("   content, not by pointer. */\n")
-    w("static bool ache_arr_eq(int64_t a, int64_t b, int is_str) {\n")
-    w("  return is_str ? !strcmp((const char*)(uintptr_t)a, (const char*)(uintptr_t)b) : a == b;\n")
+    w("   count counts equal elements. Kind 1 compares string\n")
+    w("   elements by content, not by pointer; kind 2 compares\n")
+    w("   float bit patterns with IEEE ==, so NaN never matches\n")
+    w("   and -0.0 matches 0.0; kind 0 compares slots. */\n")
+    w("static bool ache_arr_eq(int64_t a, int64_t b, int kind) {\n")
+    w("  if (kind == 1) return !strcmp((const char*)(uintptr_t)a, (const char*)(uintptr_t)b);\n")
+    w("  if (kind == 2) return ache_i2f(a) == ache_i2f(b);\n")
+    w("  return a == b;\n")
     w("}\n")
-    w("static __attribute__((unused)) bool ache_arr_contains(AcheArray* a, int64_t v, int is_str) {\n")
-    w("  for (int64_t i = 0; i < a->len; i++) if (ache_arr_eq(a->data[i], v, is_str)) return true;\n")
+    w("static __attribute__((unused)) bool ache_arr_contains(AcheArray* a, int64_t v, int kind) {\n")
+    w("  for (int64_t i = 0; i < a->len; i++) if (ache_arr_eq(a->data[i], v, kind)) return true;\n")
     w("  return false;\n")
     w("}\n")
-    w("static __attribute__((unused)) int64_t ache_arr_index_of(AcheArray* a, int64_t v, int is_str) {\n")
-    w("  for (int64_t i = 0; i < a->len; i++) if (ache_arr_eq(a->data[i], v, is_str)) return i;\n")
+    w("static __attribute__((unused)) int64_t ache_arr_index_of(AcheArray* a, int64_t v, int kind) {\n")
+    w("  for (int64_t i = 0; i < a->len; i++) if (ache_arr_eq(a->data[i], v, kind)) return i;\n")
     w("  return -1;\n")
     w("}\n")
-    w("static __attribute__((unused)) int64_t ache_arr_last_index_of(AcheArray* a, int64_t v, int is_str) {\n")
-    w("  for (int64_t i = a->len - 1; i >= 0; i--) if (ache_arr_eq(a->data[i], v, is_str)) return i;\n")
+    w("static __attribute__((unused)) int64_t ache_arr_last_index_of(AcheArray* a, int64_t v, int kind) {\n")
+    w("  for (int64_t i = a->len - 1; i >= 0; i--) if (ache_arr_eq(a->data[i], v, kind)) return i;\n")
     w("  return -1;\n")
     w("}\n")
-    w("static __attribute__((unused)) int64_t ache_arr_count(AcheArray* a, int64_t v, int is_str) {\n")
+    w("static __attribute__((unused)) int64_t ache_arr_count(AcheArray* a, int64_t v, int kind) {\n")
     w("  int64_t n = 0;\n")
-    w("  for (int64_t i = 0; i < a->len; i++) if (ache_arr_eq(a->data[i], v, is_str)) n++;\n")
+    w("  for (int64_t i = 0; i < a->len; i++) if (ache_arr_eq(a->data[i], v, kind)) n++;\n")
     w("  return n;\n")
     w("}\n")
     w("static __attribute__((unused)) int64_t ache_arr_len(AcheArray* a) { return a->len; }\n")

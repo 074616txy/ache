@@ -4049,6 +4049,7 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         if is_array_kind(k) && kinds[1] == array_elem_kind(k) {
             let mut flag = 0
             if k == 4 { flag = 1 }
+            if k == 9 { flag = 2 }
             emit_mov_imm32(rdx, flag)
             emit_mov_imm32(rcx, 0)
             call_rt(126)
@@ -4061,6 +4062,7 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         else if is_array_kind(k) && kinds[1] == array_elem_kind(k) {
             let mut flag = 0
             if k == 4 { flag = 1 }
+            if k == 9 { flag = 2 }
             emit_mov_imm32(rdx, flag)
             emit_mov_imm32(rcx, 1)
             call_rt(126)
@@ -4193,6 +4195,7 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         else if is_array_kind(k) && kinds[1] == array_elem_kind(k) {
             let mut flag = 0
             if k == 4 { flag = 1 }
+            if k == 9 { flag = 2 }
             emit_mov_imm32(rdx, flag)
             emit_mov_imm32(rcx, 2)
             call_rt(126)
@@ -4209,6 +4212,7 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         else if is_array_kind(k) && kinds[1] == array_elem_kind(k) {
             let mut flag = 0
             if k == 4 { flag = 1 }
+            if k == 9 { flag = 2 }
             emit_mov_imm32(rdx, flag)
             emit_mov_imm32(rcx, 3)
             call_rt(126)
@@ -8021,11 +8025,13 @@ fn native_arr() {
     }
     // Array search behind contains/index_of/last_index_of/count,
     // mirroring the C backend's ache_arr_* helpers: rt[126] takes
-    // (array, value, is_str, mode) with mode 0 contains, 1
-    // index_of, 2 last_index_of, 3 count. String elements compare
-    // by content through strcmp, int elements by value; the index
-    // modes answer -1 when absent. Slots: -8 array, -16 value,
-    // -24 is_str, -32 mode, -40 index, -48 result.
+    // (array, value, kind, mode) with mode 0 contains, 1
+    // index_of, 2 last_index_of, 3 count. Kind 1 compares string
+    // elements by content through strcmp, kind 2 compares float
+    // bit patterns with IEEE == (NaN never matches, -0.0 matches
+    // 0.0), kind 0 compares slots; the index modes answer -1
+    // when absent. Slots: -8 array, -16 value, -24 kind, -32
+    // mode, -40 index, -48 result.
     if rt_used[126] == 1 {
     label_define(rt[126])
     emit_prologue(6)
@@ -8034,6 +8040,7 @@ fn native_arr() {
     let search_rev = label_new()
     let search_elem = label_new()
     let search_str = label_new()
+    let search_float = label_new()
     let search_hit = label_new()
     let search_contains = label_new()
     let search_count = label_new()
@@ -8077,11 +8084,26 @@ fn native_arr() {
     emit_mov_load_rbp(rax, -40)
     emit_mov_load_indexed(rdi, rcx, rax, 3, 0)
     emit_mov_load_rbp(rcx, -24)
-    emit_test_rr(rcx, rcx)
-    emit_jcc(5, search_str)
+    emit_alu_imm32(7, rcx, 1)
+    emit_jcc(4, search_str)
+    emit_alu_imm32(7, rcx, 2)
+    emit_jcc(4, search_float)
     emit_mov_load_rbp(rcx, -16)
     emit_cmp_rr(rdi, rcx)
     emit_jcc(4, search_hit)
+    emit_jmp(search_next)
+    label_define(search_float)
+    load_float_operand(0, rdi, 8)
+    emit_mov_load_rbp(rcx, -16)
+    load_float_operand(1, rcx, 8)
+    emit_ucomisd(0, 1)
+    emit_mov_imm32(rax, 0)
+    emit_mov_imm32(rcx, 0)
+    emit_setcc(4, rax)
+    emit_setcc(11, rcx)
+    emit_and_rr(rax, rcx)
+    emit_test_rr(rax, rax)
+    emit_jcc(5, search_hit)
     emit_jmp(search_next)
     label_define(search_str)
     emit_mov_load_rbp(rsi, -16)

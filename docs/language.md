@@ -403,8 +403,9 @@ Strings:
 - `contains(x, v) -> bool`, `count(x, v) -> int`,
   `index_of(x, v) -> int`, `last_index_of(x, v) -> int` --
   substring search on a string, or element search on an
-  `[int]`, `[string]`, or `[bool]` array (`[float]` is
-  rejected)
+  `[int]`, `[string]`, `[bool]`, or `[float]` array. Float
+  search equality is IEEE `==`, like scalar equality: NaN
+  never matches, not even itself, and `-0.0` matches `0.0`
 - `replace(s, from, to) -> string`, `repeat(s, n: int) -> string`
 - `trim(s) -> string`, `trim_start(s) -> string`,
   `trim_end(s) -> string`, `trim_chars(s, chars) -> string`,

@@ -13469,8 +13469,7 @@ reject "last_index_of array arity" 'fn main() { let xs = [1]; print(last_index_o
 # [bool] arrays search like [int]/[string]: bool equality is
 # exact, so all four names take them. The stage0 seed still
 # rejects these, so this runs the self-hosted checker/emitter
-# directly instead of check_diff/emit_diff. [float] stays out
-# until search equality for NaN/-0.0 is decided.
+# directly instead of check_diff/emit_diff.
 printf 'fn main() { let bs: [bool] = [true, false, true, false]; print(contains(bs, true)); let ts: [bool] = [true, true]; print(contains(ts, false)); print(index_of(bs, false)); print(last_index_of(bs, true)); print(count(bs, true)); print(count(bs, false)); let es: [bool] = []; print(contains(es, true)); print(index_of(es, true)); print(last_index_of(es, false)); print(count(es, true)) }\n' > "$T/ache-boolsearch.ache"
 "$T/ache-check" "$T/ache-boolsearch.ache" > /dev/null
 "$T/ache-emit" "$T/ache-boolsearch.ache" > "$T/ache-boolsearch.c"
@@ -13487,8 +13486,37 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-boolsearch" "$T/ache-boolsearch.c"
 0" ] || { echo "FAIL bool array search"; "$T/ache-boolsearch"; exit 1; }
 printf 'fn main() { let bs: [bool] = [true]; print(contains(bs, 1)) }\n' > "$T/ache-boolsearch-bad.ache"
 expect_fail 1 "contains bool array int value" "$T/ache-check" "$T/ache-boolsearch-bad.ache" 2>/dev/null
-printf 'fn main() { let xs: [float] = [1.5]; print(contains(xs, 1.5)) }\n' > "$T/ache-floatsearch.ache"
-expect_fail 1 "contains float array still rejected" "$T/ache-check" "$T/ache-floatsearch.ache" 2>/dev/null
+# [float] arrays search with IEEE == equality, like scalar
+# and enum-payload equality: NaN never matches, -0.0 matches
+# 0.0, infinities match themselves. Both backends run the
+# same fixture: the native runtime compares bit patterns, so
+# it must go through ucomisd, not a slot compare.
+printf 'fn main() { let xs: [float] = [1.5, 2.5, 1.5]; print(contains(xs, 1.5)); print(contains(xs, 9.5)); print(index_of(xs, 2.5)); print(last_index_of(xs, 1.5)); print(count(xs, 1.5)); let nan = 0.0 / 0.0; let ns: [float] = [nan, 1.0]; print(contains(ns, nan)); print(index_of(ns, nan)); print(last_index_of(ns, nan)); print(count(ns, nan)); let zs: [float] = [-0.0, 0.0]; print(contains(zs, 0.0)); print(count(zs, -0.0)); print(index_of(zs, -0.0)); let inf = 1.0 / 0.0; let is: [float] = [inf]; print(contains(is, inf)); print(contains(is, 0.0 - inf)); let es: [float] = []; print(contains(es, 1.5)); print(index_of(es, 1.5)); print(count(es, 1.5)) }\n' > "$T/ache-floatsearch.ache"
+"$T/ache-check" "$T/ache-floatsearch.ache" > /dev/null
+"$T/ache-emit" "$T/ache-floatsearch.ache" > "$T/ache-floatsearch.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-floatsearch" "$T/ache-floatsearch.c"
+floatsearch_want="1
+0
+1
+2
+2
+0
+-1
+-1
+0
+1
+2
+0
+1
+0
+0
+-1
+0"
+[ "$("$T/ache-floatsearch")" = "$floatsearch_want" ] || { echo "FAIL float array search (C)"; "$T/ache-floatsearch"; exit 1; }
+"$T/ache-unified" build --target linux-x86_64 "$T/ache-floatsearch.ache" -o "$T/ache-floatsearch-native"
+[ "$("$T/ache-floatsearch-native")" = "$floatsearch_want" ] || { echo "FAIL float array search (native)"; "$T/ache-floatsearch-native"; exit 1; }
+printf 'fn main() { let xs: [float] = [1.5]; print(contains(xs, 1)) }\n' > "$T/ache-floatsearch-bad.ache"
+expect_fail 1 "contains float array int value" "$T/ache-check" "$T/ache-floatsearch-bad.ache" 2>/dev/null
 # Calling a plain variable is not shadowing: the shadow
 # diagnostic is reserved for a variable that hides a real
 # function or type of the same name. Self-hosted checker only;

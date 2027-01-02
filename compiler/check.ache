@@ -8098,9 +8098,14 @@ fn check_call(idx: int) {
         if t == 13 {
             want = 2
         }
-        // [float] stays out for now: search equality for NaN and
-        // -0.0 is undecided, unlike bool where it is exact.
-        if (t != 3 && t != 6 && t != 9 && t != 13 && t != 5) ||
+        if t == 12 {
+            want = 1
+        }
+        // [float] search equality is IEEE ==, like scalar and
+        // enum-payload equality: NaN never matches, not even
+        // itself, and -0.0 matches 0.0.
+        if (t != 3 && t != 6 && t != 9 && t != 12 && t != 13 &&
+            t != 5) ||
            (vt != 5 && vt != want) {
             check_die("argument type mismatch in call to", name)
         }
