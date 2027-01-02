@@ -5576,6 +5576,7 @@ fn simd_try(i: int) -> int {
             emit_mov_load_mem(rdi, rax, 16)
             emit_mov_load_mem(rdx, rax, 0)
             load_ident(rax, ys_id)
+            emit_mov_rr(r9, rax)
             emit_mov_load_mem(rsi, rax, 16)
             emit_mov_load_mem(rcx, rax, 0)
             load_ident(r8, s_id)
@@ -10723,7 +10724,9 @@ fn native_simd_dot() {
     emit_cmp_rr(rcx, rdx)
     let ok = label_new()
     emit_jcc(13, ok)
-    emit_mov_rr(rdi, rcx)
+    // rt[127] wants the array header in rdi and the index in
+    // rsi; the header arrives in r9 for exactly this trap.
+    emit_mov_rr(rdi, r9)
     emit_mov_rr(rsi, rcx)
     emit_jmp(rt[127])
     label_define(ok)

@@ -16069,6 +16069,7 @@ return 0LL;
 (void)(ache_u_emit_mov_load_mem(ache_v_rdi, ache_v_rax, 16LL));
 (void)(ache_u_emit_mov_load_mem(ache_v_rdx, ache_v_rax, 0LL));
 (void)(ache_u_load_ident(ache_v_rax, ache_v_ys_id));
+(void)(ache_u_emit_mov_rr(ache_v_r9, ache_v_rax));
 (void)(ache_u_emit_mov_load_mem(ache_v_rsi, ache_v_rax, 16LL));
 (void)(ache_u_emit_mov_load_mem(ache_v_rcx, ache_v_rax, 0LL));
 (void)(ache_u_load_ident(ache_v_r8, ache_v_s_id));
@@ -20698,7 +20699,7 @@ void ache_u_native_simd_dot() {
 (void)(ache_u_emit_cmp_rr(ache_v_rcx, ache_v_rdx));
 int64_t ache_v_ok = ache_u_label_new(); (void)ache_v_ok;
 (void)(ache_u_emit_jcc(13LL, ache_v_ok));
-(void)(ache_u_emit_mov_rr(ache_v_rdi, ache_v_rcx));
+(void)(ache_u_emit_mov_rr(ache_v_rdi, ache_v_r9));
 (void)(ache_u_emit_mov_rr(ache_v_rsi, ache_v_rcx));
 (void)(ache_u_emit_jmp(ache_arr_get(ache_v_rt, 127LL)));
 (void)(ache_u_label_define(ache_v_ok));
