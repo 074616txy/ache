@@ -94,11 +94,41 @@ def _valid_goroot(goroot, exe):
     return root
 
 
+def _work_mounts(cwd, marker_name, writable_work):
+    """Bubblewrap mounts for the temp cwd, plus the chdir
+    and HOME inside the sandbox.
+
+    The cwd holds the program being run, so it is bound
+    read-only at /work and the process runs in a size-
+    capped tmpfs scratch dir: RLIMIT_FSIZE caps each
+    file at 16 MiB, but with a writable host bind a
+    program could write file after file (or inode after
+    inode) until the host disk filled, for the whole
+    timeout. The launch marker is the one writable host
+    file, bound over its read-only twin so the host can
+    still tell whether the program launched.
+
+    writable_work keeps the old writable bind for the
+    one caller that must hand a file back to the host:
+    the Go compile step, whose output binary and build
+    cache live in the cwd."""
+    if writable_work:
+        return ["--bind", cwd, "/work"], "/work", "/work"
+    return (["--ro-bind", cwd, "/work",
+             "--bind", os.path.join(cwd, marker_name),
+             "/work/" + marker_name,
+             "--size", str(64 << 20),
+             "--tmpfs", "/work/.scratch"],
+            "/work/.scratch", "/work/.scratch")
+
+
 def run_limited(argv, stdin="", timeout=10, cwd=None,
-                as_limit=1 << 30, isolate=False):
+                as_limit=1 << 30, isolate=False,
+                writable_work=False):
     """Run with rlimits and capped output. isolate=True runs the
     command under bubblewrap: read-only system dirs, the temp cwd
-    bound at /work, no network, no host filesystem. Without
+    read-only at /work with a capped tmpfs scratch cwd (see
+    _work_mounts), no network, no host filesystem. Without
     bubblewrap an isolated run fails closed rather than running
     untrusted code on the host."""
     def limits():
@@ -148,23 +178,33 @@ def run_limited(argv, stdin="", timeout=10, cwd=None,
             if root not in ("/", os.path.expanduser("~")):
                 extra = ["--ro-bind", root, root]
                 inner[0] = exe
-        # Launcher/program distinction: a tiny wrapper writes a
-        # marker in /work, then execs the real program. If the
-        # marker never appears, bubblewrap/the exec failed and
-        # the program never ran -- that must not be compared as
-        # a program exit. A program that does run may exit with
-        # any status and still be compared.
+        # Launcher/program distinction: a tiny wrapper writes
+        # the (pre-created, empty) marker in /work, then execs
+        # the real program. If the marker stays empty,
+        # bubblewrap/the exec failed and the program never
+        # ran -- that must not be compared as a program exit.
+        # A program that does run may exit with any status
+        # and still be compared.
         fd, launch_marker = tempfile.mkstemp(
             prefix=".ache-launch-", dir=cwd)
         os.close(fd)
-        os.unlink(launch_marker)
         marker_name = os.path.basename(launch_marker)
+        if not writable_work:
+            # Mount point for the scratch tmpfs; it must
+            # exist inside the read-only /work bind.
+            os.makedirs(os.path.join(cwd, ".scratch"),
+                        exist_ok=True)
+        mounts, work_chdir, work_home = _work_mounts(
+            cwd, marker_name, writable_work)
         wrapper = (
             "import os,sys;"
             "m='/work/'+sys.argv[1];"
-            "open(m,'w').close();"
+            "f=open(m,'w');f.write('1');f.close();"
             "\ntry:\n os.execvpe(sys.argv[2],sys.argv[2:],os.environ)"
-            "\nexcept OSError:\n os.unlink(m);sys.exit(127)")
+            "\nexcept OSError:"
+            "\n try: os.unlink(m)"
+            "\n except OSError: pass"
+            "\n sys.exit(127)")
         inner = ["/usr/bin/python3", "-c", wrapper,
                  marker_name] + inner
         argv = [bwrap, "--ro-bind", "/usr", "/usr",
@@ -173,12 +213,12 @@ def run_limited(argv, stdin="", timeout=10, cwd=None,
                 "--size", str(64 << 20), "--tmpfs", "/tmp",
                 "--dev", "/dev"] + (["--proc", "/proc"]
                 if _bwrap_proc_ok(bwrap)
-                else ["--tmpfs", "/proc"]) + [
-                "--bind", cwd, "/work", "--chdir", "/work",
+                else ["--tmpfs", "/proc"]) + mounts + [
+                "--chdir", work_chdir,
                 "--unshare-all", "--die-with-parent"] + extra + inner
-        env["HOME"] = "/work"
-        env["GOCACHE"] = "/work/.gocache"
-        env["GOPATH"] = "/work/.gopath"
+        env["HOME"] = work_home
+        env["GOCACHE"] = work_home + "/.gocache"
+        env["GOPATH"] = work_home + "/.gopath"
         env["GOTOOLCHAIN"] = "local"
         # A trimmed host go finds its tree through GOROOT or
         # /proc/self/exe. Ask the host toolchain, and bind that
@@ -236,10 +276,11 @@ def run_limited(argv, stdin="", timeout=10, cwd=None,
         r["launch_failed"] = True
         r["stderr"] = launch_error
     if launch_marker is not None:
-        launched = os.path.exists(launch_marker)
-        if launched:
+        launched = os.path.exists(launch_marker) and \
+            os.path.getsize(launch_marker) > 0
+        if os.path.exists(launch_marker):
             os.unlink(launch_marker)
-        elif not timed_out:
+        if not launched and not timed_out:
             r["launch_failed"] = True
     if timed_out:
         r["stderr"] = "timeout after %ss" % timeout
@@ -310,6 +351,17 @@ def tool_convert_library(a):
             "message": "language %r is not supported yet; "
                        "supported: python, javascript, go, rust, c"
                        % lang}]}
+    try:
+        source_bytes = len(code.encode())
+    except UnicodeEncodeError as e:
+        # A lone surrogate (JSON "\ud800") in a comment
+        # converts fine in the JS/Go/Rust/C tokenizers and
+        # then crashed the byte count below as an internal
+        # error; refuse it as unconvertible up front, the
+        # way the Python converter already does.
+        return {"ok": False, "ache_code": None, "diagnostics": [{
+            "line": 0, "code": "unconvertible-source",
+            "message": "%s: %s" % (type(e).__name__, e)}]}
     t0 = time.perf_counter()
     if lang in ("javascript", "js"):
         convert = convert_javascript
@@ -328,7 +380,7 @@ def tool_convert_library(a):
             "line": 0, "code": "unconvertible-source",
             "message": "%s: %s" % (type(e).__name__, e)}]}
     r["convert_ms"] = round((time.perf_counter() - t0) * 1000, 1)
-    r["source_bytes"] = len(code.encode())
+    r["source_bytes"] = source_bytes
     r["ache_bytes"] = len((r["ache_code"] or "").encode())
     if r["ok"]:
         chk = tool_check_ache({"code": r["ache_code"]})
@@ -752,7 +804,8 @@ def tool_differential_test(a):
             f.write(code)
         if lang in ("go", "golang"):
             comp = run_limited(argv, timeout=60, cwd=d,
-                               isolate=True, as_limit=8 << 30)
+                               isolate=True, as_limit=8 << 30,
+                               writable_work=True)
             if comp["rc"] != 0:
                 return {"ok": False, "stage": "runtime",
                         "diagnostics": [{
@@ -773,9 +826,14 @@ def tool_differential_test(a):
 
 def tool_estimate_footprint(a):
     code = a.get("code") or ""
+    try:
+        source_bytes = len(code.encode())
+    except UnicodeEncodeError as e:
+        return {"ok": False,
+                "error": "%s: %s" % (type(e).__name__, e)}
     chk = tool_check_ache({"code": code})
     built = tool_build_ache({"code": code})
-    return {"source_bytes": len(code.encode()),
+    return {"source_bytes": source_bytes,
             "check_ms": chk["ms"], "check_ok": chk["ok"],
             "binary_bytes": built.get("binary_bytes"),
             "backend": built.get("backend"),
@@ -834,6 +892,18 @@ def handle(msg):
             "code": -32600, "message": "invalid request"}}
     method = msg.get("method")
     mid = msg.get("id")
+    if ("id" in msg
+            and not isinstance(mid, (str, int))) \
+            or isinstance(mid, bool):
+        # MCP request ids are strings or integers, never
+        # null. Echoing anything else is worse than
+        # refusing: a float id that overflowed (1e999)
+        # serializes back as the invalid JSON token
+        # Infinity, desyncing every later reply.
+        return {"jsonrpc": "2.0", "id": None, "error": {
+            "code": -32600,
+            "message": "invalid request id of type %s"
+                       % type(mid).__name__}}
     if method == "initialize":
         return {"jsonrpc": "2.0", "id": mid, "result": {
             "protocolVersion": PROTOCOL,
@@ -899,45 +969,63 @@ def handle(msg):
 MAX_LINE = 16 * 1024 * 1024
 
 
+def _reject_constant(name):
+    # json.loads accepts NaN/Infinity/-Infinity by
+    # default; none of them is JSON, and echoing one
+    # back (as a request id) emits invalid JSON.
+    raise ValueError("invalid constant %s" % name)
+
+
 def main():
+    stream = sys.stdin.buffer
     while True:
         # Bound the read itself so one huge line cannot grow
         # memory without limit; drain an overlong line to its
-        # newline so the next request stays in sync.
-        line = sys.stdin.readline(MAX_LINE + 2)
-        if not line:
+        # newline so the next request stays in sync. Read
+        # bytes and decode strictly: the text stream's
+        # surrogateescape decoding turned invalid UTF-8
+        # into a line that then failed JSON parsing and
+        # was silently swallowed, leaving the client
+        # waiting for a reply that never comes.
+        raw = stream.readline(MAX_LINE + 2)
+        if not raw:
             break
-        oversize = len(line) > MAX_LINE + 1
-        if oversize and not line.endswith("\n"):
+        oversize = len(raw) > MAX_LINE + 1
+        if oversize and not raw.endswith(b"\n"):
             while True:
-                chunk = sys.stdin.readline(65536)
-                if not chunk or chunk.endswith("\n"):
+                chunk = stream.readline(65536)
+                if not chunk or chunk.endswith(b"\n"):
                     break
-        line = line.strip()
-        if not line:
+        raw = raw.strip()
+        if not raw:
             continue
-        if oversize or len(line) > MAX_LINE:
+        if oversize or len(raw) > MAX_LINE:
             resp = {"jsonrpc": "2.0", "id": None, "error": {
                 "code": -32700,
                 "message": "request line exceeds %d bytes"
                            % MAX_LINE}}
         else:
             try:
-                msg = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            except (RecursionError, ValueError):
-                # Deeply nested JSON exhausts the decoder's
-                # recursion and huge integers hit the int
-                # digit limit; report a parse error, stay
-                # alive. (JSONDecodeError, a ValueError,
-                # is handled above.)
+                line = raw.decode("utf-8")
+                msg = json.loads(
+                    line, parse_constant=_reject_constant)
+            except (UnicodeDecodeError, RecursionError,
+                    ValueError):
+                # Invalid UTF-8, malformed JSON, a NaN/
+                # Infinity literal, deeply nested JSON
+                # exhausting the decoder's recursion, and
+                # huge integers hitting the int digit
+                # limit are all parse errors: answer
+                # -32700 and stay alive, never swallow
+                # the line (the client is blocked on a
+                # reply) and never crash.
                 resp = {"jsonrpc": "2.0", "id": None, "error": {
                     "code": -32700, "message": "parse error"}}
             else:
                 resp = handle(msg)
         if resp is not None:
-            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.write(
+                json.dumps(resp, allow_nan=False) + "\n")
             sys.stdout.flush()
 
 

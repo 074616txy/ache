@@ -841,6 +841,29 @@ ee=0; "$T/ache-lex" "$T/ache-bscr.ache" > "$T/ache-self.out" 2> "$T/ache-self.er
 [ ! -s "$T/ache-seed.out" ] && [ ! -s "$T/ache-self.out" ] || { echo "FAIL bscr stdout not empty"; exit 1; }
 printf '%s\n' "error 1:21 invalid escape sequence '\\\\x0d'" | diff - "$T/ache-seed.err"
 diff "$T/ache-seed.err" "$T/ache-self.err"
+# a CR or CRLF inside an f-string hole is a line terminator in
+# code, so it ends the hole exactly like LF: unterminated hole
+# at the '{', in seed and Ache lexer/parser alike. A raw CR in
+# the literal chunk stays data, like in a plain string.
+printf 'fn main() { print(f"{1\r}") }\n' > "$T/ache-fholecr.ache"
+printf 'fn main() { print(f"{1\r\n}") }\n' > "$T/ache-fholecrlf.ache"
+printf 'fn main() { print(f"{f"{1\r}"}") }\n' > "$T/ache-fholenestedcr.ache"
+for spec in 'fholecr 1:21' 'fholecrlf 1:21' 'fholenestedcr 1:24'; do
+    set -- $spec
+    se=0; "$SEED" lex "$T/ache-"$1.ache > "$T/ache-seed.out" 2> "$T/ache-seed.err" || se=$?
+    ee=0; "$T/ache-lex" "$T/ache-"$1.ache > "$T/ache-self.out" 2> "$T/ache-self.err" || ee=$?
+    pe=0; "$T/ache-parse" "$T/ache-"$1.ache > "$T/ache-parse.out" 2> "$T/ache-parse.err" || pe=$?
+    [ $se -eq 1 ] && [ $ee -eq 1 ] && [ $pe -eq 1 ] || { echo "FAIL $1 exit ($se/$ee/$pe)"; exit 1; }
+    [ ! -s "$T/ache-seed.out" ] && [ ! -s "$T/ache-self.out" ] && [ ! -s "$T/ache-parse.out" ] || { echo "FAIL $1 stdout not empty"; exit 1; }
+    printf "error $2 unterminated f-string hole\n" | diff - "$T/ache-seed.err"
+    diff "$T/ache-seed.err" "$T/ache-self.err"
+    diff "$T/ache-seed.err" "$T/ache-parse.err"
+done
+printf 'fn main() { print(f"a\rb") }\n' > "$T/ache-fcrstring.ache"
+"$SEED" check "$T/ache-fcrstring.ache" > /dev/null
+"$SEED" lex "$T/ache-fcrstring.ache" > "$T/ache-seed.tokens"
+"$T/ache-lex" "$T/ache-fcrstring.ache" > "$T/ache-self.tokens"
+diff "$T/ache-seed.tokens" "$T/ache-self.tokens"
 # a UTF-8 BOM is skipped, and characters outside the operator whitelist
 # are lex errors: seed and Ache lexer agree on stdout, stderr and exit
 printf '\357\273\277fn main() { print(1) }\n' > "$T/ache-bom.ache"
@@ -1616,7 +1639,26 @@ $TO_LONG "$T/ache-opt-diff" "$SEED" "$T/ache-unified" $T/ache-optdiff \
 echo "PASS optimizer differential"
 printf 'struct A { b: B }\nstruct B { a: A }\nfn main() {}\n' > "$T/ache-diag-cyclic.ache"
 rc=0; "$SEED" check "$T/ache-diag-cyclic.ache" 2> "$T/ache-diag-cyclic.err" || rc=$?
-[ $rc -eq 1 ] && grep -qF "error: cyclic type definition" "$T/ache-diag-cyclic.err" || { echo "FAIL diag cyclic"; exit 1; }
+[ $rc -eq 1 ] && grep -qF "error 1:8: cyclic type definition" "$T/ache-diag-cyclic.err" || { echo "FAIL diag cyclic"; exit 1; }
+# Diagnostics raised in an imported file name that file, on every
+# path: duplicate members, cyclic types, lex errors and f-string
+# parse errors used to report a bare line:col (or, for a plain
+# cyclic type, no position at all), pointing into the entry file.
+mkdir -p "$T/ache-diag-mod"
+printf 'pub struct S {\n    x: int,\n    x: int\n}\n' > "$T/ache-diag-mod/lib.ache"
+printf 'use "lib.ache" as lib\nfn main() { print(1) }\n' > "$T/ache-diag-mod/main.ache"
+rc=0; "$SEED" check "$T/ache-diag-mod/main.ache" 2> "$T/ache-diag-mod.err" || rc=$?
+[ $rc -eq 1 ] && grep -qF "/lib.ache:3:5: duplicate field 'x' in 'lib.S'" "$T/ache-diag-mod.err" || { echo "FAIL diag imported duplicate"; cat "$T/ache-diag-mod.err"; exit 1; }
+printf 'pub struct A { b: B }\npub struct B { a: A }\n' > "$T/ache-diag-mod/lib.ache"
+rc=0; "$SEED" check "$T/ache-diag-mod/main.ache" 2> "$T/ache-diag-mod.err" || rc=$?
+[ $rc -eq 1 ] && grep -qF "/lib.ache:1:12: cyclic type definition" "$T/ache-diag-mod.err" || { echo "FAIL diag imported cyclic"; cat "$T/ache-diag-mod.err"; exit 1; }
+printf 'pub fn f() -> int { let s = f"{}"\n    return 1 }\n' > "$T/ache-diag-mod/lib.ache"
+printf 'use "lib.ache" as lib\nfn main() { print(lib.f()) }\n' > "$T/ache-diag-mod/main.ache"
+rc=0; "$SEED" check "$T/ache-diag-mod/main.ache" 2> "$T/ache-diag-mod.err" || rc=$?
+[ $rc -eq 1 ] && grep -qF "/lib.ache:1:31 empty f-string hole" "$T/ache-diag-mod.err" || { echo "FAIL diag imported f-string"; cat "$T/ache-diag-mod.err"; exit 1; }
+printf 'pub fn f() -> int { let s = "a\\qb"\n    return 1 }\n' > "$T/ache-diag-mod/lib.ache"
+rc=0; "$SEED" check "$T/ache-diag-mod/main.ache" 2> "$T/ache-diag-mod.err" || rc=$?
+[ $rc -eq 1 ] && grep -qF "/lib.ache:1:31 invalid escape sequence" "$T/ache-diag-mod.err" || { echo "FAIL diag imported lex"; cat "$T/ache-diag-mod.err"; exit 1; }
 printf '' > "$T/ache-diag-nomain.ache"
 rc=0; "$SEED" check "$T/ache-diag-nomain.ache" 2> "$T/ache-diag-nomain.err" || rc=$?
 [ $rc -eq 1 ] && grep -qF "error: program needs exactly one main" "$T/ache-diag-nomain.err" || { echo "FAIL diag nomain"; exit 1; }
@@ -2087,6 +2129,74 @@ for spec in \
     [ ! -s "$T/ache-fnfield-bad.c" ] \
         || { echo "FAIL fn field call partial emit: $spec"; exit 1; }
 done
+# A call through a function value evaluates the callee first,
+# then its arguments left to right, exactly like a named call:
+# inlining the arguments into the C call left their order to
+# the C compiler (right to left, so f(next(), next(), next())
+# printed 321). Covers a closure variable, a returned fn as
+# callee (pick() consumes n=1 before its arguments), a
+# fn-typed struct field, a chained returned fn, a field of a
+# returned struct, nested closure calls shadowing the argument
+# temporaries, a direct lambda, a fn parameter, pure arguments,
+# mixed scalar and fn-typed arguments, and void/zero-arg calls.
+printf '%s\n' 'struct S { f: fn(int, int, int) -> int, g: fn(int) -> fn(int, int) -> int }' \
+  'struct Inner { f: fn(int, int) -> int }' \
+  'struct Outer { inner: Inner }' \
+  'let mut n = 0' \
+  'fn next() -> int { n = n + 1; return n }' \
+  'fn word() -> string { n = n + 1; return str(n) }' \
+  'fn pick() -> fn(int, int, int) -> int { n = n + 1; return |a: int, b: int, c: int| -> int { return a * 100 + b * 10 + c } }' \
+  'fn make() -> Outer { n = n + 1; return Outer(Inner(|a: int, b: int| -> int { return a * 10 + b })) }' \
+  'fn apply_next(f: fn(int, int, int) -> int) -> int { return f(next(), next(), next()) }' \
+  'fn main() {' \
+  '    let f = |a: int, b: int, c: int| -> int { return a * 100 + b * 10 + c }' \
+  '    n = 0; print(f(next(), next(), next()))' \
+  '    n = 0; print(pick()(next(), next(), next()))' \
+  '    let s = S(f, |x: int| -> fn(int, int) -> int { return |a: int, b: int| -> int { return x * 100 + a * 10 + b } })' \
+  '    n = 0; print(s.f(next(), next(), next()))' \
+  '    n = 0; print(s.g(next())(next(), next()))' \
+  '    n = 0; print(make().inner.f(next(), next()))' \
+  '    n = 0; print(f(f(next(), next(), next()), next(), next()))' \
+  '    n = 0; print(f(next(), f(next(), next(), next()), next()))' \
+  '    n = 0; print((|a: int, b: int, c: int| -> int { return a * 100 + b * 10 + c })(next(), next(), next()))' \
+  '    n = 0; print(apply_next(f))' \
+  '    print(f(1, 2, 3))' \
+  '    n = 0; let h = |s2: string, b: bool, k: int| -> string { if b { return s2 + "-" + str(k) } return "bad" }' \
+  '    print(h(word(), next() == 2, next()))' \
+  '    n = 0; let hf = |g: fn(int) -> int, k: int| -> int { return g(k) }' \
+  '    print(hf(|x: int| -> int { return x + next() }, next()))' \
+  '    n = 0; let v = |a: int, b: int| -> void { print(a * 10 + b) }' \
+  '    v(next(), next())' \
+  '    let z = | | -> int { return 7 }' \
+  '    print(z())' \
+  '}' > "$T/ache-fnargorder-ok.ache"
+"$T/ache-emit" "$T/ache-fnargorder-ok.ache" > "$T/ache-fnargorder-ok.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-fnargorder-ok" "$T/ache-fnargorder-ok.c"
+[ "$($TO "$T/ache-fnargorder-ok")" = "123
+234
+123
+123
+23
+12345
+2445
+123
+123
+123
+1-3
+3
+12
+7" ] || { echo "FAIL fn value argument order"; $TO "$T/ache-fnargorder-ok"; exit 1; }
+# Which trap fires first is observable too: the left argument
+# runs, then the division traps, and the right argument never
+# runs.
+printf '%s\n' 'fn trace(k: int) -> int { print(k); return k }' \
+  'fn main() { let f = |a: int, b: int, c: int| -> int { return a + b + c } print(f(trace(1), 1 / 0, trace(3))) }' \
+  > "$T/ache-fnargorder-trap.ache"
+"$T/ache-emit" "$T/ache-fnargorder-trap.ache" > "$T/ache-fnargorder-trap.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-fnargorder-trap" "$T/ache-fnargorder-trap.c"
+rc=0; $TO "$T/ache-fnargorder-trap" > "$T/ache-fnargorder-trap.out" 2>/dev/null || rc=$?
+[ $rc -eq 1 ] && [ "$(cat "$T/ache-fnargorder-trap.out")" = "1" ] \
+    || { echo "FAIL fn value argument trap order rc=$rc"; cat "$T/ache-fnargorder-trap.out"; exit 1; }
 for src in \
   'fn main() { let f = |x| x + 1 print(f(1)) }' \
   'fn main() { let f = |x: int, x: int| -> int { return x } print(f(1, 2)) }' \
@@ -2559,7 +2669,11 @@ for src in \
   'enum E { A(Future[int]) }; fn main() { print(1) }' \
   'async fn a() -> int { return 1 }; async fn b() -> string { return "x" }; fn main() { let f = match 1 { 1 => spawn a(), _ => spawn b() }; print(await f) }' \
   'async fn a() -> int { return 1 }; fn main() { let c = chan[int](1); select { send(c, await a()) => { print(1) } default => { print(2) } } }' \
-  'async fn a() -> int { return 1 }; fn main() { let c = chan[int](1); select { send(c, spawn a()) => { print(1) } default => { print(2) } } }'; do
+  'async fn a() -> int { return 1 }; fn main() { let c = chan[int](1); select { send(c, spawn a()) => { print(1) } default => { print(2) } } }' \
+  'async fn bg() { yield }; fn main() { let f: Future[int] = spawn bg(); print(await f) }' \
+  'async fn bg() { yield }; fn take(f: Future[int]) -> int { return 1 }; fn main() { print(take(spawn bg())) }' \
+  'struct Box { f: Future[int] }; async fn bg() { yield }; fn main() { let b = Box(spawn bg()); print(await b.f) }' \
+  'async fn bg() { yield }; fn main() { let f = spawn bg(); print(await f) }'; do
     printf '%s\n' "$src" > "$T/ache-future-bad.ache"
     expect_fail 1 "bad future program accepted: $src" "$SEED" check "$T/ache-future-bad.ache" 2>/dev/null
 done
@@ -2993,13 +3107,16 @@ printf 'fn f() -> int { let q = 2; return q }\nfn g(later: int) -> int { let t =
 "$SEED" check "$T/ache-initframe1.ache" > /dev/null || { echo "FAIL init frame shadow"; exit 1; }
 printf 'fn f() -> int { let later = 2; return later }\nfn g(p: int) -> int { let t = f(); return later + t + p }\nlet a = g(1)\nlet later = 10\nfn main() { print(a) }\n' > "$T/ache-initframe2.ache"
 expect_fail 1 "init frame hides uninitialized global" "$SEED" check "$T/ache-initframe2.ache" 2>/dev/null
-# a lambda reachable from a global initializer is rejected as
-# supported, and not misreported by the initializer walk: its
-# parameter shadowing a later global is a binder, not a use
-# before initialization
+# a lambda reachable from a global initializer is walked like
+# the function that creates it (that function can call it at
+# once): its parameter shadowing a later global is a binder,
+# not a use before initialization, but a body that touches
+# the later global itself is rejected
 printf 'fn g() -> int { let f = |later: int| -> int { return later + 1 } return f(5) }\nlet a = g()\nlet later = 10\nfn main() { print(a) }\n' > "$T/ache-initlambda.ache"
 rc=0; "$SEED" check "$T/ache-initlambda.ache" 2> "$T/ache-initlambda.err" || rc=$?
 [ $rc -eq 0 ] || { echo "FAIL init lambda diagnostic rc=$rc"; cat "$T/ache-initlambda.err"; exit 1; }
+printf 'fn g() -> int { let f = |x: int| -> int { return later + x } return f(5) }\nlet a = g()\nlet later = 10\nfn main() { print(a) }\n' > "$T/ache-initlambda2.ache"
+expect_fail 1 "init lambda touches later global" "$SEED" check "$T/ache-initlambda2.ache" 2>/dev/null
 # a direct forward or self reference names the real problem, not
 # "undefined name": the global exists, it is just not initialized yet
 printf 'let a = b + 1\nlet b = 2\nfn main() { print(a) }\n' > $T/ache-initfwd.ache
@@ -5808,6 +5925,7 @@ reject "arena mark not reset" 'fn main() { let m = arena_mark(); print(1) }'
 reject "arena reset in nested block" 'fn main() { let m = arena_mark(); if true { arena_reset(m) } }'
 reject "arena break while live" 'fn main() { while true { let m = arena_mark(); break } }'
 reject "arena return while live" 'fn f() -> int { let m = arena_mark(); return 1 } fn main() { print(f()) }'
+reject "arena try while live" 'fn f() -> Option[int] { let m = arena_mark(); let v = Some(1)?; arena_reset(m); return Some(v) } fn main() { print(match f() { Some(v) => v, None => 0 }) }'
 reject "arena lambda while live" 'fn main() { let m = arena_mark(); let f = |x| x + 1; arena_reset(m); print(f(1)) }'
 reject "arena escape to older binding" 'fn main() { let mut out = ""; let m = arena_mark(); out = repeat("x", 3); arena_reset(m); print(out) }'
 reject "arena escape to global" 'let mut g = ""
@@ -13266,6 +13384,15 @@ reject "float compound shl" 'fn main() { let mut f = 5.5; f <<= 2.5 }'
 reject "string compound shl" 'fn main() { let mut s = "a"; s <<= "b" }'
 reject "bool compound bitor" 'fn main() { let mut b = true; b |= false }'
 reject "compound shl float rhs" 'fn main() { let mut x = 5; x <<= 2.0 }'
+# async only modifies fn: on any other declaration it is a
+# parse error, never silently swallowed
+reject "async let" 'async let x = 1; fn main() { print(x) }'
+reject "pub async let" 'pub async let x = 1; fn main() { print(x) }'
+reject "async struct" 'async struct S { x: int } fn main() { print(S(1).x) }'
+reject "async enum" 'async enum E { A, B } fn main() { print(1) }'
+reject "async trait" 'async trait Area { fn area(self: Self) -> int } fn main() { print(1) }'
+reject "async impl" 'trait Area { fn area(self: Self) -> int } struct S { x: int } async impl Area for S { fn area(self: S) -> int { return self.x } } fn main() { print(1) }'
+reject "async use" 'async use json; fn main() { print(1) }'
 # &= |= ^= <<= >>= complete the compound assignments: int-only like
 # the binary operators, shift forms keep the ache_shl/ache_shr trap,
 # target read before the right side, index evaluated exactly once
@@ -13682,6 +13809,29 @@ printf 'fn main() {\n    print(1)\n' > "$T/ache-fmt-unbalanced.ache"
 expect_fail 1 "fmt unbalanced delimiters" "$T/ache-fmt" "$T/ache-fmt-unbalanced.ache" > /dev/null 2>&1
 printf 'let x = "unterminated\n' > "$T/ache-fmt-badstr.ache"
 expect_fail 1 "fmt unterminated string" "$T/ache-fmt" "$T/ache-fmt-badstr.ache" > /dev/null 2>&1
+# Invalid f-strings are lex errors, so fmt must refuse them
+# (exit 1, no stdout) instead of formatting them verbatim:
+# unterminated literal/hole, a single } in the literal text,
+# invalid escapes in the literal and in a hole string, a
+# newline inside the literal, and a comment inside a hole.
+for spec in 'let s = f"abc' 'let s = f"{1' \
+        'fn main() { print(f"a}b") }' \
+        'fn main() { print(f"a\qb") }' \
+        'fn main() { print(f"{"a\qb"}") }' \
+        'fn main() { print(f"{1 // x}") }'; do
+    printf '%s\n' "$spec" > "$T/ache-fmt-badfstr.ache"
+    expect_fail 1 "fmt invalid f-string: $spec" "$T/ache-fmt" "$T/ache-fmt-badfstr.ache" > "$T/ache-fmt-badfstr.out" 2>/dev/null
+    [ ! -s "$T/ache-fmt-badfstr.out" ] || { echo "FAIL fmt invalid f-string wrote stdout: $spec"; exit 1; }
+done
+printf 'fn main() { print(f"abc\ndef") }\n' > "$T/ache-fmt-badfstr.ache"
+printf 'fn main() { print(f"{1\r}") }\n' > "$T/ache-fmt-badfstr.ache"
+expect_fail 1 "fmt CR in f-string hole" "$T/ache-fmt" "$T/ache-fmt-badfstr.ache" > "$T/ache-fmt-badfstr.out" 2>/dev/null
+[ ! -s "$T/ache-fmt-badfstr.out" ] || { echo "FAIL fmt CR in f-string hole wrote stdout"; exit 1; }
+expect_fail 1 "fmt newline in f-string" "$T/ache-fmt" "$T/ache-fmt-badfstr.ache" > "$T/ache-fmt-badfstr.out" 2>/dev/null
+[ ! -s "$T/ache-fmt-badfstr.out" ] || { echo "FAIL fmt newline in f-string wrote stdout"; exit 1; }
+printf 'fn main() {\n    let x = 1\n    print(f"a{{b}} {x + 1} {f"inner {x}"} {"}"}")\n}\n' > "$T/ache-fmt-goodfstr.ache"
+"$T/ache-fmt" --check "$T/ache-fmt-goodfstr.ache" \
+    || { echo "FAIL fmt --check on valid f-string"; exit 1; }
 expect_fail 2 "fmt usage" "$T/ache-fmt" 2>/dev/null
 printf 'fn main() {\n    let mut x = 1\n    x <<= 2\n    x &= 3\n    x |= 4\n    x ^= 5\n    x >>= 1\n    print(x)\n}\n' > "$T/ache-fmt-ops.ache"
 "$T/ache-fmt" "$T/ache-fmt-ops.ache" | diff - "$T/ache-fmt-ops.ache" \

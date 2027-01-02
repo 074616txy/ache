@@ -2046,6 +2046,55 @@ def main():
     assert r["identical"], r
     print("PASS diff verdict inconclusive")
 
+    # The sandboxed cwd is read-only at /work with a capped
+    # tmpfs scratch dir as the working directory, so a run
+    # cannot fill the host disk file by file (RLIMIT_FSIZE
+    # only caps each file). Only the Go compile step,
+    # which hands its output binary back through the cwd,
+    # keeps a writable bind.
+    mounts, chdir, home = mcp_server._work_mounts(
+        "/tmp/x", ".ache-launch-1", False)
+    assert mounts[:2] == ["--ro-bind", "/tmp/x"], mounts
+    assert "/work/.scratch" in mounts, mounts
+    assert str(64 << 20) in mounts, mounts
+    assert chdir == home == "/work/.scratch", (chdir, home)
+    mounts, chdir, home = mcp_server._work_mounts(
+        "/tmp/x", ".ache-launch-1", True)
+    assert mounts == ["--bind", "/tmp/x", "/work"], mounts
+    assert chdir == home == "/work", (chdir, home)
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        escape = "escape-" + os.path.basename(d)
+        script = os.path.join(d, "w.py")
+        with open(script, "w") as f:
+            f.write(
+                "open('rel.txt', 'w').write('x')\n"
+                "print('rel-ok')\n"
+                "try:\n"
+                "    open('../%s', 'w').write('x')\n"
+                "    print('escape-ok')\n"
+                "except OSError:\n"
+                "    print('escape-blocked')\n"
+                "try:\n"
+                "    for i in range(80):\n"
+                "        with open('f%%d' %% i, 'wb') as g:\n"
+                "            g.write(b'x' * (1 << 20))\n"
+                "    print('many-ok')\n"
+                "except OSError:\n"
+                "    print('many-blocked')\n" % escape)
+        r = mcp_server.run_limited(
+            [sys.executable, script], timeout=30, cwd=d,
+            isolate=True)
+        if not r.get("sandbox_unavailable") \
+                and not r.get("launch_failed"):
+            assert r["rc"] == 0, r
+            assert "rel-ok" in r["stdout"], r
+            assert "escape-blocked" in r["stdout"], r
+            assert "many-blocked" in r["stdout"], r
+            assert not os.path.exists(
+                os.path.join(os.path.dirname(d), escape))
+    print("PASS sandbox work cap")
+
     # Python arbitrary precision: provable overflow refused,
     # runtime overflow traps instead of wrapping.
     r = tool("convert_library", {"language": "python", "code":
@@ -2167,6 +2216,58 @@ def main():
         r = tool("convert_library", {"language": lang, "code": code})
         assert not r["ok"] and r["diagnostics"], (lang, code, r)
     print("PASS host-import refusal and converter diagnostics")
+    # ... in every language, including ones whose tokenizer
+    # skips the comment and used to crash the byte count
+    # after a successful conversion.
+    for lang, code in [
+            ("javascript", "// \ud800\nconsole.log(1);\n"),
+            ("go", "package main\n// \ud800\n"
+                   "func main() { println(1) }\n"),
+            ("rust", "// \ud800\n"
+                     "fn main() { println!(\"{}\", 1); }\n"),
+            ("c", "// \ud800\n#include <stdio.h>\n"
+                  "int main(void) { return 0; }\n")]:
+        r = tool("convert_library",
+                 {"language": lang, "code": code})
+        assert not r["ok"], (lang, r)
+        assert r["diagnostics"][0]["code"] == \
+            "unconvertible-source", (lang, r)
+    r = tool("estimate_footprint", {"code": "# \ud800\n"})
+    assert not r["ok"], r
+    # Malformed JSON and invalid UTF-8 are answered with a
+    # parse error, not silently swallowed (the client is
+    # blocked waiting for a reply).
+    for raw in (b"{bad json}\n", b"\xff\xfe\n",
+                b'{"jsonrpc":"2.0","id":NaN,'
+                b'"method":"ping"}\n'):
+        proc.stdin.buffer.write(raw)
+        proc.stdin.buffer.flush()
+        resp = json.loads(proc.stdout.readline())
+        assert resp["error"]["code"] == -32700, resp
+        assert call("ping")["result"] == {}
+    # A non-string/integer id is an invalid request; in
+    # particular an overflowed float id must not be echoed
+    # back as the invalid JSON token Infinity.
+    for raw in (b'{"jsonrpc":"2.0","id":1e999,'
+                b'"method":"ping"}\n',
+                b'{"jsonrpc":"2.0","id":[1,2],'
+                b'"method":"ping"}\n',
+                b'{"jsonrpc":"2.0","id":null,'
+                b'"method":"ping"}\n',
+                b'{"jsonrpc":"2.0","id":true,'
+                b'"method":"ping"}\n'):
+        proc.stdin.buffer.write(raw)
+        proc.stdin.buffer.flush()
+        resp = json.loads(proc.stdout.readline())
+        assert resp["error"]["code"] == -32600, resp
+        assert call("ping")["result"] == {}
+    # A string id still works.
+    proc.stdin.write(json.dumps(
+        {"jsonrpc": "2.0", "id": "abc", "method": "ping"})
+        + "\n")
+    proc.stdin.flush()
+    resp = json.loads(proc.stdout.readline())
+    assert resp["id"] == "abc" and resp["result"] == {}, resp
     print("PASS malformed request handling")
     proc.stdin.close()
     proc.wait(timeout=10)

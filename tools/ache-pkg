@@ -714,9 +714,19 @@ def locked_state(root="."):
                         "match ache.lock" % (name, child))
             # Vendor tree must be exactly payload + marker:
             # planted files outside the payload are flagged,
-            # never silently compiled.
+            # never silently compiled. Directories count
+            # too: os.walk does not descend into a symlinked
+            # directory, so a planted link under a name the
+            # payload walk skips (a dot-directory, tests/,
+            # examples/) or an empty directory would
+            # otherwise verify as exact.
             actual = []
+            actual_dirs = []
             for dirpath, dirnames, filenames in os.walk(dep_root):
+                for d in dirnames:
+                    actual_dirs.append(os.path.relpath(
+                        os.path.join(dirpath, d), dep_root)
+                        .replace(os.sep, "/"))
                 for fn in filenames:
                     actual.append(os.path.relpath(
                         os.path.join(dirpath, fn), dep_root)
@@ -725,6 +735,17 @@ def locked_state(root="."):
                                 - {MARKER}):
                 problems.append(
                     "%s: extra file %s in vendored tree"
+                    % (name, extra))
+            payload_dirs = set()
+            for rel in files:
+                parent = os.path.dirname(rel)
+                while parent:
+                    payload_dirs.add(parent)
+                    parent = os.path.dirname(parent)
+            for extra in sorted(set(actual_dirs)
+                                - payload_dirs):
+                problems.append(
+                    "%s: extra directory %s in vendored tree"
                     % (name, extra))
             got = content_hash(dep_root, files)
         except PkgError as e:

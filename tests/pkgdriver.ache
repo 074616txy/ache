@@ -387,6 +387,30 @@ fn main() {
         "remove planted dir", appg)
     pkg(["verify"], appg, 0)
 
+    // Planted directories are not exact either: a
+    // symlinked directory under a name the payload walk
+    // skips (dot-directory, tests/) is never descended
+    // into, so it used to verify clean, and so did an
+    // empty directory. Both must fail verify/build.
+    symlink(libg, appg + "/.ache-deps/libg/.evil")
+    pkg(["verify"], appg, 1)
+    check(contains(last_err, "extra directory"),
+        "planted symlinked dot-dir named", last_err)
+    pkg(["build", "--locked"], appg, 1)
+    run_cmd(["rm", appg + "/.ache-deps/libg/.evil"],
+        root, 0)
+    symlink(libg, appg + "/.ache-deps/libg/tests")
+    pkg(["verify"], appg, 1)
+    run_cmd(["rm", appg + "/.ache-deps/libg/tests"],
+        root, 0)
+    if !mkdir_all(appg + "/.ache-deps/libg/emptydir") {
+        fail("plant empty dir", appg)
+    }
+    pkg(["verify"], appg, 1)
+    check(remove_dir(appg + "/.ache-deps/libg/emptydir"),
+        "remove planted empty dir", appg)
+    pkg(["verify"], appg, 0)
+
     // Manifest source changed under an unchanged lock:
     // refused.
     let appg_toml = read_file(appg + "/ache.toml")

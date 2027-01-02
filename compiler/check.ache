@@ -298,8 +298,18 @@ fn esc_path(s: string) -> string {
     return join(parts, "")
 }
 
+// Diagnostics in an imported file name that file, like
+// check_die and die do; the entry file (index 0) stays bare.
+fn file_where(file_idx: int) -> string {
+    if file_idx > 0 {
+        return file_paths[file_idx] + ":"
+    }
+    return ""
+}
+
 fn lex_error(line: int, col: int, msg: string) {
-    eprint("error " + str(line) + ":" + str(col) + " " + msg)
+    eprint("error " + file_where(cur_file) + str(line) + ":" +
+           str(col) + " " + msg)
     exit(1)
 }
 
@@ -427,6 +437,10 @@ fn lex_all(src: string) {
             line += 1
             col = 1
         } else if c == 13 {
+            if flen > 0 {
+                lex_error(fline[flen - 1], fcol[flen - 1],
+                          "unterminated f-string hole")
+            }
             // CR ends the line; a following LF is the second
             // half of one CRLF terminator, not another line
             i += 1
@@ -845,14 +859,15 @@ fn parse_primary() -> int {
                 let bc = tcol[tp]
                 tp += 1
                 if is_op("}") {
-                    eprint("error " + str(bl) + ":" + str(bc) +
+                    eprint("error " + file_where(cur_file) +
+                           str(bl) + ":" + str(bc) +
                            " empty f-string hole")
                     exit(1)
                 }
                 let hole = parse_expr()
                 if is_op(":") || is_op("!") {
-                    eprint("error " + str(tline[tp]) + ":" +
-                           str(tcol[tp]) +
+                    eprint("error " + file_where(cur_file) +
+                           str(tline[tp]) + ":" + str(tcol[tp]) +
                            " format specs are not supported in f-strings")
                     exit(1)
                 }
@@ -1678,6 +1693,9 @@ fn parse_program() -> int {
         if is_ctx("async") {
             async_flag = 1
             tp += 1
+            if !is_kw("fn") {
+                die("fn after 'async'")
+            }
         }
         if is_kw("use") {
             tp += 1
@@ -3520,21 +3538,40 @@ fn arena_validate_callees() {
         return
     }
     // Propagate unsafety backwards along the recorded edges:
-    // a caller of an unsafe function is unsafe itself.
+    // a caller of an unsafe function is unsafe itself. Build
+    // the reverse adjacency (callee -> its callers, as a
+    // linked list through caller_of/next_edge, headed by a
+    // map) once, then BFS: rescanning every edge for every
+    // newly unsafe function was O(unsafe * edges), quadratic
+    // on a long call chain reaching one unsafe leaf (a
+    // 16000-function chain checked in ~1.1s, almost all of it
+    // here). The unsafe set is unchanged; only the discovery
+    // order differs, and the site scan below still reports
+    // the first offending site in recording order.
+    let mut rev_head = map_new()
+    let mut caller_of = [""]
+    let mut next_edge = [0]
+    let mut e = 1
+    while e < len(arena_edge_callee) {
+        push(caller_of, arena_edge_caller[e])
+        push(next_edge,
+             map_get_or(rev_head, arena_edge_callee[e], 0))
+        map_set(rev_head, arena_edge_callee[e],
+                len(caller_of) - 1)
+        e += 1
+    }
     let mut q = 1
     while q < len(arena_unsafe_names) {
         let cur = arena_unsafe_names[q]
         q += 1
-        let mut e = 1
-        while e < len(arena_edge_callee) {
-            if arena_edge_callee[e] == cur {
-                let caller = arena_edge_caller[e]
-                if !map_has(arena_unsafe_fns, caller) {
-                    map_set(arena_unsafe_fns, caller, 1)
-                    push(arena_unsafe_names, caller)
-                }
+        let mut ei = map_get_or(rev_head, cur, 0)
+        while ei > 0 {
+            let caller = caller_of[ei]
+            if !map_has(arena_unsafe_fns, caller) {
+                map_set(arena_unsafe_fns, caller, 1)
+                push(arena_unsafe_names, caller)
             }
-            e += 1
+            ei = next_edge[ei]
         }
     }
     let mut i = 1
@@ -5151,8 +5188,9 @@ fn validate_generics() {
             while p >= 0 {
                 if nkind[p] == "param" {
                     if map_has(seen, ntext[p]) {
-                        eprint("error " + str(nline[p]) + ":" +
-                               str(ncol[p]) + ": duplicate field '" +
+                        eprint("error " + file_where(nfile[p]) +
+                               str(nline[p]) + ":" + str(ncol[p]) +
+                               ": duplicate field '" +
                                esc(ntext[p]) + "' in '" +
                                esc(ntext[c]) + "'")
                         exit(1)
@@ -5214,7 +5252,8 @@ fn validate_generics() {
         if gen_kind[decl] == "struct" {
             cycle_visited = [0, c]
             if generic_cycle_dfs(c, c) {
-                eprint("error " + str(nline[c]) + ":" + str(ncol[c]) +
+                eprint("error " + file_where(nfile[c]) +
+                       str(nline[c]) + ":" + str(ncol[c]) +
                        ": cyclic type definition (a struct cannot " +
                        "contain itself by value)")
                 exit(1)
@@ -5707,6 +5746,7 @@ fn check_type_cycles() {
     if done < total {
         let mut line = 1
         let mut col = 1
+        let mut where = ""
         i = 1
         while i <= total {
             if indeg[i] > 0 {
@@ -5714,13 +5754,14 @@ fn check_type_cycles() {
                 if node > 0 {
                     line = nline[node]
                     col = ncol[node]
+                    where = file_where(nfile[node])
                 }
                 i = total + 1
             } else {
                 i += 1
             }
         }
-        eprint("error " + str(line) + ":" + str(col) +
+        eprint("error " + where + str(line) + ":" + str(col) +
                ": cyclic type definition (a struct cannot " +
                "contain itself by value)")
         exit(1)
@@ -6176,7 +6217,8 @@ fn register_structs(prog: int) {
                     if nkind[c] == "struct" {
                         what = "field"
                     }
-                    eprint("error " + str(nline[p]) + ":" + str(ncol[p]) +
+                    eprint("error " + file_where(nfile[p]) +
+                           str(nline[p]) + ":" + str(ncol[p]) +
                            ": duplicate " + what + " '" + esc_path(ntext[p]) +
                            "' in '" + esc_path(ntext[c]) + "'")
                     exit(1)
@@ -6333,7 +6375,28 @@ fn register_structs(prog: int) {
         }
     }
     if done < total {
-        eprint("error: cyclic type definition (a struct cannot " +
+        // Point at the first type Kahn could not order, like
+        // check_type_cycles does; a bare "error:" left the
+        // reader with no file, line, or type to look at.
+        let mut line = 1
+        let mut col = 1
+        let mut where = ""
+        i = 1
+        while i <= total {
+            if indeg[i] > 0 {
+                let node = st_node[i]
+                if node > 0 {
+                    line = nline[node]
+                    col = ncol[node]
+                    where = file_where(nfile[node])
+                }
+                i = total + 1
+            } else {
+                i += 1
+            }
+        }
+        eprint("error " + where + str(line) + ":" + str(col) +
+               ": cyclic type definition (a struct cannot " +
                "contain itself by value)")
         exit(1)
     }
@@ -6676,10 +6739,9 @@ fn check_mutable_place(a0: int, immut_msg: string, place_msg: string,
     }
 }
 
-// Let annotation types: the scalars and the four array types the
-// checker actually has. Struct/enum/map annotations wait for the
-// type foundation, so those are unknown types here, spelled as
-// written.
+// Let annotation types: the scalars, the four array types, and
+// the named types (declared struct/enum names, map/Option/Result/
+// chan/Future and generic spellings), spelled as written.
 fn annotation_spelling(annot: int) -> string {
     return type_node_name(annot)
 }
@@ -6731,6 +6793,23 @@ fn let_annotation_ty(let_node: int) -> int {
 // not a conversion. The one literal with no element type of its
 // own is []: it infers as an int array, but annotated [string]
 // it binds as a string array, which is the annotation's job.
+// The mismatch names both sides, like the argument/return
+// mismatches do: the annotation alone ("mismatch: 'P'") never
+// said what the initializer actually was. A got type with no
+// spelling ("?") keeps the annotation-only form.
+fn die_annotation_mismatch(let_node: int, init_ty: int) {
+    let init = nchild[let_node]
+    let annot = nnext[init]
+    check_node = annot
+    let got = operand_ty_name(init, init_ty)
+    if got == "?" {
+        check_die("let annotation type mismatch:",
+                  annotation_spelling(annot))
+    }
+    check_die("let annotation type mismatch: expected",
+              annotation_spelling(annot) + "', got '" + got)
+}
+
 fn check_annotation_match(let_node: int, annot_ty: int,
                           init_ty: int) -> int {
     if annot_ty < 0 {
@@ -6740,10 +6819,7 @@ fn check_annotation_match(let_node: int, annot_ty: int,
     let empty_array = is_array_ty(annot_ty) &&
         expr_empty_array(init)
     if !empty_array && init_ty != 5 && init_ty != annot_ty {
-        let annot = nnext[init]
-        check_node = annot
-        check_die("let annotation type mismatch:",
-                  annotation_spelling(annot))
+        die_annotation_mismatch(let_node, init_ty)
     }
     if (annot_ty == 14 || annot_ty == 15 || annot_ty == 16 ||
          annot_ty == 17 || annot_ty == 18 ||
@@ -6752,22 +6828,16 @@ fn check_annotation_match(let_node: int, annot_ty: int,
         let got = expr_type_name(init)
         if got != "" && (annot_ty == 16 || annot_ty == 17 || annot_ty == 18) &&
            got != annotation_spelling(annot) {
-            check_node = annot
-            check_die("let annotation type mismatch:",
-                      annotation_spelling(annot))
+            die_annotation_mismatch(let_node, init_ty)
         }
         if got != "" && (annot_ty == 7 || annot_ty == 10) &&
            got != annotation_spelling(annot) {
-            check_node = annot
-            check_die("let annotation type mismatch:",
-                      annotation_spelling(annot))
+            die_annotation_mismatch(let_node, init_ty)
         }
         if got != "" && annot_ty != 16 && annot_ty != 17 && annot_ty != 18 &&
            annot_ty != 7 && annot_ty != 10 &&
            !opt_spelling_fits(got, annotation_spelling(annot)) {
-            check_node = annot
-            check_die("let annotation type mismatch:",
-                      annotation_spelling(annot))
+            die_annotation_mismatch(let_node, init_ty)
         }
     }
     return annot_ty
@@ -9058,6 +9128,11 @@ fn check_expr_inner(idx: int) {
         if in_defer > 0 && ntext[idx] == "?" {
             check_die("? inside defer:", "?")
         }
+        if arena_depth > 0 && ntext[idx] == "?" {
+            // ? returns None/Err from the enclosing function,
+            // skipping the arena_reset like a return would.
+            check_die("? while an arena mark is live in", "?")
+        }
         if ntext[idx] != "?" {
             check_die("operator not supported yet:", ntext[idx])
         }
@@ -10182,7 +10257,21 @@ fn sum_walk(idx: int) -> int {
         }
         sum_scope_truncate(saved)
     } else if kind == "lambda" {
-        // not walked, exactly as in init_walk
+        // Walked exactly as in init_walk: parameters in scope,
+        // body collected (a call inside it adds its edge).
+        let saved = sum_nscope
+        let mut p = nchild[idx]
+        while p >= 0 {
+            if nkind[p] == "param" && ntext[p] != "->" {
+                sum_scope_push(ntext[p])
+            }
+            p = nnext[p]
+        }
+        let ch = 1 + sum_walk(lambda_body_node(idx))
+        if ch > h {
+            h = ch
+        }
+        sum_scope_truncate(saved)
     } else if kind == "param" || kind == "int" || kind == "float" ||
               kind == "string" || kind == "bool" || kind == "nil" ||
               kind == "break" || kind == "continue" {
@@ -10654,12 +10743,23 @@ fn init_walk(idx: int) {
         init_walk(child_at(idx, 1))
         init_scope_truncate(saved)
     } else if kind == "lambda" {
-        // A lambda body runs when called, not at creation, so them
-        // without checking the body (its parameters are untyped
-        // binders); walking it here would report a parameter
-        // shadowing a later global as used-before-initialization
-        // and hide the real diagnostic. Revisit when function
-        // values land: the body then needs its parameters in scope.
+        // A lambda reachable from an initializer may be called
+        // before later globals are initialized (the function
+        // that creates it can call it at once), so walk the
+        // body like any other reachable code. Its parameters
+        // are binders in scope for the body, and enclosing
+        // locals stay in scope as captures, so a parameter or
+        // capture shadowing a later global is not a use of it.
+        let saved = init_nscope
+        let mut p = nchild[idx]
+        while p >= 0 {
+            if nkind[p] == "param" && ntext[p] != "->" {
+                init_scope_push(ntext[p])
+            }
+            p = nnext[p]
+        }
+        init_walk(lambda_body_node(idx))
+        init_scope_truncate(saved)
     } else if kind == "param" || kind == "int" || kind == "float" ||
               kind == "string" || kind == "bool" || kind == "nil" ||
               kind == "break" || kind == "continue" {

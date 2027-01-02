@@ -559,6 +559,9 @@ fn http_parse_request(s: string) -> HttpHead {
     }
     let next = http_line_next(s, start)
     if next < 0 {
+        if len(s) - start > 65536 {
+            return http_head_err("start line too long", start)
+        }
         return http_head_err("incomplete head", start)
     }
     let line = http_line_at(s, start)
@@ -612,6 +615,9 @@ fn http_parse_response(s: string) -> HttpHead {
     }
     let next = http_line_next(s, start)
     if next < 0 {
+        if len(s) - start > 65536 {
+            return http_head_err("start line too long", start)
+        }
         return http_head_err("incomplete head", start)
     }
     let line = http_line_at(s, start)
@@ -1058,6 +1064,10 @@ fn http_decode_chunked_at(s: string, offset: int) -> HttpChunked {
     while true {
         let next = http_line_next(s, p)
         if next < 0 {
+            if len(s) - p > 8192 {
+                return http_chunked_err(
+                    "chunk size line too long", p)
+            }
             return http_chunked_err("incomplete chunked body", p)
         }
         let line = http_line_at(s, p)
