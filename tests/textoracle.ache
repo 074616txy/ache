@@ -214,6 +214,12 @@ fn cases0() {
     run_case(["parse_int_opt"], "99999999999999999999", "err\n", 0)
     run_case(["parse_int_opt"], "4 2", "err\n", 0)
     run_case(["parse_int_opt"], "--1", "err\n", 0)
+    run_case(["count", "aaab"], "aaaaab", "1\n", 0)
+    run_case(["count", "abab"], "ababab", "2\n", 0)
+    run_case(["count", repeat("a", 100)], repeat("a", 2000),
+        "1901\n", 0)
+    run_case(["count", repeat("a", 100) + "b"],
+        repeat("a", 2000), "0\n", 0)
     run_case(["wrap", "0"], "hello", "", 1)
     run_case(["wrap", "-1"], "hello", "", 1)
     run_case(["center", "5", ""], "hi", "", 1)
