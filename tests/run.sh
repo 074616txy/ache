@@ -5259,10 +5259,8 @@ check_diff "$T/ache-patzeros.ache"
 rc=0; "$SEED" check "$T/ache-patzeros-dup.ache" > /dev/null 2>&1 || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL duplicate leading-zero arm rc=$rc"; exit 1; }
 check_diff "$T/ache-patzeros-dup.ache"
-# long numeric literals emit in bulk, not chr by chr: 200k float
-# zeros and 200k hex leading zeros stay well inside the timeout
-{ printf 'fn main() { print(1.'; head -c 200000 /dev/zero | tr '\0' '0'; printf ') }\n'; } > "$T/ache-floatzeros.ache"
-{ printf 'fn main() { print(0x'; head -c 200000 /dev/zero | tr '\0' '0'; printf '1) }\n'; } > "$T/ache-hexzeros.ache"
+# long numeric literals emit in bulk, not chr by chr: the 200k
+# float-zeros and hex-zeros emit fixtures live in tests/run.ache
 printf 'struct P { x: int }\nlet mut counter = 1\nlet p = P(7)\nlet doubled = counter + p.x\nfn bump() -> int { counter += 1; return counter }\nfn main() { print(doubled); print(bump()); let counter = 100; print(counter); if true { let p = P(9); print(p.x) } print(p.x); print(counter) }\n' > "$T/ache-globalshadow.ache"
 "$SEED" build "$T/ache-globalshadow.ache" -o "$T/ache-globalshadow"
 out=$("$T/ache-globalshadow") || { echo "FAIL global shadowing (rc=$?)"; exit 1; }
@@ -6323,11 +6321,10 @@ rc=0; "$T/ache-trigraph" > "$T/ache-trigraph.out" 2> "$T/ache-trigraph.err" || r
 cmp "$T/ache-trigraph.expected" "$T/ache-trigraph.out" || { echo "FAIL trigraph string bytes"; od -An -c "$T/ache-trigraph.out"; exit 1; }
 check_diff "$T/ache-trigraph.ache"
 # a long run of trigraphs must not send the self-hosted emitter
-# quadratic either; emit_diff byte-compares under the timeout
-{ printf 'fn main() { print(len("'; head -c 60000 /dev/zero | tr '\0' '?' | sed 's/???/??\//g'; printf '")) }\n'; } > "$T/ache-longtri.ache"
+# quadratic either; that emit fixture lives in tests/run.ache
 # a long literal containing one raw CR must not send the
 # self-hosted emitter quadratic (chr-by-chr += retained every
-# prefix); emit_diff runs it under the timeout and byte-compares
+# prefix); the emit assertion lives in tests/run.ache
 { printf 'fn main() { print(len("'; head -c 100000 /dev/zero | tr '\0' 'a'; printf '\r")) }\n'; } > "$T/ache-longcr.ache"
 "$SEED" build "$T/ache-longcr.ache" -o "$T/ache-longcr"
 out=$("$T/ache-longcr") || { echo "FAIL long raw CR literal (rc=$?)"; exit 1; }
@@ -6347,8 +6344,8 @@ rc=0; $T/ache-clit > $T/ache-clit.out 2> $T/ache-clit.err || rc=$?
 cmp $T/ache-clit.expected $T/ache-clit.out || { echo "FAIL C literal runtime bytes"; od -An -tx1 $T/ache-clit.out; exit 1; }
 check_diff $T/ache-clit.ache
 # a long non-ASCII literal: every byte escapes, and neither
-# emitter may go quadratic building the encoded form
-{ printf 'fn main() { print(len("'; head -c 30000 /dev/zero | tr '\0' '\303'; printf '")) }\n'; } > $T/ache-longclit.ache
+# emitter may go quadratic building the encoded form; that
+# emit fixture lives in tests/run.ache
 
 # string match arms duplicate by decoded value: a raw tab and
 # the \t escape (likewise raw CR and \r) are the same arm

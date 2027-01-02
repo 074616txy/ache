@@ -73,14 +73,16 @@
 //     defer, async/future/channel/timer and
 //     initializer/assignment fixtures
 //     (their example files emit-only; the tree glob already
-//     check_diffs them), and the tail sites: the
+//     check_diffs them), the tail sites (the
 //     json-pretty/csv-sum example concatenations and
 //     the array-search through compound-bitwise
-//     regression fixtures (most share their source
-//     with the check_diff corpus below). Exit code and
+//     regression fixtures), and every remaining
+//     named-fixture site of run.sh: the map/string,
+//     fs/sort, field/string and arena/literal stretches
+//     and the std driver concatenations. Exit code and
 //     stderr must match exactly, output non-empty exactly
-//     on accept, verdicts pinned. The examples/compiler
-//     emit glob stays in run.sh.
+//     on accept, verdicts pinned. Only the
+//     examples/compiler emit glob stays in run.sh.
 //
 // Extraction follows the shell originals: the function body
 // runs from the line holding the marker to the first line
@@ -4654,10 +4656,9 @@ fn check_diff_late_drivers() {
 // several seconds to a runner that already runs under
 // the suite timeout. The named-fixture, CR, separator
 // and greediness emit_diff shell lines are deleted;
-// this corpus is authoritative for them. The tail
-// corpus below likewise owns the last emit_diff lines
-// of run.sh (the example concatenations and the
-// regression fixtures after the native-suite block).
+// this corpus is authoritative for them. The tail and
+// named corpora below likewise own every other
+// named-fixture emit_diff line of run.sh.
 let mut ache_emit = ""
 
 fn build_ache_emit() {
