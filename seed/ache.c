@@ -844,10 +844,31 @@ static uint64_t hash_finish(uint64_t h) {
     h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ULL;
     h ^= h >> 33; return h;
 }
+/* Word-at-a-time mixing: eight bytes per multiply instead of one.
+   Loads stay inside the caller's length (the tail copies only the
+   remaining bytes), so no read crosses the allocation. The length
+   is mixed in up front so zero-padded tails cannot collide across
+   lengths, and the per-process seed plus fmix64 finish keep bucket
+   placement unpredictable to a crafted source. */
+static uint64_t hash_mix(uint64_t h, const char *s, size_t n) {
+    h ^= (uint64_t)n * 0x9e3779b97f4a7c15ULL;
+    while (n >= 8) {
+        uint64_t w; memcpy(&w, s, 8);
+        h = (h ^ w) * 1099511628211ULL;
+        h = (h << 27) | (h >> 37);
+        s += 8; n -= 8;
+    }
+    if (n) {
+        uint64_t w = 0; memcpy(&w, s, n);
+        h = (h ^ w) * 1099511628211ULL;
+    }
+    return h;
+}
+static uint64_t hash_bytes(const char *s, size_t n) {
+    return hash_finish(hash_mix(14695981039346656037ULL ^ hash_seed(), s, n));
+}
 static uint64_t local_hash(const char *s, size_t n) {
-    uint64_t h = 14695981039346656037ULL ^ hash_seed();
-    for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
-    return hash_finish(h);
+    return hash_bytes(s, n);
 }
 static void local_add(const char *s, size_t n, int ty) {
     if (local_buckets_cap < 2 * (nsyms + 1)) {
@@ -921,11 +942,9 @@ typedef struct { int *slots; int cap, built, mode; } SymIndex;
 static uint64_t sym_key_hash(const char *owner, size_t on,
                              const char *name, size_t n, int mode) {
     uint64_t h = 14695981039346656037ULL ^ hash_seed();
-    if (mode != IDX_NAME)
-        for (size_t i = 0; i < on; i++) { h ^= (unsigned char)owner[i]; h *= 1099511628211ULL; }
+    if (mode != IDX_NAME) h = hash_mix(h, owner, on);
     if (mode == IDX_OWNER_NAME) { h ^= 0xff; h *= 1099511628211ULL; }
-    if (mode != IDX_OWNER)
-        for (size_t i = 0; i < n; i++) { h ^= (unsigned char)name[i]; h *= 1099511628211ULL; }
+    if (mode != IDX_OWNER) h = hash_mix(h, name, n);
     return hash_finish(h);
 }
 static int sym_key_eq(Sym *e, const char *owner, size_t on,
@@ -3505,9 +3524,7 @@ static char *pattern_key(int pat) {
    kept, not freed: the set owns them for the life of the match. */
 typedef struct { char **slots; int cap, count; } StrSet;
 static uint64_t str_hash(const char *s) {
-    uint64_t h = 14695981039346656037ULL ^ hash_seed();
-    for (; *s; s++) { h ^= (unsigned char)*s; h *= 1099511628211ULL; }
-    return hash_finish(h);
+    return hash_bytes(s, strlen(s));
 }
 /* Returns 1 if key was already present; otherwise inserts it. */
 static int strset_add(StrSet *set, char *key) {
@@ -5414,9 +5431,11 @@ static void gen_program(int prog) {
            "  static const char* cs[64]; static uint64_t ch[64];\n"
            "  size_t slot = (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 58);\n"
            "  if (s == cs[slot]) return ch[slot];\n"
-           "  uint64_t h = 14695981039346656037ULL ^ ache_hash_seed();\n"
+           "  size_t n = strlen(s);\n"
+           "  uint64_t h = (14695981039346656037ULL ^ ache_hash_seed()) ^ (uint64_t)n * 0x9e3779b97f4a7c15ULL;\n"
            "  const char* p = s;\n"
-           "  while (*p) { h ^= (unsigned char)*p++; h *= 1099511628211ULL; }\n"
+           "  while (n >= 8) { uint64_t w; memcpy(&w, p, 8); h = (h ^ w) * 1099511628211ULL; h = (h << 27) | (h >> 37); p += 8; n -= 8; }\n"
+           "  if (n) { uint64_t w = 0; memcpy(&w, p, n); h = (h ^ w) * 1099511628211ULL; }\n"
            "  h ^= h >> 33; h *= 0xff51afd7ed558ccdULL;\n"
            "  h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ULL;\n"
            "  h ^= h >> 33;\n"
@@ -7439,9 +7458,7 @@ typedef struct { const char *s; size_t n; } StrEnt;
 static StrEnt *strtab; static int nstrtab, strtab_cap;
 static int *intern_tab; static int intern_cap;
 static uint64_t fnv(const char *s, size_t n) {
-    uint64_t h = 14695981039346656037ULL ^ hash_seed();
-    for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
-    return hash_finish(h);
+    return hash_bytes(s, n);
 }
 static int intern(const char *s, size_t n) {
     if (!intern_tab) {
