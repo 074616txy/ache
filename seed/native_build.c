@@ -1501,10 +1501,21 @@ static __attribute__((unused)) int64_t ache_f2i(double v) {
 static __attribute__((unused)) double ache_i2f(int64_t v) {
   double r; memcpy(&r, &v, sizeof r); return r;
 }
+static void ache_arr_grow(AcheArray* a) {
+  int64_t ncap = a->cap ? a->cap * 2 : 4;
+  if (a->data == (int64_t*)(a + 1)) {
+    int64_t* nd = malloc(sizeof(int64_t) * (size_t)ncap);
+    memcpy(nd, a->data, sizeof(int64_t) * (size_t)a->len);
+    a->data = nd;
+  } else {
+    a->data = realloc(a->data, sizeof(int64_t) * (size_t)ncap);
+  }
+  a->cap = ncap;
+}
 static __attribute__((unused)) AcheArray* ache_arr_of(int n, ...) {
-  AcheArray* a = malloc(sizeof(AcheArray));
-  a->cap = n > 4 ? n : 4; a->len = n;
-  a->data = malloc(sizeof(int64_t) * a->cap);
+  int64_t cap = n > 4 ? n : 4;
+  AcheArray* a = malloc(sizeof(AcheArray) + sizeof(int64_t) * (size_t)cap);
+  a->cap = cap; a->len = n; a->data = (int64_t*)(a + 1);
   va_list ap; va_start(ap, n);
   for (int i = 0; i < n; i++) a->data[i] = va_arg(ap, int64_t);
   va_end(ap); return a;
@@ -1526,7 +1537,7 @@ static __attribute__((unused)) int64_t ache_arr_get(AcheArray* a, int64_t i) {
   return a->data[i];
 }
 static __attribute__((unused)) void ache_arr_push(AcheArray* a, int64_t v) {
-  if (a->len == a->cap) { a->cap *= 2; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }
+  if (a->len == a->cap) ache_arr_grow(a);
   a->data[a->len++] = v;
 }
 /* pop removes and returns the last element; an empty
@@ -1549,7 +1560,7 @@ static __attribute__((unused)) int64_t ache_arr_remove_at(AcheArray* a, int64_t 
    huge constant index stays -Werror clean in the C. */
 static __attribute__((unused)) void ache_arr_insert(AcheArray* a, int64_t i, int64_t v) {
   if (i < 0 || (uint64_t)i > (uint64_t)a->len) { fprintf(stderr, "index out of bounds: %lld (len %lld)\n", (long long)i, (long long)a->len); exit(1); }
-  if (a->len == a->cap) { a->cap = a->cap ? a->cap * 2 : 4; a->data = realloc(a->data, sizeof(int64_t) * a->cap); }
+  if (a->len == a->cap) ache_arr_grow(a);
   memmove(a->data + i + 1, a->data + i, sizeof(int64_t) * (size_t)(a->len - i));
   a->data[i] = v; a->len++;
 }
