@@ -3868,7 +3868,7 @@ reject "let shadows split_once" 'fn main() { let split_once = 1; print(split_onc
 # every builtin name stays reserved (the seed dispatches on name
 # length; a name dropped from its length group would silently
 # become definable), and near-miss names stay definable
-for bn in clamp signum pow_int capitalize is_alnum map_remove print len push pop remove_at insert clear truncate swap read_file write_file arg arg_count byte_at slice eprint exit map_new map_get map_get_or map_has map_set map_len join split chr str parse_int starts_with contains index_of last_index_of index_of_from count is_digit is_alpha is_space is_upper is_lower is_hex_digit is_nan is_inf is_finite floor ceil sqrt ends_with replace repeat trim trim_chars pad_left pad_right upper lower map_keys parse_float str_float fields to_int to_float parse_int_or parse_float_or trim_start trim_end round trunc lines strip_prefix strip_suffix split_once rsplit_once env_get env_has append_file sort read_line read_stdin write_bytes make_executable now_ms monotonic_ms sleep_ms abs min max gcd lcm sort_strings reverse list_dir path_join path_dir path_base path_ext path_stem to_bytes from_bytes file_exists is_dir is_file file_size file_readable mkdir mkdir_all remove_file rename_file copy_file copy map_values read_bytes remove_dir arena_mark arena_reset arena_promote; do
+for bn in clamp signum pow_int capitalize is_alnum map_remove print len push pop remove_at insert clear truncate swap read_file write_file arg arg_count byte_at slice eprint exit map_new map_get map_get_or map_has map_set map_len join split chr str parse_int starts_with contains index_of last_index_of index_of_from count is_digit is_alpha is_space is_upper is_lower is_hex_digit is_nan is_inf is_finite floor ceil sqrt ends_with replace repeat trim trim_chars pad_left pad_right upper lower map_keys parse_float str_float fields to_int to_float parse_int_or parse_float_or trim_start trim_end round trunc lines strip_prefix strip_suffix split_once rsplit_once env_get env_has append_file sort read_line read_stdin write_bytes make_executable now_ms monotonic_ms sleep_ms abs min max gcd lcm sort_strings reverse list_dir path_join path_dir path_base path_ext path_stem to_bytes from_bytes file_exists is_dir is_file file_size file_readable mkdir mkdir_all remove_file rename_file copy_file copy map_values read_bytes remove_dir arena_mark arena_reset arena_promote append_bytes proc_run send recv close file_mode is_symlink set_file_mode umask_set rlimit_get rlimit_set peak_rss_bytes cpu_time_ms symlink_create fifo_create map_get_opt chdir cwd env_set env_unset pid random_bytes; do
     printf 'fn %s() -> int { return 1 }\nfn main() { print(1) }\n' "$bn" > "$T/ache-reserved.ache"
     expect_fail 1 "builtin $bn redefined" "$SEED" check "$T/ache-reserved.ache" 2>/dev/null
 done
@@ -4087,6 +4087,30 @@ out=$(cat "$T/ache-bytes-keep.bin") || { echo "FAIL write_bytes bad byte truncat
 reject "write_bytes string arg" 'fn main() { print(write_bytes("/tmp/x", "abc")) }'
 reject "write_bytes arity" 'fn main() { print(write_bytes("/tmp/x")) }'
 reject "write_bytes redefinition" 'fn write_bytes(p: string, b: int) -> bool { return true } fn main() { print(write_bytes("a", [1])) }'
+# append_bytes: the append_file counterpart for binary data --
+# creates when missing, appends (NUL included) when present,
+# follows a symlink to its target, and a bad byte traps before
+# the file is touched; /dev/stdin is false
+printf 'fn main() { print(append_bytes("'"$T"'/ache-append.bin", [65, 0])); print(append_bytes("'"$T"'/ache-append.bin", [66, 255])); print(append_bytes("'"$T"'/ache-append-link.bin", [67])); print(append_bytes("/dev/stdin", [68])); print(append_bytes("'"$T"'/ache-no-such-dir/x.bin", [1])) }\n' > "$T/ache-append.ache"
+ln -s "$T/ache-append.bin" "$T/ache-append-link.bin"
+"$SEED" build "$T/ache-append.ache" -o "$T/ache-append"
+out=$("$T/ache-append") || { echo "FAIL append_bytes builtin (rc=$?)"; exit 1; }
+[ "$out" = "1
+1
+1
+0
+0" ] || { echo "FAIL append_bytes builtin"; exit 1; }
+out=$(od -An -tu1 "$T/ache-append.bin" | tr -s ' ') || { echo "FAIL append_bytes content (rc=$?)"; exit 1; }
+[ "$out" = " 65 0 66 255 67" ] || { echo "FAIL append_bytes content"; exit 1; }
+printf 'fn main() { print(append_bytes("'"$T"'/ache-append.bin", [68, 256])) }\n' > "$T/ache-append-bad.ache"
+"$SEED" build "$T/ache-append-bad.ache" -o "$T/ache-append-bad"
+rc=0; "$T/ache-append-bad" > /dev/null 2>&1 || rc=$?
+[ $rc -eq 1 ] || { echo "FAIL append_bytes bad byte rc=$rc"; exit 1; }
+out=$(od -An -tu1 "$T/ache-append.bin" | tr -s ' ') || { echo "FAIL append_bytes bad byte content (rc=$?)"; exit 1; }
+[ "$out" = " 65 0 66 255 67" ] || { echo "FAIL append_bytes bad byte touched file"; exit 1; }
+reject "append_bytes string arg" 'fn main() { print(append_bytes("/tmp/x", "abc")) }'
+reject "append_bytes arity" 'fn main() { print(append_bytes("/tmp/x")) }'
+reject "append_bytes redefinition" 'fn append_bytes(p: string, b: int) -> bool { return true } fn main() { print(append_bytes("a", [1])) }'
 reject "make_executable int arg" 'fn main() { print(make_executable(1)) }'
 reject "make_executable arity" 'fn main() { print(make_executable("a", "b")) }'
 reject "make_executable redefinition" 'fn make_executable(p: string) -> bool { return true } fn main() { print(make_executable("a")) }'

@@ -10355,13 +10355,13 @@ fn check_w14_early_groups() {
     }
     let dispatched = w14_quoted_names(slice(lower_src,
         dispatch_at, dispatch_end), "name == ")
-    if len(reserved) != 142 {
+    if len(reserved) != 143 {
         fail("FAIL native coverage reserved count "
-            + str(len(reserved)) + " want 142")
+            + str(len(reserved)) + " want 143")
     }
-    if len(dispatched) != 142 {
+    if len(dispatched) != 143 {
         fail("FAIL native coverage dispatched count "
-            + str(len(dispatched)) + " want 142")
+            + str(len(dispatched)) + " want 143")
     }
     for name in reserved {
         if!w14_name_in(dispatched, name) {
@@ -10375,7 +10375,7 @@ fn check_w14_early_groups() {
                 + name)
         }
     }
-    pass("PASS native builtin coverage: 142 of 142 reserved names dispatched (proc_run)")
+    pass("PASS native builtin coverage: 143 of 143 reserved names dispatched (proc_run)")
     // The final twelve reserved builtins,
     // differentially against the seed: trim sides, strip
     // affixes, split_once pair, lines, map_values,

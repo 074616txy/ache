@@ -1409,9 +1409,9 @@ fn check_reject_corpus() {
     // Exact size, so a dropped reject_cases group or
     // case fails here instead of shrinking the corpus.
     // Bump when adding cases.
-    if len(reject_labels) != 422 {
+    if len(reject_labels) != 425 {
         fail("FAIL reject corpus size "
-            + str(len(reject_labels)) + " want 422")
+            + str(len(reject_labels)) + " want 425")
     }
     let mut i = 0
     while i < len(reject_labels) {
@@ -1585,6 +1585,12 @@ fn reject_cases_2() {
         "fn main() { print(write_bytes(\"/tmp/x\")) }", true)
     add_reject("write_bytes redefinition",
         "fn write_bytes(p: string, b: int) -> bool { return true } fn main() { print(write_bytes(\"a\", [1])) }", true)
+    add_reject("append_bytes string arg",
+        "fn main() { print(append_bytes(\"/tmp/x\", \"abc\")) }", true)
+    add_reject("append_bytes arity",
+        "fn main() { print(append_bytes(\"/tmp/x\")) }", true)
+    add_reject("append_bytes redefinition",
+        "fn append_bytes(p: string, b: int) -> bool { return true } fn main() { print(append_bytes(\"a\", [1])) }", true)
     add_reject("make_executable int arg",
         "fn main() { print(make_executable(1)) }", true)
     add_reject("make_executable arity",

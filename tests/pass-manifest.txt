@@ -90,7 +90,7 @@ pass	tests/native.ache	PASS native bool/void builtin positions (proc_run)
 pass	tests/native.ache	PASS native gcd/lcm/case/convert/parse-or/map_get_or probes (proc_run)
 pass	tests/native.ache	PASS native mkdir_all/copy_file against stage0 reference (proc_run)
 pass	tests/native.ache	PASS native last-eleven arity/kind rejections (proc_run)
-pass	tests/native.ache	PASS native builtin coverage: 142 of 142 reserved names dispatched (proc_run)
+pass	tests/native.ache	PASS native builtin coverage: 143 of 143 reserved names dispatched (proc_run)
 pass	tests/native.ache	PASS native final-twelve builtin probes (proc_run)
 pass	tests/native.ache	PASS native last-six builtin probes (proc_run)
 pass	tests/native.ache	PASS native last argument register probes (proc_run)
@@ -340,7 +340,7 @@ skip	tests/run.sh	1	SKIP native suite
 skip	tests/run.sh	1	SKIP sanitizer
 skip	tests/native.sh	1	SKIP native: Linux x86-64 required
 skip	tests/platform-real.ache	3	SKIP
-count	tests/run.ache	422	^[[:space:]]*add_reject\(
+count	tests/run.ache	425	^[[:space:]]*add_reject\(
 count	tests/run.ache	70	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )?check_diff_source\(
 count	tests/run.ache	37	^[[:space:]]*expect_seed\(
 count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
@@ -349,7 +349,7 @@ count	tests/native.ache	352	^[[:space:]]*seed_reject\(
 count	tests/native.ache	25	^[[:space:]]*subset_reject\(
 count	tests/native.ache	204	^[[:space:]]*probe_out\(
 count	tests/native.ache	207	^[[:space:]]*probe_err\(
-count	tests/run.sh	381	^reject[[:space:]]
+count	tests/run.sh	384	^reject[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	105	^[[:space:]]*diag_golden\(
