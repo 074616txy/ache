@@ -609,7 +609,7 @@ printf 'x\n' >linknative/link-a
 ln -s link-a linknative/link-b
 cp linkprobe.bin linknative/
 (cd linknative && timeout 30 env -i PATH=/none ./linkprobe.bin) >"$tmp/actual.out" 2>"$tmp/actual.err"
-printf 'false\ntrue\nfalse\ntrue\n384\n-1\n' >"$tmp/linkprobe.expected"
+printf '0\n1\n0\n1\n384\n-1\n' >"$tmp/linkprobe.expected"
 cmp "$tmp/linkprobe.expected" "$tmp/actual.out"
 [[ ! -s "$tmp/actual.err" ]]
 echo "PASS native is_symlink/file_mode/set_file_mode"
