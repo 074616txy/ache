@@ -5422,6 +5422,149 @@ fn check_emit_named_types2() {
     pass("PASS emit_diff field/string corpus (proc_run)")
 }
 
+// The arena through array-aliasing emit_diff sites
+// of run.sh, in shell order: the generated long
+// literal fixtures are rebuilt with repeat (the
+// raw-byte clit fixture with from_bytes), and the
+// zerolitdup loop is unrolled into its four cases.
+// Build/run and check_diff assertions stay in the
+// shell; only the emit_diff lines move, verdicts
+// pinned.
+fn check_emit_named_arena() {
+    let labels = [
+        "arena",
+        "arena-generic-ok",
+        "trimchars",
+        "trimchars-big",
+        "lencache",
+        "lencache-search",
+        "lencache-padtrim",
+        "pad",
+        "fill",
+        "zerolit",
+        "zerolitdup",
+        "zerolitdup-loop1",
+        "zerolitdup-loop2",
+        "zerolitdup-loop3",
+        "zerolitdup-loop4",
+        "reject",
+        "reject-2",
+        "zerolitlong",
+        "hex",
+        "badhex",
+        "floatbig",
+        "floattiny",
+        "floatbound",
+        "floatexp",
+        "exparm",
+        "wfull",
+        "wfull5",
+        "wfull6",
+        "wfull7",
+        "rawcr",
+        "trigraph",
+        "longtri",
+        "longcr",
+        "clit",
+        "longclit",
+        "nodupstr",
+        "copy-builtin",
+        "slicearray",
+        "envset",
+        "envseq",
+        "cwd",
+        "noopstr",
+        "noopbig",
+        "ops2",
+        "nested-binder",
+        "arrayalias",
+        "reject-3",
+        "reject-4",
+        "reject-5",
+        "reject-6",
+        "reject-7",
+        "reject-8",
+        "reject-9",
+        "reject-10",
+        "reject-11",
+        "reject-12",
+        "reject-13",
+        "reject-14"
+    ]
+    let sources = [
+        "fn main() {\n    let mut keep = \"\"\n    let mut total = 0\n    let mut i = 0\n    while i < 100 {\n        let m = arena_mark()\n        let buf = repeat(\"x\", 4096)\n        total += byte_at(buf, 4095)\n        if i == 42 {\n            keep = arena_promote(\"kept-\" + str(i))\n        }\n        arena_reset(m)\n        i += 1\n    }\n    print(keep)\n    print(total)\n    let outer = arena_mark()\n    let a = repeat(\"a\", 100)\n    let inner = arena_mark()\n    let b = repeat(\"b\", 100)\n    print(len(a) + len(b))\n    arena_reset(inner)\n    print(len(a))\n    arena_reset(outer)\n    let m2 = arena_mark()\n    let mut xs = [1, 2, 3]\n    push(xs, 4)\n    let mut mp = map_new()\n    map_set(mp, \"k\" + str(7), 9)\n    print(xs[3] + map_get(mp, \"k7\"))\n    arena_reset(m2)\n    print(\"done\")\n}\n",
+        "struct Box[T] { v: T } fn show[T](b: Box[T]) { print(b.v) } fn main() { let m = arena_mark(); let b = Box(repeat(\"A\", 3)); show(b); arena_reset(m); print(\"done\") }\n",
+        "fn main() { print(trim_chars(\"xxhelloxy\", \"xy\")); print(trim_chars(\"  hi  \", \"\")); print(len(trim_chars(\"aaa\", \"a\"))); print(trim_chars(\"abca\", \"ac\")); print(trim_chars(\"\", \"x\")) }\n",
+        "fn main() { print(len(trim_chars(repeat(\"a\", 100000), repeat(\"b\", 100000) + \"a\"))); print(len(trim_chars(repeat(\"ab\", 50000), repeat(\"c\", 100000)))) }\n",
+        "fn main() { let a = repeat(\"a\", 200000); let b = repeat(\"b\", 200000); let mut sum = 0; let mut i = 0; while i < 200000 { sum += byte_at(a, i) + byte_at(b, i) + len(a) + len(b); if ends_with(a, \"a\") { sum += 1 } i += 1 } print(sum) }\n",
+        "fn main() { let p = repeat(\"a\", 200000); let mut t = 0; let mut i = 0; while i < 20000 { t += last_index_of(\"\", p) + count(p, \"\") + len(repeat(p, 1)) + len(repeat(p, 0)); i += 1 } print(t) }\n",
+        "fn main() { let p = repeat(\"a\", 200000); let q = \" \" + p; let mut t = 0; let mut i = 0; while i < 20000 { t += len(pad_right(p, 8, \" \")) + len(trim(p)) + len(trim_start(q)); i += 1 } print(t); print(join([\"ab\", \"cd\", \"ef\"], \"-\")) }\n",
+        "fn pad_row(width: int, s: string) -> string { return pad_left(\"\", width + 2, \" \") + s + pad_right(s, width, \" \") }\nfn main() { print(pad_left(\"42\", 5, \"0\")); print(pad_right(\"ab\", 5, \"xy\")); print(pad_left(\"hello\", 3, \"0\")); print(pad_right(\"hi\", -1, \"x\")); print(pad_left(\"hi\", 2, \"\")); print(pad_left(\"\", 3, \"ab\")); print(\"[\" + pad_row(4, \"hi\") + \"]\") }\n",
+        "fn main() { print(len(repeat(\"x\", 100000))); print(byte_at(repeat(\"x\", 100000), 99999)); print(len(repeat(\"abc\", 100000))); print(slice(repeat(\"abc\", 100000), 299991, 300000)); print(slice(repeat(\"abcdefghij\", 10000), 99990, 100000)); print(repeat(\"ab\", 16)); print(repeat(\"ab\", 17)); print(slice(pad_left(\"x\", 100001, \"=-\"), 99996, 100001)); print(slice(pad_right(\"ab\", 100000, \"xyz\"), 99997, 100000)); print(pad_left(\"x\", 33, \"=-\")); print(len(pad_right(\"\", 99999, \"abcdefg\"))); print(slice(pad_right(\"\", 99999, \"abcdefg\"), 99993, 99999)) }\n",
+        "fn main() { print(0_010); print(0_08); print(0_); print(000_); print(00_010); print(0__010); print(010); print(-0_010); print(0_0); print(0_010.5); print(0_.5); print(0_0e1_0); print(0x_010); print(-0_9223372036854775808); print(match 10 { 0_010 => 1, _ => 2 }); print(match 8 { 010 => 1, 0_08 => 2, _ => 3 }) }\n",
+        "fn main() { print(match 10 { 0_010 => 1, 10 => 2, _ => 3 }) }\n",
+        "fn main() { print(match 10 { 010 => 1, 0_010 => 2, _ => 3 }) }\n",
+        "fn main() { print(match 0 { 0_ => 1, 0 => 2, _ => 3 }) }\n",
+        "fn main() { print(match 0 { -0_ => 1, 0_0 => 2, _ => 3 }) }\n",
+        "fn main() { print(match 0 - 9223372036854775807 - 1 { -0_9223372036854775808 => 1, -9223372036854775808 => 2, _ => 3 }) }\n",
+        "fn main() { print(0_9223372036854775808) }\n",
+        "fn main() { print(-0_9223372036854775809) }\n",
+        "fn main() { print(0_" + repeat("0", 200000) + "_1) }\n",
+        "fn main() { print(0xFF); print(0X10); print(0xdead_beef); print(0x0); print(-0xA); print(0x7FFFFFFFFFFFFFFF); print(0xCC & 0x0F); let x = 0x2A; print(match x { 0x2a => 1, _ => 0 }) }\n",
+        "fn main() { print(0x) }\n",
+        "fn main() { print(" + repeat("9", 400) + ".0) }\n",
+        "fn main() { print(0." + repeat("0", 400) + "1) }\n",
+        "fn main() { print(17976931348623157" + repeat("0", 292) + ".0); print(0." + repeat("0", 323) + "5) }\n",
+        "fn main() { print(1e3); print(1.5e-3); print(2E+2); print(0e-999); print(0.0e999); print(str_float(1.7976931348623157e308)); print(str_float(5e-324)); print(1_0e1_0) }\n",
+        "fn main() { print(match 1.5e3 { 1e3 => 1, 1.5e3 => 2, _ => 3 }) }\n",
+        "fn main() { print(\"hello\"); eprint(\"oops\") }\n",
+        "fn main() -> int { print(\"x\"); return 0 }\n",
+        "fn main() { print(\"x\"); exit(256) }\n",
+        "fn main() -> int { print(\"x\"); return 256 }\n",
+        "fn main() { print(len(\"a\rb\")); print(\"a\rb\" == \"a\\rb\"); print(match \"x\ry\" { \"x\\ry\" => 7, _ => 0 }) }\n",
+        "fn main() { print(len(\"??/n\")); print(\"??/n\"); print(len(\"a??/\")); print(\"a??/\"); print(\"???/\"); print(len(\"????/\")); print(\"??=??(??)??!??<??>??-??'\"); print(match \"??/\" { \"??/\" => 1, _ => 0 }) }\n",
+        "fn main() { print(len(\"" + repeat("??/", 20000) + "\")) }\n",
+        "fn main() { print(len(\"" + repeat("a", 100000) + "\r\")) }\n",
+        from_bytes([102, 110, 32, 109, 97, 105, 110, 40, 41, 32, 123, 32, 112, 114, 105, 110, 116, 40, 34, 97, 226, 128, 174, 98, 57, 32, 99, 97, 102, 195, 169, 32, 1, 127, 255, 226, 128, 166, 34, 41, 32, 125, 10]),
+        "fn main() { print(len(\"" + repeat(from_bytes([195]), 30000) + "\")) }\n",
+        "fn main() { print(match \"a\tb\" { \"a\\tb\" => 1, \"a\\rc\" => 2, _ => 0 }) }\n",
+        "fn main() { let a = [1, 2]; let mut b = copy(a); push(b, 3); b[0] = 9; print(len(a)); print(a[0]); print(len(b)); print(b[0]); let mut m = map_new(); map_set(m, \"k\", 1); let mut n = copy(m); map_set(n, \"k\", 7); map_set(n, \"j\", 8); print(map_len(m)); print(map_get(m, \"k\")); print(map_len(n)); print(map_get(n, \"k\")); let s = \"hi\"; let mut t = copy(s); t += \"!\"; print(s); print(t); let mut xs = [3, 1, 2]; let mut ys = xs; push(ys, 4); print(len(xs)); let zs = xs; sort(xs); print(zs[0]); print(len(zs)); let mut w = match 1 { 1 => copy(a), _ => [9] } push(w, 5); print(len(a)); print(len(w)) }\n",
+        "fn main() { let xs = [10, 20, 30, 40]; let mid = slice(xs, 1, 3); print(len(mid)); print(mid[0]); print(mid[1]); print(len(slice(xs, 0, 0))); print(len(slice(xs, 4, 4))); print(len(slice(xs, 0, 4))); let mut tail = slice(xs, 2, 4); push(tail, 50); tail[0] = 99; print(len(xs)); print(xs[2]); print(len(tail)); print(tail[0]); let words = [\"ache\", \"blood\", \"ache\"]; print(join(slice(words, 1, 3), \"-\")); print(join(slice(words, 0, 1), \"-\")); print(len(slice(words, 3, 3))); let rev = [40, 10, 30]; let mut sorted = slice(rev, 0, 3); sort(sorted); print(sorted[0]); print(rev[0]); print(slice(\"abcdef\", 1, 4)); print(slice(\"abc\", 3, 3) == \"\") }\n",
+        "fn main() { print(env_get(\"ACHE_TEST_NEW\")); print(env_set(\"ACHE_TEST_NEW\", \"one\")); print(env_get(\"ACHE_TEST_NEW\")); let before = env_get(\"ACHE_TEST_NEW\"); print(env_set(\"ACHE_TEST_NEW\", \"second\")); print(before); print(len(before)); print(env_get(\"ACHE_TEST_NEW\")); print(env_set(\"ACHE_TEST_NEW\", \"\")); print(env_has(\"ACHE_TEST_NEW\")); print(len(env_get(\"ACHE_TEST_NEW\"))); print(env_set(\"\", \"x\")); print(env_set(\"A=B\", \"x\")); print(env_unset(\"ACHE_TEST_NEW\")); print(env_has(\"ACHE_TEST_NEW\")); print(env_unset(\"ACHE_TEST_NEW\")); print(env_unset(\"\")); print(env_unset(\"A=B\")) }\n",
+        "let mut n = 0\nfn key() -> string { n = n + 1; return \"ACHE_TEST_SEQ\" }\nfn val() -> string { n = n + 10; return str(n) }\nfn main() { print(env_set(key(), val())); print(env_get(\"ACHE_TEST_SEQ\")); print(n) }\n",
+        "fn main() { print(pid() > 0); print(pid() == pid()); print(chdir(\"" + scratch + "/ache-cwdtest\")); print(ends_with(cwd(), \"/ache-cwdtest\")); let before = cwd(); print(chdir(\"sub\")); print(ends_with(cwd(), \"/ache-cwdtest/sub\")); print(ends_with(before, \"/ache-cwdtest\")); print(write_file(\"rel.txt\", \"hi\")); print(read_file(\"rel.txt\")); print(chdir(\"..\")); print(ends_with(cwd(), \"/ache-cwdtest\")); print(chdir(\"" + scratch + "/ache-no-such-dir-xyz\")); print(chdir(\"\")); print(chdir(\"/etc/passwd\")); print(ends_with(cwd(), \"/ache-cwdtest\")) }\n",
+        "fn main() { print(\"[\" + trim(\"  hi\") + \"]\"); print(\"[\" + trim(\"hi\") + \"]\"); print(upper(\"ABC\")); print(lower(\"abc\")); print(upper(\"123abc\")); print(replace(\"abc\", \"z\", \"q\")); print(replace(\"abc\", \"b\", \"b\")); print(repeat(\"abc\", 1)); print(\"[\" + slice(\"abc\", 0, 3) + \"]\"); print(\"[\" + slice(\"abc\", 1, 1) + \"]\"); print(\"abc\" + \"\"); print(\"\" + \"abc\"); print(chr(65) + chr(65) + chr(255) == \"AA\" + chr(255)); print(trim_chars(\"xxhi\", \"x\")); print(trim_chars(\"hi\", \"\")) }\n",
+        "fn main() { let s = repeat(\"ABCDEFGH\", 25000); let mut t = 0; let mut i = 0; while i < 5000 { t += len(trim(s)) + len(upper(s)) + len(replace(s, \"z\", \"q\")) + len(slice(s, 0, len(s))) + len(s + \"\"); i += 1 } print(t) }\n",
+        "enum E { A, B } fn f(x: int) -> int { return x } fn main() { let mut a = 8; let mut b = 2; a += b; a -= 1; a *= 2; a /= 3; a %= 4; print(a == 2); print(a != b); print(a <= b); print(a >= b); print(a > 0 && b > 0); print(a > 9 || b > 0); print(f(a << 2)); print(a >> 1); print(match E.B { E.A => 1, E.B => 2 }); for i in 0..3 { print(i) } let mut c = 12; c &= 10; c |= 3; c ^= 5; c <<= 1; c >>= 2; print(c); let mut s = \"x\"; s += \"y\"; print(s) }\n",
+        "enum E { A(int), B } fn main() { let a = [1]; let mut b = match E.A(5) { E.A(a) => match E.A(6) { E.A(x) => a, _ => 9 }, _ => 8 } print(b) }\n",
+        "struct Bag { xs: [int] }\nenum E { V([int]), N }\nfn view(xs: [int]) -> int { return len(xs) }\nfn main() {\n    let mut a = [1, 2]\n    let mut b = Bag(a)\n    push(b.xs, 3)\n    print(len(a))\n    let mut c = b\n    push(c.xs, 4)\n    print(len(a))\n    print(view(a))\n    print(match E.V(a) { E.V(xs) => len(xs), E.N => 0 })\n    let mut parts = split(\"a,b\", \",\")\n    push(parts, \"c\")\n    print(join(parts, \"-\"))\n    let mut copied = copy(b.xs)\n    push(copied, 9)\n    print(len(a))\n    print(len(copied))\n}\n",
+        "fn f(xs: [int]) -> int { push(xs, 2); return len(xs) } fn main() { print(f([1])) }\n",
+        "fn f(xs: [int]) -> int { xs[0] = 2; return xs[0] } fn main() { print(f([1])) }\n",
+        "fn f(xs: [int]) -> int { let mut ys = xs; push(ys, 2); return len(ys) } fn main() { print(f([1])) }\n",
+        "fn make() -> [int] { return [1] } fn main() { let mut xs = make(); push(xs, 2) }\n",
+        "fn id(xs: [int]) -> [int] { return xs } fn main() { let a = [1]; let mut b = id(a); push(b, 2) }\n",
+        "struct Bag { xs: [int] } fn main() { let a = [1]; let mut b = Bag(a); push(b.xs, 2) }\n",
+        "struct Inner { xs: [int] } struct Outer { inner: Inner } fn main() { let a = [1]; let mut o = Outer(Inner(a)); push(o.inner.xs, 2) }\n",
+        "struct Bag { xs: [int] } fn main() { let a = [1]; let mut b = Bag([0]); b.xs = a; push(b.xs, 2) }\n",
+        "enum E { V([int]), N } fn main() { let a = [1]; let mut e = E.V(a); print(0) }\n",
+        "struct Bag { xs: [int] } fn main() { let mut b = Bag([1]); let mut xs = b.xs; push(xs, 2) }\n",
+        "enum E { V([int]), N } fn main() { let e = E.V([1]); let mut xs = match e { E.V(ys) => ys, E.N => [0] } push(xs, 2) }\n",
+        "fn make() -> [int] { return [1] } fn main() { let mut xs = [0]; xs = make(); push(xs, 2) }\n"
+    ]
+    let wants = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+    if len(labels) != len(sources)
+    || len(labels) != len(wants) {
+        fail("FAIL check_emit_named_arena corpus length drift")
+    }
+    let mut i = 0
+    while i < len(labels) {
+        expect_rc("emit " + labels[i], wants[i],
+            emit_diff_source(labels[i], sources[i]))
+        i += 1
+    }
+    pass("PASS emit_diff arena/literal corpus (proc_run)")
+}
+
 fn check_emit_corpus() {
     // check_check_diff_tail, run just before this, built
     // the self-hosted checker at this path.
@@ -5435,6 +5578,7 @@ fn check_emit_corpus() {
     check_emit_named_map()
     check_emit_named_fs()
     check_emit_named_types2()
+    check_emit_named_arena()
 }
 
 fn check_proc_corpus() {
@@ -5467,10 +5611,10 @@ fn check_proc_corpus() {
     check_cli_contract()
     check_check_diff_corpus()
     if check_diff_count != 731
-    || emit_diff_count != 596 {
+    || emit_diff_count != 654 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 731/596")
+            + str(emit_diff_count) + " want 731/654")
     }
 }
 
@@ -5514,9 +5658,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 44 {
+    if pass_count != 45 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 44")
+            + " want 45")
     }
     print("PASS tests/run.ache shadow checks")
 }
