@@ -28,9 +28,9 @@ wrong machine.
 | `android-arm64` | ELF64 PIE for the Android linker | int/string/array/map |
 
 A program outside a target's subset is rejected
-cleanly (`<target> subset: ...`, exit 1) before any
-output is written. See each driver header under
-`compiler/native/` for the exact subset.
+cleanly (a `<driver> subset: ...` diagnostic, exit 1)
+before any output is written. See each driver header
+under `compiler/native/` for the exact subset.
 
 ## Output rules
 
@@ -148,6 +148,75 @@ of the language (see each driver header under
 file IO or most builtins. Programs outside a
 target's subset are rejected before any output is
 written.
+
+## Test suites: shell originals and Ache shadows
+
+Three shell suites remain: `tests/run.sh`,
+`tests/native.sh`, and `tests/platform-real.sh`.
+Each of the first two also builds and runs an Ache
+shadow of part of itself, in addition to the shell
+originals, which stay authoritative; no shell block
+has been deleted on a shadow's say-so yet. (The
+bootstrap suite is the exception: it is already
+`tests/bootstrap.ache` only, with no shell version.
+See the bootstrap contract below.)
+
+- `tests/run.ache` shadows `tests/run.sh`. It covers
+  the pure file-reading checks (builtin-name,
+  reserved-word, reserved-type-name, and
+  `init_depth` sync guards; every builtin documented
+  in `docs/language.md`; the VS Code extension files;
+  no C sources in the tree) plus a child-process
+  corpus: examples build and run against their
+  goldens, lex/parse fixtures, the pack/dump round
+  trip, and the reject, accept, and CLI-contract
+  corpora. The bulk of `run.sh` is still shell only,
+  including the per-target driver checks and
+  structural validation described above.
+- `tests/native.ache` shadows the first slice of
+  `tests/native.sh`: the CLI contract, `check`
+  against the seed, plain builds, default output
+  naming, and building with no C toolchain on
+  `PATH`. The rest of `native.sh` -- the fixed-point
+  generations and the builtin-by-builtin native
+  corpus -- is still shell only.
+- `tests/platform-real.ache` shadows
+  `tests/platform-real.sh`'s host detection, target
+  selection, and probe generation: non-matching
+  hosts report `SKIP`, naming a target explicitly
+  makes a host mismatch fail, and the first three
+  probes (recursion/arrays/maps, stderr with
+  non-ASCII output, deep recursion) cross-build for
+  `macos-arm64`, `windows-x86_64`, and
+  `linux-arm64`. It does not execute any probe on
+  real hardware; that stays with
+  `tests/platform-real.sh`, as described above.
+
+The shadows are themselves Linux x86-64 programs,
+and that is a hard limit today, not a choice.
+They drive child processes through the `proc_run`
+builtin, and `proc_run` is dispatched on exactly
+one target:
+
+| Target | `proc_run` |
+| --- | --- |
+| `linux-x86_64` | dispatched (native runtime) |
+| `windows-x86_64`, `macos-arm64`, `linux-arm64`, `wasm32-wasi`, `linux-riscv64`, `freebsd-x86_64`, `android-arm64` | reserved name, not dispatched: rejected as outside the subset |
+
+Each subset driver keeps `proc_run` in its reserved
+name list, so a program calling it is rejected
+cleanly with that driver's subset diagnostic rather
+than miscompiled; the same holds for `env_get` and
+`arg_count`, which the shadows also use. Until the
+subset drivers dispatch those builtins, a shadow
+cannot even be built for the Mac, Windows, or arm64
+hosts `platform-real.sh` targets, so real-hardware
+probe execution cannot move into Ache yet.
+`proc_run` also postdates the stage0 seed, so the
+shadows are built with a current compiler --
+`run.ache` and `platform-real.ache` with the unified
+binary, `native.ache` with the just-proven N3
+generation -- never with the seed directly.
 
 ## Bootstrap contract
 
