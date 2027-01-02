@@ -125,10 +125,11 @@ expect_fail() {
 # no C sources) plus a proc_run corpus (examples, fixtures,
 # pack/dump, the full reject corpus with check_diff parity,
 # accept and CLI cases) in Ache, on shared runtime helpers.
-# The pure checks are authoritative there now: their shell
+# The pure checks and the examples, lex/parse fixtures
+# and pack groups are authoritative there now: their shell
 # originals are deleted, so a mismatch fails the suite here.
-# The proc_run corpus still runs in addition to its shell
-# originals below. proc_run postdates the stage0 seed, so
+# The rest of the proc_run corpus still runs in addition
+# to its shell originals below. proc_run postdates the stage0 seed, so
 # the runner is built with the unified current compiler.
 "$SEED" build tools/assemble-build.ache -o "$T/assemble-build" \
     || { echo "FAIL assemble-build build"; exit 1; }
@@ -197,79 +198,18 @@ grep -Fxq 'PASS tests/platform-real.ache checks' \
 $TO "$T/format-constants" compiler/module.ache FORMAT.md \
     || { echo "FAIL format constants"; exit 1; }
 echo "PASS format constants"
-# examples/vision/hello.ache is a lex/parse fixture only:
-# check rejects it, and it must stay out of the runnable
-# examples set. examples/hello.ache actually runs and is
-# asserted below with the other runnable examples.
-"$SEED" lex examples/vision/hello.ache | diff - tests/vision-hello.tokens
-# the product lexer reads by looping: a pipe has no seekable
-# size (ftell -1 used to become malloc(0) + SIZE_MAX fread), a
-# directory is a read error, and a NUL byte is rejected
+# The examples, lex/parse fixtures and pack checks that
+# used to sit here are authoritative in tests/run.ache
+# now. Two shell pieces stay: the lexer pipe check needs
+# a fifo with a concurrent writer, which the Ache runner
+# cannot stage, and later shell sections reuse the bad
+# syntax fixture and a packed fib module as inputs.
 rm -f "$T/ache-lexfifo"; mkfifo "$T/ache-lexfifo"
 printf 'fn main() { print(1) }\n' > "$T/ache-lexfifo" &
 "$SEED" lex "$T/ache-lexfifo" > "$T/ache-lex-pipe.tokens"
 grep -q '^EOF ' "$T/ache-lex-pipe.tokens" || { echo "FAIL ache lex pipe"; exit 1; }
-rc=0; "$SEED" lex examples > /dev/null 2>&1 || rc=$?
-[ $rc -eq 2 ] || { echo "FAIL ache lex directory rc=$rc"; exit 1; }
-printf 'fn main() {}\0garbage\n' > "$T/ache-lexnul.ache"
-rc=0; "$SEED" lex "$T/ache-lexnul.ache" > /dev/null 2>&1 || rc=$?
-[ $rc -eq 1 ] || { echo "FAIL ache lex NUL rc=$rc"; exit 1; }
-"$SEED" parse examples/vision/hello.ache | diff - tests/vision-hello.ast
-expect_fail 1 "fixture hello accepted as runnable" "$SEED" check examples/vision/hello.ache 2>/dev/null
-"$SEED" parse examples/types.ache | diff - tests/types.ast
-"$SEED" parse examples/match.ache | diff - tests/match.ast
-printf 'let x = "unterminated\n' > "$T/ache-bad.ache"
-expect_fail 1 "bad string" "$SEED" lex "$T/ache-bad.ache" 2>/dev/null
 printf 'fn main( { }\n' > "$T/ache-bad3.ache"
-expect_fail 1 "bad syntax" "$SEED" parse "$T/ache-bad3.ache" 2>/dev/null
-"$SEED" build examples/hello.ache -o "$T/ache-hello-ex"
-"$T/ache-hello-ex" | diff - tests/hello.expected
-"$SEED" build examples/fib.ache -o "$T/ache-fib"
-"$T/ache-fib" | diff - tests/fib.expected
-"$SEED" build examples/arrays.ache -o "$T/ache-arrays"
-"$T/ache-arrays" | diff - tests/arrays.expected
-"$SEED" build examples/structs.ache -o "$T/ache-structs"
-"$T/ache-structs" | diff - tests/structs.expected
-"$SEED" build examples/io.ache -o "$T/ache-io"
-# the io example writes ache-io-test.txt in its working
-# directory: run it inside the scratch dir, so the suite
-# writes nothing in-tree (as .gitignore states) and parallel
-# runs in one checkout cannot race on that file
-(cd "$T" && "$T/ache-io") 2>/dev/null | diff - tests/io.expected
-[ "$(cat "$T/ache-io-test.txt")" = "ache io works" ] || { echo "FAIL io example scratch file"; exit 1; }
-"$SEED" build examples/maps.ache -o "$T/ache-maps"
-"$T/ache-maps" | diff - tests/maps.expected
-"$SEED" build examples/globals.ache -o "$T/ache-globals"
-"$T/ache-globals" | diff - tests/globals.expected
-"$SEED" build examples/strings.ache -o "$T/ache-strings"
-"$T/ache-strings" | diff - tests/strings.expected
-"$SEED" build examples/enums.ache -o "$T/ache-enums"
-"$T/ache-enums" | diff - tests/enums.expected
-"$SEED" build examples/match.ache -o "$T/ache-match"
-"$T/ache-match" | diff - tests/match.expected
-"$SEED" build examples/types.ache -o "$T/ache-types"
-"$T/ache-types" | diff - tests/types.expected
 "$SEED" pack examples/fib.ache "$T/ache-fib.acheb" > /dev/null
-"$SEED" info "$T/ache-fib.acheb" > /dev/null
-"$SEED" dump "$T/ache-fib.acheb" > "$T/ache-dump.txt"
-"$SEED" parse examples/fib.ache | diff - "$T/ache-dump.txt"
-cp "$T/ache-fib.acheb" "$T/ache-renamed.txt"
-"$SEED" info "$T/ache-renamed.txt" > /dev/null
-cp examples/fib.ache "$T/ache-fake.acheb"
-expect_fail 1 "text accepted as module" "$SEED" info "$T/ache-fake.acheb" 2>/dev/null
-# the meta hash is standard FNV-1a 64, so outside tools can verify it:
-# fnv1a64("fn main() { print(1) }\n") = 04b8b83fb22573fe
-printf 'fn main() { print(1) }\n' > "$T/ache-fnv.ache"
-"$SEED" pack "$T/ache-fnv.ache" "$T/ache-fnv.acheb" > /dev/null
-"$SEED" info "$T/ache-fnv.acheb" | grep -q "source fnv1a64: 04b8b83fb22573fe" || { echo "FAIL meta hash is not standard FNV-1a"; exit 1; }
-"$SEED" info "$T/ache-fnv.acheb" | grep -q "^  module version: 5$" || { echo "FAIL info module version"; exit 1; }
-# a string table past one arena chunk: loading must not move earlier
-# allocations out from under the pointers already handed out
-{ printf 'fn main() { let a = "'; head -c 70000 /dev/zero | tr '\0' x; printf '"; let b = "tail"; print(len(a) + len(b)) }\n'; } > "$T/ache-bigstr.ache"
-"$SEED" pack "$T/ache-bigstr.ache" "$T/ache-bigstr.acheb" > /dev/null
-"$SEED" info "$T/ache-bigstr.acheb" > /dev/null
-"$SEED" dump "$T/ache-bigstr.acheb" > "$T/ache-bigstr.dump"
-"$SEED" parse "$T/ache-bigstr.ache" | diff - "$T/ache-bigstr.dump"
 # corrupt modules fail cleanly with exit 1, never crash: section
 # lengths that wrap past 2^64, a section count aliasing through
 # 32 bits, and a varint with bits beyond 64
@@ -714,14 +654,6 @@ for cmd in info dump; do
     rc=0; "$SEED" $cmd "$T/ache-bigcount.acheb" > "$T/ache-corrupt.out" 2> "$T/ache-corrupt.err" || rc=$?
     [ $rc -eq 1 ] && [ ! -s "$T/ache-corrupt.out" ] && grep -q "string count" "$T/ache-corrupt.err" || { echo "FAIL module string count $cmd rc=$rc"; exit 1; }
 done
-# pack and info report the module they wrote/read: pin both
-# lines whole, not just the version and hash greps above
-[ "$("$SEED" pack "$T/ache-fnv.ache" "$T/ache-fnv2.acheb")" = "$T/ache-fnv2.acheb: 94 bytes (source 23), 3 strings, crc32 580eae47" ] || { echo "FAIL pack report line"; exit 1; }
-[ "$("$SEED" info "$T/ache-fnv.acheb")" = "  module version: 5
-  section 0 type=2 offset=29 length=14 crc32=45137166 ok
-  section 1 type=1 offset=43 length=42 crc32=580eae47 ok
-  section 2 type=3 offset=85 length=9 crc32=9a9788bd ok
-  source fnv1a64: 04b8b83fb22573fe" ] || { echo "FAIL info report"; "$SEED" info "$T/ache-fnv.acheb"; exit 1; }
 # many shallow unary ops must not trip the nesting limit
 { echo 'fn main() {'; i=0; while [ $i -lt 300 ]; do echo '    print(-1)'; i=$((i+1)); done; echo '}'; } > "$T/ache-unary.ache"
 "$SEED" parse "$T/ache-unary.ache" > /dev/null

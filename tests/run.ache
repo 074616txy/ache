@@ -5,10 +5,11 @@
 // CLI cases), reimplemented on shared runtime helpers
 // (run_child / expect_seed / reject_one and friends) so the
 // shell blocks can eventually be deleted. The pure checks
+// and the examples, lex/parse fixtures and pack groups
 // below are authoritative now: run.sh builds and runs this
 // and their shell originals are deleted, so a mismatch
-// fails the suite. The proc_run corpus still runs in
-// addition to its shell originals. Building this file
+// fails the suite. The rest of the proc_run corpus still
+// runs in addition to its shell originals. Building this file
 // needs a current compiler (proc_run postdates the stage0
 // seed): run.sh builds it with the unified binary.
 //
@@ -782,6 +783,9 @@ fn check_examples() {
 }
 
 fn check_fixtures() {
+    // examples/vision/hello.ache is a lex/parse fixture
+    // only: check rejects it below, and it stays out of
+    // the runnable examples set in check_examples.
     let cases = [
         "lex|examples/vision/hello.ache|tests/vision-hello.tokens",
         "parse|examples/vision/hello.ache|tests/vision-hello.ast",
@@ -962,6 +966,52 @@ fn check_pack_roundtrip() {
     expect_seed("text accepted as module",
         ["info", fake], "fake.log", 1)
     pass("PASS pack/dump round trip (proc_run)")
+}
+
+// The meta hash is standard FNV-1a 64, so outside tools
+// can verify it, and pack/info report the module they
+// wrote/read: pin both report lines whole. A string
+// table past one arena chunk must load without moving
+// earlier allocations out from under handed-out pointers.
+fn check_pack_meta() {
+    let fnv = write_scratch("fnv.ache",
+        "fn main() { print(1) }\n")
+    let fnv_pack = scratch_path("fnv.acheb")
+    expect_seed("pack fnv fixture",
+        ["pack", fnv, fnv_pack], "fnv-pack.log", 0)
+    expect_text_eq("pack report line",
+        read_file(scratch_path("fnv-pack.log")),
+        fnv_pack + ": 94 bytes (source 23), 3 strings, "
+        + "crc32 580eae47\n")
+    expect_seed("info fnv module",
+        ["info", fnv_pack], "fnv-info.log", 0)
+    expect_text_eq("info report",
+        read_file(scratch_path("fnv-info.log")),
+        "  module version: 5\n"
+        + "  section 0 type=2 offset=29 length=14 "
+        + "crc32=45137166 ok\n"
+        + "  section 1 type=1 offset=43 length=42 "
+        + "crc32=580eae47 ok\n"
+        + "  section 2 type=3 offset=85 length=9 "
+        + "crc32=9a9788bd ok\n"
+        + "  source fnv1a64: 04b8b83fb22573fe\n")
+    let big = write_scratch("bigstr.ache",
+        "fn main() { let a = \"" + repeat("x", 70000)
+        + "\"; let b = \"tail\"; "
+        + "print(len(a) + len(b)) }\n")
+    let big_pack = scratch_path("bigstr.acheb")
+    expect_seed("pack big string table",
+        ["pack", big, big_pack], "bigstr-pack.log", 0)
+    expect_seed("info big string table",
+        ["info", big_pack], "bigstr-info.log", 0)
+    expect_seed("dump big string table",
+        ["dump", big_pack], "bigstr.dump", 0)
+    expect_seed("parse big string table",
+        ["parse", big], "bigstr.parse", 0)
+    expect_text_eq("big string dump differs from parse",
+        read_file(scratch_path("bigstr.dump")),
+        read_file(scratch_path("bigstr.parse")))
+    pass("PASS pack meta and big string table (proc_run)")
 }
 
 // Reject corpus: every reject() case in run.sh, in shell
@@ -6561,6 +6611,7 @@ fn check_proc_corpus() {
     check_fixtures()
     check_fmt_fixtures()
     check_pack_roundtrip()
+    check_pack_meta()
     check_reject_corpus()
     check_accept_corpus()
     check_check_diff_tail()
@@ -6618,9 +6669,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 54 {
+    if pass_count != 55 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 54")
+            + " want 55")
     }
     print("PASS tests/run.ache shadow checks")
 }

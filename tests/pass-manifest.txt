@@ -164,6 +164,7 @@ pass	tests/run.ache	PASS no C sources
 pass	tests/run.ache	PASS examples build and run (proc_run)
 pass	tests/run.ache	PASS lex/parse fixtures (proc_run)
 pass	tests/run.ache	PASS pack/dump round trip (proc_run)
+pass	tests/run.ache	PASS pack meta and big string table (proc_run)
 pass	tests/run.ache	PASS reject corpus (
 pass	tests/run.ache	PASS accept corpus (proc_run)
 pass	tests/run.ache	PASS cli contract (proc_run)
@@ -340,7 +341,7 @@ skip	tests/native.sh	1	SKIP native: Linux x86-64 required
 skip	tests/platform-real.ache	3	SKIP
 count	tests/run.ache	422	^[[:space:]]*add_reject\(
 count	tests/run.ache	70	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )?check_diff_source\(
-count	tests/run.ache	24	^[[:space:]]*expect_seed\(
+count	tests/run.ache	30	^[[:space:]]*expect_seed\(
 count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
 count	tests/run.ache	5	^[[:space:]]*check_emit_one\(
 count	tests/native.ache	352	^[[:space:]]*seed_reject\(
