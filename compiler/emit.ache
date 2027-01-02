@@ -7138,6 +7138,14 @@ fn check_call(idx: int) {
     let mut name = ntext[f]
     if nkind[f] == "typeapp" && name == "chan" {
         let a0 = nchild[f]
+        // An element naming nothing is an unknown type at
+        // the element, like an explicit generic argument;
+        // a known non-scalar keeps the scalar report below.
+        if a0 >= 0 && nnext[a0] < 0 && nkind[a0] == "ident" &&
+           !is_known_type_name(ntext[a0]) {
+            check_node = a0
+            die_unknown_type(a0)
+        }
         if a0 < 0 || nnext[a0] >= 0 || nkind[a0] != "ident" ||
            !is_scalar_ty(type_of_name(ntext[a0])) {
             check_die("channel element must be a scalar type in",
