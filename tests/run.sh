@@ -53,17 +53,19 @@ expect_fail() {
 SEED="$T/seed"
 # stage0 is the checked-in bootstrap compiler. Tests pin its
 # hash and never compile C to obtain a compiler.
-stage0_hash=2395a7e8939d65483d6a92f51bf1b26e79b47929f0e81b054e3c4b517e8e5999
+stage0_hash=a58d1e09462c52af1333271e1a4c042324753cccbd5ba6c3ed38d65924b4b61b
 [ "$(sha256sum bootstrap/ache-linux-x86_64 | awk '{print $1}')" = "$stage0_hash" ] \
     || { echo "FAIL stage0 hash"; exit 1; }
 cp bootstrap/ache-linux-x86_64 "$SEED"
 chmod 755 "$SEED"
-# Sync guard: the builtin name set is written in is_reserved in
-# check.ache and emit.ache, plus each subset driver. The native
-# compiler runs the checker, so lower.ache keeps no copy. Adding
-# a builtin to fewer than all copies must fail here.
-awk '/fn is_reserved\(name: string\)/,/^}/' compiler/check.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-check.txt"
-awk '/fn is_reserved\(name: string\)/,/^}/' compiler/emit.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-emit.txt"
+# Sync guard: the builtin name set is written as a builtin_names
+# table in check.ache and emit.ache (is_reserved and the
+# did-you-mean suggestion both read it), plus an is_reserved copy
+# in each subset driver. The native compiler runs the checker, so
+# lower.ache keeps no copy. Adding a builtin to fewer than all
+# copies must fail here.
+awk '/^let builtin_names/,/\]$/' compiler/check.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-check.txt"
+awk '/^let builtin_names/,/\]$/' compiler/emit.ache | grep -o '"[a-z_][a-z_0-9]*"' | tr -d '"' | sort > "$T/ache-names-emit.txt"
 diff "$T/ache-names-check.txt" "$T/ache-names-emit.txt" || { echo "FAIL builtin names drift: check vs emit.ache"; exit 1; }
 out=$(uniq -d "$T/ache-names-check.txt") || { echo "FAIL duplicate builtin name (rc=$?)"; exit 1; }
 [ -z "$out" ] || { echo "FAIL duplicate builtin name"; exit 1; }
@@ -921,12 +923,12 @@ cat "$T/ache-tn-pre.ache" > "$T/ache-tn5.ache"
 printf 'fn main() { print(E.P == F.P) }\n' >> "$T/ache-tn5.ache"
 cat "$T/ache-tn-pre.ache" > "$T/ache-tn6.ache"
 printf 'fn main() { let s = match 1 { 1 => A(1), _ => B(2) }\n    print(s.x) }\n' >> "$T/ache-tn6.ache"
-for spec in "1 error 7:19: argument type mismatch in call to 'take'" \
-            "2 error 7:21: field type mismatch in construction of 'Holder'" \
-            "3 error 7:18: return type mismatch in 'return'" \
-            "4 error 8:7: assignment type mismatch with '='" \
-            "5 error 7:28: comparing different enum types with '=='" \
-            "6 error 7:21: match arms have different types in 'B'"; do
+for spec in "1 error 7:19: argument type mismatch in call to 'take' (expected A, got B)" \
+            "2 error 7:21: field type mismatch in construction of 'Holder' (expected A, got B)" \
+            "3 error 7:18: return type mismatch in 'return' (expected A, got B)" \
+            "4 error 8:7: assignment type mismatch with '=' (expected A, got B)" \
+            "5 error 7:28: comparing different enum types with '==' (expected E, got F)" \
+            "6 error 7:21: match arms have different types in 'match' (expected A, got B)"; do
     set -- $spec; n=$1; shift
     rc=0; "$SEED" check "$T/ache-tn$n.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
     [ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "$*" ] || { echo "FAIL type-name diagnostic $n rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
@@ -971,16 +973,16 @@ for spec in "1 error 2:11: undefined name 'nope'" \
             "3 error 2:12: undefined name 'nope'" \
             "4 error 2:9: reserved builtin name 'print'" \
             "5 error 2:9: cannot bind a void value to 'v'" \
-            "6 error 2:5: if condition must be bool in 'if'" \
+            "6 error 2:5: if condition must be bool in 'if' (got int)" \
             "7 error 6:1: struct has no field 'nosuch'" \
             "8 error 2:3: undefined name 'nosuchfn'" \
-            "9 error 3:9: wrong argument count for 'f'" \
+            "9 error 3:9: wrong argument count for 'f' (expected 1, got 2)" \
             "10 error 5:1: for needs a range or array in 'for'" \
             "11 error 4:1 expected expression, got '='" \
             "12 error 2:1: cannot add these types with '+'" \
-            "13 error 3:3: push value type mismatch: 'push'" \
+            "13 error 3:3: push value type mismatch: 'push' (expected int, got string)" \
             "14 error 4:3 expected expression, got '='" \
-            "15 error 3:9: argument type mismatch in call to 'take'" \
+            "15 error 3:9: argument type mismatch in call to 'take' (expected int, got string)" \
             "16 error 2:3: missing return value in 'return'" \
             "17 error 1:5: cannot bind a void value to 'g'" \
             "18 error 4:5 expected expression, got '.'" \
@@ -989,7 +991,7 @@ for spec in "1 error 2:11: undefined name 'nope'" \
             "21 error 2:6: reserved builtin name 'print'" \
             "22 error 1:4: function may finish without returning a value: 'f'" \
             "23 error 2:3: duplicate field 'x' in 'S'" \
-            "24 error 3:3: cannot print this type with 'print'"; do
+            "24 error 3:3: cannot print this type with 'print' (got void)"; do
     set -- $spec; n=$1; shift
     rc=0; "$SEED" check "$T/ache-pos$n.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
     [ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "$*" ] || { echo "FAIL diagnostic position $n rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
@@ -16929,5 +16931,42 @@ case "$start" in
         ;;
 esac
 cmp "$T/ache-self" "$T/ache-self2" || { echo "FAIL self-compile not a fixed point"; exit 1; }
+
+# --- diagnostics regression block ---
+# Diagnostic quality: a name that resolves to nothing suggests the
+# closest in-scope name, count/type mismatches name both sides, and
+# a non-exhaustive match lists the missing variants. check_diff
+# locks stage0 and Ache stderr byte for byte; these pin the wording.
+diag() {
+    printf '%s\n' "$2" > $T/ache-diag.ache
+    rc=0; $TO "$SEED" check $T/ache-diag.ache > /dev/null 2> $T/ache-diag.err || rc=$?
+    [ $rc -eq 1 ] || { echo "FAIL diag rc=$rc: $1"; exit 1; }
+    grep -qF "$3" $T/ache-diag.err || { echo "FAIL diag: $1"; cat $T/ache-diag.err; exit 1; }
+    check_diff $T/ache-diag.ache
+}
+diag "undefined name suggestion" 'fn main() { let total = 1; print(totla) }' "undefined name 'totla' (did you mean 'total'?)"
+diag "undefined name no suggestion" 'fn main() { print(zzzz) }' "undefined name 'zzzz'"
+diag "undefined function suggestion" 'fn helper(x: int) -> int { return x } fn main() { print(helpr(1)) }' "undefined function 'helpr' (did you mean 'helper'?)"
+diag "builtin suggestion" 'fn main() { prnt(1) }' "undefined function 'prnt' (did you mean 'print'?)"
+diag "new builtin suggestion" 'fn main() { print(file_mod("x")) }' "undefined function 'file_mod' (did you mean 'file_mode'?)"
+diag "unknown type suggestion" 'fn f(x: itn) -> int { return 1 } fn main() { print(f(1)) }' "unknown type 'itn' (did you mean 'int'?)"
+diag "unknown field suggestion" 'struct Point { x: int, y: int } fn main() { let p = Point(1, 2); print(p.xx) }' "struct has no field 'xx' (did you mean 'x'?)"
+diag "unknown variant suggestion" 'enum Color { Red, Green } fn main() { let c = Color.Gren }' "unknown variant 'Gren' (did you mean 'Green'?)"
+diag "argument count" 'fn add(a: int, b: int) -> int { return a + b } fn main() { print(add(1)) }' "wrong argument count for 'add' (expected 2, got 1)"
+diag "builtin argument count" 'fn main() { print(len("a", "b")) }' "wrong argument count for 'len' (expected 1, got 2)"
+diag "new builtin argument count" 'fn main() { print(set_file_mode("x")) }' "wrong argument count for 'set_file_mode' (expected 2, got 1)"
+diag "field count" 'struct P { x: int, y: int } fn main() { let p = P(1); print(p.x) }' "wrong field count for 'P' (expected 2, got 1)"
+diag "argument type" 'fn f(x: int) -> int { return x } fn main() { print(f("s")) }' "argument type mismatch in call to 'f' (expected int, got string)"
+diag "argument struct identity" 'struct P { x: int } struct Q { x: int } fn f(p: P) -> int { return p.x } fn main() { print(f(Q(1))) }' "argument type mismatch in call to 'f' (expected P, got Q)"
+diag "return type" 'fn f() -> int { return "s" } fn main() { print(f()) }' "return type mismatch in 'return' (expected int, got string)"
+diag "assignment type" 'fn main() { let mut x = 1; x = "s"; print(x) }' "assignment type mismatch with '=' (expected int, got string)"
+diag "field type" 'struct P { x: int } fn main() { let p = P("s"); print(p.x) }' "field type mismatch in construction of 'P' (expected int, got string)"
+diag "variant payload type" 'enum E { A(int), B } fn main() { let e = E.A("s") }' "variant payload type mismatch: 'A' (expected int, got string)"
+diag "if condition type" 'fn main() { if 1 { print(1) } }' "if condition must be bool in 'if' (got int)"
+diag "match missing variants" 'enum E { A(int), B, C } fn main() { let e = E.B; print(match e { E.A(v) => v }) }' "match is not exhaustive, missing variants of 'E' (missing: B, C)"
+diag "duplicate function position" 'fn f() -> int { return 1 }
+fn f() -> int { return 2 }
+fn main() { print(f()) }' "error 2:4: duplicate function 'f'"
+diag "unknown type position" 'struct P { x: itn } fn main() { print(1) }' "unknown type 'itn' (did you mean 'int'?)"
 
 echo "ALL TESTS PASS"
