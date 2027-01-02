@@ -130,6 +130,8 @@ fn crypto_slice(xs: [int], lo: int, hi: int) -> [int] {
 // the accumulator instead of returning early. Best effort: the
 // compiler and runtime make no timing guarantee.
 fn crypto_equal(a: [int], b: [int]) -> bool {
+    crypto_check_bytes(a, "equal left")
+    crypto_check_bytes(b, "equal right")
     let mut acc = len(a) ^ len(b)
     let mut n = len(a)
     if len(b) > n {
@@ -154,14 +156,16 @@ fn crypto_equal(a: [int], b: [int]) -> bool {
 fn crypto_hex_encode(xs: [int]) -> string {
     crypto_check_bytes(xs, "hex input")
     let digits = "0123456789abcdef"
-    let mut out = ""
+    // Parts plus one join: repeated concatenation copies the
+    // whole prefix each time and is quadratic on long input.
+    let mut parts = split("", ",")
     let mut i = 0
     while i < len(xs) {
-        out += slice(digits, xs[i] >> 4, (xs[i] >> 4) + 1)
-        out += slice(digits, xs[i] & 15, (xs[i] & 15) + 1)
+        push(parts, slice(digits, xs[i] >> 4, (xs[i] >> 4) + 1) +
+            slice(digits, xs[i] & 15, (xs[i] & 15) + 1))
         i += 1
     }
-    return out
+    return join(parts, "")
 }
 
 fn crypto_hex_value(c: int) -> int {

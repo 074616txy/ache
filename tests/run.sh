@@ -8415,6 +8415,22 @@ fn main() -> int {
             crypto_hex_decode(arg(3))))
         return 0
     }
+    if mode == "equal-raw" {
+        print(crypto_equal([parse_int(arg(2))],
+            [parse_int(arg(3))]))
+        return 0
+    }
+    if mode == "hex-big" {
+        let n = parse_int(arg(2))
+        let mut xs = copy(crypto_zeros(n))
+        let mut i = 0
+        while i < n {
+            xs[i] = i % 256
+            i += 1
+        }
+        print(crypto_hex_encode(xs))
+        return 0
+    }
     return 2
 }
 EOF
@@ -8581,6 +8597,16 @@ expect(["equal", "0102", "0102"], "1\n")
 expect(["equal", "0102", "0103"], "0\n")
 expect(["equal", "0102", "010203"], "0\n")
 expect(["equal", "", ""], "1\n")
+# Out-of-range bytes trap on either side, like every other
+# public function; hex transport cannot produce them, hence
+# the raw mode.
+expect(["equal-raw", "255", "255"], "1\n")
+expect_trap(["equal-raw", "256", "0"])
+expect_trap(["equal-raw", "0", "-1"])
+# Hex encoding stays linear on long input (parts plus join);
+# repeated concatenation was quadratic and blew up at 100k.
+expect(["hex-big", "100000"],
+       bytes(i % 256 for i in range(100000)).hex() + "\n")
 # random_bytes shape and traps.
 for n in [0, 1, 32, 1000, 1048576]:
     expect(["random", str(n)], "%d\n0\n" % n)
