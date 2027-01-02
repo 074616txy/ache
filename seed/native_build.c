@@ -3999,6 +3999,7 @@ if ((ache_v_acc < 0LL)) {
 }
 else {
 int64_t ache_v_bin = ache_u_new_node_at("bin", "+", ache_v_fl, ache_v_fc); (void)ache_v_bin;
+(void)(({ AcheArray* _a = ache_v_nflag; int64_t _i = ache_v_bin; int64_t _v = (int64_t)(uintptr_t)(ache_u_op_id("+")); ache_arr_set(_a, _i, _v); _v; }));
 (void)(ache_u_add_child(ache_v_bin, ache_v_acc));
 (void)(ache_u_add_child(ache_v_bin, ache_v_sn));
 (void)(({ int64_t _v = ache_v_bin; ache_v_acc = _v; _v; }));
@@ -4029,6 +4030,7 @@ if ((ache_v_acc < 0LL)) {
 }
 else {
 int64_t ache_v_bin = ache_u_new_node_at("bin", "+", ache_v_fl, ache_v_fc); (void)ache_v_bin;
+(void)(({ AcheArray* _a = ache_v_nflag; int64_t _i = ache_v_bin; int64_t _v = (int64_t)(uintptr_t)(ache_u_op_id("+")); ache_arr_set(_a, _i, _v); _v; }));
 (void)(ache_u_add_child(ache_v_bin, ache_v_acc));
 (void)(ache_u_add_child(ache_v_bin, ache_v_node));
 (void)(({ int64_t _v = ache_v_bin; ache_v_acc = _v; _v; }));

@@ -819,6 +819,7 @@ fn parse_primary() -> int {
                     acc = sn
                 } else {
                     let bin = new_node_at("bin", "+", fl, fc)
+                    nflag[bin] = op_id("+")
                     add_child(bin, acc)
                     add_child(bin, sn)
                     acc = bin
@@ -851,6 +852,7 @@ fn parse_primary() -> int {
                     acc = node
                 } else {
                     let bin = new_node_at("bin", "+", fl, fc)
+                    nflag[bin] = op_id("+")
                     add_child(bin, acc)
                     add_child(bin, node)
                     acc = bin
