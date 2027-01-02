@@ -427,6 +427,9 @@ fn http_parse_header_lines(s: string, pos: int,
         }
         let next = http_line_next(s, p)
         if next < 0 {
+            if len(s) - p > 65536 {
+                return http_headers_err("header line too long", p)
+            }
             if need_blank {
                 return http_headers_err("incomplete head", p)
             }

@@ -2,7 +2,8 @@
 # Native subset bootstrap: checker + encoder + lower + CLI, assembled
 # by markers, must rebuild itself byte for byte without a C toolchain
 # after the first generation. The assembled binary is the ache CLI:
-# ache build <file.ache> [-o <output>], --help and --version.
+# ache build <file.ache> [-o <output>], ache check <file.ache>,
+# --help and --version.
 # Linux x86-64 only.
 set -euo pipefail
 # A relative TMPDIR is relative to the caller's directory, not
@@ -156,6 +157,7 @@ fn main() {
 EOF
 printf '%s\n' \
     'usage: ache build <file.ache> [-o <output>]' \
+    '       ache check <file.ache>' \
     '       ache --version' \
     '       ache --help' >"$tmp/cli-usage.expected"
 : >"$tmp/cli-empty.expected"
@@ -204,6 +206,38 @@ expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
 run_cli build hello.ache --bogus
 expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
 echo "PASS native CLI version, help and usage errors"
+# check: a good file prints ok and exits 0, byte for byte as
+# the seed's check does; a type error exits 1 with the seed's
+# exact stdout and stderr; a missing file is the cannot-read
+# usage error; arity and flag misuse are usage errors.
+printf 'ok\n' >"$tmp/cli-ok.expected"
+run_cli check hello.ache
+expect_cli 0 "$tmp/cli-ok.expected" "$tmp/cli-empty.expected"
+"$tmp/seed" check hello.ache >"$tmp/cli-seed.out" 2>"$tmp/cli-seed.err"
+cmp "$tmp/cli-seed.out" "$tmp/cli.out"
+cmp "$tmp/cli-seed.err" "$tmp/cli.err"
+cat >typeerr.ache <<'EOF'
+fn main() {
+    let x: int = "s"
+    print(x)
+}
+EOF
+seed_status=0
+"$tmp/seed" check typeerr.ache \
+    >"$tmp/cli-seed.out" 2>"$tmp/cli-seed.err" || seed_status=$?
+run_cli check typeerr.ache
+[[ $seed_status == 1 ]]
+expect_cli 1 "$tmp/cli-seed.out" "$tmp/cli-seed.err"
+printf 'ache: cannot read nope.ache\n' >"$tmp/cli-err.expected"
+run_cli check nope.ache
+expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
+expect_usage_error check
+expect_usage_error check hello.ache recur.ache
+printf 'ache: unknown flag --bogus\n' >"$tmp/cli-err.expected"
+cat "$tmp/cli-usage.expected" >>"$tmp/cli-err.expected"
+run_cli check --bogus
+expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
+echo "PASS native CLI check against seed"
 # Plain builds through the CLI, then run what was built.
 run_cli build hello.ache -o hello.bin
 expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
@@ -774,8 +808,9 @@ echo "PASS native recursion, arrays and hello"
 # Before selective emission recur's RX segment was about
 # 21.5 KB and hello's about 21.2 KB (the full 114-helper
 # runtime); the bounds below sit far under those and above
-# the selective sizes (recur about 1.6 KB, hello about
-# 1.2 KB) with margin on both sides.
+# the selective sizes (recur about 3.7 KB, hello about
+# 3.3 KB, print carrying the finish check and the stdio
+# buffer model) with margin on both sides.
 rx_size() {
     local phoff
     phoff=$(od -An -tu8 -j 32 -N 8 "$1" | tr -d ' ')
@@ -787,15 +822,15 @@ EOF
 timeout 30 env -i PATH=/none ./N3 build hello-small.ache -o hello-small.bin
 timeout 30 env -i PATH=/none ./hello-small.bin >"$tmp/actual.out"
 printf 'hi\n' | cmp - "$tmp/actual.out"
-[[ $(rx_size recur.bin) -lt 3000 ]]
-[[ $(rx_size hello-small.bin) -lt 2000 ]]
-# File size only moves at page crossings: a 1500-byte literal
+[[ $(rx_size recur.bin) -lt 4500 ]]
+[[ $(rx_size hello-small.bin) -lt 4000 ]]
+# File size only moves at page crossings: a 500-byte literal
 # plus the full runtime spills past one page; with only print
 # retained it fits one page again.
-awk 'BEGIN { printf "fn main() -> int { print(\""; for (i = 0; i < 1500; i++) printf "a"; print "\") return 0 }" }' >biglit.ache
+awk 'BEGIN { printf "fn main() -> int { print(\""; for (i = 0; i < 500; i++) printf "a"; print "\") return 0 }" }' >biglit.ache
 timeout 30 env -i PATH=/none ./N3 build biglit.ache -o biglit.bin
 timeout 30 env -i PATH=/none ./biglit.bin >"$tmp/actual.out"
-[[ $(wc -c <"$tmp/actual.out") == 1501 ]]
+[[ $(wc -c <"$tmp/actual.out") == 501 ]]
 [[ $(wc -c <biglit.bin) == 4104 ]]
 echo "PASS native selective runtime sizes"
 # Closure probes: each program reaches a helper only through
@@ -6763,6 +6798,33 @@ type [bool]|fn f() -> [bool] { return [true] } fn main() -> int { return len(f()
 type [float]|fn f(xs: [float]) -> int { return len(xs) } fn main() -> int { return f([1.5]) }
 EOF
 echo "PASS native array parameters and returns"
+# Option and Result have no native lowering yet: every construct
+# rejects cleanly, rc 1, no output file, seed checker accepts.
+while IFS='|' read -r name src; do
+    printf '%s\n' "$src" >optbad.ache
+    "$tmp/seed" check optbad.ache >/dev/null
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build optbad.ache -o optbad.unsupported \
+        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e optbad.unsupported && ! -s "$tmp/out" ]]
+    grep -Fxq "native subset: $name" "$tmp/err"
+done <<'EOF'
+type Option|fn f() -> Option[int] { return Some(1) } fn main() -> int { return 0 }
+type Option|fn f(o: Option[int]) -> int { return 0 } fn main() -> int { return f(None) }
+type Result|fn f() -> Result[int,string] { return Ok(1) } fn main() -> int { return 0 }
+constructor None|fn main() -> int { let x: Option[int] = None return 0 }
+constructor Some|fn main() -> int { let x = Some(1) return 0 }
+type Result|fn f(r: Result[int,string]) -> Result[string,string] { let x = r? return Ok(str(x)) } fn main() -> int { return 0 }
+EOF
+# ? without an Option/Result operand is a checker error, and the
+# native compiler runs the full checker before lowering.
+printf 'fn main() -> int { let x = 1? return x }\n' >optbad.ache
+status=0
+timeout 30 env -i PATH=/none ./N3 build optbad.ache -o optbad.unsupported \
+    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
+[[ $status == 1 && ! -e optbad.unsupported && ! -s "$tmp/out" ]]
+grep -Fxq "error 1:29: ? needs an Option or Result operand, not '?'" "$tmp/err"
+echo "PASS native option result rejection"
 # Legal programs outside the lowered subset: the checker accepts
 # them, so the lowerer must refuse by name instead of
 # miscompiling. The list is empty today; the harness stays so a
@@ -7160,6 +7222,271 @@ fn main() -> int {
 EOF
 run_probe envproc 0
 echo "PASS native env_set/env_unset/cwd/chdir/pid"
+# Finish semantics: SIGPIPE/SIGXFSZ are ignored and a failed
+# print/eprint never traps or stops the program; it surfaces
+# only when main or exit() ends with a low byte of 0, as exit 2
+# plus "stdout: write failed: <strerror>" for stdout (silent
+# for stderr), while a nonzero low byte is kept as-is with no
+# message. Each probe runs differentially against the seed C
+# backend with stdout or stderr on /dev/full, closed, a pipe
+# with no reader, and a file under a 1024-byte size limit.
+# The errno named depends on the seed's stdio buffering: still
+# buffered at finish names the real errno (Broken pipe, No
+# space left on device, File too large), a failure met
+# mid-print or at an eprint flush falls back to Input/output
+# error. The boundary probes pin the buffer size (4096 on a
+# pipe and /dev/full, 8192 when stdout is closed and fstat
+# fails): 4095 chars plus the newline still names the real
+# errno on a pipe, 4096 does not.
+fin_build() {
+    timeout 30 env -i PATH=/none ./N3 build "$1.ache" -o "$1.bin"
+    "$tmp/seed" emit-c "$1.ache" >"$1.c"
+    cc -O1 "$1.c" -o "$1.ref"
+}
+cat >fin-small.ache <<'EOF'
+fn main() { print("hello") }
+EOF
+cat >fin-big.ache <<'EOF'
+fn main() {
+    let mut s = "0123456789"
+    while len(s) < 80000 { s += s }
+    print(s)
+}
+EOF
+cat >fin-many.ache <<'EOF'
+fn main() {
+    let mut s = "0123456789"
+    while len(s) < 1000 { s += s }
+    let mut i = 0
+    while i < 60 { print(s) i += 1 }
+}
+EOF
+cat >fin-boundary-in.ache <<'EOF'
+fn main() {
+    let mut s = "x"
+    while len(s) < 4095 { s += s }
+    print(slice(s, 0, 4095))
+}
+EOF
+cat >fin-boundary-over.ache <<'EOF'
+fn main() {
+    let mut s = "x"
+    while len(s) < 4096 { s += s }
+    print(slice(s, 0, 4096))
+}
+EOF
+cat >fin-both.ache <<'EOF'
+fn main() { print("hello") eprint("oops") }
+EOF
+cat >fin-pep.ache <<'EOF'
+fn main() { print("hello") eprint("oops") print("again") }
+EOF
+cat >fin-cont.ache <<'EOF'
+fn main() {
+    print("hello")
+    let ok = write_file("fin-marker.txt", "ran")
+    print(ok)
+}
+EOF
+cat >fin-econt.ache <<'EOF'
+fn main() {
+    eprint("oops")
+    let ok = write_file("fin-marker.txt", "ran")
+}
+EOF
+cat >fin-esmall.ache <<'EOF'
+fn main() { eprint("oops") }
+EOF
+cat >fin-noprint.ache <<'EOF'
+fn main() { }
+EOF
+cat >fin-exit0.ache <<'EOF'
+fn main() { print("hello") exit(0) }
+EOF
+cat >fin-exit256.ache <<'EOF'
+fn main() { print("hello") exit(256) }
+EOF
+cat >fin-exit3.ache <<'EOF'
+fn main() { print("hello") exit(3) }
+EOF
+cat >fin-ret256.ache <<'EOF'
+fn main() -> int { print("hello") return 256 }
+EOF
+cat >fin-ret3.ache <<'EOF'
+fn main() -> int { print("hello") return 3 }
+EOF
+cat >fin-readline.ache <<'EOF'
+fn main() { print("prompt") let s = read_line() }
+EOF
+for name in fin-small fin-big fin-many fin-boundary-in \
+            fin-boundary-over fin-both fin-pep fin-cont \
+            fin-econt fin-esmall fin-noprint fin-exit0 \
+            fin-exit256 fin-exit3 fin-ret256 fin-ret3 \
+            fin-readline; do
+    fin_build "$name"
+done
+# fin_run <binary> <mode>: stdout/stderr land in
+# $tmp/fin.out/$tmp/fin.err (the /dev/full or limited stream
+# itself is discarded or kept in $tmp/fin.limited), the exit
+# status in fin_status, marker presence in fin_marker.
+fin_run() {
+    local bin=$1
+    local mode=$2
+    rm -f fin-marker.txt
+    fin_status=0
+    case $mode in
+    full)
+        timeout 30 env -i PATH=/none "$bin" </dev/null \
+            >/dev/full 2>"$tmp/fin.err" || fin_status=$?
+        : >"$tmp/fin.out"
+        ;;
+    efull)
+        timeout 30 env -i PATH=/none "$bin" </dev/null \
+            >"$tmp/fin.out" 2>/dev/full || fin_status=$?
+        : >"$tmp/fin.err"
+        ;;
+    closedout)
+        timeout 30 env -i PATH=/none "$bin" </dev/null \
+            1>&- 2>"$tmp/fin.err" || fin_status=$?
+        : >"$tmp/fin.out"
+        ;;
+    closederr)
+        timeout 30 env -i PATH=/none "$bin" </dev/null \
+            >"$tmp/fin.out" 2>&- || fin_status=$?
+        : >"$tmp/fin.err"
+        ;;
+    pipe|epipe|fsize)
+        timeout 30 env -i PATH=/none "$fin_python" \
+            "$tmp/fin-drive.py" "$bin" "$mode" \
+            "$tmp/fin.out" "$tmp/fin.err" "$tmp/fin.limited" \
+            || fin_status=$?
+        ;;
+    esac
+    fin_marker=0
+    if [[ -e fin-marker.txt ]]; then fin_marker=1; fi
+}
+fin_case() {
+    local name=$1
+    local mode=$2
+    fin_run "./$name.ref" "$mode"
+    local ref_status=$fin_status
+    local ref_marker=$fin_marker
+    cp "$tmp/fin.out" "$tmp/fin-ref.out"
+    cp "$tmp/fin.err" "$tmp/fin-ref.err"
+    if [[ $mode == fsize ]]; then
+        cp "$tmp/fin.limited" "$tmp/fin-ref.limited"
+    fi
+    fin_run "./$name.bin" "$mode"
+    [[ $fin_status == "$ref_status" && $fin_marker == "$ref_marker" ]]
+    cmp "$tmp/fin-ref.out" "$tmp/fin.out"
+    cmp "$tmp/fin-ref.err" "$tmp/fin.err"
+    if [[ $mode == fsize ]]; then
+        cmp "$tmp/fin-ref.limited" "$tmp/fin.limited"
+    fi
+}
+for name in fin-small fin-big fin-many fin-boundary-in \
+            fin-boundary-over fin-both fin-pep fin-cont \
+            fin-exit0 fin-exit256 fin-exit3 fin-ret256 \
+            fin-ret3 fin-noprint fin-readline; do
+    fin_case "$name" full
+    fin_case "$name" closedout
+done
+for name in fin-esmall fin-econt fin-both fin-pep fin-noprint; do
+    fin_case "$name" efull
+    fin_case "$name" closederr
+done
+# Pin the exact messages, not just agreement with the reference.
+fin_run ./fin-small.bin full
+[[ $fin_status == 2 ]]
+printf 'stdout: write failed: No space left on device\n' \
+    | cmp - "$tmp/fin.err"
+fin_run ./fin-big.bin full
+[[ $fin_status == 2 ]]
+printf 'stdout: write failed: Input/output error\n' \
+    | cmp - "$tmp/fin.err"
+fin_run ./fin-small.bin closedout
+[[ $fin_status == 2 ]]
+printf 'stdout: write failed: Bad file descriptor\n' \
+    | cmp - "$tmp/fin.err"
+fin_run ./fin-exit3.bin full
+[[ $fin_status == 3 && ! -s "$tmp/fin.err" ]]
+fin_run ./fin-cont.bin full
+[[ $fin_status == 2 && $fin_marker == 1 ]]
+echo "PASS native finish semantics on /dev/full and closed fds"
+if command -v python3 >/dev/null; then
+    fin_python=$(command -v python3)
+    cat >"$tmp/fin-drive.py" <<'PYEOF'
+import os, resource, subprocess, sys
+prog, mode, out_path, err_path, limited_path = sys.argv[1:6]
+if mode == "fsize":
+    def limit():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (1024, 1024))
+    with open(limited_path, "wb") as sink, \
+            open(err_path, "wb") as err:
+        p = subprocess.run([prog], stdin=subprocess.DEVNULL,
+                           stdout=sink, stderr=err,
+                           preexec_fn=limit)
+    open(out_path, "wb").close()
+else:
+    stream = "stdout" if mode == "pipe" else "stderr"
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    kw = {stream: write_end,
+          "stdin": subprocess.DEVNULL}
+    kw["stderr" if stream == "stdout" else "stdout"] = \
+        subprocess.PIPE
+    p = subprocess.run([prog], **kw)
+    os.close(write_end)
+    captured = p.stderr if stream == "stdout" else p.stdout
+    with open(err_path if stream == "stdout" else out_path,
+              "wb") as f:
+        f.write(captured or b"")
+    open(out_path if stream == "stdout" else err_path,
+         "wb").close()
+sys.exit(128 - p.returncode if p.returncode < 0
+         else p.returncode)
+PYEOF
+    for name in fin-small fin-big fin-many fin-boundary-in \
+                fin-boundary-over fin-both fin-pep fin-cont \
+                fin-exit0 fin-exit256 fin-exit3 fin-ret256 \
+                fin-ret3 fin-noprint; do
+        fin_case "$name" pipe
+    done
+    for name in fin-esmall fin-econt fin-both fin-pep; do
+        fin_case "$name" epipe
+    done
+    for name in fin-small fin-big fin-many fin-cont; do
+        fin_case "$name" fsize
+    done
+    fin_run ./fin-small.bin pipe
+    [[ $fin_status == 2 ]]
+    printf 'stdout: write failed: Broken pipe\n' \
+        | cmp - "$tmp/fin.err"
+    fin_run ./fin-big.bin pipe
+    [[ $fin_status == 2 ]]
+    printf 'stdout: write failed: Input/output error\n' \
+        | cmp - "$tmp/fin.err"
+    echo "PASS native finish semantics on closed pipes and size limit"
+fi
+# A name containing the overlay's \x01 unset marker byte must
+# not unset (or hide) its prefix variable.
+cat >envmarker.ache <<'PROBE_EOF'
+fn main() -> int {
+    let weird = "ACHE_MARK" + chr(1) + "B"
+    print(env_set("ACHE_MARK", "real"))
+    print(env_unset(weird))
+    print(env_has("ACHE_MARK"))
+    print(env_get("ACHE_MARK"))
+    print(env_set(weird, "odd"))
+    print(env_get("ACHE_MARK"))
+    print(env_get(weird))
+    print(env_unset("ACHE_MARK"))
+    print(env_get(weird))
+    return 0
+}
+PROBE_EOF
+run_probe envmarker 0
+echo "PASS native env overlay marker byte"
 # Full compiler sources: each standalone tool builds natively
 # and matches the C seed on stdout, stderr and exit status.
 # lower.ache and cli.ache are not complete programs; they are

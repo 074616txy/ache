@@ -453,6 +453,13 @@ fn new_node(kind: string, text: string) -> int {
     return len(nkind) - 1
 }
 
+fn new_node_at(kind: string, text: string, line: int, col: int) -> int {
+    let node = new_node(kind, text)
+    nline[node] = line
+    ncol[node] = col
+    return node
+}
+
 fn add_child(parent: int, child: int) {
     if nchild[parent] < 0 {
         nchild[parent] = child
@@ -748,6 +755,27 @@ fn parse_expr() -> int {
 // type is the checker's call; the parser only fixes the shape.
 // Anchored at the type token (the '[' for an array type).
 fn parse_type_node() -> int {
+    if tkind[tp] == "IDENT" &&
+       (ttext[tp] == "Option" || ttext[tp] == "Result" ||
+        ttext[tp] == "map") {
+        let name = ttext[tp]
+        let line = tline[tp]
+        let col = tcol[tp]
+        tp += 1
+        if !is_op("[") {
+            return new_node_at("ident", name, line, col)
+        }
+        tp += 1
+        let node = new_node_at("call", "", line, col)
+        add_child(node, new_node_at("ident", name, line, col))
+        add_child(node, parse_type_node())
+        if is_op(",") {
+            tp += 1
+            add_child(node, parse_type_node())
+        }
+        expect_op("]")
+        return node
+    }
     if is_op("[") {
         let line = tline[tp]
         let col = tcol[tp]

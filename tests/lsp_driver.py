@@ -142,6 +142,25 @@ send({"jsonrpc": "2.0", "method": "textDocument/didClose",
 r = read()
 check(r["params"]["diagnostics"] == [], "close clears", r)
 
+# malformed JSON body -> parse error reply, server keeps serving
+body = b"{not json"
+p.stdin.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+p.stdin.flush()
+r = read()
+check(r["error"]["code"] == -32700, "parse error reply", r)
+# non-object body -> invalid request reply
+body = b"[1, 2]"
+p.stdin.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+p.stdin.flush()
+r = read()
+check(r["error"]["code"] == -32600, "invalid request reply", r)
+# wrong-typed params still get a reply for the request id
+send({"jsonrpc": "2.0", "id": 9, "method": "textDocument/hover",
+      "params": "x"})
+r = read()
+check(r.get("id") == 9 and ("result" in r or "error" in r),
+      "bad params answered", r)
+
 send({"jsonrpc": "2.0", "id": 8, "method": "shutdown", "params": None})
 r = read()
 check(r["result"] is None, "shutdown null", r)

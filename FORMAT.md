@@ -39,19 +39,22 @@ Section types:
   arm is last, an enum variant payload type is `int`,
   `float`, `bool` or `string`, and a `break` or `continue`
   only ever appears inside a `for` or `while` body. 
-  Declaration names (function, type, field, variant,
-a `let` has one child (its initializer) or two, the
+  A `let` has one child (its initializer) or two, the
   second being its type annotation -- an ident naming `int`,
-  `float`, `bool` or `string`, or an array node holding one
+  `float`, `bool` or `string`, an array node holding one
   ident naming one of those for `[int]` / `[string]` /
-  `[float]` / `[bool]`; a `param` node (function parameter,
-  return marker, struct field, enum variant) likewise carries
-  at most one child, its type, in the same two shapes, the
-  ident there naming a scalar, struct or enum type.
+  `[float]` / `[bool]`, or a call node spelling
+  `Option[scalar]` / `Result[scalar,scalar]` (callee ident
+  `Option` or `Result`, arguments scalar idents); a `param`
+  node (function parameter, return marker, struct field, enum
+  variant) likewise carries at most one child, its type, in
+  the same shapes, the ident there naming a scalar, struct or
+  enum type.
   Declaration names (function, type, field, variant,
   parameter, let, for variable, match binder) are never one of
   the reserved words `map`, `Option`, `Result`, `Ok`, `Err`,
-  `void`, `never` or `array`; references may still spell them.
+  `Some`, `None`, `void`, `never` or `array`; references may
+  still spell them.
   Readers reject anything else. Line and col anchor the
   node at the token it was created for (a name, an operator, a
   keyword, the callee of a call, the first token of a match arm

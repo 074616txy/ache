@@ -27,7 +27,7 @@
 // return, global initializer, match binding -- deep-copies it
 // first, so no two bindings ever alias the same object.
 let mut rt = []
-let mut rt_count = 151
+let mut rt_count = 152
 let mut rt_used = []
 let mut globals_native = [""]
 let mut global_k = [0]
@@ -117,7 +117,7 @@ fn trap(msg: string) -> int {
 // already fail as unsupported.
 fn check_reserved_word(name: string) {
     let names = ["map", "Option", "Result", "Ok", "Err",
-                 "void", "never", "array"]
+                 "Some", "None", "void", "never", "array"]
     for n in names {
         if n == name {
             fail_native("reserved name " + name)
@@ -130,6 +130,16 @@ fn pool(s: string) -> int {
     push(pool_words, s)
     push(pool_ids, l)
     return l
+}
+
+// The finish state (see native_finish) sits in five BSS words
+// past the globals and the 1024-byte strlen cache after them:
+// the first stdout errno, the first stderr errno, the modelled
+// stdout buffer fill, whether the last print failed, and the
+// modelled buffer size. The alternate signal stack follows,
+// 16-byte aligned (alt_stack_at).
+fn finish_base() -> int {
+    return 64 + 8 * len(globals_native) + 1024
 }
 
 // Emit one pool word from chunk slices: len and byte_at both
@@ -1203,6 +1213,9 @@ fn native_type_node(tnode: int) -> int {
         }
         fail_native("type [" + inner + "]")
     }
+    if nkind[tnode] == "call" {
+        fail_native("type " + ntext[nchild[tnode]])
+    }
     fail_native("type " + ntext[tnode])
     return 0
 }
@@ -1437,7 +1450,7 @@ fn close_rt() {
         rt_dep(127, 20)
         rt_dep(21, 2) rt_dep(21, 3) rt_dep(21, 4) rt_dep(21, 5) rt_dep(21, 7)
         rt_dep(22, 2) rt_dep(22, 5) rt_dep(22, 7)
-        rt_dep(24, 1) rt_dep(24, 4) rt_dep(24, 5)
+        rt_dep(24, 4) rt_dep(24, 5)
         rt_dep(25, 2) rt_dep(25, 3) rt_dep(25, 4) rt_dep(25, 5)
         rt_dep(26, 2) rt_dep(26, 4)
         rt_dep(28, 2)
@@ -1537,6 +1550,7 @@ fn close_rt() {
         rt_dep(140, 19)
         rt_dep(149, 7) rt_dep(149, 27)
         rt_dep(150, 2) rt_dep(150, 3) rt_dep(150, 4)
+        rt_dep(151, 5)
         pass += 1
     }
 }
@@ -2267,6 +2281,9 @@ fn call_native(i: int, stmt_pos: int) -> int {
     if nkind[f] == "field" { return enum_ctor_native(i) }
     if nkind[f] != "ident" { fail_native("indirect call") }
     let name = ntext[f]
+    if name == "Some" || name == "Ok" || name == "Err" {
+        fail_native("constructor " + name)
+    }
     let sid = find_struct(name)
     if sid > 0 && !name_is_var(name) {
         return struct_ctor_native(i, sid)
@@ -2840,6 +2857,10 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 1)
         check_stmt_call(name, stmt_pos)
         if k != 1 { fail_native("exit type") }
+        // Through finish, as in C: a code whose low byte is 0
+        // still reports a failed print as exit 2.
+        call_rt(151)
+        emit_mov_rr(rdi, rax)
         emit_mov_imm32(rax, 60) emit_syscall()
         return 7
     } else if name == "print" || name == "eprint" {
@@ -3456,6 +3477,9 @@ fn expr_native(i: int) -> int {
         if s == "true" { emit_mov_imm32(rax, 1) } else { emit_mov_imm32(rax, 0) }
         return 6
     } else if k == "ident" {
+        if s == "None" {
+            fail_native("constructor None")
+        }
         let id = native_find(s)
         if id > 0 {
             emit_mov_load_rbp(rax, local_slots[id])
@@ -3533,6 +3557,10 @@ fn expr_native(i: int) -> int {
         if s == "-" { emit_neg_rr(rax) }
         else if s == "~" { emit_not_rr(rax) }
         else { fail_native("unary " + s) }
+    } else if k == "try" {
+        // Option/Result have no native representation yet, so ?
+        // has nothing to unwrap; name it like the constructors
+        fail_native("operator " + s)
     } else { fail_native("expression " + k + " at line " + str(nline[i])) }
     return 1
 }
@@ -3643,6 +3671,8 @@ fn check_annotation_native(let_node: int, init_kind: int) -> int {
         } else if spelling == "bool" {
             want = 6
         }
+    } else if nkind[annot] == "call" {
+        fail_native("type " + ntext[nchild[annot]])
     } else {
         spelling = "[" + ntext[nchild[annot]] + "]"
         if ntext[nchild[annot]] == "int" {
@@ -3952,7 +3982,8 @@ fn native_sort() {
 // length reset before each refill, so the next call reads again,
 // matching the C clearerr after EOF (a terminal Ctrl-D ends one
 // read, not every later one). Print is an unbuffered write here,
-// so the C fflush(stdout) before reading needs no counterpart.
+// so the C fflush(stdout) before reading only empties the
+// modelled stdout buffer fill the finish check consults.
 // Slots: -8 mode (0 line, 1 all), -16 state, -24 output,
 // -32 output length, -40 output capacity, -48 scan cursor,
 // -56 segment length, -64 new capacity, -72 new output,
@@ -3968,6 +3999,8 @@ fn native_stdin() {
     label_define(rt[121])
     emit_mov_imm32(rdi, 1)
     label_define(body)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rip_add(rax, rt[0], finish_base() + 16)
     emit_prologue(10)
     emit_mov_store_rbp(-8, rdi)
     let have_state = label_new()
@@ -5552,22 +5585,157 @@ fn native_io() {
     }
 
     if rt_used[24] == 1 {
+    // print/eprint: string in rdi, fd in rsi (1 or 2). The write
+    // is unbuffered here, but a failure never traps: the seed's
+    // printf is buffered, so the program keeps executing and the
+    // failure surfaces only at finish (native_finish). Record
+    // the first errno per stream and continue. Stdout also
+    // tracks how full the seed's stdio buffer would be (its
+    // size is fd 1's st_blksize at the first print, 8192 when
+    // fstat fails, as in glibc), because that decides which
+    // errno finish reports: a failure the seed only meets flushing at finish names the
+    // real errno, while one met mid-print (the buffer filled,
+    // or eprint/read flushed it) is lost and finish falls back
+    // to EIO. So a failed print that would not have flushed
+    // leaves the modelled fill standing, a failed print that
+    // would have flushed empties it, and eprint empties it
+    // before writing, mirroring fflush(stdout). Slots: -8
+    // string, -16 fd, -24 length, -32 first write result.
     label_define(rt[24])
-    emit_prologue(2)
+    emit_prologue(4)
     emit_spill_args(2)
     emit_call(rt[4])
-    emit_mov_rr(rdx, rax)
-    emit_mov_load_rbp(rsi, -8)
+    emit_mov_store_rbp(-24, rax)
+    let is_print = label_new()
+    emit_mov_load_rbp(rax, -16)
+    emit_cmp_imm8(rax, 1)
+    emit_jcc(4, is_print)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rip_add(rax, rt[0], finish_base() + 16)
+    label_define(is_print)
     emit_mov_load_rbp(rdi, -16)
+    emit_mov_load_rbp(rsi, -8)
+    emit_mov_load_rbp(rdx, -24)
     emit_call(rt[5])
-    emit_test_rr(rax, rax)
-    emit_jcc(5, trap("native runtime: write failed"))
+    emit_mov_store_rbp(-32, rax)
     emit_mov_load_rbp(rdi, -16)
     emit_lea_rip(rsi, pool("\n"))
     emit_mov_imm32(rdx, 1)
     emit_call(rt[5])
+    // rax is the newline result; keep the first failure in -32
+    // and whether either write failed in rcx.
+    emit_mov_load_rbp(rcx, -32)
+    let have_first = label_new()
+    emit_test_rr(rcx, rcx)
+    emit_jcc(5, have_first)
+    emit_mov_store_rbp(-32, rax)
+    label_define(have_first)
+    emit_or_rr(rcx, rax)
+    let print_path = label_new()
+    emit_mov_load_rbp(rax, -16)
+    emit_cmp_imm8(rax, 1)
+    emit_jcc(4, print_path)
+    // eprint: record the first stderr errno, if any.
+    emit_test_rr(rcx, rcx)
+    let done = label_new()
+    emit_jcc(4, done)
+    emit_mov_load_rip_add(rax, rt[0], finish_base() + 8)
     emit_test_rr(rax, rax)
-    emit_jcc(5, trap("native runtime: write failed"))
+    emit_jcc(5, done)
+    emit_mov_load_rbp(rax, -32)
+    emit_neg_rr(rax)
+    emit_mov_store_rip_add(rax, rt[0], finish_base() + 8)
+    emit_jmp(done)
+    label_define(print_path)
+    // rcx is 0 on success, the negative errno sum on failure;
+    // park it in -16 (the fd is no longer needed).
+    emit_mov_store_rbp(-16, rcx)
+    // First print fixes the modelled buffer size, as the
+    // seed's first printf allocates its buffer from fstat.
+    emit_mov_load_rip_add(rax, rt[0], finish_base() + 32)
+    emit_test_rr(rax, rax)
+    let have_size = label_new()
+    emit_jcc(5, have_size)
+    emit_sub_rsp(144)
+    emit_mov_imm32(rax, 5)
+    emit_mov_imm32(rdi, 1)
+    emit_mov_rr(rsi, rsp)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    let size_fallback = label_new()
+    let size_store = label_new()
+    emit_jcc(5, size_fallback)
+    emit_mov_load_mem(rax, rsp, 56)
+    emit_test_rr(rax, rax)
+    emit_jcc(14, size_fallback)
+    emit_jmp(size_store)
+    label_define(size_fallback)
+    emit_mov_imm32(rax, 8192)
+    label_define(size_store)
+    emit_add_rsp(144)
+    emit_mov_store_rip_add(rax, rt[0], finish_base() + 32)
+    label_define(have_size)
+    // The fstat syscall clobbered rcx; reload the parked sum.
+    emit_mov_load_rbp(rcx, -16)
+    emit_test_rr(rcx, rcx)
+    let failed = label_new()
+    emit_jcc(5, failed)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_rip_add(rax, rt[0], finish_base() + 24)
+    // Success: advance the modelled fill. A string at least
+    // the buffer size bypasses the seed buffer, leaving just
+    // the newline; a smaller one that crosses the size
+    // flushes one bufferful.
+    emit_mov_load_rbp(rax, -24)
+    emit_mov_load_rip_add(rdx, rt[0], finish_base() + 32)
+    emit_cmp_rr(rax, rdx)
+    let small = label_new()
+    emit_jcc(12, small)
+    emit_mov_imm32(rax, 1)
+    emit_mov_store_rip_add(rax, rt[0], finish_base() + 16)
+    emit_jmp(done)
+    label_define(small)
+    emit_mov_load_rip_add(rax, rt[0], finish_base() + 16)
+    emit_mov_load_rbp(rcx, -24)
+    emit_add_rr(rax, rcx)
+    emit_inc_rr(rax)
+    emit_mov_load_rip_add(rdx, rt[0], finish_base() + 32)
+    emit_cmp_rr(rax, rdx)
+    let fits = label_new()
+    emit_jcc(14, fits)
+    emit_sub_rr(rax, rdx)
+    label_define(fits)
+    emit_mov_store_rip_add(rax, rt[0], finish_base() + 16)
+    emit_jmp(done)
+    label_define(failed)
+    emit_mov_imm32(rax, 1)
+    emit_mov_store_rip_add(rax, rt[0], finish_base() + 24)
+    emit_mov_load_rip_add(rax, rt[0], finish_base())
+    emit_test_rr(rax, rax)
+    let recorded = label_new()
+    emit_jcc(5, recorded)
+    emit_mov_load_rbp(rax, -32)
+    emit_neg_rr(rax)
+    emit_mov_store_rip_add(rax, rt[0], finish_base())
+    label_define(recorded)
+    // Fill plus this print over the buffer size means the
+    // seed would have flushed mid-print and lost the errno:
+    // empty the model. Otherwise the bytes would still be
+    // buffered at finish, whose flush then fails with the
+    // real errno.
+    emit_mov_load_rip_add(rax, rt[0], finish_base() + 16)
+    emit_mov_load_rbp(rcx, -24)
+    emit_add_rr(rax, rcx)
+    emit_inc_rr(rax)
+    emit_mov_load_rip_add(rdx, rt[0], finish_base() + 32)
+    emit_cmp_rr(rax, rdx)
+    let buffered = label_new()
+    emit_jcc(14, buffered)
+    emit_xor_rr(rax, rax)
+    label_define(buffered)
+    emit_mov_store_rip_add(rax, rt[0], finish_base() + 16)
+    label_define(done)
+    emit_xor_rr(rax, rax)
     emit_epilogue()
     }
 }
@@ -7000,6 +7168,12 @@ fn native_env() {
     let ov_value = label_new()
     emit_jcc(4, ov_value)
     emit_cmp_imm8(rax, 1)
+    emit_jcc(5, ov_next)
+    // The unset marker is name + \x01 + NUL: a \x01 with more
+    // name bytes after it belongs to a longer name, not to an
+    // unset of this prefix.
+    emit_movzx_byte_indexed(rax, rsi, rcx, 0, 1)
+    emit_test_rr(rax, rax)
     emit_jcc(4, absent)
     emit_jmp(ov_next)
     label_define(ov_value)
@@ -7679,6 +7853,133 @@ fn native_dir() {
     }
 }
 
+// Finish semantics, mirroring the seed's ache_finish_code: a
+// code whose low byte is nonzero is kept as-is, with no check
+// and no message; a low byte of 0 (0, 256, a void or bare or
+// fall-off main) checks the sticky print/eprint errors the
+// print path recorded. A stdout error reports
+// "stdout: write failed: <strerror>" on stderr and turns the
+// code into 2, as does a stderr error (silently). The errno
+// named is the first stdout errno when the modelled stdio
+// buffer still holds bytes from a failed print -- the seed's
+// finish flush then fails with that errno -- and EIO
+// otherwise, matching the seed clearing errno before a flush
+// that has nothing left to write after a mid-print failure.
+// Code in rdi, final code in rax. Without print/eprint there
+// is nothing to check, so the body is a bare return of the
+// code; the unknown-errno decimal is spelled inline into the
+// frame (digits backwards below -32) so finish needs no
+// str/strlen helper. Slots: -8 code, -16 errno, -24 digit
+// cursor, -32..-64 digit buffer.
+fn native_finish() {
+    label_define(rt[151])
+    if rt_used[24] != 1 {
+        emit_mov_rr(rax, rdi)
+        emit_ret()
+        return
+    }
+    emit_prologue(8)
+    emit_mov_store_rbp(-8, rdi)
+    emit_mov_rr(rax, rdi)
+    emit_alu_imm32(4, rax, 255)
+    emit_test_rr(rax, rax)
+    let keep = label_new()
+    emit_jcc(5, keep)
+    emit_mov_load_rip_add(rcx, rt[0], finish_base())
+    emit_test_rr(rcx, rcx)
+    let check_err = label_new()
+    emit_jcc(4, check_err)
+    emit_mov_imm32(rax, 5)
+    emit_mov_store_rbp(-16, rax)
+    emit_mov_load_rip_add(rax, rt[0], finish_base() + 16)
+    emit_test_rr(rax, rax)
+    let have_errno = label_new()
+    emit_jcc(4, have_errno)
+    emit_mov_load_rip_add(rax, rt[0], finish_base() + 24)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, have_errno)
+    emit_mov_store_rbp(-16, rcx)
+    label_define(have_errno)
+    let prefix = "stdout: write failed: "
+    emit_mov_imm32(rdi, 2)
+    emit_lea_rip(rsi, pool(prefix))
+    emit_mov_imm32(rdx, len(prefix))
+    emit_call(rt[5])
+    let errnos = [32, 28, 27, 5, 9, 13, 22, 12, 11, 122,
+                  6, 14, 21, 30]
+    let msgs = ["Broken pipe", "No space left on device",
+                "File too large", "Input/output error",
+                "Bad file descriptor", "Permission denied",
+                "Invalid argument", "Cannot allocate memory",
+                "Resource temporarily unavailable",
+                "Disk quota exceeded",
+                "No such device or address", "Bad address",
+                "Is a directory", "Read-only file system"]
+    let mut cases = [0]
+    let mut i = 0
+    while i < len(errnos) {
+        push(cases, label_new())
+        i += 1
+    }
+    i = 0
+    while i < len(errnos) {
+        emit_mov_load_rbp(rax, -16)
+        emit_cmp_imm8(rax, errnos[i])
+        emit_jcc(4, cases[i + 1])
+        i += 1
+    }
+    let unknown = "Unknown error "
+    emit_mov_imm32(rdi, 2)
+    emit_lea_rip(rsi, pool(unknown))
+    emit_mov_imm32(rdx, len(unknown))
+    emit_call(rt[5])
+    emit_mov_load_rbp(rax, -16)
+    emit_lea_rbp(rsi, -32)
+    let digits = label_new()
+    label_define(digits)
+    emit_xor_rr(rdx, rdx)
+    emit_mov_imm32(rcx, 10)
+    emit_div_rr(rcx)
+    emit_add_imm8(rdx, 48)
+    emit_dec_rr(rsi)
+    emit_mov_byte_mem_reg(rsi, rdx)
+    emit_test_rr(rax, rax)
+    emit_jcc(5, digits)
+    emit_mov_store_rbp(-24, rsi)
+    emit_lea_rbp(rdx, -32)
+    emit_sub_rr(rdx, rsi)
+    emit_mov_imm32(rdi, 2)
+    emit_call(rt[5])
+    let newline = label_new()
+    emit_jmp(newline)
+    i = 0
+    while i < len(errnos) {
+        label_define(cases[i + 1])
+        emit_mov_imm32(rdi, 2)
+        emit_lea_rip(rsi, pool(msgs[i]))
+        emit_mov_imm32(rdx, len(msgs[i]))
+        emit_call(rt[5])
+        emit_jmp(newline)
+        i += 1
+    }
+    label_define(newline)
+    emit_mov_imm32(rdi, 2)
+    emit_lea_rip(rsi, pool("\n"))
+    emit_mov_imm32(rdx, 1)
+    emit_call(rt[5])
+    emit_mov_imm32(rax, 2)
+    emit_epilogue()
+    label_define(check_err)
+    emit_mov_load_rip_add(rax, rt[0], finish_base() + 8)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, keep)
+    emit_mov_imm32(rax, 2)
+    emit_epilogue()
+    label_define(keep)
+    emit_mov_load_rbp(rax, -8)
+    emit_epilogue()
+}
+
 fn native_runtime() {
     // rt[1] is the stack-overflow handler installer, called
     // unconditionally at entry; its trap stub and every other
@@ -7687,6 +7988,7 @@ fn native_runtime() {
     rt_used[1] = 1
     rt_used[5] = 1
     close_rt()
+    native_finish()
     if rt_used[2] == 1 {
     label_define(rt[2])
     emit_arena_alloc(rt[0], 0, trap("out of memory"))
@@ -7697,12 +7999,31 @@ fn native_runtime() {
     }
     if rt_used[4] == 1 {
     label_define(rt[4])
-    // The lexer reads the source bytewise. Cache its immutable size.
+    // The lexer reads the source bytewise. Cache its immutable
+    // size in the BSS pair at +32/+40 (read_file is the only
+    // writer). Like the C backend's ache_str_len, trust the
+    // cached length only while the bytes still agree with it:
+    // s[cn] must be the terminator and, for a nonempty string,
+    // s[cn - 1] must not be one, so a stale entry can never
+    // report a length the scan would not.
     let slow = label_new()
+    let hit = label_new()
     emit_mov_load_rip_add(rax, rt[0], 32)
     emit_cmp_rr(rdi, rax)
     emit_jcc(5, slow)
-    emit_mov_load_rip_add(rax, rt[0], 40)
+    emit_mov_load_rip_add(rcx, rt[0], 40)
+    emit_movzx_byte_indexed(rax, rdi, rcx, 0, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(5, slow)
+    emit_test_rr(rcx, rcx)
+    emit_jcc(4, hit)
+    emit_mov_rr(rax, rcx)
+    emit_dec_rr(rax)
+    emit_movzx_byte_indexed(rax, rdi, rax, 0, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, slow)
+    label_define(hit)
+    emit_mov_rr(rax, rcx)
     emit_ret()
     label_define(slow)
     // Strings are immutable and never freed, so lengths are cached
@@ -7959,10 +8280,11 @@ fn native_runtime() {
     }
 }
 
-// BSS past the globals: 1024 bytes of strlen cache, then the
-// 65536-byte alternate signal stack.
+// BSS past the globals: 1024 bytes of strlen cache, the five
+// finish-state words, then the 65536-byte alternate signal
+// stack, 16-byte aligned.
 fn alt_stack_at() -> int {
-    return 64 + 8 * len(globals_native) + 1024
+    return ((finish_base() + 40 + 15) / 16) * 16
 }
 
 fn reserve_frame() -> int {
@@ -8203,8 +8525,38 @@ fn lower_program(prog: int) {
     emit_lea_mem(rax, rsp, 8)
     emit_mov_store_rip_add(rax, rt[0], 24)
     emit_call(rt[1])
+    // Ignore SIGPIPE and SIGXFSZ before anything runs, as the
+    // seed's main does, so a closed pipe or a file-size limit
+    // arrives as a write error the finish check can report
+    // instead of killing the process. The kernel sigaction is
+    // [handler, flags, restorer, mask]: SIG_IGN, SA_RESTORER,
+    // a restorer the kernel insists on but SIG_IGN never
+    // invokes (the stack-overflow trap stub doubles as it, as
+    // in rt[1]), an empty mask.
+    emit_sub_rsp(32)
+    emit_mov_imm32(rax, 1)
+    emit_mov_store_mem(rsp, 0, rax)
+    emit_mov_imm32(rax, 67108864)
+    emit_mov_store_mem(rsp, 8, rax)
+    emit_lea_rip(rax, trap("stack overflow"))
+    emit_mov_store_mem(rsp, 16, rax)
+    emit_xor_rr(rax, rax)
+    emit_mov_store_mem(rsp, 24, rax)
+    let mut sig = 13
+    while sig <= 25 {
+        emit_mov_imm32(rax, 13)
+        emit_mov_imm32(rdi, sig)
+        emit_mov_rr(rsi, rsp)
+        emit_xor_rr(rdx, rdx)
+        emit_mov_imm32(r10, 8)
+        emit_syscall()
+        sig += 12
+    }
+    emit_add_rsp(32)
     emit_call(init)
     emit_call(fn_labels[entry])
+    emit_mov_rr(rdi, rax)
+    call_rt(151)
     emit_mov_rr(rdi, rax)
     emit_mov_imm32(rax, 60)
     emit_syscall()

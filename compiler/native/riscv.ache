@@ -2783,6 +2783,9 @@ fn stmt_riscv(i: int) {
         return
     }
     if k == "let" {
+        if is_reserved(ntext[i]) {
+            fail_riscv("reserved name " + ntext[i])
+        }
         if nnext[a] >= 0 { fail_riscv("let annotation") }
         if nflag[i] == 1 {
             check_alias_riscv(a)
@@ -3520,7 +3523,7 @@ fn main() {
     }
     let rc = compile_to(input, tmp)
     if rc == 1 {
-        eprint("error: undefined or duplicate label")
+        eprint("error: label fixup failed (undefined or duplicate label, or branch out of range)")
         exit(1)
     }    if file_exists(output) && !force {
         remove_file(tmp)
