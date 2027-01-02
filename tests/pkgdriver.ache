@@ -673,5 +673,51 @@ fn main() {
     check(contains(last_err, "may not use"),
         "root import named", last_err)
 
+    // Diamond tree expands each package once: 22 two-wide
+    // layers are 44 packages, not 8.4M lines.
+    let app_t = root + "/apptree"
+    write(app_t + "/ache.toml",
+        manifest("apptree", "0.1.0", "src/main.ache",
+            "a0 = { path = \"../a0\" }\n" +
+            "b0 = { path = \"../b0\" }\n"))
+    let mut lock_t = "{\"lock_version\": 1, \"root\": " +
+        "{\"name\": \"apptree\", \"version\": \"0.1.0\"}, " +
+        "\"packages\": ["
+    let mut li = 0
+    while li < 22 {
+        let mut deps_t = "[]"
+        if li + 1 < 22 {
+            deps_t = "[\"a" + str(li + 1) + "\", \"b" +
+                str(li + 1) + "\"]"
+        }
+        for side in ["a", "b"] {
+            if li > 0 || side == "b" {
+                lock_t += ", "
+            }
+            lock_t += "{\"name\": \"" + side + str(li) +
+                "\", \"version\": \"0.1.0\", \"source\": " +
+                "\"path+../" + side + str(li) +
+                "\", \"commit\": null, \"checksum\": " +
+                "\"sha256:" + repeat("0", 64) +
+                "\", \"dependencies\": " + deps_t + "}"
+        }
+        li += 1
+    }
+    lock_t += "]}"
+    write(app_t + "/ache.lock", lock_t)
+    let tree_out = pkg(["tree"], app_t, 0)
+    check(len(split(tree_out, "\n")) < 200,
+        "tree diamond bounded", str(len(tree_out)))
+    check(contains(tree_out, "(already shown)"),
+        "tree marks repeats", tree_out)
+
+    // init where src/ is a regular file: clean error,
+    // exit 2, no traceback.
+    let app_s = root + "/appsrcfile"
+    write(app_s + "/src", "not a directory")
+    pkg(["init", app_s], root, 2)
+    check(!contains(last_err, "Traceback"),
+        "init src-file clean", last_err)
+
     print("PASS pkg manifest, vendor, lockfile, git, verify, cycle/conflict/injection rejection")
 }
