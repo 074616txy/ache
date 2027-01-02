@@ -7356,9 +7356,10 @@ fi
 # std/json.ache is pure Ache with no main of its own; use is by
 # concatenation, so the drivers below are json.ache plus a main.
 # The stdin driver prints stringify(parse(input)), or
-# "ERR <byte offset> <message>"; the python3 block diffs it against
-# the json module on a corpus of valid, invalid and documented-
-# divergence inputs. The API driver pins builder/accessor behavior
+# "ERR <byte offset> <message>"; tests/jsonoracle.ache diffs it
+# against pinned json-module vectors on a corpus of valid,
+# invalid and documented-divergence inputs. The API driver
+# pins builder/accessor behavior
 # and that earlier roots survive later parses.
 cat std/json.ache > "$T/ache-json-driver.ache"
 cat >> "$T/ache-json-driver.ache" <<'EOF'
@@ -7468,133 +7469,23 @@ null
 invalid literal
 EOF
 diff "$T/ache-json-api.expected" "$T/ache-json-api.out" || { echo "FAIL json api"; exit 1; }
-command -v python3 > /dev/null 2>&1 || { echo "FAIL json differential needs python3"; exit 1; }
-python3 - "$T/ache-json-driver" <<'PYEOF' || { echo "FAIL json differential"; exit 1; }
-import json, math, subprocess, sys
-
-DRIVER = sys.argv[1]
-
-# Valid inputs: Ache parse+stringify must be semantically equal to
-# Python json.loads (exact float equality, -0.0 sign included).
-VALID = [
-    "null", "true", "false", "0", "-0", "1", "-1", "123456789",
-    "9223372036854775807", "-9223372036854775808",
-    "0.0", "-0.0", "1.5", "-2.25", "0.1", "3.141592653589793",
-    "1e2", "1E2", "1e+2", "1e-2", "1.5e300", "5e-324",
-    "2.2250738585072014e-308", "1.7976931348623157e308",
-    "123456789.123456789", "1e15", "1e16", "1e20", "1e21", "1e-4",
-    "1e-5", "1e-7", "0.30000000000000004",
-    '""', '"hello"', '"a\\nb\\tc\\rd\\be\\ff"', '"\\"\\\\\\/"',
-    '"\\u0041\\u00e9\\u4e2d\\u6587"', '"\\ud83d\\ude00"',
-    '"é中文😀"', '"\\u001f\\u007f"',
-    "[]", "{}", "[1,2,3]", '{"a":1,"b":[true,null]}',
-    "[[[[[[[[[[1]]]]]]]]]]",
-    '{"nested":{"deep":{"list":[1,[2,[3,[4]]]]}}}',
-    '  [ 1 ,\t2\r\n]  ', '\n\t {"k" : "v"} \r\n',
-    '{"dup":1,"dup":2}', '{"a":1,"b":2,"a":3}',
-    '["",0,false,null,[],{}]',
-    '{"":"empty key"," ":"space key"}',
-    "[" + ",".join(str(i) for i in range(200)) + "]",
-    "{" + ",".join('"k%d":%d' % (i, i) for i in range(100)) + "}",
-    "[" * 100 + "1" + "]" * 100,
-    '"' + "x" * 5000 + '"',
-    '"\\ud83d\\ude00\\ud83c\\udf89"',
-]
-
-# Valid for Python, rejected by Ache by documented design:
-# (input, expected byte offset)
-PY_ACCEPTS_ACHE_REJECTS = [
-    ("NaN", 0), ("Infinity", 0), ("-Infinity", 1),
-    ('"\\ud800"', 1), ('"\\udc00"', 1), ('"\\u0000"', 1),
-    ('"\\ud83dX"', 1), ('"\\ud83d\\u0041"', 1),
-    ("1e400", 0), ("-1e400", 0),
-    ("[" * 600 + "1" + "]" * 600, 512),
-]
-
-# Integer beyond int64: Ache parses as float (documented lossy).
-BIGINT = ["9223372036854775808", "-9223372036854775809",
-          "123456789012345678901234567890"]
-
-# Invalid inputs: (input, expected Ache byte offset).
-INVALID = [
-    ("", 0), ("   ", 3), ("{} x", 3), ("[1,]", 3),
-    ('{"a":1,}', 7), ("{'a':1}", 1), ('{"a" 1}', 5),
-    ("[1 2]", 3), ("[1,2", 4), ('{"a":}', 5), ('"abc', 4),
-    ('"\\x"', 2), ('"\\u12G4"', 5), ('"a\x01b"', 2),
-    ("01", 1), ("+1", 0), ("1.", 2), ("[1e+]", 4),
-    ("-", 1), ("tru", 3), ("nulL", 3), ("truex", 4),
-    (".5", 0), ("[1,,2]", 3), ('{"a":1 "b":2}', 7),
-    ('{"a"}', 4), ("[}", 1), ("{]", 1), ("nul", 3),
-    ("fals", 4), ("1e", 2), ("1e+", 3), ("--1", 1),
-    ('"\\u12"', 6),
-    ('["é",]', 6), ("﻿{}", 0), ("-01", 2), ("0x10", 1),
-    ("1_000", 1), ('"a\tb"', 2), ('"a\nb"', 2),
-    ("\x0b[]", 0), ("\x0c[]", 0), ("[,1]", 1), ("{a:1}", 1),
-]
-
-def run_driver(text):
-    p = subprocess.run([DRIVER], input=text.encode("utf-8"),
-                       capture_output=True, timeout=30)
-    assert p.returncode == 0, (text, p.returncode, p.stderr)
-    return p.stdout.decode("utf-8").rstrip("\n")
-
-def same(a, b):
-    if isinstance(a, float) and isinstance(b, float):
-        return a == b and math.copysign(1, a) == math.copysign(1, b)
-    if isinstance(a, list) and isinstance(b, list):
-        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
-    if isinstance(a, dict) and isinstance(b, dict):
-        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
-    return type(a) is type(b) and a == b
-
-fails = 0
-for text in VALID:
-    out = run_driver(text)
-    if out.startswith("ERR"):
-        print("FAIL valid rejected:", repr(text), out); fails += 1; continue
-    want = json.loads(text)
-    got = json.loads(out)
-    if not same(want, got):
-        print("FAIL semantic:", repr(text), "->", out); fails += 1
-    # Idempotence: stringify(parse(stringify(parse(x)))) is stable.
-    out2 = run_driver(out)
-    if out2 != out:
-        print("FAIL not idempotent:", repr(text), out, out2); fails += 1
-
-for text, offset in PY_ACCEPTS_ACHE_REJECTS:
-    out = run_driver(text)
-    if not out.startswith("ERR %d " % offset):
-        print("FAIL whitelist reject:", repr(text), out,
-              "want offset", offset); fails += 1
-
-for text in BIGINT:
-    out = run_driver(text)
-    got = json.loads(out)
-    if not isinstance(got, float) or got != float(text):
-        print("FAIL bigint float fallback:", text, out); fails += 1
-
-for text, offset in INVALID:
-    # Python must reject too (except BOM str case, which it does).
-    try:
-        json.loads(text)
-        print("FAIL corpus bug, Python accepts:", repr(text)); fails += 1
-    except Exception:
-        pass
-    out = run_driver(text)
-    if not out.startswith("ERR %d " % offset):
-        print("FAIL invalid:", repr(text), out, "want offset", offset)
-        fails += 1
-
-total = len(VALID) + len(PY_ACCEPTS_ACHE_REJECTS) + len(BIGINT) + len(INVALID)
-print("json differential: %d cases, %d failures" % (total, fails))
-sys.exit(1 if fails else 0)
-PYEOF
+# The oracle is tests/jsonoracle.ache: pinned json.dumps
+# vectors plus the hand-pinned divergences and error
+# offsets, compared against the driver above case by
+# case. proc_run postdates the seed, so it is built with
+# the unified compiler, like tests/run.ache.
+"$T/ache-unified" build --target linux-x86_64 \
+    tests/jsonoracle.ache -o "$T/ache-jsonoracle" \
+    || { echo "FAIL tests/jsonoracle.ache build"; exit 1; }
+$TO "$T/ache-jsonoracle" "$T/ache-json-driver" "$T" \
+    || { echo "FAIL json differential"; exit 1; }
 # std/csv.ache is pure Ache with no main of its own; use is by
 # concatenation, so the drivers below are csv.ache plus a main.
 # The stdin driver prints stringify(parse(input)), or
-# "ERR <byte offset> <message>"; the python3 block diffs it against
-# the csv module on a corpus of valid, invalid and documented-
-# divergence inputs. The API driver pins builder/accessor behavior,
+# "ERR <byte offset> <message>"; tests/csvoracle.ache diffs it
+# against pinned csv-module vectors on a corpus of valid,
+# invalid and documented-divergence inputs. The API driver
+# pins builder/accessor behavior,
 # that earlier documents survive later parses, and that only the
 # most recent document can still grow.
 cat std/csv.ache > "$T/ache-csv-driver.ache"
@@ -7654,97 +7545,16 @@ EOF
 "$T/ache-csv-api" > "$T/ache-csv-api.out"
 printf '4\n0\na,b\n-1\nname,note\r\nache,"a,b"\r\n\r\n""\r\n\n2\ny\nz\nname\n0\n0\na,b\r\n\n-1\n13\nunterminated quoted field\n' > "$T/ache-csv-api.expected"
 diff "$T/ache-csv-api.expected" "$T/ache-csv-api.out" || { echo "FAIL csv api"; exit 1; }
-command -v python3 > /dev/null 2>&1 || { echo "FAIL csv differential needs python3"; exit 1; }
-python3 - "$T/ache-csv-driver" <<'PYEOF' || { echo "FAIL csv differential"; exit 1; }
-import csv, io, subprocess, sys
-
-DRIVER = sys.argv[1]
-
-# Valid inputs: Ache parse+stringify must match Python csv.reader
-# semantically and csv.writer (QUOTE_MINIMAL, CRLF) byte for byte.
-VALID = [
-    "", "a", "a,b,c", "a,b\nc,d\n", "a,b\r\nc,d\r\n", "a\rb\rc",
-    "\n", "\r\n", "\r", "\n\n", "\na\n", "a\n\nb\n", "a\n\n",
-    ",", ",,", "a,", ",a", "a,,c", ",\n,,\n\n,",
-    '""', '""""', '""\n', "\n\"\"\n", '"",""',
-    '"a","b"', '"a,b",c', '"a""b",c', '"a\nb",c', '"a\r\nb"',
-    '"a\rb"', '" a ","  "', 'a,"",c', '"1","2","3"',
-    '"x\ny","q""z",\n\n""\nlast,',
-    " a , b ", "\ta\t,b", " ", "  \n ", "a;b|c", "a\\b,c\\,d",
-    "001,002", "é,中文,😀", '"é","ß"',
-    "x" * 5000, ",".join(str(i) for i in range(200)),
-    "\n".join("r%d,v%d" % (i, i) for i in range(100)),
-    '"' + '""'.join(["q"] * 200) + '"',
-    "a,b\r\n\"x\ny\",\"q\"\"z\",\n\n\"\"\nlast,",
-]
-
-# Python's reader accepts these (even strict=True for the bare
-# quotes); Ache rejects by documented design: (input, byte offset).
-PY_ACCEPTS_ACHE_REJECTS = [
-    ('a"b,c', 1), ('a"b"c,d', 1), (' "a",b', 1), ('\t"a",b', 1),
-    ('a""b,c', 1), ('a\\"b,c', 2),
-    ('"a"x,b', 3), ('"a" ,b', 3), ('"a"\t,b', 3), ('""a', 2),
-    ('"a" "b"', 3), ('"a""b"x', 6),
-]
-
-# Invalid inputs: (input, expected Ache byte offset). Python
-# strict=True rejects these too.
-INVALID = [
-    ('"a', 2), ('a,"b\nc', 6), ('"a""', 4), ('"""', 3),
-    ('"', 1), ('",', 2), ('"""""', 5), ('ok,row\n"bad', 11), ('"a\r\nb', 5),
-]
-
-def run_driver(text):
-    p = subprocess.run([DRIVER], input=text.encode("utf-8"),
-                       capture_output=True, timeout=30)
-    assert p.returncode == 0, (text, p.returncode, p.stderr)
-    out = p.stdout.decode("utf-8")
-    # print() adds exactly one trailing newline after stringify.
-    assert out.endswith("\n"), (text, out)
-    return out[:-1]
-
-fails = 0
-for text in VALID:
-    out = run_driver(text)
-    if out.startswith("ERR"):
-        print("FAIL valid rejected:", repr(text), out); fails += 1
-        continue
-    want = list(csv.reader(io.StringIO(text, newline="")))
-    got = list(csv.reader(io.StringIO(out, newline="")))
-    if want != got:
-        print("FAIL semantic:", repr(text), want, got); fails += 1
-    buf = io.StringIO(newline="")
-    csv.writer(buf).writerows(want)
-    if buf.getvalue() != out:
-        print("FAIL writer bytes:", repr(text),
-              repr(buf.getvalue()), repr(out)); fails += 1
-    # Idempotence: stringify(parse(stringify(parse(x)))) is stable.
-    if run_driver(out) != out:
-        print("FAIL not idempotent:", repr(text), repr(out))
-        fails += 1
-
-for text, offset in PY_ACCEPTS_ACHE_REJECTS:
-    out = run_driver(text)
-    if not out.startswith("ERR %d " % offset):
-        print("FAIL whitelist reject:", repr(text), out,
-              "want offset", offset); fails += 1
-
-for text, offset in INVALID:
-    try:
-        list(csv.reader(io.StringIO(text, newline=""), strict=True))
-        print("FAIL corpus bug, Python strict accepts:", repr(text))
-        fails += 1
-    except Exception:
-        pass
-    out = run_driver(text)
-    if not out.startswith("ERR %d " % offset):
-        print("FAIL invalid:", repr(text), out, "want offset", offset)
-        fails += 1
-
-total = len(VALID) + len(PY_ACCEPTS_ACHE_REJECTS) + len(INVALID)
-print("csv differential: %d cases, %d failures" % (total, fails))
-sys.exit(1 if fails else 0)
-PYEOF
+# The oracle is tests/csvoracle.ache: pinned csv.writer
+# vectors plus the hand-pinned divergences and error
+# offsets, compared against the driver above case by
+# case. proc_run postdates the seed, so it is built with
+# the unified compiler, like tests/run.ache.
+"$T/ache-unified" build --target linux-x86_64 \
+    tests/csvoracle.ache -o "$T/ache-csvoracle" \
+    || { echo "FAIL tests/csvoracle.ache build"; exit 1; }
+$TO "$T/ache-csvoracle" "$T/ache-csv-driver" "$T" \
+    || { echo "FAIL csv differential"; exit 1; }
 # std/builder.ache is pure Ache with no main of its own; use is by
 # concatenation, so the drivers below are builder.ache plus a main.
 # The API driver pins handle/sentinel/clear/reset behavior and that
