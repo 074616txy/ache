@@ -1853,7 +1853,8 @@ for spec in \
   "error 1:9: Option needs a payload type, write 'Option[int]'|fn f(x: Option) -> int { return 1 } fn main() { print(1) }" \
   "error 1:9: Result needs value and error types, write 'Result[int,string]'|fn f(x: Result) -> int { return 1 } fn main() { print(1) }" \
   "error 1:9: chan needs an element type, write 'chan[int]'|fn f(x: chan) -> int { return 1 } fn main() { print(1) }" \
-  "error 1:9: Future needs a result type, write 'Future[int]'|fn f(x: Future) -> int { return 1 } fn main() { print(1) }"; do
+  "error 1:9: Future needs a result type, write 'Future[int]'|fn f(x: Future) -> int { return 1 } fn main() { print(1) }" \
+  "error 1:43: Box needs type arguments, write 'Box[int]'|struct Box[T] { v: T } fn main() { let b: Box = Box(1); print(b.v) }"; do
     want=${spec%%|*}; src=${spec#*|}
     printf '%s\n' "$src" > "$T/ache-barehead-bad.ache"
     rc=0; "$SEED" check "$T/ache-barehead-bad.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?

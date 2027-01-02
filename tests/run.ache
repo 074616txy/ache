@@ -1961,7 +1961,8 @@ fn check_diff_defined_names() {
         "fn main() { let x = 1\n print(x.y) }\n",
         "fn main() { let xs = [1]\n"
             + " print(match xs { _ => 1 }) }\n",
-        "fn main() { let m = map_new()\n print(!m) }\n"]
+        "fn main() { let m = map_new()\n print(!m) }\n",
+        "fn side() { print(1) } fn main() { print(!side()) }\n"]
     let wants = [
         "error 1:21: builtin is not a value: 'len'",
         "error 2:21: struct is not a value: 'P'",
@@ -1982,7 +1983,8 @@ fn check_diff_defined_names() {
         "error 2:10: array index must be int 'string'",
         "error 2:10: field access on non-struct value: 'int'",
         "error 2:8: cannot match on this type: '[int]'",
-        "error 2:8: ! needs a bool operand, not 'map[string,int]'"]
+        "error 2:8: ! needs a bool operand, not 'map[string,int]'",
+        "error 1:42: ! needs a bool operand, not 'void'"]
     let mut i = 0
     while i < len(sources) {
         expect_check_diag("defined-name diagnostic "
@@ -4619,6 +4621,20 @@ fn check_diag_golden() {
         "fn grade(score: int) -> string {\n    return match score {\n        100 => \"perfect\",\n        _ => 42\n    }\n}\nfn main() {\n    print(grade(100))\n}\n")
     diag_golden("captureassign", "4:9",
         "fn main() {\n    let mut n = 0\n    let f = |x: int| -> int {\n        n = x\n        return n\n    }\n    print(f(1))\n}\n")
+    diag_golden("baregeneric", "5:12",
+        "struct Box[T] {\n    v: T\n}\nfn main() {\n    let b: Box = Box(1)\n    print(b.v)\n}\n")
+    diag_golden("cannotinfer", "2:9",
+        "fn main() {\n    let o = None\n    print(1)\n}\n")
+    diag_golden("cannotinferglobal", "1:5",
+        "let g = None\nfn main() {\n    print(1)\n}\n")
+    diag_golden("selectduptimeout", "10:9",
+        "fn main() {\n    let c = chan[int](1)\n    select {\n        recv(c) => {\n            print(1)\n        }\n        timeout(5) => {\n            print(2)\n        }\n        timeout(6) => {\n            print(3)\n        }\n    }\n}\n")
+    diag_golden("selectonlydefault", "2:5",
+        "fn main() {\n    select {\n        default => {\n            print(1)\n        }\n    }\n}\n")
+    diag_golden("implparamtype", "8:31",
+        "trait Area {\n    fn scaled(self: Self, k: int) -> int\n}\nstruct Point {\n    x: int\n}\nimpl Area for Point {\n    fn scaled(self: Point, k: string) -> bool {\n        return true\n    }\n}\nfn main() {\n    print(1)\n}\n")
+    diag_golden("implparamcount", "12:8",
+        "trait Area {\n    fn area(self: Self) -> int\n    fn scaled(self: Self, k: int) -> int\n}\nstruct Point {\n    x: int\n}\nimpl Area for Point {\n    fn area(self: Point) -> int {\n        return self.x\n    }\n    fn scaled(self: Point) -> string {\n        return \"s\"\n    }\n}\nfn main() {\n    print(1)\n}\n")
     diag_golden("break", "2:5",
         "fn main() {\n    break\n}\n")
     diag_golden("continue", "2:5",
@@ -6309,11 +6325,11 @@ fn check_proc_corpus() {
     check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
-    if check_diff_count != 836
+    if check_diff_count != 837
     || emit_diff_count != 708 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 836/708")
+            + str(emit_diff_count) + " want 837/708")
     }
 }
 
