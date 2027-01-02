@@ -1640,8 +1640,8 @@ fn native_scalar_kind(s: string) -> int {
     return 0
 }
 
-// Option kinds are 1400 + payload (0 = unknown). Result kinds
-// are 1500 + 10*ok + err. Payloads are scalars, so each piece
+// Option kinds are 200000 + payload (0 = unknown). Result kinds
+// are 210000 + 10*ok + err. Payloads are scalars, so each piece
 // fits in one decimal digit.
 fn native_opt_type(tnode: int) -> int {
     let callee = nchild[tnode]
@@ -1653,7 +1653,7 @@ fn native_opt_type(tnode: int) -> int {
         if a < 0 || nnext[a] >= 0 || nkind[a] != "ident" {
             fail_native("type Option")
         }
-        return 1400 + native_scalar_kind(ntext[a])
+        return 200000 + native_scalar_kind(ntext[a])
     }
     if ntext[callee] == "Result" {
         if a < 0 || nkind[a] != "ident" {
@@ -1663,18 +1663,18 @@ fn native_opt_type(tnode: int) -> int {
         if b < 0 || nnext[b] >= 0 || nkind[b] != "ident" {
             fail_native("type Result")
         }
-        return 1500 + native_scalar_kind(ntext[a]) * 10 + native_scalar_kind(ntext[b])
+        return 210000 + native_scalar_kind(ntext[a]) * 10 + native_scalar_kind(ntext[b])
     }
     fail_native("type " + ntext[callee])
     return 0
 }
 
 fn is_opt_kind(k: int) -> bool {
-    return k >= 1400 && k < 1500
+    return k >= 200000 && k < 210000
 }
 
 fn is_res_kind(k: int) -> bool {
-    return k >= 1500 && k < 1600
+    return k >= 210000 && k < 220000
 }
 
 fn is_optres_kind(k: int) -> bool {
@@ -1682,13 +1682,13 @@ fn is_optres_kind(k: int) -> bool {
 }
 
 fn opt_payload_kind(k: int) -> int {
-    if is_opt_kind(k) { return k - 1400 }
-    if is_res_kind(k) { return ((k - 1500) / 10) }
+    if is_opt_kind(k) { return k - 200000 }
+    if is_res_kind(k) { return ((k - 210000) / 10) }
     return 0
 }
 
 fn res_err_kind(k: int) -> int {
-    if is_res_kind(k) { return (k - 1500) - opt_payload_kind(k) * 10 }
+    if is_res_kind(k) { return (k - 210000) - opt_payload_kind(k) * 10 }
     return 0
 }
 
@@ -3454,12 +3454,12 @@ fn opt_ctor_native(i: int) -> int {
     }
     let slot = save_result()
     if name == "Some" {
-        return construct_opt(1, 1400 + pk, slot, 1)
+        return construct_opt(1, 200000 + pk, slot, 1)
     }
     if name == "Ok" {
-        return construct_opt(1, 1500 + pk * 10, slot, 1)
+        return construct_opt(1, 210000 + pk * 10, slot, 1)
     }
-    return construct_opt(0, 1500 + pk, slot, 1)
+    return construct_opt(0, 210000 + pk, slot, 1)
 }
 
 fn enum_ctor_native(i: int) -> int {
@@ -5378,7 +5378,7 @@ fn expr_native(i: int) -> int {
         return 6
     } else if k == "ident" {
         if s == "None" {
-            return construct_opt(0, 1400, 0, 0)
+            return construct_opt(0, 200000, 0, 0)
         }
         let id = native_find(s)
         if id > 0 {
@@ -5509,7 +5509,7 @@ fn expr_native(i: int) -> int {
         emit_jcc(5, ok)
         emit_mov_load_rbp(rax, q)
         emit_copy_value(cur_ret)
-        emit_epilogue()
+        emit_return_epilogue()
         label_define(ok)
         emit_mov_load_rbp(rax, q)
         emit_mov_load_mem(rax, rax, 8)
@@ -6758,11 +6758,13 @@ fn native_time() {
 }
 
 // Float sift-down: same frame as the int sift, but element
-// order is IEEE compare. A NaN is not >= any value, so an
-// unordered pair does not keep the root in place.
+// order is a total order: IEEE compare with NaN greatest, so
+// NaNs sort last instead of wherever the heap leaves them.
 fn emit_float_ge_jump(label: int) {
     emit_movq_xmm_gp(0, rax)
     emit_movq_xmm_gp(1, rcx)
+    emit_ucomisd(0, 0)
+    emit_jcc(10, label)
     emit_ucomisd(0, 1)
     emit_jcc(3, label)
 }
@@ -8914,6 +8916,7 @@ fn native_io() {
     emit_mov_store_rbp(-32, rax)
     let rb_read = label_new()
     let rb_done = label_new()
+    let rb_too_large = label_new()
     label_define(rb_read)
     emit_mov_load_rbp(rdi, -16)
     emit_mov_load_rbp(rsi, -32)
@@ -8948,7 +8951,7 @@ fn native_io() {
     emit_mov_load_mem(rcx, rax, 0)
     emit_mov_imm32(rax, 16777216)
     emit_cmp_rr(rcx, rax)
-    emit_jcc(15, rb_done)
+    emit_jcc(15, rb_too_large)
     emit_jmp(rb_read)
     label_define(rb_done)
     emit_mov_load_rbp(rax, -56)
@@ -8961,6 +8964,8 @@ fn native_io() {
     label_define(rb_ret)
     emit_mov_load_rbp(rax, -24)
     emit_epilogue()
+    label_define(rb_too_large)
+    emit_exit_naming("read_bytes: input too large (limit 16777216 bytes): ", -8, 2)
     label_define(rb_unopened)
     emit_exit_naming("cannot open ", -8, 2)
     label_define(rb_unreadable)

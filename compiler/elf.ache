@@ -3174,13 +3174,14 @@ fn emit_is_symlink() {
     emit_ret()
 }
 
-// file_mode: permission bits of the path, or -1 if it cannot be stated.
+// file_mode: permission bits of the path (stat, following
+// symlinks like chmod), or -1 if it cannot be stated.
 fn emit_file_mode() {
     let fail = label_new()
     let done = label_new()
     emit_sub_rsp(144)
     emit_lea_mem(rsi, rsp, 0)
-    emit_mov_imm32(rax, 6)
+    emit_mov_imm32(rax, 4)
     emit_syscall()
     emit_test_rr(rax, rax)
     emit_jcc(5, fail)
