@@ -156,6 +156,20 @@ let mut fold_val = [0]
 let mut fold_str = [""]
 let mut fold_out_val = 0
 let mut fold_out_str = ""
+// Accumulator-recursion transform state (see ar_transform_fn
+// near lower_fn_body). The tables are 1-based with a sentinel
+// at index 0 and are reset for every candidate function, so a
+// rejected candidate leaves nothing behind for the next one.
+let mut ar_name = ""
+let mut ar_op = ""
+let mut ar_call = -1
+let mut ar_rec_cond = -1
+let mut ar_last_base = -1
+let mut ar_params = [""]
+let mut ar_terms = [0]
+let mut ar_conds = [0]
+let mut ar_bases = [0]
+let mut ar_nexts = [0]
 // Name indexes over the type tables above, in the same spirit as
 // the function/global indexes: the dense tables keep declaration
 // order and kinds, these only map a name to its table position,
@@ -16745,6 +16759,532 @@ fn discard_dead(fn_label: int) {
     simd_needed = snap_simd
 }
 
+// Accumulator recursion: a linear self-recursive int function
+// whose one recursive result is combined with pure terms by a
+// single associative, commutative operator becomes a loop
+// carrying an accumulator, instead of one call frame per level:
+//
+//   fn f(n: int) -> int {          fn f(n: int) -> int {
+//       if n <= 1 { return 1 }         let mut @acc = 1
+//       return n * f(n - 1)            while !(n <= 1) {
+//   }                                      @acc *= n
+//                                          n = n - 1
+//                                      }
+//                                      if n <= 1 {
+//                                          return @acc * 1
+//                                      }
+//                                      return @acc
+//                                  }
+//
+// The rewrite is an AST rewrite run after checking, so every
+// diagnostic has already fired on the source as written, and
+// the loop then goes through the ordinary statement lowering,
+// register allocation included. It fires only when the whole
+// function is provably in the shape above; anything else is
+// left exactly as it was. The proof obligations, all checked
+// below before any node is touched:
+//
+// - Every parameter and the result are int. Float addition and
+//   multiplication are not associative, and string, bool and
+//   aggregate results have no wrapping algebra to lean on.
+// - The operator is one of + * & | ^, which are associative
+//   and commutative on wrapping int64 values (add and imul in
+//   combine() do not trap on overflow), so folding the terms
+//   into an accumulator on the way down, in any grouping,
+//   gives the value the nested returns would have combined on
+//   the way up. -, /, %, shifts and comparisons are not, and
+//   a recursive result under any other operator, a unary
+//   operator, or a second recursive call rejects the function:
+//   branching recursion keeps its calls.
+// - The body is only base guards and the one recursive return:
+//   if cond { return base } guards (else-if chains and an
+//   if/else whose branches are the base and recursive returns,
+//   either way round, included), then the recursive return.
+//   No let, defer, loop, assignment or other statement, so
+//   nothing runs per level besides the expressions below.
+// - Every guard condition, base, combined term and recursive
+//   argument is a pure, trap-free int or bool expression over
+//   the parameters alone (ar_pure_kind): literals, parameter
+//   reads, wrapping + - * & | ^, comparisons, &&, ||, !, unary
+//   - and ~. A call (side effects, or a second recursion), a
+//   global read (a callee could have written it, and the loop
+//   reads at a different point), an index, field, match or
+//   aggregate (traps, allocation), and /, % and shifts (they
+//   trap: zero divisor, INT_MIN / -1, count outside 0..63) all
+//   reject. With no traps and no side effects anywhere, the
+//   changed evaluation order -- terms fold on the way down
+//   instead of combining on the way up, guard conditions are
+//   re-read once after the loop to pick the base -- is
+//   unobservable, and the guard sequence each iteration is the
+//   one the recursive call would have tested, in order, with
+//   the same short-circuiting.
+// - Recursive arguments are evaluated into temporaries before
+//   any parameter is overwritten (a single parameter needs
+//   none: the assignment reads it before storing), so a step
+//   like f(m, n) swaps exactly as the call would have.
+//
+// What does change, as with the existing tail calls, is the
+// stack: a recursion that would have trapped on stack overflow
+// now loops, and a terminating deep recursion returns its
+// value instead of trapping. That is the point of the
+// transform. Caps on parameters, guards, terms and expression
+// depth keep the analysis itself bounded; past them the
+// function simply keeps its recursive lowering. The
+// accumulator and temporaries take @-names no source identifier
+// can spell, and the parameters are bound mutable in
+// lower_fn_body (nflag bit 4, set only here, after checking)
+// so the loop can step them in place, register homes included.
+
+fn ar_is_param(name: string) -> int {
+    let mut i = 1
+    while i < len(ar_params) {
+        if ar_params[i] == name {
+            return 1 }
+        i += 1
+    }
+    return 0
+}
+
+// The kind of a pure, trap-free expression over the parameters
+// alone: 1 int, 6 bool, 0 anything else. This is stricter
+// than pure_expr above, which still allows the trapping
+// operators and global reads; here either one rejects.
+fn ar_pure_kind(i: int, depth: int) -> int {
+    if i < 0 || depth > 128 {
+        return 0 }
+    let k = nkind[i]
+    if k == "int" {
+        return 1 }
+    if k == "bool" {
+        return 6 }
+    if k == "ident" {
+        return ar_is_param(ntext[i]) }
+    if k == "un" {
+        let ck = ar_pure_kind(nchild[i], depth + 1)
+        if (ntext[i] == "-" || ntext[i] == "~") && ck == 1 {
+            return 1 }
+        if ntext[i] == "!" && ck == 6 {
+            return 6 }
+        return 0
+    }
+    if k == "bin" {
+        let a = nchild[i]
+        if a < 0 || nnext[a] < 0 || nnext[nnext[a]] >= 0 {
+            return 0 }
+        let lk = ar_pure_kind(a, depth + 1)
+        let rk = ar_pure_kind(nnext[a], depth + 1)
+        let op = ntext[i]
+        if lk == 1 && rk == 1 {
+            if op == "+" || op == "-" || op == "*" ||
+               op == "&" || op == "|" || op == "^" {
+                return 1 }
+            if op == "==" || op == "!=" || op == "<" ||
+               op == "<=" || op == ">" || op == ">=" {
+                return 6 }
+            return 0
+        }
+        if lk == 6 && rk == 6 {
+            if op == "&&" || op == "||" ||
+               op == "==" || op == "!=" {
+                return 6 }
+        }
+        return 0
+    }
+    return 0
+}
+
+// One self call with the right arity and pure, trap-free int
+// arguments. The callee is the function's own name and no
+// parameter shadows it (checked in ar_transform_fn), so the
+// call cannot be a builtin, constructor or local instead.
+fn ar_is_self_call(i: int) -> int {
+    if nkind[i] != "call" {
+        return 0 }
+    let callee = nchild[i]
+    if callee < 0 || nkind[callee] != "ident" ||
+       ntext[callee] != ar_name {
+        return 0 }
+    let mut arg_node = nnext[callee]
+    let mut nargs_seen = 0
+    while arg_node >= 0 {
+        if ar_pure_kind(arg_node, 0) != 1 {
+            return 0 }
+        nargs_seen += 1
+        arg_node = nnext[arg_node]
+    }
+    if nargs_seen != len(ar_params) - 1 {
+        return 0 }
+    return 1
+}
+
+// Flatten one associative operator tree: exactly one leaf is
+// the self call, every other leaf is a pure int term. A leaf
+// under any other operator is judged by ar_pure_kind, which
+// rejects it if the self call hides inside it.
+fn ar_collect(i: int, depth: int) -> int {
+    if i < 0 || depth > 64 {
+        return 0 }
+    if nkind[i] == "bin" && ntext[i] == ar_op {
+        let a = nchild[i]
+        if a < 0 || nnext[a] < 0 || nnext[nnext[a]] >= 0 {
+            return 0 }
+        if ar_collect(a, depth + 1) == 0 {
+            return 0 }
+        return ar_collect(nnext[a], depth + 1)
+    }
+    if ar_is_self_call(i) == 1 {
+        if ar_call >= 0 {
+            return 0 }
+        ar_call = i
+        return 1
+    }
+    if ar_pure_kind(i, 0) != 1 {
+        return 0 }
+    if len(ar_terms) > 32 {
+        return 0 }
+    push(ar_terms, i)
+    return 1
+}
+
+// A return of the recursive form: one associative operator
+// over the self call and at least one pure term. On failure
+// the collected state is cleared, so the caller may still
+// judge the same return as a base.
+fn ar_try_rec(stmt: int) -> int {
+    truncate(ar_terms, 1)
+    ar_call = -1
+    ar_op = ""
+    if nkind[stmt] != "return" {
+        return 0 }
+    let e = nchild[stmt]
+    if e < 0 || nkind[e] != "bin" {
+        return 0 }
+    let op = ntext[e]
+    if op != "+" && op != "*" && op != "&" &&
+       op != "|" && op != "^" {
+        return 0 }
+    ar_op = op
+    if ar_collect(e, 0) == 0 || ar_call < 0 ||
+       len(ar_terms) < 2 {
+        truncate(ar_terms, 1)
+        ar_call = -1
+        ar_op = ""
+        return 0
+    }
+    return 1
+}
+
+fn ar_try_base(stmt: int) -> int {
+    if nkind[stmt] != "return" {
+        return 0 }
+    let e = nchild[stmt]
+    if e < 0 || ar_pure_kind(e, 0) != 1 {
+        return 0 }
+    ar_last_base = e
+    return 1
+}
+
+fn ar_single_return(block: int) -> int {
+    if block < 0 || nkind[block] != "block" {
+        return -1 }
+    let stmt = nchild[block]
+    if stmt < 0 || nnext[stmt] >= 0 ||
+       nkind[stmt] != "return" {
+        return -1 }
+    return stmt
+}
+
+fn ar_push_guard(cond: int, base: int) -> int {
+    if len(ar_conds) > 16 {
+        return 0 }
+    push(ar_conds, cond)
+    push(ar_bases, base)
+    return 1
+}
+
+fn ar_node(kind: string, text: string, src: int) -> int {
+    let node = new_node_at(kind, text, nline[src], ncol[src])
+    nfile[node] = nfile[src]
+    return node
+}
+
+fn ar_ident(name: string, src: int) -> int {
+    return ar_node("ident", name, src)
+}
+
+fn ar_bin(op: string, a: int, b: int, src: int) -> int {
+    let node = ar_node("bin", op, src)
+    add_child(node, a)
+    add_child(node, b)
+    nnext[b] = -1
+    return node
+}
+
+fn ar_un(op: string, a: int, src: int) -> int {
+    let node = ar_node("un", op, src)
+    add_child(node, a)
+    nnext[a] = -1
+    return node
+}
+
+// Judge one if statement (an else-if chain is one statement
+// whose else branch is the next if). Returns 1 when it is
+// only base guards and control falls through to the next
+// statement, 2 when it also contains the recursive return and
+// the function is fully described, 3 when the recursive return
+// sits under its condition with no else, so the caller owes
+// one final base return, and 0 to leave the function alone.
+fn ar_walk_if(stmt: int) -> int {
+    let cond = nchild[stmt]
+    if cond < 0 {
+        return 0 }
+    let then_block = nnext[cond]
+    if then_block < 0 {
+        return 0 }
+    let else_node = nnext[then_block]
+    if ar_pure_kind(cond, 0) != 6 {
+        return 0 }
+    let then_ret = ar_single_return(then_block)
+    if then_ret < 0 {
+        return 0 }
+    if ar_try_rec(then_ret) == 1 {
+        if else_node < 0 {
+            ar_rec_cond = cond
+            return 3
+        }
+        let else_ret = ar_single_return(else_node)
+        if else_ret >= 0 && ar_try_base(else_ret) == 1 {
+            if ar_push_guard(ar_un("!", cond, stmt),
+                             ar_last_base) == 1 {
+                return 2 }
+        }
+        return 0
+    }
+    if ar_try_base(then_ret) == 0 {
+        return 0 }
+    if ar_push_guard(cond, ar_last_base) == 0 {
+        return 0 }
+    if else_node < 0 {
+        return 1 }
+    if nkind[else_node] == "if" {
+        return ar_walk_if(else_node) }
+    let else_ret = ar_single_return(else_node)
+    if else_ret >= 0 && ar_try_rec(else_ret) == 1 {
+        return 2 }
+    return 0
+}
+
+// A fresh copy of a pure expression, for the loop condition:
+// the guard conditions are read again after the loop to pick
+// the base, and one node cannot sit in both places, because
+// its nnext link belongs to whichever parent holds it.
+fn ar_clone(i: int, depth: int) -> int {
+    let node = ar_node(nkind[i], ntext[i], i)
+    nflag[node] = nflag[i]
+    if depth <= 128 {
+        let mut child = nchild[i]
+        let mut last = -1
+        while child >= 0 {
+            let copy_node = ar_clone(child, depth + 1)
+            add_child(node, copy_node)
+            last = copy_node
+            child = nnext[child]
+        }
+        if last >= 0 {
+            nnext[last] = -1 }
+    }
+    return node
+}
+
+fn ar_let_mut(name: string, init: int, src: int) -> int {
+    let node = ar_node("let", name, src)
+    nflag[node] = 1
+    add_child(node, init)
+    nnext[init] = -1
+    return node
+}
+
+fn ar_expr_stmt(e: int, src: int) -> int {
+    let node = ar_node("expr", "", src)
+    add_child(node, e)
+    nnext[e] = -1
+    return node
+}
+
+fn ar_return_stmt(e: int, src: int) -> int {
+    let node = ar_node("return", "", src)
+    add_child(node, e)
+    nnext[e] = -1
+    return node
+}
+
+// Build the loop body in place of the old one. The guard,
+// base, term and argument subtrees are reused where they now
+// belong; everything else of the old body is orphaned. Each
+// reused node's nnext is reset by the constructor that adopts
+// it, since it still points at its old sibling.
+fn ar_rewrite(body: int) {
+    truncate(ar_nexts, 1)
+    let mut arg_node = nnext[nchild[ar_call]]
+    while arg_node >= 0 {
+        push(ar_nexts, arg_node)
+        arg_node = nnext[arg_node]
+    }
+    nchild[body] = -1
+    nlast[body] = -1
+    let mut identity = ar_node("int", "0", body)
+    if ar_op == "*" {
+        identity = ar_node("int", "1", body)
+    } else if ar_op == "&" {
+        identity = ar_un("~", ar_node("int", "0", body), body)
+    }
+    add_child(body, ar_let_mut("@acc", identity, body))
+    let loop_block = ar_node("block", "", body)
+    let mut t = 1
+    while t < len(ar_terms) {
+        let step = ar_bin(ar_op + "=", ar_ident("@acc", body),
+                          ar_terms[t], body)
+        add_child(loop_block, ar_expr_stmt(step, body))
+        t += 1
+    }
+    if len(ar_params) == 2 {
+        let step = ar_bin("=", ar_ident(ar_params[1], body),
+                          ar_nexts[1], body)
+        add_child(loop_block, ar_expr_stmt(step, body))
+    } else {
+        let mut j = 1
+        while j < len(ar_params) {
+            let temp = "@next" + str(j)
+            add_child(loop_block,
+                      ar_let_mut(temp, ar_nexts[j], body))
+            j += 1
+        }
+        j = 1
+        while j < len(ar_params) {
+            let temp = "@next" + str(j)
+            let step = ar_bin("=",
+                              ar_ident(ar_params[j], body),
+                              ar_ident(temp, body), body)
+            add_child(loop_block, ar_expr_stmt(step, body))
+            j += 1
+        }
+    }
+    nnext[nlast[loop_block]] = -1
+    // Continue while no guard fires, testing the guards in
+    // their original order with the same short-circuiting:
+    // !(g1) && !(g2) reads g2 only when g1 did not fire.
+    let mut loop_cond = ar_un("!", ar_clone(ar_conds[1], 0),
+                              body)
+    let mut g = 2
+    while g < len(ar_conds) {
+        let neg = ar_un("!", ar_clone(ar_conds[g], 0), body)
+        loop_cond = ar_bin("&&", loop_cond, neg, body)
+        g += 1
+    }
+    let loop_node = ar_node("while", "", body)
+    add_child(loop_node, loop_cond)
+    add_child(loop_node, loop_block)
+    nnext[loop_block] = -1
+    add_child(body, loop_node)
+    g = 1
+    while g < len(ar_conds) {
+        let result = ar_bin(ar_op, ar_ident("@acc", body),
+                            ar_bases[g], body)
+        let then_block = ar_node("block", "", body)
+        add_child(then_block, ar_return_stmt(result, body))
+        nnext[nlast[then_block]] = -1
+        let if_node = ar_node("if", "", body)
+        add_child(if_node, ar_conds[g])
+        add_child(if_node, then_block)
+        nnext[then_block] = -1
+        add_child(body, if_node)
+        g += 1
+    }
+    // Unreachable: the loop only exits through a guard above.
+    // It keeps a return on every path through the body.
+    add_child(body,
+              ar_return_stmt(ar_ident("@acc", body), body))
+    nnext[nlast[body]] = -1
+}
+
+fn ar_transform_fn(i: int) {
+    if nflag[i] % 2 == 1 || has_rt_prefix(ntext[i]) {
+        return }
+    truncate(ar_params, 1)
+    truncate(ar_terms, 1)
+    truncate(ar_conds, 1)
+    truncate(ar_bases, 1)
+    ar_name = ntext[i]
+    ar_op = ""
+    ar_call = -1
+    ar_rec_cond = -1
+    let mut p = nchild[i]
+    let mut ret_int = 0
+    while p >= 0 && nkind[p] == "param" {
+        let type_node = nchild[p]
+        if type_node < 0 || nkind[type_node] != "ident" ||
+           ntext[type_node] != "int" {
+            return }
+        if ntext[p] == "->" {
+            ret_int = 1
+        } else {
+            if ntext[p] == ar_name || len(ar_params) > 16 {
+                return }
+            push(ar_params, ntext[p])
+        }
+        p = nnext[p]
+    }
+    if ret_int == 0 || len(ar_params) < 2 || p < 0 ||
+       nkind[p] != "block" || nnext[p] >= 0 {
+        return }
+    let body = p
+    let mut stmt = nchild[body]
+    let mut done = 0
+    while stmt >= 0 {
+        if done == 1 {
+            return }
+        if nkind[stmt] == "if" {
+            let status = ar_walk_if(stmt)
+            if status == 1 || status == 2 {
+                if status == 2 {
+                    done = 1 }
+                stmt = nnext[stmt]
+            } else if status == 3 {
+                let next_stmt = nnext[stmt]
+                if next_stmt < 0 ||
+                   nkind[next_stmt] != "return" ||
+                   ar_try_base(next_stmt) == 0 {
+                    return }
+                let guard = ar_un("!", ar_rec_cond, stmt)
+                if ar_push_guard(guard, ar_last_base) == 0 {
+                    return }
+                done = 1
+                stmt = nnext[next_stmt]
+            } else {
+                return }
+        } else if nkind[stmt] == "return" {
+            if ar_try_rec(stmt) == 0 {
+                return }
+            done = 1
+            stmt = nnext[stmt]
+        } else {
+            return }
+    }
+    if done == 0 || len(ar_conds) < 2 {
+        return }
+    ar_rewrite(body)
+    nflag[i] += 4
+}
+
+fn ar_transform_program(prog: int) {
+    let mut i = nchild[prog]
+    while i >= 0 {
+        if nkind[i] == "fn" {
+            ar_transform_fn(i) }
+        i = nnext[i]
+    }
+}
+
 fn lower_fn_body(i: int) {
     let id = native_fn(ntext[i])
     label_define(fn_labels[id])
@@ -16806,9 +17346,16 @@ fn lower_fn_body(i: int) {
     }
     p = nchild[i]
     argi = 0
+    // nflag bit 4 marks an accumulator-recursion rewrite: its
+    // loop steps the parameters in place, so they bind mutable
+    // here. Checking already ran on the source, where they were
+    // immutable as written; no other function sets the bit.
+    let mut param_mut = 0
+    if nflag[i] >= 4 { param_mut = 1 }
     while p >= 0 && nkind[p] == "param" {
         if ntext[p] != "->" {
-            native_local(ntext[p], p_kinds[argi], p_slots[argi], 0)
+            native_local(ntext[p], p_kinds[argi], p_slots[argi],
+                         param_mut)
             if p_regs[argi] != 0 {
                 local_regs[live] = p_regs[argi]
                 local_last[live] = p_lasts[argi]
@@ -16842,6 +17389,10 @@ fn lower_program(prog: int) {
     build_name_indexes()
     let entry = native_fn("main")
     mark_reachable(prog)
+    // After collection and reachability, so function tables and
+    // liveness describe the source as written; the rewrite only
+    // replaces bodies with loops over the same parameters.
+    ar_transform_program(prog)
     let init = label_new()
     emit_mov_load_mem(rax, rsp, 0)
     emit_mov_store_rip_add(rax, rt[0], 16)
