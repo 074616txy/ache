@@ -115,8 +115,19 @@ fn slice_lines(text: string, start: string, end: string,
 // after it declares "mut".
 fn decl_at(text: string, i: int) -> string {
     let mut j = -1
+    if starts_at(text, i, "pub ") {
+        return decl_at(text, i + 4)
+    }
     if starts_at(text, i, "fn ") {
         j = i + 3
+    } else if starts_at(text, i, "async fn ") {
+        j = i + 9
+    } else if starts_at(text, i, "struct ") {
+        j = i + 7
+    } else if starts_at(text, i, "enum ") {
+        j = i + 5
+    } else if starts_at(text, i, "trait ") {
+        j = i + 6
     } else if starts_at(text, i, "let mut ") &&
         i + 8 < len(text) &&
         is_ident_start(byte_at(text, i + 8)) {
@@ -190,9 +201,13 @@ fn param_names(text: string) -> map[string, int] {
     let mut pos = 0
     let mut i = 0
     while i < n {
-        if i >= pos && starts_at(text, i, "fn ") &&
-            i + 3 < n && is_ident_start(byte_at(text, i + 3)) {
+        if i >= pos && (starts_at(text, i, "fn ") ||
+            starts_at(text, i, "async fn ")) {
             let mut j = i + 3
+            if starts_at(text, i, "async fn ") {
+                j = i + 9
+            }
+            if j < n && is_ident_start(byte_at(text, j)) {
             while j < n && is_ident_char(byte_at(text, j)) {
                 j += 1
             }
@@ -213,10 +228,63 @@ fn param_names(text: string) -> map[string, int] {
                     pos = k + 1
                 }
             }
+            }
         }
         i = line_end(text, i) + 1
     }
     return set
+}
+
+// An f-string hole is code inside a string literal; the
+// renamer copies strings verbatim, so a hole referencing a
+// chunk name would keep the unprefixed spelling. Refuse
+// f-strings in a chunk until the renamer learns holes.
+fn has_fstring(text: string) -> bool {
+    let n = len(text)
+    let mut i = 0
+    let mut prev = 0
+    while i < n {
+        let c = byte_at(text, i)
+        if c == 47 && i + 1 < n && byte_at(text, i + 1) == 47 {
+            i = line_end(text, i)
+        } else if c == 34 {
+            let mut j = i + 1
+            let mut done = false
+            while j < n && !done {
+                let b = byte_at(text, j)
+                if b == 92 {
+                    j += 2
+                } else if b == 34 {
+                    j += 1
+                    done = true
+                } else {
+                    j += 1
+                }
+            }
+            if j > n {
+                j = n
+            }
+            prev = 34
+            i = j
+        } else if is_ident_start(c) {
+            let mut j = i
+            while j < n && is_ident_char(byte_at(text, j)) {
+                j += 1
+            }
+            if slice(text, i, j) == "f" && prev != 46 &&
+               j < n && byte_at(text, j) == 34 {
+                return true
+            }
+            prev = byte_at(text, j - 1)
+            i = j
+        } else {
+            if!is_space_byte(c) {
+                prev = c
+            }
+            i += 1
+        }
+    }
+    return false
 }
 
 fn sorted_join(names: [string]) -> string {
@@ -234,6 +302,9 @@ fn sorted_join(names: [string]) -> string {
 // shadow.
 fn check_chunk(text: string, target: string,
     parse_names: map[string, int]) -> map[string, int] {
+    if has_fstring(text) {
+        die(target + ": f-string in driver chunk")
+    }
     let names = decl_names(text)
     let mut seen = map_new()
     for name in names {
