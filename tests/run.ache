@@ -726,6 +726,231 @@ fn check_cli_contract() {
     print("PASS cli contract (proc_run)")
 }
 
+// check_diff audit (run.sh at the time of porting): 622
+// mentions = 1 definition (line 937) + 1 comment (982) +
+// 620 call sites. By argument: 328 on the shared reject
+// file ($T/ache-reject.ache, rewritten by each reject()),
+// 271 on a named $T fixture, 10 with a loop variable in
+// the $T name, 3 on a $f loop variable (the examples/
+// compiler glob, the neg list, the shadow list), 7 on a
+// checked-in examples/ file, and 1 on "$1" inside the
+// deep_reject helper. Call sites undercount executions:
+// the glob, list and helper sites each expand to many
+// files.
+//
+// Ported here: the last 37 call sites (run.sh lines
+// 16646-16903, the array-search through bitwise2
+// regression blocks): 11 named fixtures and 26 reject
+// fixtures, sources verbatim and in order. The shell
+// originals stay authoritative; this is a shadow.
+//
+// Remaining 583 call sites, by blocker: 302 reject-file
+// sites are mechanical (the source sits in the preceding
+// reject() call) but belong to earlier sections; 260
+// named-$T sites need their fixture generation ported
+// with them (printf/heredoc/awk/cat earlier in the file,
+// often reused or mutated between checks and interleaved
+// with build/run/emit_diff assertions; 15 are std/*
+// drivers built by concatenating a std file with a main,
+// 2 are module-test entries needing sibling files); the
+// 10 var-in-name, 3 $f and 1 helper sites need their
+// loop/helper fixture generation; the 7 examples sites
+// are checked in and easy, but also earlier-section.
+fn check_checker_agrees(label: string, path: string,
+    self_bin: string, want_reject: bool) {
+    let seed_rc = seed_run("check-diff seed " + label,
+        ["check", path], "checkdiff-seed.log")
+    let self_rc = run_child([self_bin, path],
+        scratch + "/checkdiff-self.log",
+        scratch + "/checkdiff-self.log.err", root)
+    // Equal is not enough: both sides crashing, hanging
+    // or missing identically must not pass. The fixture
+    // exists, so only 0 (accept) and 1 (reject) are
+    // clean; reject fixtures must be exactly 1, as the
+    // shell reject() already asserted before check_diff.
+    if seed_rc > 1 {
+        fail("FAIL check-diff " + label + " seed rc="
+            + str(seed_rc))
+    }
+    if want_reject && seed_rc != 1 {
+        fail("FAIL check-diff " + label
+            + " reject accepted")
+    }
+    if self_rc != seed_rc {
+        fail("FAIL check-diff " + label + " rc seed="
+            + str(seed_rc) + " self=" + str(self_rc))
+    }
+    if read_file(scratch + "/checkdiff-seed.log")
+        != read_file(scratch + "/checkdiff-self.log") {
+        fail("FAIL check-diff " + label + " stdout")
+    }
+    if read_file(scratch + "/checkdiff-seed.log.err")
+        != read_file(scratch + "/checkdiff-self.log.err") {
+        fail("FAIL check-diff " + label + " stderr")
+    }
+}
+
+fn check_check_diff_tail() {
+    let self_bin = scratch + "/ache-check"
+    let brc = seed_run("build compiler/check.ache",
+        ["build", "compiler/check.ache", "-o", self_bin],
+        "checkdiff-build.log")
+    expect_rc("build compiler/check.ache", 0, brc)
+    let labels = [
+        "arrsearch",
+        "contains int array string value",
+        "index_of string array int value",
+        "count int haystack",
+        "last_index_of array arity",
+        "clampsign",
+        "clamp arity",
+        "clamp mixed types",
+        "clamp string",
+        "signum string",
+        "signum arity",
+        "pow_int float base",
+        "pow_int arity",
+        "capitalize int arg",
+        "is_alnum string arg",
+        "clamp redefinition",
+        "signum redefinition",
+        "pow_int redefinition",
+        "capitalize redefinition",
+        "is_alnum redefinition",
+        "trimsides",
+        "trim_start int arg",
+        "trim_end arity",
+        "trim_start redefinition",
+        "cmppromo",
+        "cmppromoneg",
+        "roundtrunc",
+        "round int arg",
+        "trunc arity",
+        "lines",
+        "lines int arg",
+        "lines arity",
+        "lines redefinition",
+        "cmpbit",
+        "cmpshl64",
+        "cmpbitfloat",
+        "cmpbitstr"
+    ]
+    let sources = [
+        "fn main() { let xs = [10, 20, 30, 20]; print(contains(xs, 20)); " +
+            "print(contains(xs, 99)); print(index_of(xs, 20)); " +
+            "print(last_index_of(xs, 20)); print(index_of(xs, 99)); " +
+            "print(last_index_of(xs, 99)); print(count(xs, 20)); " +
+            "print(count(xs, 99)); let ws = [\"ab\", \"cd\", \"ab\"]; " +
+            "print(contains(ws, \"a\" + \"b\")); print(index_of(ws, \"cd\")); " +
+            "print(last_index_of(ws, \"ab\")); print(count(ws, \"ab\")); " +
+            "print(contains(ws, \"zz\")); let mut empty = split(\"\", \",\"); " +
+            "print(contains(empty, \"x\")); print(index_of(empty, \"x\")); " +
+            "print(count(empty, \"x\")); print(contains(\"hello\", \"ell\")); " +
+            "print(index_of(\"hello\", \"l\")) }\n",
+        "fn main() { let xs = [1, 2]; print(contains(xs, \"a\")) }\n",
+        "fn main() { let ws = [\"a\"]; print(index_of(ws, 1)) }\n",
+        "fn main() { print(count(1, 2)) }\n",
+        "fn main() { let xs = [1]; print(last_index_of(xs)) }\n",
+        "fn main() { print(clamp(5, 1, 3)); print(clamp(-5, 1, 3)); " +
+            "print(clamp(2, 1, 3)); print(clamp(2.5, 0.0, 2.0)); " +
+            "print(clamp(-1.5, 0.0, 2.0)); print(clamp(1.5, 0.0, 2.0)); " +
+            "let nan = 0.0 / 0.0; " +
+            "print(clamp(nan, 0.0, 1.0) != clamp(nan, 0.0, 1.0)); " +
+            "print(clamp(0.5, nan, 1.0) != clamp(0.5, nan, 1.0)); " +
+            "print(clamp(0.5, 0.0, nan) != clamp(0.5, 0.0, nan)); " +
+            "print(str_float(clamp(-0.0, 0.0, 1.0))); " +
+            "print(str_float(clamp(0.0, -1.0, -0.0))); print(signum(-7)); " +
+            "print(signum(0)); print(signum(7)); print(signum(-2.5)); " +
+            "print(signum(0.0)); print(signum(-0.0)); print(signum(2.5)); " +
+            "print(pow_int(2, 10)); print(pow_int(2, 0)); print(pow_int(0, 0)); " +
+            "print(pow_int(0, 5)); print(pow_int(-2, 3)); print(pow_int(-2, 62)); " +
+            "print(pow_int(-2, 63)); print(pow_int(10, 18)); " +
+            "print(pow_int(1, 9223372036854775807)); " +
+            "print(pow_int(-1, 9223372036854775807)); print(capitalize(\"hello\")); " +
+            "print(capitalize(\"hELLO\")); print(capitalize(\"Hello\")); " +
+            "print(len(capitalize(\"\"))); print(capitalize(\"9lives\")); " +
+            "print(capitalize(\" hello\")); print(is_alnum(48)); print(is_alnum(57)); " +
+            "print(is_alnum(65)); print(is_alnum(122)); print(is_alnum(95)); " +
+            "print(is_alnum(32)); print(is_alnum(-1)); print(is_alnum(200)) }\n",
+        "fn main() { print(clamp(1, 2)) }\n",
+        "fn main() { print(clamp(1, 0, 2.0)) }\n",
+        "fn main() { print(clamp(\"a\", \"b\", \"c\")) }\n",
+        "fn main() { print(signum(\"x\")) }\n",
+        "fn main() { print(signum(1, 2)) }\n",
+        "fn main() { print(pow_int(2.0, 3)) }\n",
+        "fn main() { print(pow_int(2)) }\n",
+        "fn main() { print(capitalize(1)) }\n",
+        "fn main() { print(is_alnum(\"a\")) }\n",
+        "fn clamp(x: int, lo: int, hi: int) -> int { return x } fn main() { }\n",
+        "fn signum(x: int) -> int { return x } fn main() { }\n",
+        "fn pow_int(a: int, b: int) -> int { return a } fn main() { }\n",
+        "fn capitalize(s: string) -> string { return s } fn main() { }\n",
+        "fn is_alnum(c: int) -> bool { return true } fn main() { }\n",
+        "fn main() { print(\"[\" + trim_start(\"  hi  \") + \"]\"); " +
+            "print(\"[\" + trim_end(\"  hi  \") + \"]\"); " +
+            "print(\"[\" + trim_start(\"\\t\\n hi x\") + \"]\"); " +
+            "print(\"[\" + trim_end(\"\\t hi \\n\\r\") + \"]\"); " +
+            "print(len(trim_start(\"   \"))); print(len(trim_end(\"   \"))); " +
+            "print(\"[\" + trim_start(\"\") + \"]\"); print(\"[\" + trim_end(\"x\") + \"]\"); " +
+            "print(trim_start(trim_end(\"  hi  \"))) }\n",
+        "fn main() { print(trim_start(1)) }\n",
+        "fn main() { print(trim_end(\"a\", \"b\")) }\n",
+        "fn trim_start(s: string) -> string { return s } fn main() { }\n",
+        "struct G { f: float }\nlet mut g = G(1.5)\nlet mut gf = 0.5\n" +
+            "fn bump() -> int { g.f = 99.5; return 2 }\nfn main() { let mut f = 1.5; " +
+            "f += 1; print(f); print(f -= 1); f *= 3; print(f); f /= 3; print(f); " +
+            "gf += 2; print(gf); g.f += bump(); print(g.f) }\n",
+        "fn main() { let mut x = 1; x += 1.5; print(x) }\n",
+        "fn main() { print(round(2.5)); print(round(-2.5)); print(round(2.4)); " +
+            "print(round(-2.6)); print(round(0.5)); print(round(-0.5)); " +
+            "print(round(-0.4)); print(round(0.49999999999999994)); " +
+            "print(round(-0.49999999999999994)); print(trunc(1.9)); " +
+            "print(trunc(-1.9)); print(trunc(-0.5)); print(trunc(0.5)); " +
+            "print(trunc(-0.0)); " +
+            "print(round(4503599627370495.5) == 4503599627370496.0); " +
+            "print(round(-4503599627370495.5) == -4503599627370496.0); " +
+            "print(trunc(parse_float(\"1e308\"))); print(is_nan(round(0.0 / 0.0))); " +
+            "print(is_inf(trunc(parse_float(\"inf\")))); " +
+            "print(round(parse_float(\"5e-324\"))); " +
+            "print(round(parse_float(\"-5e-324\"))) }\n",
+        "fn main() { print(round(1)) }\n",
+        "fn main() { print(trunc(1.0, 2.0)) }\n",
+        "fn main() { print(join(lines(\"a\\nb\\nc\"), \"|\")); " +
+            "print(join(lines(\"a\\nb\\n\"), \"|\")); print(len(lines(\"\"))); " +
+            "print(len(lines(\"\\n\"))); print(join(lines(\"a\\n\\n\"), \"|\")); " +
+            "print(join(lines(\"a\\r\\nb\\r\\n\"), \"|\")); print(len(lines(\"a\\rb\"))); " +
+            "print(byte_at(lines(\"a\\rb\")[0], 1)); print(join(lines(\"solo\"), \"|\")); " +
+            "print(len(lines(\"a\\r\"))); print(lines(\"x\\ny\")[1]) }\n",
+        "fn main() { print(len(lines(1))) }\n",
+        "fn main() { print(len(lines(\"a\", \"b\"))) }\n",
+        "fn lines(s: string) -> int { return 1 } fn main() { }\n",
+        "struct G { s: int }\nlet mut g = G(29)\nlet mut n = 0\n" +
+            "fn idx() -> int { n = n + 1; return n }\nfn bump() -> int { g.s = 99; " +
+            "return 1 }\nfn main() { let mut x = 12; x &= 10; print(x); x |= 3; " +
+            "print(x); x ^= 5; print(x); print(x <<= 2); x >>= 3; print(x); " +
+            "let mut y = 0 - 8; y >>= 2; print(y); let mut z = 1; z <<= 63; " +
+            "print(z); g.s &= 12; print(g.s); g.s <<= bump(); print(g.s); " +
+            "let mut xs = [10, 23, 30]; xs[idx()] &= 12; print(xs[0]); print(xs[1]); " +
+            "print(xs[2]); print(n); xs[0] <<= 2; print(xs[0]); xs[2] >>= 2; " +
+            "print(xs[2]); xs[1] |= 8; print(xs[1]); xs[1] ^= 15; print(xs[1]) }\n",
+        "fn main() { let mut x = 1; x <<= 64; print(x) }\n",
+        "fn main() { let mut f = 5.5; f &= 2.5; print(f) }\n",
+        "fn main() { let mut s = \"a\"; s <<= \"b\" }\n"
+    ]
+    // 1 where the shell site was reject() + check_diff,
+    // 0 where it was a named fixture + check_diff.
+    let rejects = [0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0]
+    let path = scratch + "/checkdiff-tail.ache"
+    let mut i = 0
+    while i < len(labels) {
+        write_file(path, sources[i])
+        check_checker_agrees(labels[i], path, self_bin,
+            rejects[i] == 1)
+        i += 1
+    }
+    print("PASS check_diff tail corpus (proc_run)")
+}
+
 fn check_proc_corpus() {
     if seed == "" {
         seed = join_path("bootstrap/ache-linux-x86_64")
@@ -741,6 +966,7 @@ fn check_proc_corpus() {
     check_pack_roundtrip()
     check_reject_corpus()
     check_accept_corpus()
+    check_check_diff_tail()
     check_cli_contract()
 }
 
