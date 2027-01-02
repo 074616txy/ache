@@ -15693,6 +15693,15 @@ else {
 return;
 }
 }
+if (((((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_a)), "ident") == 0) && (strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_b)), "ident") == 0)) && ache_u_name_is_var(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_a)))) && ache_u_name_is_var(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_b))))) {
+int64_t ache_v_reg_lid = ache_u_native_find(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_a))); (void)ache_v_reg_lid;
+int64_t ache_v_reg_rid = ache_u_native_find(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_b))); (void)ache_v_reg_rid;
+if (((((((ache_v_reg_lid > 0LL) && (ache_v_reg_rid > 0LL)) && (ache_arr_get(ache_v_local_regs, ache_v_reg_lid) != 0LL)) && (ache_arr_get(ache_v_local_regs, ache_v_reg_rid) != 0LL)) && (ache_u_ident_kind(ache_v_reg_lid) == 1LL)) && (ache_u_ident_kind(ache_v_reg_rid) == 1LL))) {
+(void)(({ int64_t _a0 = ache_arr_get(ache_v_local_regs, ache_v_reg_lid); int64_t _a1 = ache_arr_get(ache_v_local_regs, ache_v_reg_rid); ache_u_emit_cmp_rr(_a0, _a1); }));
+(void)(({ int64_t _a0 = ache_u_branch_cc(ache_v_op, ache_v_sense); int64_t _a1 = ache_v_label; ache_u_emit_jcc(_a0, _a1); }));
+return;
+}
+}
 int64_t ache_v_left = ache_u_expr_native(ache_v_a); (void)ache_v_left;
 if (((ache_v_left >= 100000LL) && ((strcmp(ache_v_op, "==") == 0) || (strcmp(ache_v_op, "!=") == 0)))) {
 (void)(ache_u_emit_copy_value(ache_v_left));
