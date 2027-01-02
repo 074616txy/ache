@@ -507,6 +507,47 @@ EOF
         check_run "$t probe-deep100k" "$T/probe-deep100k$ext" 0 \
             "$T/want-deep100k.out" "$T/want.err"
         echo "PASS $t execution (deep recursion 100000, stack reserve)"
+
+        # proc_run on real Windows: PATH search with the
+        # .exe retry, exit codes, not-found, env override
+        # and empty base, stdout redirect to a file the
+        # parent then prints through a second child, and
+        # a timeout that must return 124 quickly instead
+        # of waiting out the child's sleep. Redirect and
+        # cwd paths are relative to the probe's cwd, so
+        # the probe runs from the scratch dir.
+        cat > "$T/probe-win-proc.ache" <<'EOF'
+fn main() -> int {
+    print(proc_run(["cmd", "/c", "echo hi-from-child"],
+        "", "", "", "", [], 0, 0))
+    print(proc_run(["cmd.exe", "/c", "exit 7"],
+        "", "", "", "", [], 0, 0))
+    print(proc_run(["no-such-program-xyz"],
+        "", "", "", "", [], 0, 0))
+    print(proc_run([], "", "", "", "", [], 0, 0))
+    print(proc_run(["cmd.exe", "/c", "echo [%ACHE_T%]"],
+        "", "", "", "", ["ACHE_T=hello"], 0, 0))
+    print(proc_run(["cmd.exe", "/c", "echo [%ACHE_T%]"],
+        "", "proc-cap.txt", "", "",
+        ["PATH=C:\\WINDOWS\\system32", "ACHE_T=only"],
+        0, 1))
+    print(proc_run(["cmd.exe", "/c", "type proc-cap.txt"],
+        "", "", "", "", [], 0, 0))
+    print(proc_run(["cmd.exe", "/c", "echo gone"],
+        "", "/dev/null", "/dev/null", "", [], 0, 0))
+    print(proc_run(["cmd.exe", "/c", "ping -n 6 127.0.0.1"],
+        "", "/dev/null", "/dev/null", "", [], 300, 0))
+    return 0
+}
+EOF
+        $TO "$ACHE" build --target "$t" \
+            "$T/probe-win-proc.ache" -o "$T/probe-win-proc$ext"
+        printf 'hi-from-child\n0\n7\n127\n127\n[hello]\n0\n0\n[only]\n0\n0\n124\n' \
+            > "$T/want-win-proc.out"
+        (cd "$T" && check_run "$t probe-win-proc" \
+            "$T/probe-win-proc$ext" 0 \
+            "$T/want-win-proc.out" "$T/want.err")
+        echo "PASS $t execution (proc_run PATH, exit, env, redirect, timeout)"
     fi
 done
 
