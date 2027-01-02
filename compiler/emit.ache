@@ -11451,11 +11451,11 @@ fn gen_stmt(idx: int) {
             w("; ")
             gen_free_snaps()
             if gen_in_main != 0 && gen_has_async != 0 {
-                w(";\nache_sched_drain();\nreturn ache_finish();\n")
+                w("\nache_sched_drain();\nreturn ache_finish();\n")
             } else if gen_in_main != 0 {
-                w("; return ache_finish();\n")
+                w("return ache_finish();\n")
             } else {
-                w("; return;\n")
+                w("return;\n")
             }
         } else if nchild[idx] < 0 {
             if gen_in_main != 0 {
