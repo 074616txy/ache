@@ -1052,6 +1052,57 @@ fn check_fmt_corpus() {
     pass("PASS fmt corpus idempotence and AST preservation")
 }
 
+// Standard stream aliases, migrated from tests/run.sh:
+// a standard-stream alias is the stream: /proc/self/fd/1
+// or /dev/./stdout must not reopen (and truncate) the
+// redirected output file behind print's back. Identity
+// is dev+inode. proc_run opens the output path as the
+// child's fd 1, the same redirection scenario as shell.
+// lines() yields no trailing empty line, so the output
+// is 2002 lines and CLOBBER is second to last; the last
+// line (the write_file result) is not asserted, as in
+// shell.
+fn check_std_alias() {
+    let src = write_scratch("ache-std-alias.ache",
+        "fn main() -> int {\n"
+        + "    let mut i = 0\n"
+        + "    while i < 2000 {\n"
+        + "        print(\"before-line-padding-padding\")\n"
+        + "        i = i + 1\n"
+        + "    }\n"
+        + "    let ok = write_file(\"/dev/./stdout\","
+        + " \"CLOBBER\\n\")\n"
+        + "    print(ok)\n"
+        + "    return 0\n"
+        + "}\n")
+    let bin = scratch_path("ache-std-alias")
+    expect_seed("build std alias probe",
+        ["build", src, "-o", bin], "std-alias-build.log", 0)
+    let out = scratch_path("ache-std-alias.out")
+    expect_child("std alias probe", [bin], out, root, 0)
+    let got = lines(read_file(out))
+    let mut before = 0
+    let mut clobber = 0
+    for line in got {
+        if contains(line, "before-line") {
+            before += 1
+        }
+        if contains(line, "CLOBBER") {
+            clobber += 1
+        }
+    }
+    if before != 2000 {
+        fail("FAIL std alias truncated stdout")
+    }
+    if clobber != 1 {
+        fail("FAIL std alias write lost")
+    }
+    if len(got) != 2002 || got[2000] != "CLOBBER" {
+        fail("FAIL std alias write out of order")
+    }
+    pass("PASS standard stream aliases keep program order")
+}
+
 fn check_pack_roundtrip() {
     let pack = scratch_path("fib.acheb")
     expect_seed("pack examples/fib",
@@ -6689,6 +6740,7 @@ fn check_proc_corpus() {
     check_fixtures()
     check_fmt_fixtures()
     check_fmt_corpus()
+    check_std_alias()
     check_pack_roundtrip()
     check_reject_corpus()
     check_accept_corpus()
@@ -6747,9 +6799,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 55 {
+    if pass_count != 56 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 55")
+            + " want 56")
     }
     print("PASS tests/run.ache shadow checks")
 }

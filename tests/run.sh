@@ -13754,27 +13754,8 @@ cmp "$T/ache-fib.acheb" "$T/ache-fib2.acheb" || { echo "FAIL pack determinism"; 
     || { echo "FAIL tests/acheb-fuzz.ache build"; exit 1; }
 $TO "$T/ache-acheb-fuzz" "$SEED" "$T/ache-fib.acheb" "$T/ache-ctxok.acheb"
 echo "PASS acheb fuzz"
-# A standard-stream alias is the stream: /proc/self/fd/1 or
-# /dev/./stdout must not reopen (and truncate) the redirected
-# output file behind print's back. Identity is dev+inode.
-cat > $T/ache-std-alias.ache <<'EOF'
-fn main() -> int {
-    let mut i = 0
-    while i < 2000 {
-        print("before-line-padding-padding")
-        i = i + 1
-    }
-    let ok = write_file("/dev/./stdout", "CLOBBER\n")
-    print(ok)
-    return 0
-}
-EOF
-"$SEED" build $T/ache-std-alias.ache -o $T/ache-std-alias
-$T/ache-std-alias > $T/ache-std-alias.out
-[ "$(grep -c 'before-line' $T/ache-std-alias.out)" -eq 2000 ] || { echo "FAIL std alias truncated stdout"; exit 1; }
-[ "$(grep -c 'CLOBBER' $T/ache-std-alias.out)" -eq 1 ] || { echo "FAIL std alias write lost"; exit 1; }
-[ "$(tail -2 $T/ache-std-alias.out | head -1)" = "CLOBBER" ] || { echo "FAIL std alias write out of order"; tail -3 $T/ache-std-alias.out; exit 1; }
-echo "PASS standard stream aliases keep program order"
+# Standard stream alias check moved to tests/run.ache
+# (check_std_alias).
 
 # C sanitizer rebuilds of the seed are gone with the C sources.
 echo "SKIP sanitizer: C seed sources are gone"
