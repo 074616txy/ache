@@ -18,7 +18,11 @@ dependencies. Path and `file://` dependencies work offline.
 
 ## Quickstart
 
+Build the seed checker first (from the repository root), or
+point `ACHE_BIN` at an existing `ache` binary:
+
 ```sh
+cc -O2 -Wall -Wextra -Werror -o seed/ache seed/ache.c seed/native_build.c
 tools/ache-pkg init myapp
 cd myapp
 # edit ache.toml to add dependencies, then:

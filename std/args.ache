@@ -570,8 +570,13 @@ fn args_add_positional(tok: string, index: int) -> int {
 }
 
 fn args_feed_at(tok: string, index: int) -> int {
-    if args_state_err_kind != 0 {
+    if args_state_err_kind != 0 && args_state_err_kind != 7 {
         return 2
+    }
+    if args_state_err_kind == 7 {
+        // A programmer error (bad registration or getter) is
+        // reported where it happened; it must not poison parsing.
+        args_state_err_kind = 0
     }
     if args_state_terminal != 0 {
         return args_state_terminal
@@ -697,7 +702,7 @@ fn args_feed(tok: string) -> int {
 }
 
 fn args_finish() -> int {
-    if args_state_err_kind != 0 {
+    if args_state_err_kind != 0 && args_state_err_kind != 7 {
         return 2
     }
     if args_state_terminal != 0 {

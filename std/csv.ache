@@ -138,6 +138,11 @@ fn csv_begin_row(doc: int) -> bool {
     if csv_doc_first[doc] + csv_doc_rows[doc] != len(csv_row_count) {
         return false
     }
+    if doc != len(csv_doc_rows) - 1 {
+        // An empty newer document does not break contiguity, but
+        // growing this one would strand it forever.
+        return false
+    }
     push(csv_row_first, len(csv_fields))
     push(csv_row_count, 0)
     csv_doc_rows[doc] = csv_doc_rows[doc] + 1
