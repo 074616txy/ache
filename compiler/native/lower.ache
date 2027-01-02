@@ -5169,7 +5169,7 @@ fn simd_try(i: int) -> int {
                 emit_alu_imm32(5, rsi, start)
             }
             load_ident(rdx, s_id)
-            emit_call(rt[125])
+            emit_call(rt[133])
             store_ident(s_id)
             simd_needed = 1
             return 1
@@ -5195,7 +5195,7 @@ fn simd_try(i: int) -> int {
             emit_mov_load_mem(rsi, rax, 16)
             emit_mov_load_mem(rcx, rax, 0)
             load_ident(r8, s_id)
-            emit_call(rt[126])
+            emit_call(rt[134])
             store_ident(s_id)
             simd_needed = 1
             return 1
@@ -5212,7 +5212,7 @@ fn simd_try(i: int) -> int {
         emit_mov_load_mem(rdi, rax, 16)
         emit_mov_load_mem(rsi, rax, 0)
         load_ident(rdx, s_id)
-        emit_call(rt[125])
+        emit_call(rt[133])
         store_ident(s_id)
         simd_needed = 1
         return 1
@@ -9858,7 +9858,7 @@ fn emit_test_imm32(reg: int, imm: int) {
 }
 
 fn native_simd_detect() {
-    label_define(rt[127])
+    label_define(rt[132])
     emit_mov_load_rip_add(rax, rt[0], simd_cache_off)
     emit_test_rr(rax, rax)
     let cached = label_new()
@@ -10010,7 +10010,7 @@ fn emit_dot2_xmm(acc: int) {
 }
 
 fn native_simd_sum() {
-    label_define(rt[125])
+    label_define(rt[133])
     emit_mov_rr(rax, rdx)
     let scalar = label_new()
     let done = label_new()
@@ -10019,7 +10019,7 @@ fn native_simd_sum() {
     emit_alu_imm32(7, rsi, 8)
     emit_jcc(12, scalar)
     emit_push(rax)
-    emit_call(rt[127])
+    emit_call(rt[132])
     emit_mov_rr(rcx, rax)
     emit_pop(rax)
     emit_alu_imm32(7, rcx, 3)
@@ -10094,13 +10094,13 @@ fn native_simd_sum() {
 }
 
 fn native_simd_dot() {
-    label_define(rt[126])
+    label_define(rt[134])
     emit_cmp_rr(rcx, rdx)
     let ok = label_new()
     emit_jcc(13, ok)
     emit_mov_rr(rdi, rcx)
     emit_mov_rr(rsi, rcx)
-    emit_jmp(rt[89])
+    emit_jmp(rt[127])
     label_define(ok)
     emit_mov_rr(rax, r8)
     let scalar = label_new()
@@ -10110,7 +10110,7 @@ fn native_simd_dot() {
     emit_alu_imm32(7, rdx, 4)
     emit_jcc(12, scalar)
     emit_push(rax)
-    emit_call(rt[127])
+    emit_call(rt[132])
     emit_mov_rr(rcx, rax)
     emit_pop(rax)
     emit_alu_imm32(7, rcx, 3)
