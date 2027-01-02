@@ -1112,6 +1112,23 @@ def main():
         ("if __name__ == \"__main__\":\n"
          "    x = 1\n"
          "    x = \"hi\"\n", "type-change"),
+        # module order: Python binds names top to bottom and
+        # the main guard runs where it stands; Ache hoists, so
+        # a use before its definition must refuse, not convert
+        # a NameError into a working program
+        ("x = y + 1\n"
+         "y = 2\n", "unsupported-order"),
+        ("x = f()\n"
+         "def f() -> int:\n"
+         "    return 3\n", "unsupported-order"),
+        ("def f() -> int:\n"
+         "    return x\n"
+         "y = f()\n"
+         "x = 5\n", "unsupported-order"),
+        ("if __name__ == \"__main__\":\n"
+         "    print(f())\n"
+         "def f() -> int:\n"
+         "    return 3\n", "unsupported-order"),
     ]
     for code, want_code in py_bad:
         r = tool("convert_library",
