@@ -1,0 +1,524 @@
+// time.ache -- civil dates, ISO 8601 and durations in pure Ache.
+//
+// There is no module system yet, so use this file by concatenation:
+// put its contents above your own code in one .ache file. It defines
+// no main of its own. The time_ prefix is reserved by this file.
+//
+// The clock itself is already a builtin: now_ms, monotonic_ms and
+// sleep_ms are not defined here. This file adds what is missing
+// next to them: proleptic Gregorian calendar math, ISO 8601
+// parsing and formatting, weekday and ISO week, and duration
+// formatting. Everything is stateless and reentrant; there are no
+// globals and nothing to reset. time_parse_iso returns a TimeParsed
+// struct instead of the json/csv sentinel-plus-globals shape,
+// because every int64 is a valid instant and no sentinel exists.
+//
+// Representations:
+// - A civil date is (year, month, day) ints, or the date fields of
+//   a TimeCivil. Years run 1..9999, exactly Python's datetime
+//   range, so every result here can be checked against it. There
+//   is no year 0 and no Julian cutover: the Gregorian rules are
+//   extended backwards unchanged (1582-10-05..14 exist).
+// - Days are ints counting from 1970-01-01, which is day 0, a
+//   Thursday. 0001-01-01 is day -719162, 9999-12-31 is 2932896.
+// - Instants are epoch microseconds, matching Python's datetime
+//   resolution; the full year range fits int64 with room to spare.
+//   Nanoseconds would overflow before year 9999, so they are not
+//   offered. Epoch seconds appear only in the duration formatters
+//   and one convenience wrapper.
+// - Weekday numbers follow Python: Monday is 0, Sunday is 6.
+//   JavaScript and Go number Sunday as 0; this file does not.
+// - All times are UTC. A parsed fixed offset is converted to UTC
+//   and reported in the result; there is no timezone database, no
+//   DST and no local time anywhere in this file.
+//
+// Semantics follow Python where a reference exists, with the
+// divergences listed under Limits:
+// - Leap years divide by 4, except centuries not divisible by
+//   400: 1900 and 2100 are not leap, 2000 and 2400 are.
+// - time_parse_iso accepts YYYY-MM-DD, optionally followed by
+//   Thh:mm, :ss, a fraction of 1..6 digits, and Z or a fixed
+//   offset +hh:mm / -hh:mm whose magnitude is under 24 hours.
+//   Lowercase t and z are accepted, as RFC 3339 permits. A date
+//   alone is midnight UTC; a datetime with no offset is read as
+//   UTC and says so via has_offset == false, where Python would
+//   produce a naive datetime and JavaScript local time. -00:00 is
+//   offset 0 with has_offset true; the RFC 3339 "unknown offset"
+//   nuance is not preserved.
+// - Durations are sign-magnitude: one leading minus, every
+//   component non-negative, days the largest unit. Python's
+//   timedelta normalizes negatives instead (-61 seconds prints as
+//   "-1 day, 23:58:59" there, "-1m1s" here), and has no compact
+//   form at all; the clock form keeps hours past 24 because it is
+//   a duration, not a time of day.
+//
+// Limits, honestly stated:
+// - Years outside 1..9999 are refused, never wrapped or clamped:
+//   civil functions trap, time_format_iso returns "", and
+//   time_parse_iso rejects year 0000 and signed or expanded years.
+//   A parsed offset can still push the UTC instant just outside
+//   the range (0001-01-01T00:00+01:00 is exact in microseconds);
+//   formatting that instant then returns "".
+// - No leap seconds: 23:59:60 is rejected, like Python. The epoch
+//   here is POSIX time, every day exactly 86400 seconds.
+// - The parser is stricter than Python's fromisoformat: no space
+//   separator, no basic format 20260101, no week or ordinal
+//   dates, no unpadded fields, no +0500 or +05 offsets, no
+//   fraction longer than 6 digits (Python silently truncates; this
+//   refuses the silent loss), no offset seconds, no surrounding
+//   whitespace. Hour 24 is rejected, not rolled to the next day.
+// - No add-months or add-years: January 31 plus one month has no
+//   honest answer, so it is not guessed. Add days or microseconds
+//   to the scalar forms instead.
+// - Duration formatting covers the whole int64 range, far past
+//   Python's timedelta limit; those extremes are pinned by hand
+//   in the tests, not diffed.
+//
+// Errors: invalid civil input to a conversion is a programmer
+// error and traps like a builtin trap, a message on stderr and
+// exit 1, uncatchable; time_is_valid_date and time_civil_valid
+// are the non-trapping probes to check user input first. Parsing
+// never traps: time_parse_iso returns ok == false with
+// error_offset (the byte offset of the offending field, or the
+// input length at unexpected end) and error_message, following
+// the json/csv error shape. time_format_iso of an out-of-range
+// instant returns "" rather than trapping, because the instant
+// usually came from arithmetic, not from a literal.
+
+struct TimeCivil {
+    year: int,
+    month: int,
+    day: int,
+    hour: int,
+    minute: int,
+    second: int,
+    microsecond: int
+}
+
+struct TimeParsed {
+    ok: bool,
+    micros: int,
+    offset_minutes: int,
+    has_offset: bool,
+    error_offset: int,
+    error_message: string
+}
+
+fn time_trap(message: string) -> int {
+    eprint(message)
+    exit(1)
+    return 0
+}
+
+// Floor division for b > 0. Ache / truncates toward zero, which
+// would put epoch -1 in day 0 with -1 seconds; floor puts it in
+// day -1 with 86399 seconds, where it belongs.
+fn time_floor_div(a: int, b: int) -> int {
+    let mut q = a / b
+    if a % b != 0 && a < 0 {
+        q -= 1
+    }
+    return q
+}
+
+fn time_is_leap(year: int) -> bool {
+    return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+// 0 when month is outside 1..12, so callers can probe without
+// trapping; the year itself is not range-checked here.
+fn time_days_in_month(year: int, month: int) -> int {
+    if month == 2 {
+        if time_is_leap(year) {
+            return 29
+        }
+        return 28
+    }
+    if month == 4 || month == 6 || month == 9 || month == 11 {
+        return 30
+    }
+    if month >= 1 && month <= 12 {
+        return 31
+    }
+    return 0
+}
+
+fn time_is_valid_date(year: int, month: int, day: int) -> bool {
+    if year < 1 || year > 9999 {
+        return false
+    }
+    return day >= 1 && day <= time_days_in_month(year, month)
+}
+
+fn time_civil_valid(c: TimeCivil) -> bool {
+    if !time_is_valid_date(c.year, c.month, c.day) {
+        return false
+    }
+    if c.hour < 0 || c.hour > 23 || c.minute < 0 || c.minute > 59 {
+        return false
+    }
+    if c.second < 0 || c.second > 59 {
+        return false
+    }
+    return c.microsecond >= 0 && c.microsecond <= 999999
+}
+
+// Days from 1970-01-01. The March-shifted year makes the leap day
+// the last day of the year, so the arithmetic needs no month
+// table; with years 1..9999 every operand below is non-negative
+// and truncating division is exact.
+fn time_days_from_civil(year: int, month: int, day: int) -> int {
+    if !time_is_valid_date(year, month, day) {
+        return time_trap("time_days_from_civil: invalid date")
+    }
+    let mut y = year
+    if month <= 2 {
+        y -= 1
+    }
+    let era = y / 400
+    let yoe = y - era * 400
+    let mut mp = month - 3
+    if month <= 2 {
+        mp = month + 9
+    }
+    let doy = (153 * mp + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+// Inverse of time_days_from_civil; the time fields are zero.
+fn time_civil_from_days(days: int) -> TimeCivil {
+    if days < -719162 || days > 2932896 {
+        time_trap("time_civil_from_days: date out of range")
+    }
+    let z = days + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let mut y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let mut m = mp + 3
+    if mp >= 10 {
+        m = mp - 9
+    }
+    if m <= 2 {
+        y += 1
+    }
+    return TimeCivil(y, m, d, 0, 0, 0, 0)
+}
+
+// Monday is 0, Sunday is 6, like Python's weekday(). Day 0 was a
+// Thursday, which is 3; the floor form keeps pre-epoch days right.
+fn time_weekday_from_days(days: int) -> int {
+    let r = (days + 3) % 7
+    if r < 0 {
+        return r + 7
+    }
+    return r
+}
+
+fn time_weekday(year: int, month: int, day: int) -> int {
+    return time_weekday_from_days(time_days_from_civil(year, month, day))
+}
+
+fn time_day_of_year(year: int, month: int, day: int) -> int {
+    let days = time_days_from_civil(year, month, day)
+    return days - time_days_from_civil(year, 1, 1) + 1
+}
+
+// ISO week date: the Thursday of the current week decides the
+// ISO year, and week 1 is the week holding January 4.
+fn time_iso_year_from_days(days: int) -> int {
+    let thu = days + (3 - time_weekday_from_days(days))
+    return time_civil_from_days(thu).year
+}
+
+fn time_iso_week_from_days(days: int) -> int {
+    let thu = days + (3 - time_weekday_from_days(days))
+    let iso_year = time_civil_from_days(thu).year
+    return (thu - time_days_from_civil(iso_year, 1, 1)) / 7 + 1
+}
+
+// Epoch microseconds of a UTC civil time. Traps on invalid
+// fields; check with time_civil_valid first for user input.
+fn time_from_civil(c: TimeCivil) -> int {
+    if !time_civil_valid(c) {
+        return time_trap("time_from_civil: invalid civil time")
+    }
+    let days = time_days_from_civil(c.year, c.month, c.day)
+    let secs = days * 86400 + c.hour * 3600 + c.minute * 60 + c.second
+    return secs * 1000000 + c.microsecond
+}
+
+fn time_civil_from_epoch_micros(micros: int) -> TimeCivil {
+    if micros < -62135596800000000 || micros > 253402300799999999 {
+        time_trap("time_civil_from_epoch_micros: instant out of range")
+    }
+    let secs = time_floor_div(micros, 1000000)
+    let micro = micros - secs * 1000000
+    let days = time_floor_div(secs, 86400)
+    let sod = secs - days * 86400
+    let date = time_civil_from_days(days)
+    return TimeCivil(date.year, date.month, date.day,
+                     sod / 3600, (sod % 3600) / 60, sod % 60, micro)
+}
+
+fn time_civil_from_epoch_seconds(seconds: int) -> TimeCivil {
+    if seconds < -62135596800 || seconds > 253402300799 {
+        time_trap("time_civil_from_epoch_seconds: instant out of range")
+    }
+    return time_civil_from_epoch_micros(seconds * 1000000)
+}
+
+fn time_pad2(n: int) -> string {
+    return pad_left(str(n), 2, "0")
+}
+
+fn time_format_date(year: int, month: int, day: int) -> string {
+    if !time_is_valid_date(year, month, day) {
+        time_trap("time_format_date: invalid date")
+    }
+    return pad_left(str(year), 4, "0") + "-" + time_pad2(month) +
+           "-" + time_pad2(day)
+}
+
+// YYYY-MM-DDTHH:MM:SS[.ffffff]Z in UTC. The fraction is omitted
+// when zero and exactly six digits otherwise, like Python's
+// isoformat, so the output always parses back. "" when the
+// instant is outside years 1..9999.
+fn time_format_iso(micros: int) -> string {
+    if micros < -62135596800000000 || micros > 253402300799999999 {
+        return ""
+    }
+    let c = time_civil_from_epoch_micros(micros)
+    let mut out = time_format_date(c.year, c.month, c.day) + "T" +
+                  time_pad2(c.hour) + ":" + time_pad2(c.minute) +
+                  ":" + time_pad2(c.second)
+    if c.microsecond != 0 {
+        out += "." + pad_left(str(c.microsecond), 6, "0")
+    }
+    return out + "Z"
+}
+
+fn time_format_iso_seconds(seconds: int) -> string {
+    if seconds < -62135596800 || seconds > 253402300799 {
+        return ""
+    }
+    return time_format_iso(seconds * 1000000)
+}
+
+fn time_now_iso() -> string {
+    return time_format_iso(now_ms() * 1000)
+}
+
+fn time_parse_fail(offset: int, message: string) -> TimeParsed {
+    return TimeParsed(false, 0, 0, false, offset, message)
+}
+
+// Digits of s[lo..hi], or -1 when any byte is not a digit. The
+// caller guarantees the slice is inside the string.
+fn time_digits(s: string, lo: int, hi: int) -> int {
+    let mut v = 0
+    let mut i = lo
+    while i < hi {
+        let b = byte_at(s, i)
+        if b < 48 || b > 57 {
+            return -1
+        }
+        v = v * 10 + (b - 48)
+        i += 1
+    }
+    return v
+}
+
+fn time_parse_iso(s: string) -> TimeParsed {
+    let n = len(s)
+    if n < 10 {
+        return time_parse_fail(n, "expected YYYY-MM-DD")
+    }
+    let year = time_digits(s, 0, 4)
+    if year < 1 {
+        return time_parse_fail(0, "invalid year")
+    }
+    if byte_at(s, 4) != 45 {
+        return time_parse_fail(4, "expected '-' after year")
+    }
+    let month = time_digits(s, 5, 7)
+    if month < 1 || month > 12 {
+        return time_parse_fail(5, "invalid month")
+    }
+    if byte_at(s, 7) != 45 {
+        return time_parse_fail(7, "expected '-' after month")
+    }
+    let day = time_digits(s, 8, 10)
+    if day < 1 || day > time_days_in_month(year, month) {
+        return time_parse_fail(8, "invalid day")
+    }
+    let mut hour = 0
+    let mut minute = 0
+    let mut second = 0
+    let mut micro = 0
+    let mut offset = 0
+    let mut has_offset = false
+    let mut i = 10
+    if i < n {
+        let sep = byte_at(s, i)
+        if sep != 84 && sep != 116 {
+            return time_parse_fail(i, "expected 'T' before time")
+        }
+        if n < 16 {
+            return time_parse_fail(n, "expected hh:mm after 'T'")
+        }
+        hour = time_digits(s, 11, 13)
+        if hour < 0 || hour > 23 {
+            return time_parse_fail(11, "invalid hour")
+        }
+        if byte_at(s, 13) != 58 {
+            return time_parse_fail(13, "expected ':' after hour")
+        }
+        minute = time_digits(s, 14, 16)
+        if minute < 0 || minute > 59 {
+            return time_parse_fail(14, "invalid minute")
+        }
+        i = 16
+        if i < n && byte_at(s, i) == 58 {
+            if n < 19 {
+                return time_parse_fail(n, "expected ss after ':'")
+            }
+            second = time_digits(s, 17, 19)
+            if second < 0 || second > 59 {
+                return time_parse_fail(17, "invalid second")
+            }
+            i = 19
+            if i < n && byte_at(s, i) == 46 {
+                let start = i + 1
+                let mut j = start
+                while j < n && byte_at(s, j) >= 48 && byte_at(s, j) <= 57 {
+                    j += 1
+                }
+                let digits = j - start
+                if digits < 1 || digits > 6 {
+                    return time_parse_fail(i, "invalid fraction")
+                }
+                micro = time_digits(s, start, j)
+                let mut scale = digits
+                while scale < 6 {
+                    micro *= 10
+                    scale += 1
+                }
+                i = j
+            }
+        }
+        if i < n {
+            let z = byte_at(s, i)
+            if z == 90 || z == 122 {
+                has_offset = true
+                i += 1
+            } else {
+                if z != 43 && z != 45 {
+                    return time_parse_fail(i, "expected offset")
+                }
+                if n < i + 6 {
+                    return time_parse_fail(n, "expected +hh:mm offset")
+                }
+                let oh = time_digits(s, i + 1, i + 3)
+                let om = time_digits(s, i + 4, i + 6)
+                if oh < 0 || om < 0 || om > 59 ||
+                   byte_at(s, i + 3) != 58 || oh * 60 + om >= 1440 {
+                    return time_parse_fail(i, "invalid offset")
+                }
+                offset = oh * 60 + om
+                if z == 45 {
+                    offset = -offset
+                }
+                has_offset = true
+                i += 6
+            }
+        }
+    }
+    if i != n {
+        return time_parse_fail(i, "trailing characters")
+    }
+    let days = time_days_from_civil(year, month, day)
+    let secs = days * 86400 + hour * 3600 + minute * 60 + second -
+               offset * 60
+    return TimeParsed(true, secs * 1000000 + micro, offset,
+                      has_offset, -1, "")
+}
+
+// Compact sign-magnitude duration: "1d1h1m1s", zero components
+// omitted, zero itself "0s". Decomposed signed, never abs()ed,
+// so the whole int64 range formats without wrapping.
+fn time_format_duration(seconds: int) -> string {
+    let mut d = seconds / 86400
+    let mut r = seconds % 86400
+    let mut h = r / 3600
+    r = r % 3600
+    let mut m = r / 60
+    let mut sec = r % 60
+    let mut sign = ""
+    if seconds < 0 {
+        sign = "-"
+        d = -d
+        h = -h
+        m = -m
+        sec = -sec
+    }
+    let mut out = sign
+    if d != 0 {
+        out += str(d) + "d"
+    }
+    if h != 0 {
+        out += str(h) + "h"
+    }
+    if m != 0 {
+        out += str(m) + "m"
+    }
+    if sec != 0 || out == sign {
+        out += str(sec) + "s"
+    }
+    return out
+}
+
+// Clock form "25:01:01": hours are not modulo 24 and grow past
+// two digits; minutes and seconds are exactly two.
+fn time_format_duration_clock(seconds: int) -> string {
+    let mut h = seconds / 3600
+    let mut r = seconds % 3600
+    let mut m = r / 60
+    let mut sec = r % 60
+    let mut sign = ""
+    if seconds < 0 {
+        sign = "-"
+        h = -h
+        m = -m
+        sec = -sec
+    }
+    return sign + pad_left(str(h), 2, "0") + ":" + time_pad2(m) +
+           ":" + time_pad2(sec)
+}
+
+// Compact form for a millisecond count, with a fixed three-digit
+// fraction when the millisecond remainder is nonzero: 1500 is
+// "1.500s", 61001 is "1m1.001s", 3600001 is "1h0.001s".
+fn time_format_duration_ms(ms: int) -> string {
+    let secs = ms / 1000
+    let mut rem = ms % 1000
+    if rem == 0 {
+        return time_format_duration(secs)
+    }
+    if rem < 0 {
+        rem = -rem
+    }
+    let base = time_format_duration(secs)
+    if base == "0s" && ms < 0 {
+        return "-0." + pad_left(str(rem), 3, "0") + "s"
+    }
+    if ends_with(base, "s") {
+        return slice(base, 0, len(base) - 1) + "." +
+               pad_left(str(rem), 3, "0") + "s"
+    }
+    return base + "0." + pad_left(str(rem), 3, "0") + "s"
+}

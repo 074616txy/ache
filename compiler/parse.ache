@@ -1017,18 +1017,14 @@ fn parse_expr() -> int {
     return e
 }
 
-// Optional let annotation: `let x: int = ...`, `let xs: [string] = ...`.
-// The annotation is the let's second child, after the initializer,
-// so every existing reader of the first child keeps working: an
-// ident for a scalar type, an array node holding one ident for
-// [T]. Which spellings mean a type is the checker's call; the
-// parser only fixes the shape. Anchored at the type token (the
-// '[' for an array type), where its diagnostics point.
-fn parse_annotation() -> int {
-    if !is_op(":") {
-        return -1
-    }
-    tp += 1
+// A type in declaration position: an ident naming a scalar,
+// struct or enum type, or [T] for an array of a scalar element
+// type. The shape is the let's annotation shape (an ident, or an
+// array node holding one ident), so every reader of a type node
+// handles both spellings the same way. Which spellings mean a
+// type is the checker's call; the parser only fixes the shape.
+// Anchored at the type token (the '[' for an array type).
+fn parse_type_node() -> int {
     if is_op("[") {
         let line = tline[tp]
         let col = tcol[tp]
@@ -1042,6 +1038,14 @@ fn parse_annotation() -> int {
         return node
     }
     return new_node("ident", expect_ident())
+}
+
+fn parse_annotation() -> int {
+    if !is_op(":") {
+        return -1
+    }
+    tp += 1
+    return parse_type_node()
 }
 
 // One let declaration, statement or top level: the caller has
@@ -1178,7 +1182,7 @@ fn parse_program() -> int {
                     let param = new_node("param", expect_ident())
                     if is_op(":") {
                         tp += 1
-                        add_child(param, new_node("ident", expect_ident()))
+                        add_child(param, parse_type_node())
                     }
                     add_child(node, param)
                     if is_op(",") {
@@ -1192,7 +1196,7 @@ fn parse_program() -> int {
             if is_op("->") {
                 tp += 1
                 let ret = new_node("param", "->")
-                add_child(ret, new_node("ident", expect_ident()))
+                add_child(ret, parse_type_node())
                 add_child(node, ret)
             }
             add_child(node, parse_block())
@@ -1205,7 +1209,7 @@ fn parse_program() -> int {
             while !is_op("}") {
                 let field = new_node("param", expect_ident())
                 expect_op(":")
-                add_child(field, new_node("ident", expect_ident()))
+                add_child(field, parse_type_node())
                 add_child(node, field)
                 require_comma_sep()
             }
@@ -1220,7 +1224,7 @@ fn parse_program() -> int {
                 let variant = new_node("param", expect_ident())
                 if is_op("(") {
                     tp += 1
-                    add_child(variant, new_node("ident", expect_ident()))
+                    add_child(variant, parse_type_node())
                     expect_op(")")
                 }
                 add_child(node, variant)

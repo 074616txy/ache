@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""Drive tools/ache-pkg against local fixtures; pin behavior.
+
+Usage: pkg_driver.py <ache-seed-binary> <scratch-dir>
+Exits nonzero with a FAIL line on the first mismatch. No network:
+path deps and file:// git repos built under scratch, proxy vars
+stripped so any network attempt fails loudly.
+"""
+import os
+import subprocess
+import sys
+
+SEED = os.path.abspath(sys.argv[1])
+T = os.path.abspath(sys.argv[2])
+ROOT = os.path.join(T, "pkg")
+PKG = os.path.abspath(os.path.join(
+    os.path.dirname(__file__), "..", "tools", "ache-pkg"))
+
+env = {k: v for k, v in os.environ.items()
+       if k.lower() not in ("http_proxy", "https_proxy",
+                            "all_proxy")
+       and not k.startswith("GIT_")}
+env.update(HOME=os.path.join(ROOT, "home"), ACHE_BIN=SEED,
+           GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+
+
+def check(cond, what, got=None):
+    if not cond:
+        print("FAIL pkg: %s (got: %r)" % (what, got))
+        sys.exit(1)
+
+
+def run(args, cwd, want=0):
+    r = subprocess.run(args, cwd=cwd, env=env, capture_output=True,
+                       text=True, timeout=20)
+    check(r.returncode == want,
+          "%s rc=%d want %d stderr=%s"
+          % (" ".join(args), r.returncode, want, r.stderr),
+          r.stdout)
+    return r
+
+
+def pkg(*args, cwd, want=0):
+    return run([sys.executable, PKG] + list(args), cwd, want)
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def manifest(name, version, entry, deps=""):
+    return ('[package]\nname = "%s"\nversion = "%s"\n'
+            'entry = "%s"\n\n[dependencies]\n%s'
+            % (name, version, entry, deps))
+
+
+def main():
+    os.makedirs(os.path.join(ROOT, "home"), exist_ok=True)
+
+    # --- path dep + transitive path dep, build and run ---
+    write(os.path.join(ROOT, "libb/ache.toml"),
+          manifest("libb", "0.2.0", "src/lib.ache"))
+    write(os.path.join(ROOT, "libb/src/lib.ache"),
+          "let base = 40\n")
+    write(os.path.join(ROOT, "liba/ache.toml"),
+          manifest("liba", "1.2.0", "src/lib.ache",
+                   'libb = { path = "../libb" }\n'))
+    write(os.path.join(ROOT, "liba/src/lib.ache"),
+          "fn answer() -> int { return base + 2 }\n")
+    app = os.path.join(ROOT, "app")
+    write(os.path.join(app, "ache.toml"),
+          manifest("app", "0.1.0", "src/main.ache",
+                   'liba = { path = "../liba" }\n'))
+    write(os.path.join(app, "src/main.ache"),
+          "fn main() -> int {\n    print(answer())\n"
+          "    return 0\n}\n")
+    pkg("fetch", cwd=app)
+    check(os.path.isfile(os.path.join(app, "ache.lock")),
+          "lockfile written")
+    check(os.path.isfile(os.path.join(
+        app, ".ache-deps/liba/src/lib.ache")), "liba vendored")
+    check(os.path.isfile(os.path.join(
+        app, ".ache-deps/libb/src/lib.ache")),
+        "transitive libb vendored")
+    lock1 = open(os.path.join(app, "ache.lock"), "rb").read()
+    check(b"sha256:" in lock1, "lock has content hashes", lock1)
+    pkg("build", cwd=app)
+    r = run([os.path.join(app, "target/app")], cwd=app)
+    check(r.stdout == "42\n", "built app prints 42", r.stdout)
+    pkg("verify", cwd=app)
+    r = pkg("tree", cwd=app)
+    check("liba 1.2.0" in r.stdout and "libb 0.2.0" in r.stdout,
+          "tree lists deps", r.stdout)
+
+    # Lockfile determinism: fresh copy, byte-identical lock.
+    app2 = os.path.join(ROOT, "app2")
+    write(os.path.join(app2, "ache.toml"),
+          manifest("app", "0.1.0", "src/main.ache",
+                   'liba = { path = "../liba" }\n'))
+    write(os.path.join(app2, "src/main.ache"),
+          "fn main() -> int { return 0 }\n")
+    pkg("fetch", cwd=app2)
+    lock2 = open(os.path.join(app2, "ache.lock"), "rb").read()
+    check(lock1 == lock2, "lockfile deterministic",
+          (lock1, lock2))
+
+    # --locked passes when fresh, fails after a dep changes.
+    pkg("fetch", "--locked", cwd=app)
+    write(os.path.join(ROOT, "libb/src/lib.ache"),
+          "let base = 41\n")
+    pkg("fetch", "--locked", cwd=app, want=1)
+    write(os.path.join(ROOT, "libb/src/lib.ache"),
+          "let base = 40\n")
+
+    # Tampered vendored file: verify must catch it.
+    vendored = os.path.join(app, ".ache-deps/liba/src/lib.ache")
+    with open(vendored, "a") as f:
+        f.write("// tampered\n")
+    pkg("verify", cwd=app, want=1)
+    pkg("fetch", cwd=app)
+    pkg("verify", cwd=app)
+
+    # Extra unowned dir in .ache-deps: verify flags, fetch keeps.
+    write(os.path.join(app, ".ache-deps/stray/x.ache"), "let x = 1\n")
+    pkg("verify", cwd=app, want=1)
+    pkg("fetch", cwd=app)
+    check(os.path.isdir(os.path.join(app, ".ache-deps/stray")),
+          "fetch does not delete unowned dirs")
+
+    # --- git dep via file://, tag pinned to commit in lock ---
+    libg = os.path.join(ROOT, "libg")
+    write(os.path.join(libg, "ache.toml"),
+          manifest("libg", "0.3.0", "src/lib.ache"))
+    write(os.path.join(libg, "src/lib.ache"),
+          "fn greet() -> string { return \"hi\" }\n")
+    git = ["git", "-c", "user.email=t@t", "-c", "user.name=t"]
+    run(git + ["init", "-q", "-b", "main", libg], cwd=ROOT)
+    run(git + ["-C", libg, "add", "-A"], cwd=ROOT)
+    run(git + ["-C", libg, "commit", "-qm", "v0.3.0"], cwd=ROOT)
+    run(git + ["-C", libg, "tag", "v0.3.0"], cwd=ROOT)
+    head = run(git + ["-C", libg, "rev-parse", "HEAD"],
+               cwd=ROOT).stdout.strip()
+    appg = os.path.join(ROOT, "appg")
+    write(os.path.join(appg, "ache.toml"),
+          manifest("appg", "0.1.0", "src/main.ache",
+                   'libg = { git = "file://%s", tag = "v0.3.0" }\n'
+                   % libg))
+    write(os.path.join(appg, "src/main.ache"),
+          "fn main() -> int {\n    print(greet())\n"
+          "    return 0\n}\n")
+    pkg("fetch", cwd=appg)
+    lockg = open(os.path.join(appg, "ache.lock")).read()
+    check(head in lockg, "lock pins git commit", lockg)
+    check(not os.path.exists(os.path.join(
+        appg, ".ache-deps/libg/.git")), "vendored git stripped")
+    pkg("build", cwd=appg)
+    r = run([os.path.join(appg, "target/appg")], cwd=appg)
+    check(r.stdout == "hi\n", "git dep app runs", r.stdout)
+    pkg("verify", cwd=appg)
+
+    # --- rejections ---
+    def bad_app(dirname, deps, want=1):
+        d = os.path.join(ROOT, dirname)
+        write(os.path.join(d, "ache.toml"),
+              manifest(dirname, "0.1.0", "src/main.ache", deps))
+        write(os.path.join(d, "src/main.ache"),
+              "fn main() -> int { return 0 }\n")
+        return pkg("fetch", cwd=d, want=want)
+
+    # Cycle a -> b -> a (path deps).
+    write(os.path.join(ROOT, "cyca/ache.toml"),
+          manifest("cyca", "0.1.0", "src/lib.ache",
+                   'cycb = { path = "../cycb" }\n'))
+    write(os.path.join(ROOT, "cyca/src/lib.ache"), "let a = 1\n")
+    write(os.path.join(ROOT, "cycb/ache.toml"),
+          manifest("cycb", "0.1.0", "src/lib.ache",
+                   'cyca = { path = "../cyca" }\n'))
+    write(os.path.join(ROOT, "cycb/src/lib.ache"), "let b = 1\n")
+    r = bad_app("appcyc", 'cyca = { path = "../cyca" }\n')
+    check("cycle" in r.stderr, "cycle named", r.stderr)
+
+    # Diamond conflict: same name, two different sources.
+    write(os.path.join(ROOT, "other/liba/ache.toml"),
+          manifest("liba", "9.9.9", "src/lib.ache"))
+    write(os.path.join(ROOT, "other/liba/src/lib.ache"),
+          "fn answer() -> int { return 0 }\n")
+    write(os.path.join(ROOT, "libd/ache.toml"),
+          manifest("libd", "0.1.0", "src/lib.ache",
+                   'liba = { path = "../other/liba" }\n'))
+    write(os.path.join(ROOT, "libd/src/lib.ache"), "let d = 1\n")
+    r = bad_app("appdia",
+                'liba = { path = "../liba" }\n'
+                'libd = { path = "../libd" }\n')
+    check("two sources" in r.stderr, "diamond conflict", r.stderr)
+
+    # Injection / hostile manifests.
+    bad_app("appinj1",
+            'evil = { git = "--upload-pack=touch /tmp/pwn", '
+            'branch = "main" }\n')
+    bad_app("appinj2",
+            'evil = { git = "ext::sh -c id", branch = "main" }\n')
+    bad_app("appinj3",
+            'evil = { git = "https://x/evil", rev = "--output=/x" }\n')
+    bad_app("appinj4", '"../evil" = { path = "../liba" }\n')
+    bad_app("appboth",
+            'liba = { path = "../liba", git = "https://x/a", '
+            'tag = "v1" }\n')
+    bad_app("appnosel", 'liba = { git = "https://x/a" }\n')
+    bad_app("appbare", 'liba = "1.2.0"\n')
+    bad_app("appmissing", 'nope = { path = "../nope" }\n', want=2)
+
+    # Usage errors are rc 2.
+    pkg("frobnicate", cwd=app, want=2)
+    pkg("fetch", "--bogus", cwd=app, want=2)
+
+    # --- init ---
+    fresh = os.path.join(ROOT, "fresh")
+    pkg("init", fresh, cwd=ROOT)
+    check(os.path.isfile(os.path.join(fresh, "ache.toml")),
+          "init writes manifest")
+    pkg("build", cwd=fresh)
+    r = run([os.path.join(fresh, "target/fresh")], cwd=fresh)
+    check(r.stdout == "hello from fresh\n", "init app runs",
+          r.stdout)
+    pkg("init", fresh, cwd=ROOT, want=1)
+
+    print("PASS pkg manifest, vendor, lockfile, git, verify, "
+          "cycle/conflict/injection rejection")
+
+
+if __name__ == "__main__":
+    main()

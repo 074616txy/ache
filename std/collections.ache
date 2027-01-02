@@ -1,0 +1,2199 @@
+// collections.ache -- deques, heaps, disjoint-set union, an LRU
+// cache and bitsets in pure Ache.
+//
+// There is no module system yet, so use this file by concatenation:
+// put its contents above your own code in one .ache file. It defines
+// no main of its own. The deque_, heap_, dsu_, lru_ and bitset_
+// prefixes are reserved by this file, along with collections_reset
+// and the HeapEntry and LruResult structs.
+//
+// Arrays cannot be parameters or return values in Ache today, so
+// every collection here is a bare int handle into a global arena,
+// like builder.ache: handles start at 1, any number of collections
+// of each kind can be live and interleaved, and
+// collections_reset() drops every arena and invalidates every
+// handle (a stale handle then aliases a later collection, exactly
+// as with builder_reset). Passing a handle of the wrong kind -- an
+// int deque where a string deque belongs, a priority queue where an
+// int heap belongs -- traps instead of silently aliasing.
+//
+//   let d = deque_int_new(-1)          // -1: unbounded
+//   deque_int_append(d, 1)
+//   deque_int_appendleft(d, 0)
+//   print(deque_int_pop(d))            // 1
+//   let pq = heap_new_pq()
+//   heap_pq_push(pq, 2, "later")
+//   heap_pq_push(pq, 1, "first")
+//   print(heap_pq_pop(pq).item)        // first
+//   let cache = lru_new(2)
+//   lru_put(cache, "a", 1)
+//   let r = lru_get(cache, "a")
+//   if r.found { print(r.value) }      // 1
+//
+// What is here:
+// - Deques (collections.deque): deque_int_new(maxlen) and
+//   deque_str_new(maxlen) make int and string deques. maxlen -1 is
+//   unbounded (Python None), 0 discards everything appended, and a
+//   full bounded deque evicts from the opposite end on append /
+//   appendleft, silently, as Python does. Per element type, shown
+//   for int (deque_str_* is identical with strings):
+//   deque_int_append, deque_int_appendleft, deque_int_pop,
+//   deque_int_popleft, deque_int_get / deque_int_set (negative
+//   indices count from the right), deque_int_insert (index clamped
+//   like Python), deque_int_index / deque_int_index_range,
+//   deque_int_count, deque_int_contains, deque_int_remove,
+//   deque_int_extend, deque_int_extendleft. Shared:
+//   deque_len, deque_is_empty, deque_maxlen, deque_clear (keeps
+//   maxlen), deque_rotate, deque_reverse, deque_copy,
+//   deque_equal (elementwise, ignores maxlen), deque_valid.
+//   Ring buffers: both ends are amortized O(1), a full bounded
+//   deque appends in O(1) worst case with no allocation, and get /
+//   set are O(1). insert / remove shift the tail, O(n).
+// - Heaps (heapq): heap_new() is an int min-heap -- heap_push,
+//   heap_pop, heap_peek, heap_pushpop, heap_replace, plus bulk
+//   load with heap_load_add + heap_heapify. heap_new_pq() is a
+//   priority queue of (priority, item) pairs -- heap_pq_push,
+//   heap_pq_pop, heap_pq_peek, heap_pq_pushpop, heap_pq_replace,
+//   heap_pq_load_add, heap_pq_heapify -- returning HeapEntry
+//   structs. Equal priorities pop in insertion order (FIFO): the
+//   heap carries a sequence counter, which is the documented
+//   heapq recipe, so items are never compared. Shared: heap_len,
+//   heap_is_empty, heap_clear, heap_valid. push/pop are O(log n),
+//   heapify is O(n). While a bulk load is unheapified, only len /
+//   is_empty / clear / load_add / heapify are legal; the rest trap
+//   rather than answer from an unordered array.
+// - Disjoint-set union: dsu_new(n) makes singletons 0..n-1;
+//   dsu_add appends one and returns its id; dsu_ensure grows to at
+//   least n elements; dsu_union(a, b) returns true exactly when
+//   two components merged; dsu_find, dsu_connected,
+//   dsu_component_size, dsu_components, dsu_len, dsu_valid,
+//   dsu_clear. Union by size with path compression, amortized
+//   near-constant. The root find returns is not canonical (not
+//   necessarily the smallest element); only equality of roots is
+//   meaningful. Out-of-range ids are values, not traps: find and
+//   component_size return -1, union and connected return false,
+//   and a failed union changes nothing, not even path compression.
+// - LRU cache (functools.lru_cache / OrderedDict move-to-end):
+//   lru_new(capacity) with capacity 0 storing nothing and -1
+//   unbounded; string keys, int values. lru_get promotes and
+//   counts a hit or a miss, lru_put inserts or updates and
+//   promotes (evicting the least recently used entry when full),
+//   lru_peek / lru_has look without promoting or counting,
+//   lru_remove, lru_clear (keeps capacity, zeroes stats),
+//   lru_len, lru_capacity, lru_hits, lru_misses, lru_evictions,
+//   and lru_key_at / lru_value_at in LRU-to-MRU order for tests
+//   and dumps. get/peek return an LruResult {found, value}
+//   because every int is a legitimate value. This is a manual
+//   cache: there are no function values to decorate, so a miss
+//   never computes or inserts by itself. get/put/remove are O(1)
+//   average (hash index plus a doubly linked list).
+// - Bitsets (Python int as a bit array): bitset_new() is empty
+//   and grows on demand. bitset_set_bit, bitset_clear_bit,
+//   bitset_flip_bit, bitset_test, bitset_count (bit_count),
+//   bitset_bit_length, bitset_any, bitset_none, bitset_all(h, n),
+//   bitset_equals, bitset_subset, bitset_disjoint,
+//   bitset_and / bitset_or / bitset_xor / bitset_andnot into a
+//   destination handle (which may alias either operand),
+//   bitset_invert(h, n) flips bits 0..n-1 and clears above,
+//   bitset_first / bitset_next iterate set bits ascending,
+//   bitset_clone, bitset_copy, bitset_clear, bitset_reserve,
+//   bitset_to_string (MSB first, like bin(x)[2:]), bitset_valid.
+//
+// Semantics follow Python where a reference exists, with the
+// divergences named: deque index/remove report absence as -1 /
+// false instead of raising ValueError (the index_of precedent);
+// priority-queue ties are FIFO where raw heapq tuples would
+// compare items; there is no unbounded bitset NOT (Python ~x is
+// negative), only width-bounded bitset_invert; dsu has no Python
+// stdlib counterpart, so its semantics are the ones above.
+//
+// Limits, honestly stated:
+// - Element types are int and string only, because those are the
+//   array types Ache has. There is no float or bool deque, no
+//   float priority (scale to int, e.g. microseconds), and the
+//   cache maps string to int only.
+// - Nothing is freed. Arenas grow by chunk doubling and abandoned
+//   chunks are retained until collections_reset; reset itself only
+//   drops references, so RSS does not fall. A steady-state bounded
+//   deque allocates nothing once full; an LRU cache reuses evicted
+//   slots immediately and periodically rebuilds its hash index so
+//   tombstones stay bounded.
+// - No decrease-key, arbitrary heap delete, or heap merge; the
+//   lazy-deletion idiom (push an updated entry, skip stale ones on
+//   pop) is the intended pattern. No nlargest/nsmallest. Deques
+//   have no slicing and no + or *; copy plus extend covers them.
+// - Handles are bare ints with no privilege boundary: concatenated
+//   code can forge an in-range handle or touch the arena globals
+//   and break invariants, as with every std arena. The *_valid
+//   probes check range and kind, nothing more.
+// - Snapshot-style reads (lru_key_at in a loop, bitset_to_string)
+//   are O(n) or worse; do not call them per element in a hot loop.
+//
+// Errors: programmer errors trap like a builtin trap -- a message
+// on stderr and exit 1, uncatchable. That covers popping or
+// peeking an empty deque/heap, deque index out of range, insert
+// into a full bounded deque, negative maxlen/capacity/size
+// arguments, negative bit indices, and invalid or wrong-kind
+// handles. Data-dependent absence is a value: deque index -1,
+// deque remove false, dsu out-of-range sentinels, LRU found=false.
+
+fn collections_trap(message: string) -> int {
+    eprint(message)
+    exit(1)
+    return 0
+}
+
+// ----------------------------------------------------------------
+// Deques. Metadata rows are indexed by handle (row 0 is the
+// sentinel); each deque owns a ring slice [base, base+cap) of the
+// int or string slot arena. Logical element i lives at
+// base + head + i, minus cap when that reaches cap (head + i is
+// always below 2*cap, so one conditional subtract, never a
+// modulo). Slots outside the live window are stale and ignored;
+// string slots are blanked on pop/evict so references drop.
+
+let mut deque_kind = [0]
+let mut deque_base = [0]
+let mut deque_cap = [0]
+let mut deque_head = [0]
+let mut deque_size = [0]
+let mut deque_max = [0]
+let mut deque_int_slots = [0]
+let mut deque_str_slots = [""]
+
+fn deque_valid(d: int) -> bool {
+    return d >= 1 && d < len(deque_kind) && deque_kind[d] != 0
+}
+
+fn deque_check(d: int) -> int {
+    if !deque_valid(d) {
+        return collections_trap("deque: invalid handle")
+    }
+    return d
+}
+
+fn deque_check_kind(d: int, kind: int) -> int {
+    deque_check(d)
+    if deque_kind[d] != kind {
+        return collections_trap("deque: wrong element kind for handle")
+    }
+    return d
+}
+
+fn deque_new_kind(maxlen: int, kind: int) -> int {
+    if maxlen < -1 {
+        collections_trap("deque: maxlen must be -1 or greater")
+    }
+    push(deque_kind, kind)
+    push(deque_base, 0)
+    push(deque_cap, 0)
+    push(deque_head, 0)
+    push(deque_size, 0)
+    push(deque_max, maxlen)
+    return len(deque_kind) - 1
+}
+
+fn deque_int_new(maxlen: int) -> int {
+    return deque_new_kind(maxlen, 1)
+}
+
+fn deque_str_new(maxlen: int) -> int {
+    return deque_new_kind(maxlen, 2)
+}
+
+fn deque_len(d: int) -> int {
+    deque_check(d)
+    return deque_size[d]
+}
+
+fn deque_is_empty(d: int) -> bool {
+    deque_check(d)
+    return deque_size[d] == 0
+}
+
+fn deque_maxlen(d: int) -> int {
+    deque_check(d)
+    return deque_max[d]
+}
+
+// Grow the ring so at least `need` elements fit, copying in
+// logical order and resetting head to 0. Capacity doubles, capped
+// at maxlen for bounded deques. The old slice is abandoned arena.
+fn deque_grow(d: int, need: int) {
+    if deque_cap[d] >= need {
+        return
+    }
+    let mut newcap = deque_cap[d] * 2
+    if newcap < 8 {
+        newcap = 8
+    }
+    while newcap < need {
+        newcap = newcap * 2
+    }
+    if deque_max[d] >= 0 && newcap > deque_max[d] {
+        newcap = deque_max[d]
+    }
+    let kind = deque_kind[d]
+    let mut newbase = 0
+    if kind == 1 {
+        newbase = len(deque_int_slots)
+        let mut i = 0
+        while i < newcap {
+            push(deque_int_slots, 0)
+            i += 1
+        }
+    } else {
+        newbase = len(deque_str_slots)
+        let mut i = 0
+        while i < newcap {
+            push(deque_str_slots, "")
+            i += 1
+        }
+    }
+    let mut j = 0
+    while j < deque_size[d] {
+        let mut src = deque_head[d] + j
+        if src >= deque_cap[d] {
+            src -= deque_cap[d]
+        }
+        if kind == 1 {
+            deque_int_slots[newbase + j] =
+                deque_int_slots[deque_base[d] + src]
+        } else {
+            deque_str_slots[newbase + j] =
+                deque_str_slots[deque_base[d] + src]
+        }
+        j += 1
+    }
+    deque_base[d] = newbase
+    deque_cap[d] = newcap
+    deque_head[d] = 0
+}
+
+// Physical slot of logical index i (0 <= i < cap required by
+// callers; i may equal size for append positioning when size<cap).
+fn deque_slot(d: int, i: int) -> int {
+    let mut p = deque_head[d] + i
+    if p >= deque_cap[d] {
+        p -= deque_cap[d]
+    }
+    return deque_base[d] + p
+}
+
+// Normalize a user index like Python: negative counts from the
+// right; out of range traps.
+fn deque_norm_index(d: int, i: int) -> int {
+    let mut idx = i
+    if idx < 0 {
+        idx += deque_size[d]
+    }
+    if idx < 0 || idx >= deque_size[d] {
+        collections_trap("deque index out of range")
+    }
+    return idx
+}
+
+fn deque_clear(d: int) {
+    deque_check(d)
+    if deque_kind[d] == 2 {
+        let mut i = 0
+        while i < deque_size[d] {
+            deque_str_slots[deque_slot(d, i)] = ""
+            i += 1
+        }
+    }
+    deque_size[d] = 0
+    deque_head[d] = 0
+}
+
+fn deque_rotate(d: int, n: int) {
+    deque_check(d)
+    let size = deque_size[d]
+    if size <= 1 {
+        return
+    }
+    let mut k = n % size
+    if k < 0 {
+        k += size
+    }
+    if k == 0 {
+        return
+    }
+    if size == deque_cap[d] {
+        // Full ring: rotating right by k is a head move.
+        let mut h = deque_head[d] - k
+        if h < 0 {
+            h += deque_cap[d]
+        }
+        deque_head[d] = h
+        return
+    }
+    // Partial ring: move the smaller side element by element.
+    if k <= size - k {
+        let mut i = 0
+        while i < k {
+            if deque_kind[d] == 1 {
+                let v = deque_int_pop(d)
+                deque_int_appendleft(d, v)
+            } else {
+                let v = deque_str_pop(d)
+                deque_str_appendleft(d, v)
+            }
+            i += 1
+        }
+    } else {
+        let mut i = 0
+        while i < size - k {
+            if deque_kind[d] == 1 {
+                let v = deque_int_popleft(d)
+                deque_int_append(d, v)
+            } else {
+                let v = deque_str_popleft(d)
+                deque_str_append(d, v)
+            }
+            i += 1
+        }
+    }
+}
+
+fn deque_reverse(d: int) {
+    deque_check(d)
+    let mut i = 0
+    let mut j = deque_size[d] - 1
+    while i < j {
+        if deque_kind[d] == 1 {
+            swap(deque_int_slots, deque_slot(d, i), deque_slot(d, j))
+        } else {
+            swap(deque_str_slots, deque_slot(d, i), deque_slot(d, j))
+        }
+        i += 1
+        j -= 1
+    }
+}
+
+fn deque_copy(d: int) -> int {
+    deque_check(d)
+    let c = deque_new_kind(deque_max[d], deque_kind[d])
+    let mut i = 0
+    while i < deque_size[d] {
+        if deque_kind[d] == 1 {
+            deque_int_append(c, deque_int_slots[deque_slot(d, i)])
+        } else {
+            deque_str_append(c, deque_str_slots[deque_slot(d, i)])
+        }
+        i += 1
+    }
+    return c
+}
+
+fn deque_equal(a: int, b: int) -> bool {
+    deque_check(a)
+    deque_check(b)
+    if deque_kind[a] != deque_kind[b] {
+        return false
+    }
+    if deque_size[a] != deque_size[b] {
+        return false
+    }
+    let mut i = 0
+    while i < deque_size[a] {
+        if deque_kind[a] == 1 {
+            if deque_int_slots[deque_slot(a, i)] !=
+               deque_int_slots[deque_slot(b, i)] {
+                return false
+            }
+        } else {
+            if deque_str_slots[deque_slot(a, i)] !=
+               deque_str_slots[deque_slot(b, i)] {
+                return false
+            }
+        }
+        i += 1
+    }
+    return true
+}
+
+// Int deque operations. Append on a full bounded deque overwrites
+// the opposite end in place; maxlen 0 discards.
+fn deque_int_append(d: int, v: int) {
+    deque_check_kind(d, 1)
+    if deque_max[d] == 0 {
+        return
+    }
+    if deque_max[d] > 0 && deque_size[d] == deque_max[d] {
+        deque_int_slots[deque_slot(d, 0)] = v
+        deque_head[d] += 1
+        if deque_head[d] >= deque_cap[d] {
+            deque_head[d] = 0
+        }
+        return
+    }
+    deque_grow(d, deque_size[d] + 1)
+    deque_int_slots[deque_slot(d, deque_size[d])] = v
+    deque_size[d] += 1
+}
+
+fn deque_int_appendleft(d: int, v: int) {
+    deque_check_kind(d, 1)
+    if deque_max[d] == 0 {
+        return
+    }
+    if deque_max[d] > 0 && deque_size[d] == deque_max[d] {
+        let mut h = deque_head[d] - 1
+        if h < 0 {
+            h += deque_cap[d]
+        }
+        deque_head[d] = h
+        deque_int_slots[deque_base[d] + h] = v
+        return
+    }
+    deque_grow(d, deque_size[d] + 1)
+    let mut h = deque_head[d] - 1
+    if h < 0 {
+        h += deque_cap[d]
+    }
+    deque_head[d] = h
+    deque_int_slots[deque_base[d] + h] = v
+    deque_size[d] += 1
+}
+
+fn deque_int_pop(d: int) -> int {
+    deque_check_kind(d, 1)
+    if deque_size[d] == 0 {
+        return collections_trap("pop from an empty deque")
+    }
+    deque_size[d] -= 1
+    return deque_int_slots[deque_slot(d, deque_size[d])]
+}
+
+fn deque_int_popleft(d: int) -> int {
+    deque_check_kind(d, 1)
+    if deque_size[d] == 0 {
+        return collections_trap("pop from an empty deque")
+    }
+    let v = deque_int_slots[deque_slot(d, 0)]
+    deque_head[d] += 1
+    if deque_head[d] >= deque_cap[d] {
+        deque_head[d] = 0
+    }
+    deque_size[d] -= 1
+    if deque_size[d] == 0 {
+        deque_head[d] = 0
+    }
+    return v
+}
+
+fn deque_int_get(d: int, i: int) -> int {
+    deque_check_kind(d, 1)
+    return deque_int_slots[deque_slot(d, deque_norm_index(d, i))]
+}
+
+fn deque_int_set(d: int, i: int, v: int) {
+    deque_check_kind(d, 1)
+    deque_int_slots[deque_slot(d, deque_norm_index(d, i))] = v
+}
+
+fn deque_int_insert(d: int, i: int, v: int) {
+    deque_check_kind(d, 1)
+    if deque_max[d] >= 0 && deque_size[d] >= deque_max[d] {
+        collections_trap("deque already at its maximum size")
+    }
+    let mut idx = i
+    if idx < 0 {
+        idx += deque_size[d]
+        if idx < 0 {
+            idx = 0
+        }
+    }
+    if idx > deque_size[d] {
+        idx = deque_size[d]
+    }
+    deque_grow(d, deque_size[d] + 1)
+    let mut j = deque_size[d]
+    while j > idx {
+        deque_int_slots[deque_slot(d, j)] =
+            deque_int_slots[deque_slot(d, j - 1)]
+        j -= 1
+    }
+    deque_int_slots[deque_slot(d, idx)] = v
+    deque_size[d] += 1
+}
+
+fn deque_int_index_range(d: int, v: int, start: int, stop: int) -> int {
+    deque_check_kind(d, 1)
+    let size = deque_size[d]
+    let mut lo = start
+    if lo < 0 {
+        lo += size
+        if lo < 0 {
+            lo = 0
+        }
+    }
+    if lo > size {
+        lo = size
+    }
+    let mut hi = stop
+    if hi < 0 {
+        hi += size
+        if hi < 0 {
+            hi = 0
+        }
+    }
+    if hi > size {
+        hi = size
+    }
+    let mut i = lo
+    while i < hi {
+        if deque_int_slots[deque_slot(d, i)] == v {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn deque_int_index(d: int, v: int) -> int {
+    return deque_int_index_range(d, v, 0, deque_len(d))
+}
+
+fn deque_int_count(d: int, v: int) -> int {
+    deque_check_kind(d, 1)
+    let mut n = 0
+    let mut i = 0
+    while i < deque_size[d] {
+        if deque_int_slots[deque_slot(d, i)] == v {
+            n += 1
+        }
+        i += 1
+    }
+    return n
+}
+
+fn deque_int_contains(d: int, v: int) -> bool {
+    return deque_int_index(d, v) >= 0
+}
+
+fn deque_int_remove(d: int, v: int) -> bool {
+    deque_check_kind(d, 1)
+    let idx = deque_int_index(d, v)
+    if idx < 0 {
+        return false
+    }
+    let mut j = idx
+    while j + 1 < deque_size[d] {
+        deque_int_slots[deque_slot(d, j)] =
+            deque_int_slots[deque_slot(d, j + 1)]
+        j += 1
+    }
+    deque_size[d] -= 1
+    return true
+}
+
+// Extend snapshots the source first: self-extend under maxlen
+// eviction would otherwise overwrite slots still to be read, and
+// Python semantics are snapshot semantics.
+fn deque_int_extend(d: int, src: int) {
+    deque_check_kind(d, 1)
+    deque_check_kind(src, 1)
+    let mut snap = [0]
+    clear(snap)
+    let mut i = 0
+    while i < deque_size[src] {
+        push(snap, deque_int_slots[deque_slot(src, i)])
+        i += 1
+    }
+    i = 0
+    while i < len(snap) {
+        deque_int_append(d, snap[i])
+        i += 1
+    }
+}
+
+fn deque_int_extendleft(d: int, src: int) {
+    deque_check_kind(d, 1)
+    deque_check_kind(src, 1)
+    let mut snap = [0]
+    clear(snap)
+    let mut i = 0
+    while i < deque_size[src] {
+        push(snap, deque_int_slots[deque_slot(src, i)])
+        i += 1
+    }
+    i = 0
+    while i < len(snap) {
+        deque_int_appendleft(d, snap[i])
+        i += 1
+    }
+}
+
+// String deque operations, mirroring the int ones.
+fn deque_str_append(d: int, v: string) {
+    deque_check_kind(d, 2)
+    if deque_max[d] == 0 {
+        return
+    }
+    if deque_max[d] > 0 && deque_size[d] == deque_max[d] {
+        deque_str_slots[deque_slot(d, 0)] = v
+        deque_head[d] += 1
+        if deque_head[d] >= deque_cap[d] {
+            deque_head[d] = 0
+        }
+        return
+    }
+    deque_grow(d, deque_size[d] + 1)
+    deque_str_slots[deque_slot(d, deque_size[d])] = v
+    deque_size[d] += 1
+}
+
+fn deque_str_appendleft(d: int, v: string) {
+    deque_check_kind(d, 2)
+    if deque_max[d] == 0 {
+        return
+    }
+    if deque_max[d] > 0 && deque_size[d] == deque_max[d] {
+        let mut h = deque_head[d] - 1
+        if h < 0 {
+            h += deque_cap[d]
+        }
+        deque_head[d] = h
+        deque_str_slots[deque_base[d] + h] = v
+        return
+    }
+    deque_grow(d, deque_size[d] + 1)
+    let mut h = deque_head[d] - 1
+    if h < 0 {
+        h += deque_cap[d]
+    }
+    deque_head[d] = h
+    deque_str_slots[deque_base[d] + h] = v
+    deque_size[d] += 1
+}
+
+fn deque_str_pop(d: int) -> string {
+    deque_check_kind(d, 2)
+    if deque_size[d] == 0 {
+        eprint("pop from an empty deque")
+        exit(1)
+    }
+    deque_size[d] -= 1
+    let slot = deque_slot(d, deque_size[d])
+    let v = deque_str_slots[slot]
+    deque_str_slots[slot] = ""
+    return v
+}
+
+fn deque_str_popleft(d: int) -> string {
+    deque_check_kind(d, 2)
+    if deque_size[d] == 0 {
+        eprint("pop from an empty deque")
+        exit(1)
+    }
+    let slot = deque_slot(d, 0)
+    let v = deque_str_slots[slot]
+    deque_str_slots[slot] = ""
+    deque_head[d] += 1
+    if deque_head[d] >= deque_cap[d] {
+        deque_head[d] = 0
+    }
+    deque_size[d] -= 1
+    if deque_size[d] == 0 {
+        deque_head[d] = 0
+    }
+    return v
+}
+
+fn deque_str_get(d: int, i: int) -> string {
+    deque_check_kind(d, 2)
+    return deque_str_slots[deque_slot(d, deque_norm_index(d, i))]
+}
+
+fn deque_str_set(d: int, i: int, v: string) {
+    deque_check_kind(d, 2)
+    deque_str_slots[deque_slot(d, deque_norm_index(d, i))] = v
+}
+
+fn deque_str_insert(d: int, i: int, v: string) {
+    deque_check_kind(d, 2)
+    if deque_max[d] >= 0 && deque_size[d] >= deque_max[d] {
+        collections_trap("deque already at its maximum size")
+    }
+    let mut idx = i
+    if idx < 0 {
+        idx += deque_size[d]
+        if idx < 0 {
+            idx = 0
+        }
+    }
+    if idx > deque_size[d] {
+        idx = deque_size[d]
+    }
+    deque_grow(d, deque_size[d] + 1)
+    let mut j = deque_size[d]
+    while j > idx {
+        deque_str_slots[deque_slot(d, j)] =
+            deque_str_slots[deque_slot(d, j - 1)]
+        j -= 1
+    }
+    deque_str_slots[deque_slot(d, idx)] = v
+    deque_size[d] += 1
+}
+
+fn deque_str_index_range(d: int, v: string, start: int,
+                         stop: int) -> int {
+    deque_check_kind(d, 2)
+    let size = deque_size[d]
+    let mut lo = start
+    if lo < 0 {
+        lo += size
+        if lo < 0 {
+            lo = 0
+        }
+    }
+    if lo > size {
+        lo = size
+    }
+    let mut hi = stop
+    if hi < 0 {
+        hi += size
+        if hi < 0 {
+            hi = 0
+        }
+    }
+    if hi > size {
+        hi = size
+    }
+    let mut i = lo
+    while i < hi {
+        if deque_str_slots[deque_slot(d, i)] == v {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn deque_str_index(d: int, v: string) -> int {
+    return deque_str_index_range(d, v, 0, deque_len(d))
+}
+
+fn deque_str_count(d: int, v: string) -> int {
+    deque_check_kind(d, 2)
+    let mut n = 0
+    let mut i = 0
+    while i < deque_size[d] {
+        if deque_str_slots[deque_slot(d, i)] == v {
+            n += 1
+        }
+        i += 1
+    }
+    return n
+}
+
+fn deque_str_contains(d: int, v: string) -> bool {
+    return deque_str_index(d, v) >= 0
+}
+
+fn deque_str_remove(d: int, v: string) -> bool {
+    deque_check_kind(d, 2)
+    let idx = deque_str_index(d, v)
+    if idx < 0 {
+        return false
+    }
+    let mut j = idx
+    while j + 1 < deque_size[d] {
+        deque_str_slots[deque_slot(d, j)] =
+            deque_str_slots[deque_slot(d, j + 1)]
+        j += 1
+    }
+    deque_size[d] -= 1
+    deque_str_slots[deque_slot(d, deque_size[d])] = ""
+    return true
+}
+
+fn deque_str_extend(d: int, src: int) {
+    deque_check_kind(d, 2)
+    deque_check_kind(src, 2)
+    let mut snap = split("", ",")
+    let mut i = 0
+    while i < deque_size[src] {
+        push(snap, deque_str_slots[deque_slot(src, i)])
+        i += 1
+    }
+    i = 0
+    while i < len(snap) {
+        deque_str_append(d, snap[i])
+        i += 1
+    }
+}
+
+fn deque_str_extendleft(d: int, src: int) {
+    deque_check_kind(d, 2)
+    deque_check_kind(src, 2)
+    let mut snap = split("", ",")
+    let mut i = 0
+    while i < deque_size[src] {
+        push(snap, deque_str_slots[deque_slot(src, i)])
+        i += 1
+    }
+    i = 0
+    while i < len(snap) {
+        deque_str_appendleft(d, snap[i])
+        i += 1
+    }
+}
+
+// ----------------------------------------------------------------
+// Heaps. Each heap owns a chunk [base, base+cap) of the flat
+// value/sequence/item arenas; growth allocates a doubled chunk at
+// the arena end and copies, abandoning the old chunk. heap_val
+// holds the int value or the priority; heap_seq is the insertion
+// counter that makes equal priorities pop FIFO; heap_item holds
+// priority-queue items. Comparisons use < only, never subtraction,
+// so INT64_MIN and INT64_MAX priorities order correctly.
+
+struct HeapEntry {
+    priority: int,
+    item: string
+}
+
+let mut heap_kind = [0]
+let mut heap_base = [0]
+let mut heap_size = [0]
+let mut heap_cap = [0]
+let mut heap_seq_next = [0]
+let mut heap_dirty = [0]
+let mut heap_val = [0]
+let mut heap_seq = [0]
+let mut heap_item = [""]
+
+fn heap_valid(h: int) -> bool {
+    return h >= 1 && h < len(heap_kind) && heap_kind[h] != 0
+}
+
+fn heap_check(h: int) -> int {
+    if !heap_valid(h) {
+        return collections_trap("heap: invalid handle")
+    }
+    return h
+}
+
+fn heap_check_kind(h: int, kind: int) -> int {
+    heap_check(h)
+    if heap_kind[h] != kind {
+        return collections_trap("heap: wrong heap kind for handle")
+    }
+    return h
+}
+
+fn heap_check_clean(h: int) {
+    if heap_dirty[h] != 0 {
+        collections_trap("heap: unheapified bulk load")
+    }
+}
+
+fn heap_new_kind(kind: int) -> int {
+    push(heap_kind, kind)
+    push(heap_base, 0)
+    push(heap_size, 0)
+    push(heap_cap, 0)
+    push(heap_seq_next, 0)
+    push(heap_dirty, 0)
+    return len(heap_kind) - 1
+}
+
+fn heap_new() -> int {
+    return heap_new_kind(1)
+}
+
+fn heap_new_pq() -> int {
+    return heap_new_kind(2)
+}
+
+fn heap_len(h: int) -> int {
+    heap_check(h)
+    return heap_size[h]
+}
+
+fn heap_is_empty(h: int) -> bool {
+    heap_check(h)
+    return heap_size[h] == 0
+}
+
+fn heap_clear(h: int) {
+    heap_check(h)
+    let mut i = 0
+    while i < heap_size[h] {
+        heap_item[heap_base[h] + i] = ""
+        i += 1
+    }
+    heap_size[h] = 0
+    heap_dirty[h] = 0
+    heap_seq_next[h] = 0
+}
+
+fn heap_grow(h: int, need: int) {
+    if heap_cap[h] >= need {
+        return
+    }
+    let mut newcap = heap_cap[h] * 2
+    if newcap < 8 {
+        newcap = 8
+    }
+    while newcap < need {
+        newcap = newcap * 2
+    }
+    let newbase = len(heap_val)
+    let mut i = 0
+    while i < newcap {
+        push(heap_val, 0)
+        push(heap_seq, 0)
+        push(heap_item, "")
+        i += 1
+    }
+    i = 0
+    while i < heap_size[h] {
+        heap_val[newbase + i] = heap_val[heap_base[h] + i]
+        heap_seq[newbase + i] = heap_seq[heap_base[h] + i]
+        heap_item[newbase + i] = heap_item[heap_base[h] + i]
+        i += 1
+    }
+    heap_base[h] = newbase
+    heap_cap[h] = newcap
+}
+
+// True when slot i must pop before slot j. Int heaps compare
+// values; priority queues compare priority, then insertion order.
+// Items are never compared.
+fn heap_before(h: int, i: int, j: int) -> bool {
+    let a = heap_base[h] + i
+    let b = heap_base[h] + j
+    if heap_val[a] != heap_val[b] {
+        return heap_val[a] < heap_val[b]
+    }
+    if heap_kind[h] == 2 {
+        return heap_seq[a] < heap_seq[b]
+    }
+    return false
+}
+
+fn heap_swap_slots(h: int, i: int, j: int) {
+    let a = heap_base[h] + i
+    let b = heap_base[h] + j
+    swap(heap_val, a, b)
+    swap(heap_seq, a, b)
+    swap(heap_item, a, b)
+}
+
+fn heap_sift_up(h: int, start: int) {
+    let mut i = start
+    while i > 0 {
+        let parent = (i - 1) / 2
+        if !heap_before(h, i, parent) {
+            return
+        }
+        heap_swap_slots(h, i, parent)
+        i = parent
+    }
+}
+
+fn heap_sift_down(h: int, start: int) {
+    let mut i = start
+    while true {
+        let left = i * 2 + 1
+        let right = left + 1
+        let mut smallest = i
+        if left < heap_size[h] && heap_before(h, left, smallest) {
+            smallest = left
+        }
+        if right < heap_size[h] && heap_before(h, right, smallest) {
+            smallest = right
+        }
+        if smallest == i {
+            return
+        }
+        heap_swap_slots(h, i, smallest)
+        i = smallest
+    }
+}
+
+fn heap_append_raw(h: int, v: int, item: string) {
+    heap_grow(h, heap_size[h] + 1)
+    let slot = heap_base[h] + heap_size[h]
+    heap_val[slot] = v
+    heap_seq[slot] = heap_seq_next[h]
+    heap_seq_next[h] += 1
+    heap_item[slot] = item
+    heap_size[h] += 1
+}
+
+fn heap_heapify(h: int) {
+    heap_check(h)
+    let mut i = heap_size[h] / 2 - 1
+    while i >= 0 {
+        heap_sift_down(h, i)
+        i -= 1
+    }
+    heap_dirty[h] = 0
+}
+
+// Remove and return the root value; item is read by the caller
+// from heap_item before this runs when it needs it.
+fn heap_pop_root(h: int) -> int {
+    let root = heap_val[heap_base[h]]
+    heap_size[h] -= 1
+    if heap_size[h] > 0 {
+        let last = heap_base[h] + heap_size[h]
+        heap_val[heap_base[h]] = heap_val[last]
+        heap_seq[heap_base[h]] = heap_seq[last]
+        heap_item[heap_base[h]] = heap_item[last]
+        heap_item[last] = ""
+        heap_sift_down(h, 0)
+    } else {
+        heap_item[heap_base[h]] = ""
+    }
+    return root
+}
+
+fn heap_push(h: int, v: int) {
+    heap_check_kind(h, 1)
+    heap_check_clean(h)
+    heap_append_raw(h, v, "")
+    heap_sift_up(h, heap_size[h] - 1)
+}
+
+fn heap_pop(h: int) -> int {
+    heap_check_kind(h, 1)
+    heap_check_clean(h)
+    if heap_size[h] == 0 {
+        return collections_trap("heap_pop: empty heap")
+    }
+    return heap_pop_root(h)
+}
+
+fn heap_peek(h: int) -> int {
+    heap_check_kind(h, 1)
+    heap_check_clean(h)
+    if heap_size[h] == 0 {
+        return collections_trap("heap_peek: empty heap")
+    }
+    return heap_val[heap_base[h]]
+}
+
+fn heap_pushpop(h: int, v: int) -> int {
+    heap_check_kind(h, 1)
+    heap_check_clean(h)
+    if heap_size[h] == 0 {
+        return v
+    }
+    if v <= heap_val[heap_base[h]] {
+        return v
+    }
+    let root = heap_val[heap_base[h]]
+    heap_val[heap_base[h]] = v
+    heap_sift_down(h, 0)
+    return root
+}
+
+fn heap_replace(h: int, v: int) -> int {
+    heap_check_kind(h, 1)
+    heap_check_clean(h)
+    if heap_size[h] == 0 {
+        return collections_trap("heap_replace: empty heap")
+    }
+    let root = heap_val[heap_base[h]]
+    heap_val[heap_base[h]] = v
+    heap_sift_down(h, 0)
+    return root
+}
+
+fn heap_load_add(h: int, v: int) {
+    heap_check_kind(h, 1)
+    heap_append_raw(h, v, "")
+    heap_dirty[h] = 1
+}
+
+fn heap_pq_push(h: int, priority: int, item: string) {
+    heap_check_kind(h, 2)
+    heap_check_clean(h)
+    heap_append_raw(h, priority, item)
+    heap_sift_up(h, heap_size[h] - 1)
+}
+
+fn heap_pq_pop(h: int) -> HeapEntry {
+    heap_check_kind(h, 2)
+    heap_check_clean(h)
+    if heap_size[h] == 0 {
+        collections_trap("heap_pq_pop: empty heap")
+    }
+    let entry = HeapEntry(heap_val[heap_base[h]],
+                          heap_item[heap_base[h]])
+    heap_pop_root(h)
+    return entry
+}
+
+fn heap_pq_peek(h: int) -> HeapEntry {
+    heap_check_kind(h, 2)
+    heap_check_clean(h)
+    if heap_size[h] == 0 {
+        collections_trap("heap_pq_peek: empty heap")
+    }
+    return HeapEntry(heap_val[heap_base[h]], heap_item[heap_base[h]])
+}
+
+fn heap_pq_pushpop(h: int, priority: int, item: string) -> HeapEntry {
+    heap_check_kind(h, 2)
+    heap_check_clean(h)
+    if heap_size[h] == 0 {
+        heap_seq_next[h] += 1
+        return HeapEntry(priority, item)
+    }
+    // The new entry has the largest sequence, so on a priority tie
+    // the existing root pops first.
+    if priority < heap_val[heap_base[h]] {
+        heap_seq_next[h] += 1
+        return HeapEntry(priority, item)
+    }
+    let entry = HeapEntry(heap_val[heap_base[h]],
+                          heap_item[heap_base[h]])
+    heap_val[heap_base[h]] = priority
+    heap_seq[heap_base[h]] = heap_seq_next[h]
+    heap_seq_next[h] += 1
+    heap_item[heap_base[h]] = item
+    heap_sift_down(h, 0)
+    return entry
+}
+
+fn heap_pq_replace(h: int, priority: int, item: string) -> HeapEntry {
+    heap_check_kind(h, 2)
+    heap_check_clean(h)
+    if heap_size[h] == 0 {
+        collections_trap("heap_pq_replace: empty heap")
+    }
+    let entry = HeapEntry(heap_val[heap_base[h]],
+                          heap_item[heap_base[h]])
+    heap_val[heap_base[h]] = priority
+    heap_seq[heap_base[h]] = heap_seq_next[h]
+    heap_seq_next[h] += 1
+    heap_item[heap_base[h]] = item
+    heap_sift_down(h, 0)
+    return entry
+}
+
+fn heap_pq_load_add(h: int, priority: int, item: string) {
+    heap_check_kind(h, 2)
+    heap_append_raw(h, priority, item)
+    heap_dirty[h] = 1
+}
+
+// ----------------------------------------------------------------
+// Disjoint-set union. Each instance owns a chunk of the flat
+// parent/size arenas; parent entries are element ids, not arena
+// indices, so chunk growth copies them unchanged. size is only
+// meaningful at roots and is zeroed when a root is demoted, so
+// size[i] == 0 exactly for non-roots.
+
+let mut dsu_base = [0]
+let mut dsu_cap = [0]
+let mut dsu_n = [0]
+let mut dsu_ncomp = [0]
+let mut dsu_alive = [0]
+let mut dsu_parent = [0]
+let mut dsu_comp = [0]
+
+fn dsu_valid_handle(h: int) -> bool {
+    return h >= 1 && h < len(dsu_alive) && dsu_alive[h] != 0
+}
+
+fn dsu_check(h: int) -> int {
+    if !dsu_valid_handle(h) {
+        return collections_trap("dsu: invalid handle")
+    }
+    return h
+}
+
+fn dsu_grow(h: int, need: int) {
+    if dsu_cap[h] >= need {
+        return
+    }
+    let mut newcap = dsu_cap[h] * 2
+    if newcap < 8 {
+        newcap = 8
+    }
+    while newcap < need {
+        newcap = newcap * 2
+    }
+    let newbase = len(dsu_parent)
+    let mut i = 0
+    while i < newcap {
+        push(dsu_parent, 0)
+        push(dsu_comp, 0)
+        i += 1
+    }
+    i = 0
+    while i < dsu_n[h] {
+        dsu_parent[newbase + i] = dsu_parent[dsu_base[h] + i]
+        dsu_comp[newbase + i] = dsu_comp[dsu_base[h] + i]
+        i += 1
+    }
+    dsu_base[h] = newbase
+    dsu_cap[h] = newcap
+}
+
+fn dsu_new(n: int) -> int {
+    if n < 0 {
+        collections_trap("dsu_new: negative size")
+    }
+    push(dsu_base, 0)
+    push(dsu_cap, 0)
+    push(dsu_n, 0)
+    push(dsu_ncomp, 0)
+    push(dsu_alive, 1)
+    let h = len(dsu_alive) - 1
+    dsu_ensure(h, n)
+    return h
+}
+
+fn dsu_len(h: int) -> int {
+    dsu_check(h)
+    return dsu_n[h]
+}
+
+fn dsu_components(h: int) -> int {
+    dsu_check(h)
+    return dsu_ncomp[h]
+}
+
+fn dsu_valid(h: int, x: int) -> bool {
+    dsu_check(h)
+    return x >= 0 && x < dsu_n[h]
+}
+
+fn dsu_add(h: int) -> int {
+    dsu_check(h)
+    dsu_grow(h, dsu_n[h] + 1)
+    let id = dsu_n[h]
+    dsu_parent[dsu_base[h] + id] = id
+    dsu_comp[dsu_base[h] + id] = 1
+    dsu_n[h] += 1
+    dsu_ncomp[h] += 1
+    return id
+}
+
+fn dsu_ensure(h: int, n: int) -> bool {
+    dsu_check(h)
+    if n < 0 {
+        return false
+    }
+    while dsu_n[h] < n {
+        dsu_add(h)
+    }
+    return true
+}
+
+fn dsu_clear(h: int) {
+    dsu_check(h)
+    dsu_n[h] = 0
+    dsu_ncomp[h] = 0
+}
+
+fn dsu_find(h: int, x: int) -> int {
+    dsu_check(h)
+    if x < 0 || x >= dsu_n[h] {
+        return -1
+    }
+    let base = dsu_base[h]
+    let mut root = x
+    while dsu_parent[base + root] != root {
+        root = dsu_parent[base + root]
+    }
+    let mut cur = x
+    while dsu_parent[base + cur] != root {
+        let nxt = dsu_parent[base + cur]
+        dsu_parent[base + cur] = root
+        cur = nxt
+    }
+    return root
+}
+
+fn dsu_union(h: int, a: int, b: int) -> bool {
+    dsu_check(h)
+    // Validate both ids before any find, so a failed union does
+    // not even path-compress.
+    if a < 0 || a >= dsu_n[h] || b < 0 || b >= dsu_n[h] {
+        return false
+    }
+    let mut ra = dsu_find(h, a)
+    let mut rb = dsu_find(h, b)
+    if ra == rb {
+        return false
+    }
+    let base = dsu_base[h]
+    // Union by size; on a tie the smaller root id wins.
+    if dsu_comp[base + ra] < dsu_comp[base + rb] ||
+       (dsu_comp[base + ra] == dsu_comp[base + rb] && rb < ra) {
+        let tmp = ra
+        ra = rb
+        rb = tmp
+    }
+    dsu_parent[base + rb] = ra
+    dsu_comp[base + ra] += dsu_comp[base + rb]
+    dsu_comp[base + rb] = 0
+    dsu_ncomp[h] -= 1
+    return true
+}
+
+fn dsu_connected(h: int, a: int, b: int) -> bool {
+    dsu_check(h)
+    if a < 0 || a >= dsu_n[h] || b < 0 || b >= dsu_n[h] {
+        return false
+    }
+    return dsu_find(h, a) == dsu_find(h, b)
+}
+
+fn dsu_component_size(h: int, x: int) -> int {
+    dsu_check(h)
+    if x < 0 || x >= dsu_n[h] {
+        return -1
+    }
+    return dsu_comp[dsu_base[h] + dsu_find(h, x)]
+}
+
+// ----------------------------------------------------------------
+// LRU cache. Slots live in one arena with a doubly linked list per
+// cache (head is least recently used, tail most). One global hash
+// index maps "handle:key" to a slot; the handle prefix up to the
+// first colon makes the composite key injective for any key bytes.
+// Evicted keys linger as tombstones in the index:
+// every lookup validates that the slot is live, owned by this
+// cache, and still holds the key. When tombstones dominate, the
+// index is rebuilt from the live slots, which keeps it bounded
+// and amortized O(1) per put.
+
+struct LruResult {
+    found: bool,
+    value: int
+}
+
+let mut lru_cap = [0]
+let mut lru_size = [0]
+let mut lru_head = [-1]
+let mut lru_tail = [-1]
+let mut lru_hits_n = [0]
+let mut lru_misses_n = [0]
+let mut lru_evictions_n = [0]
+let mut lru_alive = [0]
+let mut lru_slot_key = [""]
+let mut lru_slot_val = [0]
+let mut lru_slot_prev = [-1]
+let mut lru_slot_next = [-1]
+let mut lru_slot_live = [0]
+let mut lru_slot_owner = [0]
+let mut lru_index = map_new()
+let mut lru_free = -1
+let mut lru_live_total = 0
+
+fn lru_valid(h: int) -> bool {
+    return h >= 1 && h < len(lru_alive) && lru_alive[h] != 0
+}
+
+fn lru_check(h: int) -> int {
+    if !lru_valid(h) {
+        return collections_trap("lru: invalid handle")
+    }
+    return h
+}
+
+fn lru_new(capacity: int) -> int {
+    if capacity < -1 {
+        collections_trap("lru_new: capacity must be -1 or greater")
+    }
+    push(lru_cap, capacity)
+    push(lru_size, 0)
+    push(lru_head, -1)
+    push(lru_tail, -1)
+    push(lru_hits_n, 0)
+    push(lru_misses_n, 0)
+    push(lru_evictions_n, 0)
+    push(lru_alive, 1)
+    return len(lru_alive) - 1
+}
+
+fn lru_index_key(h: int, key: string) -> string {
+    return str(h) + ":" + key
+}
+
+// Validated lookup: slot index, or -1. A tombstone entry points at
+// a dead slot or a slot reused for another key/owner and is
+// rejected here, never trusted.
+fn lru_lookup(h: int, key: string) -> int {
+    let ck = lru_index_key(h, key)
+    if !map_has(lru_index, ck) {
+        return -1
+    }
+    let slot = map_get(lru_index, ck)
+    if slot < 1 || slot >= len(lru_slot_live) {
+        return -1
+    }
+    if lru_slot_live[slot] == 0 || lru_slot_owner[slot] != h ||
+       lru_slot_key[slot] != key {
+        return -1
+    }
+    return slot
+}
+
+fn lru_unlink(h: int, slot: int) {
+    let p = lru_slot_prev[slot]
+    let n = lru_slot_next[slot]
+    if p >= 0 {
+        lru_slot_next[p] = n
+    } else {
+        lru_head[h] = n
+    }
+    if n >= 0 {
+        lru_slot_prev[n] = p
+    } else {
+        lru_tail[h] = p
+    }
+    lru_slot_prev[slot] = -1
+    lru_slot_next[slot] = -1
+}
+
+fn lru_link_tail(h: int, slot: int) {
+    lru_slot_prev[slot] = lru_tail[h]
+    lru_slot_next[slot] = -1
+    if lru_tail[h] >= 0 {
+        lru_slot_next[lru_tail[h]] = slot
+    } else {
+        lru_head[h] = slot
+    }
+    lru_tail[h] = slot
+}
+
+fn lru_promote(h: int, slot: int) {
+    if lru_tail[h] == slot {
+        return
+    }
+    lru_unlink(h, slot)
+    lru_link_tail(h, slot)
+}
+
+fn lru_maybe_rebuild() {
+    let dead = map_len(lru_index) - lru_live_total
+    if dead > 64 && dead > lru_live_total {
+        let mut fresh = map_new()
+        let mut slot = 1
+        while slot < len(lru_slot_live) {
+            if lru_slot_live[slot] != 0 {
+                map_set(fresh,
+                        lru_index_key(lru_slot_owner[slot],
+                                      lru_slot_key[slot]),
+                        slot)
+            }
+            slot += 1
+        }
+        lru_index = fresh
+    }
+}
+
+fn lru_alloc_slot() -> int {
+    if lru_free >= 0 {
+        let slot = lru_free
+        lru_free = lru_slot_next[slot]
+        return slot
+    }
+    push(lru_slot_key, "")
+    push(lru_slot_val, 0)
+    push(lru_slot_prev, -1)
+    push(lru_slot_next, -1)
+    push(lru_slot_live, 0)
+    push(lru_slot_owner, 0)
+    return len(lru_slot_live) - 1
+}
+
+fn lru_release_slot(slot: int) {
+    lru_slot_live[slot] = 0
+    lru_slot_key[slot] = ""
+    lru_slot_owner[slot] = 0
+    lru_slot_prev[slot] = -1
+    lru_slot_next[slot] = lru_free
+    lru_free = slot
+    lru_live_total -= 1
+}
+
+fn lru_bump(counter: int) -> int {
+    if counter < 9223372036854775807 {
+        return counter + 1
+    }
+    return counter
+}
+
+fn lru_get(h: int, key: string) -> LruResult {
+    lru_check(h)
+    let slot = lru_lookup(h, key)
+    if slot < 0 {
+        lru_misses_n[h] = lru_bump(lru_misses_n[h])
+        return LruResult(false, 0)
+    }
+    lru_hits_n[h] = lru_bump(lru_hits_n[h])
+    lru_promote(h, slot)
+    return LruResult(true, lru_slot_val[slot])
+}
+
+fn lru_peek(h: int, key: string) -> LruResult {
+    lru_check(h)
+    let slot = lru_lookup(h, key)
+    if slot < 0 {
+        return LruResult(false, 0)
+    }
+    return LruResult(true, lru_slot_val[slot])
+}
+
+fn lru_has(h: int, key: string) -> bool {
+    lru_check(h)
+    return lru_lookup(h, key) >= 0
+}
+
+fn lru_put(h: int, key: string, value: int) -> bool {
+    lru_check(h)
+    if lru_cap[h] == 0 {
+        return false
+    }
+    let existing = lru_lookup(h, key)
+    if existing >= 0 {
+        lru_slot_val[existing] = value
+        lru_promote(h, existing)
+        return true
+    }
+    let mut slot = -1
+    if lru_cap[h] > 0 && lru_size[h] >= lru_cap[h] {
+        // Full: evict the LRU entry and reuse its slot at once.
+        slot = lru_head[h]
+        lru_unlink(h, slot)
+        lru_release_slot(slot)
+        slot = lru_alloc_slot()
+        lru_size[h] -= 1
+        lru_evictions_n[h] = lru_bump(lru_evictions_n[h])
+    } else {
+        slot = lru_alloc_slot()
+    }
+    lru_slot_key[slot] = key
+    lru_slot_val[slot] = value
+    lru_slot_live[slot] = 1
+    lru_slot_owner[slot] = h
+    lru_live_total += 1
+    lru_link_tail(h, slot)
+    lru_size[h] += 1
+    map_set(lru_index, lru_index_key(h, key), slot)
+    lru_maybe_rebuild()
+    return true
+}
+
+fn lru_remove(h: int, key: string) -> bool {
+    lru_check(h)
+    let slot = lru_lookup(h, key)
+    if slot < 0 {
+        return false
+    }
+    lru_unlink(h, slot)
+    lru_release_slot(slot)
+    lru_size[h] -= 1
+    lru_maybe_rebuild()
+    return true
+}
+
+fn lru_clear(h: int) {
+    lru_check(h)
+    let mut slot = lru_head[h]
+    while slot >= 0 {
+        let nxt = lru_slot_next[slot]
+        lru_release_slot(slot)
+        slot = nxt
+    }
+    lru_head[h] = -1
+    lru_tail[h] = -1
+    lru_size[h] = 0
+    lru_hits_n[h] = 0
+    lru_misses_n[h] = 0
+    lru_evictions_n[h] = 0
+    lru_maybe_rebuild()
+}
+
+fn lru_len(h: int) -> int {
+    lru_check(h)
+    return lru_size[h]
+}
+
+fn lru_capacity(h: int) -> int {
+    lru_check(h)
+    return lru_cap[h]
+}
+
+fn lru_hits(h: int) -> int {
+    lru_check(h)
+    return lru_hits_n[h]
+}
+
+fn lru_misses(h: int) -> int {
+    lru_check(h)
+    return lru_misses_n[h]
+}
+
+fn lru_evictions(h: int) -> int {
+    lru_check(h)
+    return lru_evictions_n[h]
+}
+
+// i-th entry from the LRU end; "" / 0 out of range. O(i).
+fn lru_slot_at(h: int, i: int) -> int {
+    if i < 0 || i >= lru_size[h] {
+        return -1
+    }
+    let mut slot = lru_head[h]
+    let mut n = i
+    while n > 0 {
+        slot = lru_slot_next[slot]
+        n -= 1
+    }
+    return slot
+}
+
+fn lru_key_at(h: int, i: int) -> string {
+    lru_check(h)
+    let slot = lru_slot_at(h, i)
+    if slot < 0 {
+        return ""
+    }
+    return lru_slot_key[slot]
+}
+
+fn lru_value_at(h: int, i: int) -> int {
+    lru_check(h)
+    let slot = lru_slot_at(h, i)
+    if slot < 0 {
+        return 0
+    }
+    return lru_slot_val[slot]
+}
+
+// ----------------------------------------------------------------
+// Bitsets. Each instance owns a chunk of 64-bit words; bit i is
+// word i/64, mask 1 << (i % 64). Words are signed int64 bit
+// patterns: bit 63 makes a word negative, >> is arithmetic, so
+// tests are (word & mask) != 0 and counts mask after shifting.
+// hi is the highest nonzero word index (-1 when empty), kept
+// exact so count/any/iteration scan only live words.
+
+let mut bitset_base = [0]
+let mut bitset_cap = [0]
+let mut bitset_hi = [-1]
+let mut bitset_alive = [0]
+let mut bitset_words = [0]
+
+fn bitset_valid(h: int) -> bool {
+    return h >= 1 && h < len(bitset_alive) && bitset_alive[h] != 0
+}
+
+fn bitset_check(h: int) -> int {
+    if !bitset_valid(h) {
+        return collections_trap("bitset: invalid handle")
+    }
+    return h
+}
+
+fn bitset_new() -> int {
+    push(bitset_base, 0)
+    push(bitset_cap, 0)
+    push(bitset_hi, -1)
+    push(bitset_alive, 1)
+    return len(bitset_alive) - 1
+}
+
+fn bitset_grow(h: int, need_words: int) {
+    if bitset_cap[h] >= need_words {
+        return
+    }
+    let mut newcap = bitset_cap[h] * 2
+    if newcap < 1 {
+        newcap = 1
+    }
+    while newcap < need_words {
+        newcap = newcap * 2
+    }
+    let newbase = len(bitset_words)
+    let mut i = 0
+    while i < newcap {
+        push(bitset_words, 0)
+        i += 1
+    }
+    i = 0
+    while i <= bitset_hi[h] {
+        bitset_words[newbase + i] = bitset_words[bitset_base[h] + i]
+        i += 1
+    }
+    bitset_base[h] = newbase
+    bitset_cap[h] = newcap
+}
+
+fn bitset_reserve(h: int, nbits: int) -> bool {
+    bitset_check(h)
+    if nbits < 0 {
+        collections_trap("bitset_reserve: negative size")
+    }
+    if nbits > 0 {
+        bitset_grow(h, (nbits + 63) / 64)
+    }
+    return true
+}
+
+fn bitset_word_at(h: int, w: int) -> int {
+    if w < 0 || w > bitset_hi[h] {
+        return 0
+    }
+    return bitset_words[bitset_base[h] + w]
+}
+
+fn bitset_fix_hi(h: int) {
+    while bitset_hi[h] >= 0 &&
+          bitset_words[bitset_base[h] + bitset_hi[h]] == 0 {
+        bitset_hi[h] -= 1
+    }
+}
+
+fn bitset_check_index(i: int) {
+    if i < 0 {
+        collections_trap("bitset: negative index")
+    }
+}
+
+fn bitset_set_bit(h: int, i: int) -> bool {
+    bitset_check(h)
+    bitset_check_index(i)
+    let w = i / 64
+    bitset_grow(h, w + 1)
+    bitset_words[bitset_base[h] + w] =
+        bitset_words[bitset_base[h] + w] | (1 << (i % 64))
+    if w > bitset_hi[h] {
+        bitset_hi[h] = w
+    }
+    return true
+}
+
+fn bitset_clear_bit(h: int, i: int) -> bool {
+    bitset_check(h)
+    bitset_check_index(i)
+    let w = i / 64
+    if w > bitset_hi[h] {
+        return true
+    }
+    bitset_words[bitset_base[h] + w] =
+        bitset_words[bitset_base[h] + w] & ~(1 << (i % 64))
+    if w == bitset_hi[h] {
+        bitset_fix_hi(h)
+    }
+    return true
+}
+
+fn bitset_flip_bit(h: int, i: int) -> bool {
+    bitset_check(h)
+    bitset_check_index(i)
+    let w = i / 64
+    bitset_grow(h, w + 1)
+    bitset_words[bitset_base[h] + w] =
+        bitset_words[bitset_base[h] + w] ^ (1 << (i % 64))
+    if w > bitset_hi[h] {
+        bitset_hi[h] = w
+    }
+    if w == bitset_hi[h] {
+        bitset_fix_hi(h)
+    }
+    return true
+}
+
+fn bitset_test(h: int, i: int) -> bool {
+    bitset_check(h)
+    bitset_check_index(i)
+    let w = i / 64
+    if w > bitset_hi[h] {
+        return false
+    }
+    return (bitset_words[bitset_base[h] + w] & (1 << (i % 64))) != 0
+}
+
+fn bitset_clear(h: int) -> bool {
+    bitset_check(h)
+    let mut i = 0
+    while i <= bitset_hi[h] {
+        bitset_words[bitset_base[h] + i] = 0
+        i += 1
+    }
+    bitset_hi[h] = -1
+    return true
+}
+
+// SWAR popcount; every step masks, so arithmetic shifts are safe,
+// and the final & 127 strips sign extension.
+fn bitset_popcount(x: int) -> int {
+    let mut v = x
+    v -= (v >> 1) & 6148914691236517205
+    v = (v & 3689348814741910323) + ((v >> 2) & 3689348814741910323)
+    v = (v + (v >> 4)) & 1085102592571150095
+    return (v * 72340172838076673) >> 56 & 127
+}
+
+fn bitset_count(h: int) -> int {
+    bitset_check(h)
+    let mut n = 0
+    let mut i = 0
+    while i <= bitset_hi[h] {
+        n += bitset_popcount(bitset_words[bitset_base[h] + i])
+        i += 1
+    }
+    return n
+}
+
+fn bitset_bit_length(h: int) -> int {
+    bitset_check(h)
+    if bitset_hi[h] < 0 {
+        return 0
+    }
+    let mut w = bitset_words[bitset_base[h] + bitset_hi[h]]
+    let mut bits = 0
+    if (w >> 32) != 0 {
+        bits += 32
+        w = (w >> 32) & 4294967295
+    }
+    if (w >> 16) != 0 {
+        bits += 16
+        w = (w >> 16) & 65535
+    }
+    if (w >> 8) != 0 {
+        bits += 8
+        w = (w >> 8) & 255
+    }
+    if (w >> 4) != 0 {
+        bits += 4
+        w = (w >> 4) & 15
+    }
+    if (w >> 2) != 0 {
+        bits += 2
+        w = (w >> 2) & 3
+    }
+    if (w >> 1) != 0 {
+        bits += 1
+        w = (w >> 1) & 1
+    }
+    return bitset_hi[h] * 64 + bits + 1
+}
+
+fn bitset_any(h: int) -> bool {
+    bitset_check(h)
+    return bitset_hi[h] >= 0
+}
+
+fn bitset_none(h: int) -> bool {
+    bitset_check(h)
+    return bitset_hi[h] < 0
+}
+
+fn bitset_all(h: int, n: int) -> bool {
+    bitset_check(h)
+    if n < 0 {
+        collections_trap("bitset_all: negative size")
+    }
+    if n == 0 {
+        return true
+    }
+    let full = n / 64
+    let mut i = 0
+    while i < full {
+        if bitset_word_at(h, i) != -1 {
+            return false
+        }
+        i += 1
+    }
+    let rem = n % 64
+    if rem != 0 {
+        let mask = (1 << rem) - 1
+        if (bitset_word_at(h, full) & mask) != mask {
+            return false
+        }
+    }
+    return true
+}
+
+fn bitset_equals(a: int, b: int) -> bool {
+    bitset_check(a)
+    bitset_check(b)
+    let mut hi = bitset_hi[a]
+    if bitset_hi[b] > hi {
+        hi = bitset_hi[b]
+    }
+    let mut i = 0
+    while i <= hi {
+        if bitset_word_at(a, i) != bitset_word_at(b, i) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn bitset_subset(a: int, b: int) -> bool {
+    bitset_check(a)
+    bitset_check(b)
+    let mut i = 0
+    while i <= bitset_hi[a] {
+        if (bitset_word_at(a, i) & ~bitset_word_at(b, i)) != 0 {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn bitset_disjoint(a: int, b: int) -> bool {
+    bitset_check(a)
+    bitset_check(b)
+    let mut hi = bitset_hi[a]
+    if bitset_hi[b] < hi {
+        hi = bitset_hi[b]
+    }
+    let mut i = 0
+    while i <= hi {
+        if (bitset_word_at(a, i) & bitset_word_at(b, i)) != 0 {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// Binary ops into dst, which may alias a or b: dst is grown
+// first, then operand bases are re-read, because growing an
+// aliased operand moves its chunk.
+fn bitset_binary(dst: int, a: int, b: int, op: int) -> bool {
+    bitset_check(dst)
+    bitset_check(a)
+    bitset_check(b)
+    let mut hi = bitset_hi[a]
+    if op == 0 {
+        // and: result cannot exceed the shorter operand
+        if bitset_hi[b] < hi {
+            hi = bitset_hi[b]
+        }
+    } else if bitset_hi[b] > hi {
+        hi = bitset_hi[b]
+    }
+    if hi >= 0 {
+        bitset_grow(dst, hi + 1)
+    }
+    let mut i = 0
+    while i <= hi {
+        let x = bitset_word_at(a, i)
+        let y = bitset_word_at(b, i)
+        let mut r = 0
+        if op == 0 {
+            r = x & y
+        } else if op == 1 {
+            r = x | y
+        } else if op == 2 {
+            r = x ^ y
+        } else {
+            r = x & ~y
+        }
+        bitset_words[bitset_base[dst] + i] = r
+        i += 1
+    }
+    // Zero anything above the result range left from dst's past.
+    i = hi + 1
+    while i <= bitset_hi[dst] {
+        bitset_words[bitset_base[dst] + i] = 0
+        i += 1
+    }
+    bitset_hi[dst] = hi
+    bitset_fix_hi(dst)
+    return true
+}
+
+fn bitset_and(dst: int, a: int, b: int) -> bool {
+    return bitset_binary(dst, a, b, 0)
+}
+
+fn bitset_or(dst: int, a: int, b: int) -> bool {
+    return bitset_binary(dst, a, b, 1)
+}
+
+fn bitset_xor(dst: int, a: int, b: int) -> bool {
+    return bitset_binary(dst, a, b, 2)
+}
+
+fn bitset_andnot(dst: int, a: int, b: int) -> bool {
+    return bitset_binary(dst, a, b, 3)
+}
+
+fn bitset_invert(h: int, n: int) -> bool {
+    bitset_check(h)
+    if n < 0 {
+        collections_trap("bitset_invert: negative size")
+    }
+    if n == 0 {
+        return bitset_clear(h)
+    }
+    let words = (n + 63) / 64
+    bitset_grow(h, words)
+    let mut i = 0
+    while i < words {
+        bitset_words[bitset_base[h] + i] =
+            ~bitset_word_at(h, i)
+        i += 1
+    }
+    let rem = n % 64
+    if rem != 0 {
+        bitset_words[bitset_base[h] + words - 1] =
+            bitset_words[bitset_base[h] + words - 1] & ((1 << rem) - 1)
+    }
+    i = words
+    while i <= bitset_hi[h] {
+        bitset_words[bitset_base[h] + i] = 0
+        i += 1
+    }
+    bitset_hi[h] = words - 1
+    bitset_fix_hi(h)
+    return true
+}
+
+fn bitset_clone(src: int) -> int {
+    bitset_check(src)
+    let dst = bitset_new()
+    bitset_copy(dst, src)
+    return dst
+}
+
+fn bitset_copy(dst: int, src: int) -> bool {
+    bitset_check(dst)
+    bitset_check(src)
+    if dst == src {
+        return true
+    }
+    if bitset_hi[src] >= 0 {
+        bitset_grow(dst, bitset_hi[src] + 1)
+    }
+    let mut i = 0
+    while i <= bitset_hi[src] {
+        bitset_words[bitset_base[dst] + i] =
+            bitset_words[bitset_base[src] + i]
+        i += 1
+    }
+    i = bitset_hi[src] + 1
+    while i <= bitset_hi[dst] {
+        bitset_words[bitset_base[dst] + i] = 0
+        i += 1
+    }
+    bitset_hi[dst] = bitset_hi[src]
+    return true
+}
+
+// Smallest set bit strictly after `after` (-1 means from the
+// start), or -1 when there is none. Reads current state, so
+// mutating during iteration affects later steps.
+fn bitset_next(h: int, after: int) -> int {
+    bitset_check(h)
+    if after < -1 {
+        collections_trap("bitset_next: index below -1")
+    }
+    let mut w = 0
+    let mut mask = -1
+    if after >= 0 {
+        w = after / 64
+        let r = after % 64
+        if r == 63 {
+            w += 1
+            mask = -1
+        } else {
+            mask = ~((1 << (r + 1)) - 1)
+        }
+    }
+    while w <= bitset_hi[h] {
+        let word = bitset_words[bitset_base[h] + w] & mask
+        if word != 0 {
+            let low = word & -word
+            return w * 64 + bitset_popcount(low - 1)
+        }
+        w += 1
+        mask = -1
+    }
+    return -1
+}
+
+fn bitset_first(h: int) -> int {
+    return bitset_next(h, -1)
+}
+
+fn bitset_to_string(h: int) -> string {
+    bitset_check(h)
+    let top = bitset_bit_length(h)
+    if top == 0 {
+        return "0"
+    }
+    let mut parts = split("", ",")
+    let mut i = top - 1
+    while i >= 0 {
+        if bitset_test(h, i) {
+            push(parts, "1")
+        } else {
+            push(parts, "0")
+        }
+        i -= 1
+    }
+    return join(parts, "")
+}
+
+// Drop every arena and invalidate every handle of every kind.
+fn collections_reset() {
+    deque_kind = [0]
+    deque_base = [0]
+    deque_cap = [0]
+    deque_head = [0]
+    deque_size = [0]
+    deque_max = [0]
+    deque_int_slots = [0]
+    deque_str_slots = [""]
+    heap_kind = [0]
+    heap_base = [0]
+    heap_size = [0]
+    heap_cap = [0]
+    heap_seq_next = [0]
+    heap_dirty = [0]
+    heap_val = [0]
+    heap_seq = [0]
+    heap_item = [""]
+    dsu_base = [0]
+    dsu_cap = [0]
+    dsu_n = [0]
+    dsu_ncomp = [0]
+    dsu_alive = [0]
+    dsu_parent = [0]
+    dsu_comp = [0]
+    lru_cap = [0]
+    lru_size = [0]
+    lru_head = [-1]
+    lru_tail = [-1]
+    lru_hits_n = [0]
+    lru_misses_n = [0]
+    lru_evictions_n = [0]
+    lru_alive = [0]
+    lru_slot_key = [""]
+    lru_slot_val = [0]
+    lru_slot_prev = [-1]
+    lru_slot_next = [-1]
+    lru_slot_live = [0]
+    lru_slot_owner = [0]
+    lru_index = map_new()
+    lru_free = -1
+    lru_live_total = 0
+    bitset_base = [0]
+    bitset_cap = [0]
+    bitset_hi = [-1]
+    bitset_alive = [0]
+    bitset_words = [0]
+}
