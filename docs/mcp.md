@@ -271,6 +271,7 @@ array `.length`, `.push`, `.pop`, `.join` (string arrays),
 | Float/bool arrays | Refused; Ache arrays hold int or string elements today |
 | String index out of bounds | Converts via `js_char_at`, returning `""` where JS yields `undefined` |
 | Out-of-bounds array index / `pop()` on empty | Converts, but Ache **traps** where JS yields `undefined` — guard indices |
+| Index assignment | `xs[xs.length] = v` appends, as in JS; a sparse index (`i > length`) **traps** where JS would create holes, and a negative literal index is refused (JS sets a property, not an element) |
 | `parseInt`/`parseFloat` with no digits | Converts, but the helper **traps** (exit 1) where JS yields `NaN` |
 | String indexing/length | Byte semantics; ASCII exact, non-ASCII differs from JS UTF-16 code units |
 | Number formatting | `js_num_str` implements ECMAScript formatting (plain 1e-6 ≤ \|x\| < 1e21, exponent outside, `-0` → `0`) |
@@ -579,8 +580,8 @@ Std subsets:
 | `-7 / 2 == -3`, `-7 % 2 == -1` (truncate toward zero) | Same in Ache; division by zero and `INT_MIN / -1` trap with exit 1 via `c_div`/`c_div32` instead of SIGFPE. `INT_MIN % -1` is 0 |
 | Shifts with negative or too-large counts are UB | `c_shl`/`c_shr` trap with exit 1; counts are never masked. Right shift of negative values is arithmetic |
 | `printf("%f", 2.675)` prints `2.67`, `%.20f` of 0.1 prints the exact expansion | `c_fmt_float` expands the exact decimal value of the binary double and rounds half-even; shortest-repr digits are never rounded. `%g` selection happens after rounding |
-| `char` is signed on this profile; `buf[i]` past the end | Plain `char` reads sign-extend; `s[len(s)]` reads 0 like the NUL terminator; further out traps |
-| `char buf[N]` capacity, `strcpy` overflow | Capacity is not modeled: buffers grow as Ache strings. Defined C programs convert exactly; overflow-UB programs become safe instead of corrupting memory |
+| `char` is signed on this profile; `buf[i]` past the end | Plain `char` reads sign-extend; `s[len(s)]` reads 0 like the NUL terminator. For a named `char buf[N]` whose bytes past the NUL are provably the initializer's zero fill, reads within capacity also read 0; other past-the-NUL reads trap rather than guess at trailing bytes |
+| `char buf[N]` capacity, `strcpy` overflow | Writes are capacity-checked (`c_checkcap`/`c_setbyte` trap instead of corrupting memory). Writing a nonzero byte past the terminating NUL is refused when provable at conversion time and traps otherwise, since an Ache string cannot hold the NUL before it; writing zero there is a no-op |
 | NULL strings | There is no null string: `strchr`/`strstr` misses and `return NULL` become `""`, so empty and null conflate except in `== NULL` tests on search calls, which convert exactly |
 | `float` (32-bit) precision | Refused rather than widened silently; use `double` |
 | Evaluation order of arguments/operands is unspecified in C | The converter sequences left to right with temporaries; unsequenced conflicting side effects (`i = i++`) are not detected and get the left-to-right meaning |

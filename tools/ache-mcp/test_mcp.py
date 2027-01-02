@@ -138,6 +138,20 @@ def main():
         "console.log(1);\n",
         "let x = 1.0;\nconsole.log(x === 1, x !== 2);\n",
         "function get() { return 1; }\nconsole.log(get());\n",
+        # Index assignment at the length appends, as in JS;
+        # index/value evaluate once, in order.
+        "let xs = [1, 2];\nxs[xs.length] = 3;\n"
+        "console.log(xs.length, xs[2]);\nxs[0] = 9;\n"
+        "console.log(xs[0], xs.length);\n",
+        "const ss = [\"a\"];\nss[ss.length] = \"b\";\n"
+        "console.log(ss.length, ss[1]);\n",
+        "let c = 0;\nfunction idx() { c += 1; return 2; }\n"
+        "function val() { c += 10; return 7; }\n"
+        "let xs = [1, 2];\nxs[idx()] = val();\n"
+        "console.log(xs.length, xs[2], c);\n",
+        "let xs = [];\nxs.push(0);\n"
+        "for (let i = 1; i < 4; i++) { xs[xs.length] = i; }\n"
+        "console.log(xs.length, xs[3]);\n",
     ]
     for code in js_diff:
         diff = tool("differential_test",
@@ -180,6 +194,11 @@ def main():
         ("if (true) let x = 1;\n", "syntax"),
         ("let c = 0;\nfunction f() { c += 1; return 3; }\n"
          "console.log(f() ** 3, c);\n", "unsupported"),
+        # Negative index assignment is a property write in JS.
+        ("let xs = [1, 2];\nxs[-1] = 3;\n", "unsupported"),
+        # A huge integer literal reports int-range, it must not
+        # raise out of the tokenizer (Python int digit limit).
+        ("console.log(" + "9" * 5000 + ");\n", "int-range"),
     ]
     for code, want_code in js_bad:
         r = tool("convert_library",
@@ -188,6 +207,17 @@ def main():
         codes = [d["code"] for d in r["diagnostics"]]
         assert want_code in codes, (code, want_code, r)
     print("PASS js adversarial refusals")
+
+    # A sparse index assignment converts but traps at runtime
+    # (JS would create holes); it must not silently extend.
+    sparse = tool("convert_library",
+                  {"language": "javascript",
+                   "code": "let xs = [1, 2];\nxs[5] = 3;\n"
+                           "console.log(xs.length);\n"})
+    assert sparse["ok"], sparse
+    ran = tool("run_ache", {"code": sparse["ache_code"]})
+    assert ran["rc"] != 0, ran
+    print("PASS js sparse index assignment traps")
 
     # Go samples: convert + run against pinned expected output.
     # No Go toolchain is assumed; differential_test must then
@@ -367,6 +397,69 @@ def main():
          "}\n",
          "hi!\u00e9 5\nzbc 3\n2 233 a\u00e9\n1 3 2 2.5\n"
          "key\n5 true\n0 0\n"),
+        # Slice aliasing: element writes are shared, but
+        # once the alias is rebound (or its scope ends)
+        # append/truncate convert again.
+        ("slice-alias-element-write",
+         "package main\nimport \"fmt\"\n"
+         "func main() {\n"
+         " a := []int{1, 2}\n"
+         " b := a\n"
+         " a[0] = 9\n"
+         " fmt.Println(b[0], len(b))\n"
+         " b = []int{7}\n"
+         " a = append(a, 3)\n"
+         " fmt.Println(len(a), len(b))\n"
+         " if true { c := a; fmt.Println(len(c)) }\n"
+         " a = a[:1]\n"
+         " fmt.Println(len(a))\n"
+         "}\n",
+         "9 2\n3 1\n3\n1\n"),
+        # Untyped constant arithmetic is exact in Go, not
+        # int64/float64 arithmetic; typed constants adapt
+        # from the exact value; unary minus flips signed
+        # zero.
+        ("const-exact-negzero",
+         "package main\nimport \"fmt\"\n"
+         "const d int = 3.0\n"
+         "const e float64 = 0.1 + 0.2\n"
+         "func main() {\n"
+         " x := 0.0\n"
+         " fmt.Println(1.0/3.0, 0.1+0.2 == 0.3, d, e == 0.3)\n"
+         " fmt.Println(1.0/(-x))\n"
+         " y := -0.0\n"
+         " fmt.Println(1.0/y)\n"
+         " var f float64 = 1 << 70\n"
+         " fmt.Println(f > 0)\n"
+         " const c = 0.1\n"
+         " fmt.Println(c + 0.2 == 0.3)\n"
+         "}\n",
+         "0.3333333333333333 true 3 true\n-Inf\n-Inf\n"
+         "true\ntrue\n"),
+        # Simultaneous assignment of containers: the temps
+        # must bind mutably in Ache without copy() breaking
+        # Go's backing-array/map aliasing.
+        ("multi-container-swap",
+         "package main\nimport (\"fmt\"; \"strings\")\n"
+         "var g, h = []int{5}, []int{6}\n"
+         "func main() {\n"
+         " a := []int{1}; b := []int{2}; c := b\n"
+         " a, b = b, a\n"
+         " a[0] = 9\n"
+         " fmt.Println(c[0], b[0], len(a), g[0], h[0])\n"
+         " m := map[string]int{\"x\": 1}\n"
+         " n := map[string]int{\"x\": 2}\n"
+         " m, n = n, m\n"
+         " m[\"x\"] = 7\n"
+         " fmt.Println(m[\"x\"], n[\"x\"])\n"
+         " p, q := strings.Split(\"x,y\", \",\"),"
+         " []string{\"z\"}\n"
+         " fmt.Println(p[1], q[0])\n"
+         " var r, s = []string{\"r\"}, []string{\"s\"}\n"
+         " r, s = s, r\n"
+         " fmt.Println(r[0], s[0])\n"
+         "}\n",
+         "9 1 1 5 6\n7 1\ny z\ns r\n"),
     ]
     for name, src, want_out in go_regressions:
         conv = tool("convert_library",
@@ -415,6 +508,66 @@ def main():
         ("package main\nimport \"fmt\"\n"
          "func main() { xs := make([]int, 2, 4)\n"
          " ys := append(xs, 3); fmt.Println(ys[2]) }\n",
+         "unsupported"),
+        # Append/truncate through a slice alias would
+        # change the alias's length in Ache only.
+        ("package main\nimport \"fmt\"\n"
+         "func main() { a := []int{1, 2}; b := a\n"
+         " a = append(a, 3); fmt.Println(len(a), len(b)) }\n",
+         "unsupported"),
+        ("package main\nimport \"fmt\"\n"
+         "func main() { a := []int{1, 2, 3}; b := a\n"
+         " a = a[:1]; fmt.Println(len(a), len(b), b[2]) }\n",
+         "unsupported"),
+        ("package main\nimport \"fmt\"\n"
+         "var g = []int{1, 2}\n"
+         "func grow() { g = append(g, 3) }\n"
+         "func main() { b := g; grow()\n"
+         " fmt.Println(len(b)) }\n",
+         "unsupported"),
+        ("package main\nimport \"fmt\"\n"
+         "func main() { a := []int{1, 2}; b := a\n"
+         " if len(a) > 9 { b = []int{7} }\n"
+         " a = append(a, 3); fmt.Println(len(b)) }\n",
+         "unsupported"),
+        # A constant that overflows its inferred/default
+        # type is a compile error in Go, not a silent 0.
+        ("package main\nimport \"fmt\"\n"
+         "func main() { x := 1 << 70; fmt.Println(x) }\n",
+         "const-overflow"),
+        ("package main\nimport \"fmt\"\n"
+         "func main() { var f float64 = 1e999\n"
+         " fmt.Println(f) }\n",
+         "const-overflow"),
+        ("package main\nimport \"fmt\"\n"
+         "func main() { x := 1.0; x += 1e999\n"
+         " fmt.Println(x) }\n",
+         "const-overflow"),
+        # A call that can mutate/rebind a package-level
+        # container while Go has captured its header (append
+        # values, index assignment RHS, map key/value, Join
+        # separator) would diverge in Ache.
+        ("package main\nimport \"fmt\"\n"
+         "var a = []int{1}\n"
+         "func v() int { a = append(a, 99); return 2 }\n"
+         "func main() { a = append(a, v())\n"
+         " fmt.Println(len(a)) }\n",
+         "unsupported"),
+        ("package main\nimport \"fmt\"\n"
+         "var a = []int{1}\n"
+         "func v() int { a = []int{9, 9}; return 2 }\n"
+         "func main() { a[0] = v(); fmt.Println(a[0]) }\n",
+         "unsupported"),
+        ("package main\nimport \"fmt\"\n"
+         "var m = make(map[string]int)\n"
+         "func v() int { m = make(map[string]int); return 2 }\n"
+         "func main() { m[\"x\"] = v()\n"
+         " fmt.Println(m[\"x\"]) }\n",
+         "unsupported"),
+        ("package main\nimport (\"fmt\"; \"strings\")\n"
+         "var a = []string{\"x\", \"y\"}\n"
+         "func v() string { a = a[:1]; return \"-\" }\n"
+         "func main() { fmt.Println(strings.Join(a, v())) }\n",
          "unsupported"),
     ]
     for code, want_code in go_bad2:
@@ -703,6 +856,143 @@ def main():
             ran["stdout"] == want_out, (code, ran)
     print("PASS rust mistranslation regressions")
 
+    # Rust tier-1 silent-mistranslation fixes: constant
+    # patterns, eval-order snapshots, chained &mut
+    # builders, usize aliases, brace macros, unicode case
+    # blocks, HashMap key order, huge capacities, and
+    # unicode identifiers.
+    rust_bad2 = [
+        # usize copied to another name is still usize
+        ("fn main() { let xs = [1, 2, 3]; let n = xs.len(); "
+         "let m = n; println!(\"{}\", m - 5); }\n",
+         "unsupported"),
+        ("fn main() { let xs = [1, 2, 3]; "
+         "let mut m = xs.len().clone(); m += 1; }\n",
+         "unsupported"),
+        # usize through a Vec<usize> element / for binder
+        ("fn main() { let xs = [1, 2, 3]; "
+         "let v: Vec<usize> = vec![xs.len()]; "
+         "println!(\"{}\", v[0] - 5); }\n", "unsupported"),
+        ("fn main() { let xs = [1, 2, 3]; "
+         "for n in 0..xs.len() { println!(\"{}\", n - 1); } "
+         "}\n", "unsupported"),
+        # unsorted HashMap keys: order is randomized
+        ("use std::collections::HashMap;\nfn main() {\n"
+         "    let mut m: HashMap<String, i64> = "
+         "HashMap::new();\n"
+         "    m.insert(\"b\".to_string(), 2);\n"
+         "    let ks: Vec<String> = "
+         "m.keys().cloned().collect();\n"
+         "    println!(\"{}\", ks.join(\",\")); }\n",
+         "map-order"),
+        # binding a &mut Self reference would alias
+        ("struct C { v: i64 }\nimpl C {\n"
+         "    fn inc(&mut self) -> &mut Self { "
+         "self.v += 1; self }\n}\n"
+         "fn main() { let mut c = C { v: 0 }; "
+         "let d = c.inc(); println!(\"{}\", d.v); }\n",
+         "unsupported"),
+        # unicode identifiers refuse cleanly, never crash
+        ("fn main() { let café = 1; "
+         "println!(\"{}\", café); }\n", "unsupported"),
+        ("fn café() -> i64 { 1 }\nfn main() {}\n",
+         "unsupported"),
+        # constant pattern inside an enum variant
+        ("const LIMIT: i64 = 5;\nenum E { A(i64), B }\n"
+         "fn main() { match E::A(5) {\n"
+         "    E::A(LIMIT) => println!(\"five\"),\n"
+         "    _ => println!(\"other\"),\n} }\n",
+         "unsupported"),
+    ]
+    for code, want_code in rust_bad2:
+        r = tool("convert_library",
+                 {"language": "rust", "code": code})
+        assert not r["ok"], (code, r)
+        codes = [d["code"] for d in r["diagnostics"]]
+        assert want_code in codes, (want_code, r)
+    print("PASS rust tier1 refusals")
+
+    rust_cases2 = [
+        # constant patterns match, they do not bind
+        ("const LIMIT: i64 = 5;\nfn main() { "
+         "println!(\"{}\", match 3 { LIMIT => 1, _ => 0 }); "
+         "println!(\"{}\", match 5 { LIMIT => 1, _ => 0 }); }",
+         "0\n1\n", 0),
+        ("struct S { v: i64 }\nimpl S { const MAX: i64 = 5; "
+         "fn f(&self) -> i64 { match self.v { "
+         "Self::MAX => 1, _ => 0 } } }\n"
+         "fn main() { let s = S { v: 5 }; "
+         "println!(\"{}\", s.f()); }",
+         "1\n", 0),
+        # operands snapshot before a later mutation hoists
+        ("struct C { v: i64 }\nimpl C { "
+         "fn inc(&mut self) -> i64 { self.v += 1; self.v } }\n"
+         "fn g(a: i64, b: i64) -> i64 { a * 10 + b }\n"
+         "fn main() { let mut c = C { v: 1 }; "
+         "println!(\"{}\", g(c.v, c.inc())); "
+         "println!(\"{} {}\", c.v, c.inc()); }",
+         "12\n2 3\n", 0),
+        # chained &mut builder writes back to the original
+        ("struct C { v: i64 }\nimpl C { "
+         "fn inc(&mut self) -> &mut Self { self.v += 1; self } "
+         "fn add(&mut self, n: i64) -> &mut Self { "
+         "self.v += n; self } }\n"
+         "fn main() { let mut c = C { v: 0 }; "
+         "c.inc().add(10).inc(); println!(\"{}\", c.v); }",
+         "12\n", 0),
+        # brace-delimited macros keep their arguments
+        ("fn main() { println!{\"hi {}\", 42} "
+         "let v = vec!{1, 2, 3}; "
+         "println!(\"{}\", v.len()); "
+         "let s = format!{\"x{}\", 1}; println!(\"{}\", s); "
+         "assert!{v.len() == 3}; }",
+         "hi 42\n3\nx1\n", 0),
+        # unmapped unicode case blocks trap, uncased
+        # scripts pass through, final sigma sees past '
+        ("fn main() { println!(\"{}\", "
+         "\"ＡＢ\".to_lowercase()); }",
+         "", 101),
+        ("fn main() { println!(\"{}\", "
+         "\"中文a\".to_uppercase()); "
+         "println!(\"{}\", \"ΑΣ'Α\".to_lowercase()); }",
+         "中文A\nασ'α\n", 0),
+        # sorted HashMap keys are deterministic
+        ("use std::collections::HashMap;\nfn main() { "
+         "let mut m: HashMap<String, i64> = HashMap::new(); "
+         "m.insert(\"b\".to_string(), 2); "
+         "m.insert(\"a\".to_string(), 1); "
+         "let mut ks: Vec<String> = "
+         "m.keys().cloned().collect(); ks.sort(); "
+         "println!(\"{}\", ks.join(\",\")); }",
+         "a,b\n", 0),
+        # huge with_capacity panics like Rust
+        ("fn main() { let v: Vec<i64> = "
+         "Vec::with_capacity(9223372036854775807 as usize); "
+         "println!(\"{}\", v.len()); }",
+         "", 101),
+        ("fn main() { let s = "
+         "String::with_capacity(9223372036854775807 as usize); "
+         "println!(\"{}\", s.len()); }",
+         "", 101),
+        ("use std::collections::HashMap;\nfn main() { "
+         "let m: HashMap<String, i64> = "
+         "HashMap::with_capacity(9223372036854775807 as usize); "
+         "println!(\"{}\", m.len()); }",
+         "", 101),
+        # casting usize to i64 makes arithmetic signed again
+        ("fn main() { let xs = [1, 2, 3]; let n = xs.len(); "
+         "let m = n as i64; println!(\"{}\", m - 5); }",
+         "-2\n", 0),
+    ]
+    for code, want_out, want_rc in rust_cases2:
+        conv = tool("convert_library",
+                    {"language": "rust", "code": code})
+        assert conv["ok"], (code, conv)
+        ran = tool("run_ache", {"code": conv["ache_code"]})
+        assert ran["rc"] == want_rc and \
+            ran["stdout"] == want_out, (code, ran)
+    print("PASS rust tier1 regressions")
+
     # C samples: convert + run against pinned expected output,
     # then differential-test against cc. cc is a hard
     # requirement of this server, so identical is asserted
@@ -918,6 +1208,66 @@ def main():
          "#include <stdio.h>\n#include <ctype.h>\n"
          "int main(void) { printf(\"%d %d\\n\", toupper(-1), "
          "tolower(-1)); return 0; }\n", "-1 -1\n"),
+        ("bare-block-shadow",
+         "#include <stdio.h>\n"
+         "int main(void) { int x = 1; { int x = 2; "
+         "printf(\"%d\", x); } printf(\"%d\\n\", x); "
+         "return 0; }\n", "21\n"),
+        ("for-shadow",
+         "#include <stdio.h>\n"
+         "int main(void) { int i = 7; "
+         "for (int i = 0; i < 2; i++) { int i = 9; "
+         "printf(\"%d\", i); } printf(\"%d\\n\", i); "
+         "return 0; }\n", "997\n"),
+        ("shadow-type-change",
+         "#include <stdio.h>\n"
+         "int main(void) { int x = 1; { double x = 2.5; "
+         "printf(\"%f \", x); } { const char *x = \"s\"; "
+         "printf(\"%s \", x); } printf(\"%d\\n\", x); "
+         "return 0; }\n", "2.500000 s 1\n"),
+        ("shadow-param-global",
+         "#include <stdio.h>\nint x = 5;\n"
+         "int f(int x) { { int x = 9; printf(\"%d \", x); } "
+         "return x; }\n"
+         "int main(void) { printf(\"%d %d\\n\", f(3), x); "
+         "return 0; }\n", "9 3 5\n"),
+        ("neg-zero",
+         "#include <stdio.h>\n"
+         "int main(void) { double z = 0.0; "
+         "printf(\"%f %f\\n\", -z, -0.0); return 0; }\n",
+         "-0.000000 -0.000000\n"),
+        ("abs-int-min",
+         "#include <stdio.h>\n#include <stdlib.h>\n"
+         "#include <limits.h>\n"
+         "int main(void) { printf(\"%d %d\\n\", "
+         "abs(INT_MIN), abs(-5)); return 0; }\n",
+         "-2147483648 5\n"),
+        ("struct-param-mutate",
+         "#include <stdio.h>\n#include <string.h>\n"
+         "struct P { int x; char buf[16]; };\n"
+         "void f(struct P p) { p.x = 9; p.x++; "
+         "p.buf[0] = 88; printf(\"%d %s\\n\", p.x, p.buf); }\n"
+         "int main(void) { struct P p; p.x = 1; "
+         "strcpy(p.buf, \"hi\"); f(p); "
+         "printf(\"%d %s\\n\", p.x, p.buf); return 0; }\n",
+         "10 Xi\n1 hi\n"),
+        ("buffer-past-nul-read",
+         "#include <stdio.h>\n"
+         "int main(void) { char buf[16] = \"hi\"; "
+         "printf(\"%d %d %d\\n\", buf[2], buf[10], buf[15]); "
+         "buf[10] = 0; printf(\"%d %s\\n\", buf[10], buf); "
+         "return 0; }\n", "0 0 0\n0 hi\n"),
+        ("buffer-append-then-past-nul",
+         "#include <stdio.h>\n"
+         "int main(void) { char buf[6] = \"hi\"; "
+         "buf[2] = 33; printf(\"%s %d\\n\", buf, buf[5]); "
+         "return 0; }\n", "hi! 0\n"),
+        ("switch-shadow",
+         "#include <stdio.h>\n"
+         "int main(void) { int x = 1; switch (2) { "
+         "case 1: printf(\"a\"); break; "
+         "case 2: ; int x = 2; printf(\"%d\", x); break; } "
+         "printf(\"%d\\n\", x); return 0; }\n", "21\n"),
     ]
     for name, src, want_out in c_adv:
         conv = tool("convert_library",
@@ -1013,6 +1363,15 @@ def main():
         ("#include <stdio.h>\n"
          "int main(void) { printf(\"%d\\n\", X); "
          "return 0; }\n#define X 3\n", "unknown-name", 2),
+        ("#include <stdio.h>\n"
+         "int main(void) { char buf[6] = \"hi\"; "
+         "buf[3] = 'x'; printf(\"%s\\n\", buf); "
+         "return 0; }\n", "unsupported", 2),
+        ("".join("#define A%d %s\n" % (
+            i, "1" if i == 0 else "A%d A%d" % (i - 1, i - 1))
+            for i in range(24))
+         + "int main(void) { return A23; }\n",
+         "unsupported", 25),
     ]
     for code, want_code, want_line in c_adv_bad:
         r = tool("convert_library",
@@ -1107,6 +1466,51 @@ def main():
         "    print(xs[2])\n"
         "    print(\"hello\"[-2:])\n"
         "    print(\"hello\"[:-1])\n",
+        # ASCII upper/lower on a variable receiver
+        "def shout(s: str) -> str:\n"
+        "    return s.upper()\n"
+        "if __name__ == \"__main__\":\n"
+        "    print(shout(\"hello\"))\n"
+        "    print(\"HELLO\".lower())\n",
+        # dict.get default is evaluated eagerly, before the
+        # lookup, even when the key exists (and may fill it)
+        "d = {}\n"
+        "def fill() -> int:\n"
+        "    print(\"fill\")\n"
+        "    d[\"a\"] = 7\n"
+        "    return 9\n"
+        "def key() -> str:\n"
+        "    print(\"key\")\n"
+        "    return \"a\"\n"
+        "if __name__ == \"__main__\":\n"
+        "    print(d.get(key(), fill()))\n"
+        "    print(d.get(\"a\", fill()))\n"
+        "    print(d.get(\"missing\", 3))\n",
+        # signed zero survives unary minus and printing;
+        # float min/max keep the first argument against NaN
+        # (and signed zero), evaluating each argument once
+        "def one() -> float:\n"
+        "    print(\"one\")\n"
+        "    return 1.0\n"
+        "if __name__ == \"__main__\":\n"
+        "    x = 0.0\n"
+        "    print(-x)\n"
+        "    print(str(-x))\n"
+        "    print(min(1.0, float(\"nan\")))\n"
+        "    print(min(float(\"nan\"), 1.0))\n"
+        "    print(max(1.0, float(\"nan\")))\n"
+        "    print(max(float(\"nan\"), 1.0))\n"
+        "    print(min(-x, x))\n"
+        "    print(min(x, -x))\n"
+        "    print(max(-x, x))\n"
+        "    print(min(one(), 2.0))\n",
+        # \x1c-\x1f are Python whitespace for split/strip
+        "if __name__ == \"__main__\":\n"
+        "    print(len(\"a\\x1cb\\x1dc\\x1ed\\x1fe\".split()))\n"
+        "    print(len(\"a\\x1cb\".rsplit()))\n"
+        "    print(len((\"\\x1c\\x1dx\\x1e\\x1f\").strip()))\n"
+        "    print(len((\"\\x1cx\\x1f\").lstrip()))\n"
+        "    print(len((\"\\x1cx\\x1f\").rstrip()))\n",
         # side effects evaluated once, in Python order
         "def idx() -> int:\n"
         "    print(\"idx\")\n"
@@ -1167,6 +1571,22 @@ def main():
          "    print(d.get(\"b\"))\n", "unsupported"),
         ("if __name__ == \"__main__\":\n"
          "    print(len(\"hi\", \"extra\"))\n", "arity"),
+        # Unicode case mapping has no ASCII-only bridge:
+        # 'é'.upper() is 'É' and 'ß'.upper() is 'SS' in Python
+        ("if __name__ == \"__main__\":\n"
+         "    print(\"\\u00e9\".upper())\n", "unsupported"),
+        ("if __name__ == \"__main__\":\n"
+         "    print(\"\\u00df\".upper())\n", "unsupported"),
+        ("if __name__ == \"__main__\":\n"
+         "    print(\"\\u0130\".lower())\n", "unsupported"),
+        # lone surrogates cannot be represented (and would
+        # make the generated code unencodable as UTF-8)
+        ("s = \"\\ud800\"\n", "unsupported"),
+        ("if __name__ == \"__main__\":\n"
+         "    x = 1\n"
+         "    print(f\"\\ud800{x}\")\n", "unsupported"),
+        ("if __name__ == \"__main__\":\n"
+         "    print(chr(55296))\n", "unsupported"),
         ("if __name__ == \"__main__\":\n"
          "    print(\"hi\".split(\"\"))\n", "empty-separator"),
         ("if __name__ == \"__main__\":\n"
@@ -1198,6 +1618,56 @@ def main():
         assert want_code in codes, (want_code, r)
     print("PASS python refusal diagnostics")
 
+    # A variable receiver cannot be proven ASCII, so upper()
+    # must trap on non-ASCII input instead of silently leaving
+    # it unchanged the way the ASCII-only builtin would.
+    conv = tool("convert_library", {"language": "python", "code":
+                "if __name__ == \"__main__\":\n"
+                "    s = \"caf\\u00e9\"\n"
+                "    print(s.upper())\n"})
+    assert conv["ok"], conv
+    ran = tool("run_ache", {"code": conv["ache_code"]})
+    assert ran["rc"] != 0 and "non-ASCII" in ran["stderr"], ran
+    print("PASS python non-ASCII upper traps")
+
+    # chr(0)/chr(surrogate) through a variable trap with a
+    # message saying the result cannot be represented, not
+    # that the argument is out of range; int()/float() of
+    # Unicode decimal digits trap saying only ASCII digits
+    # are converted (Python accepts them).
+    for code, want in [
+            ("if __name__ == \"__main__\":\n"
+             "    n = 0\n"
+             "    print(chr(n))\n", "chr(0) cannot be represented"),
+            ("if __name__ == \"__main__\":\n"
+             "    n = 55296\n"
+             "    print(chr(n))\n", "surrogate codepoint"),
+            ("if __name__ == \"__main__\":\n"
+             "    n = 1114112\n"
+             "    print(chr(n))\n", "arg not in range(0x110000)"),
+            ("if __name__ == \"__main__\":\n"
+             "    print(int(\"\\u0663\"))\n",
+             "only ASCII digits are converted"),
+            ("if __name__ == \"__main__\":\n"
+             "    print(float(\"\\u0663.5\"))\n",
+             "only ASCII digits are converted"),
+            # \x1c-\x1f are split/strip whitespace in Python
+            # but not numeric-parse whitespace
+            ("if __name__ == \"__main__\":\n"
+             "    print(int(\"\\x1c3\"))\n",
+             "only ASCII digits are converted"),
+            ("if __name__ == \"__main__\":\n"
+             "    print(float(\"\\x1f3.5\"))\n",
+             "only ASCII digits are converted"),
+            ("if __name__ == \"__main__\":\n"
+             "    print(int(\"\\x1c10\", 16))\n",
+             "only ASCII digits are converted")]:
+        conv = tool("convert_library",
+                    {"language": "python", "code": code})
+        assert conv["ok"], conv
+        ran = tool("run_ache", {"code": conv["ache_code"]})
+        assert ran["rc"] != 0 and want in ran["stderr"], (want, ran)
+    print("PASS python chr/int/float trap messages")
     # P0 trust: launcher failure / truncation / invalid UTF-8
     # is inconclusive, never identical; a launched nonzero exit
     # compares normally.
@@ -1260,6 +1730,33 @@ def main():
     proc.stdin.flush()
     resp = json.loads(proc.stdout.readline())
     assert resp["error"]["code"] == -32600, resp
+    assert call("ping")["result"] == {}
+    # A non-string tool name is an error reply, not a crash.
+    for bad_name in (["x"], {"x": 1}):
+        resp = call("tools/call",
+                    {"name": bad_name, "arguments": {}})
+        assert resp["error"]["code"] == -32602, resp
+    assert call("ping")["result"] == {}
+    # Deeply nested JSON reports a parse error, server lives.
+    proc.stdin.write("[" * 200000 + "\n")
+    proc.stdin.flush()
+    resp = json.loads(proc.stdout.readline())
+    assert resp["error"]["code"] == -32700, resp
+    assert call("ping")["result"] == {}
+    # A huge integer id hits Python's int digit limit in
+    # json.loads (plain ValueError); parse error, lives.
+    proc.stdin.write('{"jsonrpc":"2.0","id":' + "9" * 5000 +
+                     ',"method":"ping"}\n')
+    proc.stdin.flush()
+    resp = json.loads(proc.stdout.readline())
+    assert resp["error"]["code"] == -32700, resp
+    assert call("ping")["result"] == {}
+    # An overlong line is refused and drained; the next
+    # request still parses.
+    proc.stdin.write("x" * (16 * 1024 * 1024 + 1) + "\n")
+    proc.stdin.flush()
+    resp = json.loads(proc.stdout.readline())
+    assert resp["error"]["code"] == -32700, resp
     assert call("ping")["result"] == {}
     # Lone surrogates come back as diagnostics, not exceptions.
     r = tool("convert_library",

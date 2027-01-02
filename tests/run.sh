@@ -8671,6 +8671,22 @@ fn main() -> int {
             crypto_hex_decode(arg(3))))
         return 0
     }
+    if mode == "equal-raw" {
+        print(crypto_equal([parse_int(arg(2))],
+            [parse_int(arg(3))]))
+        return 0
+    }
+    if mode == "hex-big" {
+        let n = parse_int(arg(2))
+        let mut xs = copy(crypto_zeros(n))
+        let mut i = 0
+        while i < n {
+            xs[i] = i % 256
+            i += 1
+        }
+        print(crypto_hex_encode(xs))
+        return 0
+    }
     return 2
 }
 EOF
@@ -8837,6 +8853,16 @@ expect(["equal", "0102", "0102"], "1\n")
 expect(["equal", "0102", "0103"], "0\n")
 expect(["equal", "0102", "010203"], "0\n")
 expect(["equal", "", ""], "1\n")
+# Out-of-range bytes trap on either side, like every other
+# public function; hex transport cannot produce them, hence
+# the raw mode.
+expect(["equal-raw", "255", "255"], "1\n")
+expect_trap(["equal-raw", "256", "0"])
+expect_trap(["equal-raw", "0", "-1"])
+# Hex encoding stays linear on long input (parts plus join);
+# repeated concatenation was quadratic and blew up at 100k.
+expect(["hex-big", "100000"],
+       bytes(i % 256 for i in range(100000)).hex() + "\n")
 # random_bytes shape and traps.
 for n in [0, 1, 32, 1000, 1048576]:
     expect(["random", str(n)], "%d\n0\n" % n)
@@ -9024,6 +9050,10 @@ for p, s in [
     ("|", "abc"), ("a|", "b"), ("|a", "b"),
     (r"[\]]+", "]]a"), (r"[\-]", "-"), (r"[\^]", "^"),
     ("a{,}", "a{,}"), ("a{x}", "a{x}"),
+    # {} has neither digits nor a comma, so it is literal text,
+    # not a {0,} repeat (and no multiple-repeat error after *).
+    ("a{}", "a{}"), ("a*{}", "a{}"), ("a{}b", "a{}b"),
+    ("{}", "x{}y"),
     # Catastrophic for a backtracker, linear here: the NFA must
     # answer no-match quickly instead of hanging.
     ("(a+)+$", "a" * 30 + "b"), ("(a|aa)+$", "a" * 30 + "b"),
@@ -10806,6 +10836,17 @@ for n in [0, 1, 5, 20, 170, 171, -1]:
 # math_round is half away from zero, not Python's banker's rule.
 for x, want in [(2.5, 3.0), (-2.5, -3.0), (2.4, 2.0), (-2.4, -2.0)]:
     check("round", (x,), want)
+# erfc tail: nonzero subnormals past 27 round to zero only past
+# about 27.23, and huge arguments must not overflow x*x. The
+# absolute tolerance in check() would hide subnormals, so pin
+# these exactly.
+for x in [27.1, 27.2, 27.22, 27.23, 27.3, 28.0, 1e200, -27.1]:
+    total += 1
+    got = run("erfc", x)
+    if got != math.erfc(x):
+        fails += 1
+        print("FAIL math erfc %r want %r got %r"
+              % (x, math.erfc(x), got))
 
 print("math differential: %d cases, %d failures" % (total, fails))
 sys.exit(1 if fails else 0)

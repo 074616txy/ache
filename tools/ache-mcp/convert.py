@@ -246,6 +246,28 @@ class Converter:
             return all(self.is_pure(e) for e in node.elts)
         return False
 
+    def literal_non_ascii(self, node):
+        """True when a string expression provably contains a
+        non-ASCII character in one of its literal parts."""
+        if isinstance(node, ast.Constant) and \
+                isinstance(node.value, str):
+            return any(ord(c) > 127 for c in node.value)
+        if isinstance(node, ast.JoinedStr):
+            return any(isinstance(v, ast.Constant) and
+                       isinstance(v.value, str) and
+                       any(ord(c) > 127 for c in v.value)
+                       for v in node.values)
+        if isinstance(node, ast.BinOp):
+            return self.literal_non_ascii(node.left) or \
+                self.literal_non_ascii(node.right)
+        if isinstance(node, ast.IfExp):
+            return self.literal_non_ascii(node.body) or \
+                self.literal_non_ascii(node.orelse)
+        if isinstance(node, ast.BoolOp):
+            return any(self.literal_non_ascii(v)
+                       for v in node.values)
+        return False
+
     def need(self, node, args, lo, hi, what):
         if not lo <= len(args) <= hi:
             self.diag(node, "arity",
@@ -520,6 +542,21 @@ class Converter:
                       "unsupported expression: %s" % type(node).__name__)
         return m(node, env)
 
+    def check_string_literal(self, node, s):
+        """Refuse string literals Ache cannot represent.
+        A lone surrogate (e.g. '\\ud800') would otherwise be
+        copied into the generated code, which then cannot
+        even be encoded as UTF-8."""
+        if "\x00" in s:
+            self.diag(node, "unsupported",
+                      "string literal containing NUL cannot be "
+                      "represented in an Ache string")
+        if any(0xD800 <= ord(c) <= 0xDFFF for c in s):
+            self.diag(node, "unsupported",
+                      "string literal containing a lone "
+                      "surrogate cannot be represented in an "
+                      "Ache string")
+
     def e_Constant(self, node, env):
         v = node.value
         if isinstance(v, bool):
@@ -536,10 +573,7 @@ class Converter:
                           "float literal %r not supported" % r)
             return r if "." in r else r + ".0"
         if isinstance(v, str):
-            if "\x00" in v:
-                self.diag(node, "unsupported",
-                          "string literal containing NUL cannot be "
-                          "represented in an Ache string")
+            self.check_string_literal(node, v)
             return ache_str(v)
         self.diag(node, "unsupported", "unsupported constant %r" % (v,))
 
@@ -692,7 +726,10 @@ class Converter:
         v = self.expr(node.operand, env)
         if isinstance(node.op, ast.USub):
             if t == "float":
-                return "(0.0 - %s)" % v
+                # 0.0 - x loses the sign of zero: -(0.0) is
+                # -0.0 in Python, but 0.0 - 0.0 is 0.0.
+                # Multiplying by -1.0 flips the sign bit.
+                return "((0.0 - 1.0) * (%s))" % v
             if t in ("int", "bool"):
                 return "%s(%s)" % (self.helper("neg"),
                                    self.numeric(
@@ -958,9 +995,7 @@ class Converter:
         for v in node.values:
             if isinstance(v, ast.Constant):
                 if v.value:
-                    if "\x00" in str(v.value):
-                        self.diag(node, "unsupported",
-                                  "f-string containing NUL")
+                    self.check_string_literal(node, str(v.value))
                     parts.append(ache_str(str(v.value)))
             elif isinstance(v, ast.FormattedValue):
                 if v.format_spec is not None:
@@ -1114,6 +1149,17 @@ class Converter:
                 return "%s(%s, %s)" % (
                     self.helper(name + "_str"),
                     self.expr(args[0], env), self.expr(args[1], env))
+            if ta == "float" and tb == "float":
+                # Python min/max keep the first argument
+                # unless the second compares smaller/greater,
+                # so min(1.0, nan) is 1.0 and min(nan, 1.0)
+                # is nan; the Ache builtin propagates NaN
+                # either way. The helper compares the same
+                # way Python does (signed zero included).
+                return "%s(%s, %s)" % (
+                    self.helper(name + "_float"),
+                    self.expr(args[0], env),
+                    self.expr(args[1], env))
             if ta is not None and ta == tb and ta in NUMERIC:
                 return "%s(%s, %s)" % (
                     name, self.expr(args[0], env),
@@ -1131,10 +1177,17 @@ class Converter:
             t = self.type_hint(args[0], env)
             if t not in (None, "int"):
                 self.diag(node, "type-mismatch", "chr needs an int")
-            if self.const_int(args[0]) == 0:
+            const_n = self.const_int(args[0])
+            if const_n == 0:
                 self.diag(node, "unsupported",
                           "chr(0) cannot be represented in an "
-                          "Ache string")
+                          "Ache string (NUL)")
+            if const_n is not None and \
+                    0xD800 <= const_n <= 0xDFFF:
+                self.diag(node, "unsupported",
+                          "chr() of a surrogate codepoint "
+                          "cannot be represented in an Ache "
+                          "string")
             # Ache chr is one byte; Python chr is a codepoint.
             return "%s(%s)" % (self.helper("chr"),
                                self.expr(args[0], env))
@@ -1263,7 +1316,7 @@ class Converter:
             right = "true" if m != "lstrip" else "false"
             if not args or (isinstance(args[0], ast.Constant) and
                             args[0].value is None):
-                return "%s(%s, %s, %s)" % (
+                return "%s(%s, %s, %s, true)" % (
                     self.helper("strip"), obj, left, right)
             # trim() would silently drop the chars argument.
             return "%s(%s, %s, %s, %s)" % (
@@ -1295,7 +1348,20 @@ class Converter:
             return "join(%s, %s)" % (self.expr(args[0], env), obj)
         if m in ("upper", "lower"):
             self.need(node, args, 0, 0, "." + m)
-            return "%s(%s)" % (m, obj)
+            # Python case mapping is Unicode ('é'.upper() is
+            # 'É', 'ß'.upper() is 'SS'); Ache upper/lower are
+            # ASCII-only and would silently leave non-ASCII
+            # unchanged. Refuse a provably non-ASCII literal
+            # here; a receiver that cannot be proven ASCII
+            # goes through a helper that traps on non-ASCII
+            # instead of mistranslating it.
+            if self.literal_non_ascii(node.func.value):
+                self.diag(node, "unsupported",
+                          ".%s() on a non-ASCII string is not "
+                          "converted (Python case mapping is "
+                          "Unicode; Ache %s is ASCII-only)"
+                          % (m, m))
+            return "%s(%s)" % (self.helper(m), obj)
         self.diag(node, "unsupported-method",
                   "string method .%s() is not supported" % m)
 
@@ -1372,18 +1438,22 @@ class Converter:
                           "dict.get(k) returns None for a missing "
                           "key, which has no Ache equivalent; "
                           "pass an explicit default")
-            # Inline match: map cannot cross a helper boundary.
-            # Receiver and key are emitted twice, so both pure.
-            if not self.is_pure(f.value) or \
-                    not self.is_pure(args[0]):
-                self.diag(node, "side-effect",
-                          "dict.get would duplicate its receiver "
-                          "or key; bind them to variables first")
+            if self.type_hint(args[0], env) not in (None, "string"):
+                self.diag(node, "type-mismatch",
+                          "dict keys are strings here")
+            if self.type_hint(args[1], env) not in (None, "int"):
+                self.diag(node, "type-mismatch",
+                          "dict values are int here, so the "
+                          ".get() default must be int")
+            # map_get_or takes the default as an ordinary
+            # argument, so it is evaluated eagerly, in
+            # receiver/key/default order, before the lookup --
+            # exactly like Python. An inline match on map_has
+            # would evaluate the default only on a miss,
+            # dropping its side effects when the key exists.
             key = self.expr(args[0], env)
             default = self.expr(args[1], env)
-            return ("(match map_has(%s, %s) { true => "
-                    "map_get(%s, %s), false => %s })"
-                    % (obj, key, obj, key, default))
+            return "map_get_or(%s, %s, %s)" % (obj, key, default)
         if m == "keys":
             self.need(node, args, 0, 0, ".keys")
             if isinstance(f.value, ast.Name) and \
@@ -2455,6 +2525,36 @@ class Converter:
             "}",
             "",
         ],
+        "upper": [
+            "fn __py_upper(s: string) -> string {",
+            "    let mut i = 0",
+            "    while i < len(s) {",
+            "        if byte_at(s, i) >= 128 {",
+            "            __py_trap(\"str.upper() on a non-ASCII "
+            "string is not converted (Python case mapping "
+            "is Unicode; Ache upper is ASCII-only)\")",
+            "        }",
+            "        i += 1",
+            "    }",
+            "    return upper(s)",
+            "}",
+            "",
+        ],
+        "lower": [
+            "fn __py_lower(s: string) -> string {",
+            "    let mut i = 0",
+            "    while i < len(s) {",
+            "        if byte_at(s, i) >= 128 {",
+            "            __py_trap(\"str.lower() on a non-ASCII "
+            "string is not converted (Python case mapping "
+            "is Unicode; Ache lower is ASCII-only)\")",
+            "        }",
+            "        i += 1",
+            "    }",
+            "    return lower(s)",
+            "}",
+            "",
+        ],
         "one_int": [
             "fn __py_one_int(x: int) -> int {",
             "    return 1",
@@ -2584,9 +2684,20 @@ class Converter:
         ],
         "chr": [
             "fn __py_chr(n: int) -> string {",
-            "    if n < 1 || n > 1114111 || "
-            "(n >= 55296 && n <= 57343) {",
-            "        __py_trap(\"chr() arg not in range\")",
+            # 0 and surrogates are valid Python chr() results
+            # that an Ache string cannot hold; say so instead
+            # of claiming the argument is out of range.
+            "    if n == 0 {",
+            "        __py_trap(\"chr(0) cannot be represented "
+            "in an Ache string (NUL)\")",
+            "    }",
+            "    if n >= 55296 && n <= 57343 {",
+            "        __py_trap(\"chr() of a surrogate codepoint "
+            "cannot be represented in an Ache string\")",
+            "    }",
+            "    if n < 0 || n > 1114111 {",
+            "        __py_trap(\"chr() arg not in "
+            "range(0x110000)\")",
             "    }",
             "    if n < 128 {",
             "        return chr(n)",
@@ -2887,9 +2998,12 @@ class Converter:
             "",
         ],
         "ws_len": [
-            "fn __py_ws_len(s: string, i: int) -> int {",
+            "fn __py_ws_len(s: string, i: int, seps: bool) -> int {",
             "    let b = byte_at(s, i)",
-            "    if b == 32 || (b >= 9 && b <= 13) {",
+            # Python whitespace also includes \x1c-\x1f
+            # (file/group/record/unit separators).
+            "    if b == 32 || (b >= 9 && b <= 13) || "
+            "(seps && b >= 28 && b <= 31) {",
             "        return 1",
             "    }",
             "    if i + 1 < len(s) && b == 194 {",
@@ -2926,8 +3040,8 @@ class Converter:
             "    let mut out = split(\"\", \",\")",
             "    let mut i = 0",
             "    while i < len(s) {",
-            "        while i < len(s) && __py_ws_len(s, i) > 0 {",
-            "            i += __py_ws_len(s, i)",
+            "        while i < len(s) && __py_ws_len(s, i, true) > 0 {",
+            "            i += __py_ws_len(s, i, true)",
             "        }",
             "        if i >= len(s) {",
             "            break",
@@ -2937,7 +3051,7 @@ class Converter:
             "            return out",
             "        }",
             "        let start = i",
-            "        while i < len(s) && __py_ws_len(s, i) == 0 {",
+            "        while i < len(s) && __py_ws_len(s, i, true) == 0 {",
             "            i += __py_char_len(s, i)",
             "        }",
             "        push(out, slice(s, start, i))",
@@ -2953,14 +3067,14 @@ class Converter:
             "    let mut ends = []",
             "    let mut i = 0",
             "    while i < len(s) {",
-            "        while i < len(s) && __py_ws_len(s, i) > 0 {",
-            "            i += __py_ws_len(s, i)",
+            "        while i < len(s) && __py_ws_len(s, i, true) > 0 {",
+            "            i += __py_ws_len(s, i, true)",
             "        }",
             "        if i >= len(s) {",
             "            break",
             "        }",
             "        push(starts, i)",
-            "        while i < len(s) && __py_ws_len(s, i) == 0 {",
+            "        while i < len(s) && __py_ws_len(s, i, true) == 0 {",
             "            i += __py_char_len(s, i)",
             "        }",
             "        push(ends, i)",
@@ -2986,13 +3100,13 @@ class Converter:
             "",
         ],
         "strip": [
-            "fn __py_strip(s: string, left: bool, right: bool) "
-            "-> string {",
+            "fn __py_strip(s: string, left: bool, right: bool, "
+            "seps: bool) -> string {",
             "    let mut start = 0",
             "    if left {",
             "        while start < len(s) && "
-            "__py_ws_len(s, start) > 0 {",
-            "            start += __py_ws_len(s, start)",
+            "__py_ws_len(s, start, seps) > 0 {",
+            "            start += __py_ws_len(s, start, seps)",
             "        }",
             "    }",
             "    let mut end = len(s)",
@@ -3000,7 +3114,7 @@ class Converter:
             "        end = start",
             "        let mut i = start",
             "        while i < len(s) {",
-            "            let w = __py_ws_len(s, i)",
+            "            let w = __py_ws_len(s, i, seps)",
             "            if w > 0 {",
             "                i += w",
             "            } else {",
@@ -3058,6 +3172,24 @@ class Converter:
             "}",
             "",
         ],
+        "min_float": [
+            "fn __py_min_float(a: float, b: float) -> float {",
+            "    if b < a {",
+            "        return b",
+            "    }",
+            "    return a",
+            "}",
+            "",
+        ],
+        "max_float": [
+            "fn __py_max_float(a: float, b: float) -> float {",
+            "    if b > a {",
+            "        return b",
+            "    }",
+            "    return a",
+            "}",
+            "",
+        ],
         "min_str": [
             "fn __py_min_str(a: string, b: string) -> string {",
             "    if __py_str_cmp(a, b) <= 0 {",
@@ -3081,7 +3213,7 @@ class Converter:
     HELPERS.update({
         "parse_int": [
             "fn __py_parse_int(s: string) -> int {",
-            "    let t = __py_strip(s, true, true)",
+            "    let t = __py_strip(s, true, true, false)",
             "    let mut out = \"\"",
             "    let mut i = 0",
             "    let mut digits = 0",
@@ -3102,12 +3234,16 @@ class Converter:
             "byte_at(t, i + 1) <= 57 {",
             "            prev_digit = false",
             "        } else {",
-            "            __py_trap(\"invalid literal for int()\")",
+            "            __py_trap(\"invalid literal for int() "
+            "(only ASCII digits are converted; Unicode "
+            "decimal digits are not supported)\")",
             "        }",
             "        i += 1",
             "    }",
             "    if digits == 0 {",
-            "        __py_trap(\"invalid literal for int()\")",
+            "        __py_trap(\"invalid literal for int() "
+            "(only ASCII digits are converted; Unicode "
+            "decimal digits are not supported)\")",
             "    }",
             "    return parse_int(out)",
             "}",
@@ -3116,7 +3252,7 @@ class Converter:
         "parse_int_base": [
             "fn __py_parse_int_base(s: string, base_in: int) "
             "-> int {",
-            "    let t = __py_strip(s, true, true)",
+            "    let t = __py_strip(s, true, true, false)",
             "    let mut base = base_in",
             "    if base != 0 && (base < 2 || base > 36) {",
             "        __py_trap(\"int() base must be >= 2 and <= 36\")",
@@ -3149,7 +3285,9 @@ class Converter:
             "            base = 10",
             "            if i + 1 < len(t) && byte_at(t, i) == 48 "
             "&& byte_at(t, i + 1) != 95 {",
-            "                __py_trap(\"invalid literal for int()\")",
+            "                __py_trap(\"invalid literal for int() "
+            "(only ASCII digits are converted; Unicode "
+            "decimal digits are not supported)\")",
             "            }",
             "        }",
             "    } else if prefix == base {",
@@ -3163,10 +3301,14 @@ class Converter:
             "        let b = byte_at(t, i)",
             "        if b == 95 {",
             "            if !prev_digit && !first {",
-            "                __py_trap(\"invalid literal for int()\")",
+            "                __py_trap(\"invalid literal for int() "
+            "(only ASCII digits are converted; Unicode "
+            "decimal digits are not supported)\")",
             "            }",
             "            if i + 1 >= len(t) {",
-            "                __py_trap(\"invalid literal for int()\")",
+            "                __py_trap(\"invalid literal for int() "
+            "(only ASCII digits are converted; Unicode "
+            "decimal digits are not supported)\")",
             "            }",
             "            prev_digit = false",
             "            i += 1",
@@ -3183,7 +3325,9 @@ class Converter:
             "            d = b - 55",
             "        }",
             "        if d < 0 || d >= base {",
-            "            __py_trap(\"invalid literal for int()\")",
+            "            __py_trap(\"invalid literal for int() "
+            "(only ASCII digits are converted; Unicode "
+            "decimal digits are not supported)\")",
             "        }",
             "        if acc < ((0 - 9223372036854775807 - 1) + d) "
             "/ base {",
@@ -3196,7 +3340,9 @@ class Converter:
             "        i += 1",
             "    }",
             "    if digits == 0 || !prev_digit {",
-            "        __py_trap(\"invalid literal for int()\")",
+            "        __py_trap(\"invalid literal for int() "
+            "(only ASCII digits are converted; Unicode "
+            "decimal digits are not supported)\")",
             "    }",
             "    if neg {",
             "        return acc",
@@ -3210,7 +3356,7 @@ class Converter:
         ],
         "parse_float": [
             "fn __py_parse_float(s: string) -> float {",
-            "    let t = __py_strip(s, true, true)",
+            "    let t = __py_strip(s, true, true, false)",
             "    let low = lower(t)",
             "    if low == \"inf\" || low == \"+inf\" || "
             "low == \"infinity\" || low == \"+infinity\" {",
@@ -3255,7 +3401,9 @@ class Converter:
             "        }",
             "    }",
             "    if digits == 0 {",
-            "        __py_trap(\"could not convert string to float\")",
+            "        __py_trap(\"could not convert string "
+            "to float (only ASCII digits are converted; "
+            "Unicode decimal digits are not supported)\")",
             "    }",
             "    if i < len(t) && (byte_at(t, i) == 101 || "
             "byte_at(t, i) == 69) {",
@@ -3280,17 +3428,21 @@ class Converter:
             "                eprev = false",
             "            } else {",
             "                __py_trap(\"could not convert string "
-            "to float\")",
+            "to float (only ASCII digits are converted; "
+            "Unicode decimal digits are not supported)\")",
             "            }",
             "            i += 1",
             "        }",
             "        if edigits == 0 {",
             "            __py_trap(\"could not convert string "
-            "to float\")",
+            "to float (only ASCII digits are converted; "
+            "Unicode decimal digits are not supported)\")",
             "        }",
             "    }",
             "    if i != len(t) {",
-            "        __py_trap(\"could not convert string to float\")",
+            "        __py_trap(\"could not convert string "
+            "to float (only ASCII digits are converted; "
+            "Unicode decimal digits are not supported)\")",
             "    }",
             "    return parse_float(out)",
             "}",
@@ -3300,11 +3452,12 @@ class Converter:
 
     # Helper dependencies: emitting a helper pulls in what it calls.
     HELPER_DEPS = {
+        "upper": ["trap"],
+        "lower": ["trap"],
         "pow_int": ["trap", "mul"],
         "add": ["trap"], "sub": ["trap"], "mul": ["trap"],
         "neg": ["trap"], "abs_int": ["trap"],
         "lshift": ["trap"], "rshift": ["trap"], "floordiv": ["trap"],
-        "add": ["trap"],
         "div": ["trap"],
         "ord": ["trap", "char_len"],
         "chr": ["trap"],

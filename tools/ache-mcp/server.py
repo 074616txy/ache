@@ -746,7 +746,7 @@ def handle(msg):
         args = params.get("arguments")
         if not isinstance(args, dict):
             args = {}
-        fn = TOOL_MAP.get(name)
+        fn = TOOL_MAP.get(name) if isinstance(name, str) else None
         if fn is None:
             return {"jsonrpc": "2.0", "id": mid, "error": {
                 "code": -32602, "message": "unknown tool %r" % name}}
@@ -768,16 +768,46 @@ def handle(msg):
     return None
 
 
+MAX_LINE = 16 * 1024 * 1024
+
+
 def main():
-    for line in sys.stdin:
+    while True:
+        # Bound the read itself so one huge line cannot grow
+        # memory without limit; drain an overlong line to its
+        # newline so the next request stays in sync.
+        line = sys.stdin.readline(MAX_LINE + 2)
+        if not line:
+            break
+        oversize = len(line) > MAX_LINE + 1
+        if oversize and not line.endswith("\n"):
+            while True:
+                chunk = sys.stdin.readline(65536)
+                if not chunk or chunk.endswith("\n"):
+                    break
         line = line.strip()
         if not line:
             continue
-        try:
-            msg = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        resp = handle(msg)
+        if oversize or len(line) > MAX_LINE:
+            resp = {"jsonrpc": "2.0", "id": None, "error": {
+                "code": -32700,
+                "message": "request line exceeds %d bytes"
+                           % MAX_LINE}}
+        else:
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            except (RecursionError, ValueError):
+                # Deeply nested JSON exhausts the decoder's
+                # recursion and huge integers hit the int
+                # digit limit; report a parse error, stay
+                # alive. (JSONDecodeError, a ValueError,
+                # is handled above.)
+                resp = {"jsonrpc": "2.0", "id": None, "error": {
+                    "code": -32700, "message": "parse error"}}
+            else:
+                resp = handle(msg)
         if resp is not None:
             sys.stdout.write(json.dumps(resp) + "\n")
             sys.stdout.flush()
