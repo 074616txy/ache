@@ -8,6 +8,9 @@
 #ifndef _XOPEN_SOURCE
 #define _XOPEN_SOURCE 700
 #endif
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include <stdio.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -21,6 +24,9 @@
 #include <unistd.h>
 #include <dirent.h>
 #include <fcntl.h>
+#if defined(__linux__)
+#include <sys/random.h>
+#endif
 /* Legal Ache can look like a C bug: x == x is a valid
    comparison, a baseless recursive function is dead
    code until called, and an equality condition is
@@ -347,13 +353,13 @@ static __attribute__((unused)) int64_t ache_pid(void) {
    cache is sound; the s[n] check keeps it honest
    even if an address were ever reused. Without it, a
    byte_at loop over one string is quadratic (strlen per
-   call) -- the self-hosted lexer hit exactly that. 64
+   call) -- the self-hosted lexer hit exactly that. 1024
    direct-mapped slots, because one entry thrashes as
    soon as two long strings alternate (len(slice(...))
    in a scan, byte_at over two buffers). */
-static const char* ache_len_cs[64]; static int64_t ache_len_cn[64];
+static const char* ache_len_cs[1024]; static int64_t ache_len_cn[1024];
 static size_t ache_len_slot(const char* s) {
-  return (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 58);
+  return (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 54);
 }
 /* Producers that already know the length they just built
    record it here, so the next len/byte_at/strcat on the
@@ -469,19 +475,21 @@ static uint64_t ache_hash_seed(void) {
    loop, and map_has immediately followed by map_get
    with the same string. Strings are immutable
    and never freed, so a pointer-keyed cache is sound
-   for the same reason the length cache above is: 64
+   for the same reason the length cache above is: 1024
    direct-mapped slots, because a few hot keys alternate.
    Each map also stores its keys' hashes, so growing
    never rehashes a key and a probe only strcmp's a
    slot whose hash matches (or the identical string
    object, which needs no comparison at all). */
 static uint64_t ache_hash(const char* s) {
-  static const char* cs[64]; static uint64_t ch[64];
-  size_t slot = (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 58);
+  static const char* cs[1024]; static uint64_t ch[1024];
+  size_t slot = (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 54);
   if (s == cs[slot]) return ch[slot];
-  uint64_t h = 14695981039346656037ULL ^ ache_hash_seed();
+  size_t n = strlen(s);
+  uint64_t h = (14695981039346656037ULL ^ ache_hash_seed()) ^ (uint64_t)n * 0x9e3779b97f4a7c15ULL;
   const char* p = s;
-  while (*p) { h ^= (unsigned char)*p++; h *= 1099511628211ULL; }
+  while (n >= 8) { uint64_t w; memcpy(&w, p, 8); h = (h ^ w) * 1099511628211ULL; h = (h << 27) | (h >> 37); p += 8; n -= 8; }
+  if (n) { uint64_t w = 0; memcpy(&w, p, n); h = (h ^ w) * 1099511628211ULL; }
   h ^= h >> 33; h *= 0xff51afd7ed558ccdULL;
   h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ULL;
   h ^= h >> 33;
@@ -1803,6 +1811,46 @@ static __attribute__((unused)) AcheArray* ache_read_bytes(const char* path) {
     }
   }
   ache_close_stream(f);
+  return a;
+}
+/* random_bytes(n) -> [int]: n bytes from the operating
+   system CSPRNG, values 0..255. On Linux this is the
+   getrandom(2) syscall with flags 0, which waits for the
+   kernel pool to initialize; elsewhere /dev/urandom.
+   Fail-closed: a length outside 0..1048576 is a programmer
+   error (exit 1) and any failure to read randomness exits
+   2; there is no fallback to time, pid, or a PRNG, because
+   a caller asking for random bytes is usually minting a
+   key or nonce. */
+#if defined(__linux__)
+ssize_t getrandom(void* buf, size_t len, unsigned int flags);
+#endif
+static __attribute__((unused)) AcheArray* ache_random_bytes(int64_t n) {
+  if (n < 0 || n > 1048576) { fprintf(stderr, "random_bytes: length out of range\n"); exit(1); }
+  AcheArray* a = malloc(sizeof(AcheArray));
+  a->len = n; a->cap = n > 0 ? n : 1;
+  a->data = malloc(sizeof(int64_t) * (size_t)a->cap);
+  if (n == 0) return a;
+#if defined(__linux__)
+  int fd = -1;
+#else
+  int fd = open("/dev/urandom", O_RDONLY);
+  if (fd < 0) { fprintf(stderr, "random_bytes: cannot read randomness\n"); exit(2); }
+#endif
+  unsigned char buf[4096]; int64_t done = 0;
+  while (done < n) {
+    int64_t want = n - done;
+    if (want > 4096) want = 4096;
+#if defined(__linux__)
+    ssize_t r = getrandom(buf, (size_t)want, 0u);
+#else
+    ssize_t r = read(fd, buf, (size_t)want);
+#endif
+    if (r < 0 && errno == EINTR) continue;
+    if (r <= 0 || r > want) { fprintf(stderr, "random_bytes: cannot read randomness\n"); exit(2); }
+    for (ssize_t i = 0; i < r; i++) a->data[done++] = buf[i];
+  }
+  if (fd >= 0) close(fd);
   return a;
 }
 static __attribute__((unused)) bool ache_write_bytes(const char* path, AcheArray* bytes) {
@@ -4269,7 +4317,7 @@ return false;
 }
 int64_t ache_v_f = ache_arr_get(ache_v_nchild, ache_v_idx); (void)ache_v_f;
 if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_f)), "ident") == 0)) {
-AcheArray* ache_v_fresh = ache_arr_of(13, (int64_t)(uintptr_t)("copy"), (int64_t)(uintptr_t)("split"), (int64_t)(uintptr_t)("split_once"), (int64_t)(uintptr_t)("rsplit_once"), (int64_t)(uintptr_t)("map_keys"), (int64_t)(uintptr_t)("map_values"), (int64_t)(uintptr_t)("fields"), (int64_t)(uintptr_t)("lines"), (int64_t)(uintptr_t)("list_dir"), (int64_t)(uintptr_t)("to_bytes"), (int64_t)(uintptr_t)("read_bytes"), (int64_t)(uintptr_t)("slice"), (int64_t)(uintptr_t)("map_new")); (void)ache_v_fresh;
+AcheArray* ache_v_fresh = ache_arr_of(14, (int64_t)(uintptr_t)("copy"), (int64_t)(uintptr_t)("split"), (int64_t)(uintptr_t)("split_once"), (int64_t)(uintptr_t)("rsplit_once"), (int64_t)(uintptr_t)("map_keys"), (int64_t)(uintptr_t)("map_values"), (int64_t)(uintptr_t)("fields"), (int64_t)(uintptr_t)("lines"), (int64_t)(uintptr_t)("list_dir"), (int64_t)(uintptr_t)("to_bytes"), (int64_t)(uintptr_t)("read_bytes"), (int64_t)(uintptr_t)("random_bytes"), (int64_t)(uintptr_t)("slice"), (int64_t)(uintptr_t)("map_new")); (void)ache_v_fresh;
 { AcheArray* _a0 = ache_arr_snapshot(ache_v_fresh); int64_t _n0 = _a0->len;
 for (int64_t _i0 = 0; _i0 < _n0; _i0++) { const char* ache_v_name = (const char*)(uintptr_t)_a0->data[_i0]; (void)ache_v_name;
 if (({ const char* _a0 = ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_f)); const char* _a1 = ache_v_name; (strcmp(_a0, _a1) == 0); })) {
@@ -4458,7 +4506,7 @@ return 0LL;
 if (((((((((((((((((((((((((((((((((((((((((strcmp(ache_v_name, "read_file") == 0) || (strcmp(ache_v_name, "arg") == 0)) || (strcmp(ache_v_name, "slice") == 0)) || (strcmp(ache_v_name, "chr") == 0)) || (strcmp(ache_v_name, "str") == 0)) || (strcmp(ache_v_name, "join") == 0)) || (strcmp(ache_v_name, "trim") == 0)) || (strcmp(ache_v_name, "trim_start") == 0)) || (strcmp(ache_v_name, "trim_end") == 0)) || (strcmp(ache_v_name, "trim_chars") == 0)) || (strcmp(ache_v_name, "pad_left") == 0)) || (strcmp(ache_v_name, "pad_right") == 0)) || (strcmp(ache_v_name, "upper") == 0)) || (strcmp(ache_v_name, "strip_prefix") == 0)) || (strcmp(ache_v_name, "strip_suffix") == 0)) || (strcmp(ache_v_name, "lower") == 0)) || (strcmp(ache_v_name, "replace") == 0)) || (strcmp(ache_v_name, "repeat") == 0)) || (strcmp(ache_v_name, "str_float") == 0)) || (strcmp(ache_v_name, "env_get") == 0)) || (strcmp(ache_v_name, "cwd") == 0)) || (strcmp(ache_v_name, "trim") == 0)) || (strcmp(ache_v_name, "trim_chars") == 0)) || (strcmp(ache_v_name, "pad_left") == 0)) || (strcmp(ache_v_name, "pad_right") == 0)) || (strcmp(ache_v_name, "upper") == 0)) || (strcmp(ache_v_name, "lower") == 0)) || (strcmp(ache_v_name, "capitalize") == 0)) || (strcmp(ache_v_name, "replace") == 0)) || (strcmp(ache_v_name, "repeat") == 0)) || (strcmp(ache_v_name, "str_float") == 0)) || (strcmp(ache_v_name, "env_get") == 0)) || (strcmp(ache_v_name, "read_line") == 0)) || (strcmp(ache_v_name, "read_stdin") == 0)) || (strcmp(ache_v_name, "path_join") == 0)) || (strcmp(ache_v_name, "path_dir") == 0)) || (strcmp(ache_v_name, "path_base") == 0)) || (strcmp(ache_v_name, "path_ext") == 0)) || (strcmp(ache_v_name, "path_stem") == 0)) || (strcmp(ache_v_name, "from_bytes") == 0))) {
 return 3LL;
 }
-if ((((strcmp(ache_v_name, "to_bytes") == 0) || (strcmp(ache_v_name, "map_values") == 0)) || (strcmp(ache_v_name, "read_bytes") == 0))) {
+if (((((strcmp(ache_v_name, "to_bytes") == 0) || (strcmp(ache_v_name, "map_values") == 0)) || (strcmp(ache_v_name, "read_bytes") == 0)) || (strcmp(ache_v_name, "random_bytes") == 0))) {
 return 6LL;
 }
 if (((((((((strcmp(ache_v_name, "parse_float") == 0) || (strcmp(ache_v_name, "parse_float_or") == 0)) || (strcmp(ache_v_name, "floor") == 0)) || (strcmp(ache_v_name, "ceil") == 0)) || (strcmp(ache_v_name, "sqrt") == 0)) || (strcmp(ache_v_name, "to_float") == 0)) || (strcmp(ache_v_name, "round") == 0)) || (strcmp(ache_v_name, "trunc") == 0))) {
@@ -4859,7 +4907,7 @@ bool ache_u_is_reserved(__attribute__((unused)) const char* ache_v_name) {
 if (((ache_v_reserved_idx)->len > 0LL)) {
 return ache_map_has(ache_v_reserved_idx, ache_v_name);
 }
-AcheArray* ache_v_names = ache_arr_of(123, (int64_t)(uintptr_t)("print"), (int64_t)(uintptr_t)("len"), (int64_t)(uintptr_t)("push"), (int64_t)(uintptr_t)("pop"), (int64_t)(uintptr_t)("remove_at"), (int64_t)(uintptr_t)("insert"), (int64_t)(uintptr_t)("clear"), (int64_t)(uintptr_t)("truncate"), (int64_t)(uintptr_t)("swap"), (int64_t)(uintptr_t)("read_file"), (int64_t)(uintptr_t)("write_file"), (int64_t)(uintptr_t)("arg"), (int64_t)(uintptr_t)("arg_count"), (int64_t)(uintptr_t)("byte_at"), (int64_t)(uintptr_t)("slice"), (int64_t)(uintptr_t)("eprint"), (int64_t)(uintptr_t)("exit"), (int64_t)(uintptr_t)("map_new"), (int64_t)(uintptr_t)("map_get"), (int64_t)(uintptr_t)("map_has"), (int64_t)(uintptr_t)("map_set"), (int64_t)(uintptr_t)("map_len"), (int64_t)(uintptr_t)("map_remove"), (int64_t)(uintptr_t)("join"), (int64_t)(uintptr_t)("split"), (int64_t)(uintptr_t)("chr"), (int64_t)(uintptr_t)("str"), (int64_t)(uintptr_t)("parse_int"), (int64_t)(uintptr_t)("starts_with"), (int64_t)(uintptr_t)("contains"), (int64_t)(uintptr_t)("index_of"), (int64_t)(uintptr_t)("last_index_of"), (int64_t)(uintptr_t)("index_of_from"), (int64_t)(uintptr_t)("count"), (int64_t)(uintptr_t)("is_digit"), (int64_t)(uintptr_t)("is_alpha"), (int64_t)(uintptr_t)("is_space"), (int64_t)(uintptr_t)("is_upper"), (int64_t)(uintptr_t)("is_lower"), (int64_t)(uintptr_t)("is_hex_digit"), (int64_t)(uintptr_t)("is_nan"), (int64_t)(uintptr_t)("is_inf"), (int64_t)(uintptr_t)("is_finite"), (int64_t)(uintptr_t)("floor"), (int64_t)(uintptr_t)("ceil"), (int64_t)(uintptr_t)("sqrt"), (int64_t)(uintptr_t)("ends_with"), (int64_t)(uintptr_t)("map_get_or"), (int64_t)(uintptr_t)("to_int"), (int64_t)(uintptr_t)("to_float"), (int64_t)(uintptr_t)("parse_int_or"), (int64_t)(uintptr_t)("parse_float_or"), (int64_t)(uintptr_t)("round"), (int64_t)(uintptr_t)("trunc"), (int64_t)(uintptr_t)("strip_prefix"), (int64_t)(uintptr_t)("strip_suffix"), (int64_t)(uintptr_t)("split_once"), (int64_t)(uintptr_t)("rsplit_once"), (int64_t)(uintptr_t)("replace"), (int64_t)(uintptr_t)("repeat"), (int64_t)(uintptr_t)("trim"), (int64_t)(uintptr_t)("trim_chars"), (int64_t)(uintptr_t)("pad_left"), (int64_t)(uintptr_t)("pad_right"), (int64_t)(uintptr_t)("trim_start"), (int64_t)(uintptr_t)("trim_end"), (int64_t)(uintptr_t)("upper"), (int64_t)(uintptr_t)("lower"), (int64_t)(uintptr_t)("map_keys"), (int64_t)(uintptr_t)("parse_float"), (int64_t)(uintptr_t)("str_float"), (int64_t)(uintptr_t)("fields"), (int64_t)(uintptr_t)("lines"), (int64_t)(uintptr_t)("env_get"), (int64_t)(uintptr_t)("env_has"), (int64_t)(uintptr_t)("env_set"), (int64_t)(uintptr_t)("env_unset"), (int64_t)(uintptr_t)("cwd"), (int64_t)(uintptr_t)("chdir"), (int64_t)(uintptr_t)("pid"), (int64_t)(uintptr_t)("append_file"), (int64_t)(uintptr_t)("sort"), (int64_t)(uintptr_t)("read_line"), (int64_t)(uintptr_t)("read_stdin"), (int64_t)(uintptr_t)("write_bytes"), (int64_t)(uintptr_t)("make_executable"), (int64_t)(uintptr_t)("now_ms"), (int64_t)(uintptr_t)("monotonic_ms"), (int64_t)(uintptr_t)("sleep_ms"), (int64_t)(uintptr_t)("abs"), (int64_t)(uintptr_t)("min"), (int64_t)(uintptr_t)("max"), (int64_t)(uintptr_t)("gcd"), (int64_t)(uintptr_t)("lcm"), (int64_t)(uintptr_t)("sort_strings"), (int64_t)(uintptr_t)("clamp"), (int64_t)(uintptr_t)("signum"), (int64_t)(uintptr_t)("pow_int"), (int64_t)(uintptr_t)("capitalize"), (int64_t)(uintptr_t)("is_alnum"), (int64_t)(uintptr_t)("reverse"), (int64_t)(uintptr_t)("list_dir"), (int64_t)(uintptr_t)("path_join"), (int64_t)(uintptr_t)("path_dir"), (int64_t)(uintptr_t)("path_base"), (int64_t)(uintptr_t)("path_ext"), (int64_t)(uintptr_t)("path_stem"), (int64_t)(uintptr_t)("to_bytes"), (int64_t)(uintptr_t)("from_bytes"), (int64_t)(uintptr_t)("file_exists"), (int64_t)(uintptr_t)("is_dir"), (int64_t)(uintptr_t)("is_file"), (int64_t)(uintptr_t)("file_size"), (int64_t)(uintptr_t)("file_readable"), (int64_t)(uintptr_t)("mkdir"), (int64_t)(uintptr_t)("mkdir_all"), (int64_t)(uintptr_t)("remove_file"), (int64_t)(uintptr_t)("rename_file"), (int64_t)(uintptr_t)("copy_file"), (int64_t)(uintptr_t)("copy"), (int64_t)(uintptr_t)("map_values"), (int64_t)(uintptr_t)("read_bytes"), (int64_t)(uintptr_t)("remove_dir")); (void)ache_v_names;
+AcheArray* ache_v_names = ache_arr_of(124, (int64_t)(uintptr_t)("print"), (int64_t)(uintptr_t)("len"), (int64_t)(uintptr_t)("push"), (int64_t)(uintptr_t)("pop"), (int64_t)(uintptr_t)("remove_at"), (int64_t)(uintptr_t)("insert"), (int64_t)(uintptr_t)("clear"), (int64_t)(uintptr_t)("truncate"), (int64_t)(uintptr_t)("swap"), (int64_t)(uintptr_t)("read_file"), (int64_t)(uintptr_t)("write_file"), (int64_t)(uintptr_t)("arg"), (int64_t)(uintptr_t)("arg_count"), (int64_t)(uintptr_t)("byte_at"), (int64_t)(uintptr_t)("slice"), (int64_t)(uintptr_t)("eprint"), (int64_t)(uintptr_t)("exit"), (int64_t)(uintptr_t)("map_new"), (int64_t)(uintptr_t)("map_get"), (int64_t)(uintptr_t)("map_has"), (int64_t)(uintptr_t)("map_set"), (int64_t)(uintptr_t)("map_len"), (int64_t)(uintptr_t)("map_remove"), (int64_t)(uintptr_t)("join"), (int64_t)(uintptr_t)("split"), (int64_t)(uintptr_t)("chr"), (int64_t)(uintptr_t)("str"), (int64_t)(uintptr_t)("parse_int"), (int64_t)(uintptr_t)("starts_with"), (int64_t)(uintptr_t)("contains"), (int64_t)(uintptr_t)("index_of"), (int64_t)(uintptr_t)("last_index_of"), (int64_t)(uintptr_t)("index_of_from"), (int64_t)(uintptr_t)("count"), (int64_t)(uintptr_t)("is_digit"), (int64_t)(uintptr_t)("is_alpha"), (int64_t)(uintptr_t)("is_space"), (int64_t)(uintptr_t)("is_upper"), (int64_t)(uintptr_t)("is_lower"), (int64_t)(uintptr_t)("is_hex_digit"), (int64_t)(uintptr_t)("is_nan"), (int64_t)(uintptr_t)("is_inf"), (int64_t)(uintptr_t)("is_finite"), (int64_t)(uintptr_t)("floor"), (int64_t)(uintptr_t)("ceil"), (int64_t)(uintptr_t)("sqrt"), (int64_t)(uintptr_t)("ends_with"), (int64_t)(uintptr_t)("map_get_or"), (int64_t)(uintptr_t)("to_int"), (int64_t)(uintptr_t)("to_float"), (int64_t)(uintptr_t)("parse_int_or"), (int64_t)(uintptr_t)("parse_float_or"), (int64_t)(uintptr_t)("round"), (int64_t)(uintptr_t)("trunc"), (int64_t)(uintptr_t)("strip_prefix"), (int64_t)(uintptr_t)("strip_suffix"), (int64_t)(uintptr_t)("split_once"), (int64_t)(uintptr_t)("rsplit_once"), (int64_t)(uintptr_t)("replace"), (int64_t)(uintptr_t)("repeat"), (int64_t)(uintptr_t)("trim"), (int64_t)(uintptr_t)("trim_chars"), (int64_t)(uintptr_t)("pad_left"), (int64_t)(uintptr_t)("pad_right"), (int64_t)(uintptr_t)("trim_start"), (int64_t)(uintptr_t)("trim_end"), (int64_t)(uintptr_t)("upper"), (int64_t)(uintptr_t)("lower"), (int64_t)(uintptr_t)("map_keys"), (int64_t)(uintptr_t)("parse_float"), (int64_t)(uintptr_t)("str_float"), (int64_t)(uintptr_t)("fields"), (int64_t)(uintptr_t)("lines"), (int64_t)(uintptr_t)("env_get"), (int64_t)(uintptr_t)("env_has"), (int64_t)(uintptr_t)("env_set"), (int64_t)(uintptr_t)("env_unset"), (int64_t)(uintptr_t)("cwd"), (int64_t)(uintptr_t)("chdir"), (int64_t)(uintptr_t)("pid"), (int64_t)(uintptr_t)("append_file"), (int64_t)(uintptr_t)("sort"), (int64_t)(uintptr_t)("read_line"), (int64_t)(uintptr_t)("read_stdin"), (int64_t)(uintptr_t)("write_bytes"), (int64_t)(uintptr_t)("make_executable"), (int64_t)(uintptr_t)("now_ms"), (int64_t)(uintptr_t)("monotonic_ms"), (int64_t)(uintptr_t)("sleep_ms"), (int64_t)(uintptr_t)("abs"), (int64_t)(uintptr_t)("min"), (int64_t)(uintptr_t)("max"), (int64_t)(uintptr_t)("gcd"), (int64_t)(uintptr_t)("lcm"), (int64_t)(uintptr_t)("sort_strings"), (int64_t)(uintptr_t)("clamp"), (int64_t)(uintptr_t)("signum"), (int64_t)(uintptr_t)("pow_int"), (int64_t)(uintptr_t)("capitalize"), (int64_t)(uintptr_t)("is_alnum"), (int64_t)(uintptr_t)("reverse"), (int64_t)(uintptr_t)("list_dir"), (int64_t)(uintptr_t)("path_join"), (int64_t)(uintptr_t)("path_dir"), (int64_t)(uintptr_t)("path_base"), (int64_t)(uintptr_t)("path_ext"), (int64_t)(uintptr_t)("path_stem"), (int64_t)(uintptr_t)("to_bytes"), (int64_t)(uintptr_t)("from_bytes"), (int64_t)(uintptr_t)("file_exists"), (int64_t)(uintptr_t)("is_dir"), (int64_t)(uintptr_t)("is_file"), (int64_t)(uintptr_t)("file_size"), (int64_t)(uintptr_t)("file_readable"), (int64_t)(uintptr_t)("mkdir"), (int64_t)(uintptr_t)("mkdir_all"), (int64_t)(uintptr_t)("remove_file"), (int64_t)(uintptr_t)("rename_file"), (int64_t)(uintptr_t)("copy_file"), (int64_t)(uintptr_t)("copy"), (int64_t)(uintptr_t)("map_values"), (int64_t)(uintptr_t)("read_bytes"), (int64_t)(uintptr_t)("remove_dir"), (int64_t)(uintptr_t)("random_bytes")); (void)ache_v_names;
 { AcheArray* _a0 = ache_arr_snapshot(ache_v_names); int64_t _n0 = _a0->len;
 for (int64_t _i0 = 0; _i0 < _n0; _i0++) { const char* ache_v_n = (const char*)(uintptr_t)_a0->data[_i0]; (void)ache_v_n;
 (void)(ache_map_set(ache_v_reserved_idx, ache_v_n, 1LL));
@@ -5242,7 +5290,7 @@ return (((((((((((strcmp(ache_v_op, "=") == 0) || (strcmp(ache_v_op, "+=") == 0)
 fflush(stdout); fprintf(stderr, "function finished without returning a value\n"); ache_exit(1);
 }
 int64_t ache_u_builtin_arity(__attribute__((unused)) const char* ache_v_name) {
-if (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((strcmp(ache_v_name, "read_file") == 0) || (strcmp(ache_v_name, "arg") == 0)) || (strcmp(ache_v_name, "exit") == 0)) || (strcmp(ache_v_name, "eprint") == 0)) || (strcmp(ache_v_name, "map_len") == 0)) || (strcmp(ache_v_name, "chr") == 0)) || (strcmp(ache_v_name, "str") == 0)) || (strcmp(ache_v_name, "parse_int") == 0)) || (strcmp(ache_v_name, "trim") == 0)) || (strcmp(ache_v_name, "trim_start") == 0)) || (strcmp(ache_v_name, "trim_end") == 0)) || (strcmp(ache_v_name, "upper") == 0)) || (strcmp(ache_v_name, "lower") == 0)) || (strcmp(ache_v_name, "parse_float") == 0)) || (strcmp(ache_v_name, "str_float") == 0)) || (strcmp(ache_v_name, "map_keys") == 0)) || (strcmp(ache_v_name, "fields") == 0)) || (strcmp(ache_v_name, "lines") == 0)) || (strcmp(ache_v_name, "env_get") == 0)) || (strcmp(ache_v_name, "map_values") == 0)) || (strcmp(ache_v_name, "env_has") == 0)) || (strcmp(ache_v_name, "env_unset") == 0)) || (strcmp(ache_v_name, "chdir") == 0)) || (strcmp(ache_v_name, "make_executable") == 0)) || (strcmp(ache_v_name, "sleep_ms") == 0)) || (strcmp(ache_v_name, "list_dir") == 0)) || (strcmp(ache_v_name, "path_dir") == 0)) || (strcmp(ache_v_name, "path_base") == 0)) || (strcmp(ache_v_name, "path_ext") == 0)) || (strcmp(ache_v_name, "path_stem") == 0)) || (strcmp(ache_v_name, "to_bytes") == 0)) || (strcmp(ache_v_name, "from_bytes") == 0)) || (strcmp(ache_v_name, "file_exists") == 0)) || (strcmp(ache_v_name, "is_dir") == 0)) || (strcmp(ache_v_name, "is_file") == 0)) || (strcmp(ache_v_name, "file_size") == 0)) || (strcmp(ache_v_name, "mkdir") == 0)) || (strcmp(ache_v_name, "mkdir_all") == 0)) || (strcmp(ache_v_name, "remove_file") == 0)) || (strcmp(ache_v_name, "read_bytes") == 0)) || (strcmp(ache_v_name, "remove_dir") == 0)) || (strcmp(ache_v_name, "file_readable") == 0)) || (strcmp(ache_v_name, "is_digit") == 0)) || (strcmp(ache_v_name, "is_alpha") == 0)) || (strcmp(ache_v_name, "is_space") == 0)) || (strcmp(ache_v_name, "is_upper") == 0)) || (strcmp(ache_v_name, "is_lower") == 0)) || (strcmp(ache_v_name, "is_hex_digit") == 0)) || (strcmp(ache_v_name, "is_alnum") == 0)) || (strcmp(ache_v_name, "capitalize") == 0)) || (strcmp(ache_v_name, "is_nan") == 0)) || (strcmp(ache_v_name, "is_inf") == 0)) || (strcmp(ache_v_name, "is_finite") == 0)) || (strcmp(ache_v_name, "floor") == 0)) || (strcmp(ache_v_name, "ceil") == 0)) || (strcmp(ache_v_name, "sqrt") == 0)) || (strcmp(ache_v_name, "to_int") == 0)) || (strcmp(ache_v_name, "to_float") == 0)) || (strcmp(ache_v_name, "round") == 0)) || (strcmp(ache_v_name, "trunc") == 0))) {
+if ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((strcmp(ache_v_name, "read_file") == 0) || (strcmp(ache_v_name, "arg") == 0)) || (strcmp(ache_v_name, "exit") == 0)) || (strcmp(ache_v_name, "eprint") == 0)) || (strcmp(ache_v_name, "map_len") == 0)) || (strcmp(ache_v_name, "chr") == 0)) || (strcmp(ache_v_name, "str") == 0)) || (strcmp(ache_v_name, "parse_int") == 0)) || (strcmp(ache_v_name, "trim") == 0)) || (strcmp(ache_v_name, "trim_start") == 0)) || (strcmp(ache_v_name, "trim_end") == 0)) || (strcmp(ache_v_name, "upper") == 0)) || (strcmp(ache_v_name, "lower") == 0)) || (strcmp(ache_v_name, "parse_float") == 0)) || (strcmp(ache_v_name, "str_float") == 0)) || (strcmp(ache_v_name, "map_keys") == 0)) || (strcmp(ache_v_name, "fields") == 0)) || (strcmp(ache_v_name, "lines") == 0)) || (strcmp(ache_v_name, "env_get") == 0)) || (strcmp(ache_v_name, "map_values") == 0)) || (strcmp(ache_v_name, "env_has") == 0)) || (strcmp(ache_v_name, "env_unset") == 0)) || (strcmp(ache_v_name, "chdir") == 0)) || (strcmp(ache_v_name, "make_executable") == 0)) || (strcmp(ache_v_name, "sleep_ms") == 0)) || (strcmp(ache_v_name, "list_dir") == 0)) || (strcmp(ache_v_name, "path_dir") == 0)) || (strcmp(ache_v_name, "path_base") == 0)) || (strcmp(ache_v_name, "path_ext") == 0)) || (strcmp(ache_v_name, "path_stem") == 0)) || (strcmp(ache_v_name, "to_bytes") == 0)) || (strcmp(ache_v_name, "from_bytes") == 0)) || (strcmp(ache_v_name, "file_exists") == 0)) || (strcmp(ache_v_name, "is_dir") == 0)) || (strcmp(ache_v_name, "is_file") == 0)) || (strcmp(ache_v_name, "file_size") == 0)) || (strcmp(ache_v_name, "mkdir") == 0)) || (strcmp(ache_v_name, "mkdir_all") == 0)) || (strcmp(ache_v_name, "remove_file") == 0)) || (strcmp(ache_v_name, "read_bytes") == 0)) || (strcmp(ache_v_name, "random_bytes") == 0)) || (strcmp(ache_v_name, "remove_dir") == 0)) || (strcmp(ache_v_name, "file_readable") == 0)) || (strcmp(ache_v_name, "is_digit") == 0)) || (strcmp(ache_v_name, "is_alpha") == 0)) || (strcmp(ache_v_name, "is_space") == 0)) || (strcmp(ache_v_name, "is_upper") == 0)) || (strcmp(ache_v_name, "is_lower") == 0)) || (strcmp(ache_v_name, "is_hex_digit") == 0)) || (strcmp(ache_v_name, "is_alnum") == 0)) || (strcmp(ache_v_name, "capitalize") == 0)) || (strcmp(ache_v_name, "is_nan") == 0)) || (strcmp(ache_v_name, "is_inf") == 0)) || (strcmp(ache_v_name, "is_finite") == 0)) || (strcmp(ache_v_name, "floor") == 0)) || (strcmp(ache_v_name, "ceil") == 0)) || (strcmp(ache_v_name, "sqrt") == 0)) || (strcmp(ache_v_name, "to_int") == 0)) || (strcmp(ache_v_name, "to_float") == 0)) || (strcmp(ache_v_name, "round") == 0)) || (strcmp(ache_v_name, "trunc") == 0))) {
 return 1LL;
 }
 if (((((((((((((((((((((((((((((((((((((strcmp(ache_v_name, "write_file") == 0) || (strcmp(ache_v_name, "append_file") == 0)) || (strcmp(ache_v_name, "write_bytes") == 0)) || (strcmp(ache_v_name, "byte_at") == 0)) || (strcmp(ache_v_name, "map_get") == 0)) || (strcmp(ache_v_name, "map_has") == 0)) || (strcmp(ache_v_name, "map_remove") == 0)) || (strcmp(ache_v_name, "join") == 0)) || (strcmp(ache_v_name, "split") == 0)) || (strcmp(ache_v_name, "starts_with") == 0)) || (strcmp(ache_v_name, "ends_with") == 0)) || (strcmp(ache_v_name, "repeat") == 0)) || (strcmp(ache_v_name, "parse_int_or") == 0)) || (strcmp(ache_v_name, "parse_float_or") == 0)) || (strcmp(ache_v_name, "gcd") == 0)) || (strcmp(ache_v_name, "lcm") == 0)) || (strcmp(ache_v_name, "strip_prefix") == 0)) || (strcmp(ache_v_name, "strip_suffix") == 0)) || (strcmp(ache_v_name, "split_once") == 0)) || (strcmp(ache_v_name, "rsplit_once") == 0)) || (strcmp(ache_v_name, "map_has") == 0)) || (strcmp(ache_v_name, "join") == 0)) || (strcmp(ache_v_name, "split") == 0)) || (strcmp(ache_v_name, "starts_with") == 0)) || (strcmp(ache_v_name, "contains") == 0)) || (strcmp(ache_v_name, "ends_with") == 0)) || (strcmp(ache_v_name, "index_of") == 0)) || (strcmp(ache_v_name, "last_index_of") == 0)) || (strcmp(ache_v_name, "count") == 0)) || (strcmp(ache_v_name, "repeat") == 0)) || (strcmp(ache_v_name, "pow_int") == 0)) || (strcmp(ache_v_name, "trim_chars") == 0)) || (strcmp(ache_v_name, "path_join") == 0)) || (strcmp(ache_v_name, "env_set") == 0)) || (strcmp(ache_v_name, "rename_file") == 0)) || (strcmp(ache_v_name, "copy_file") == 0))) {
@@ -5267,7 +5315,7 @@ return 3LL;
 if ((strcmp(ache_v_name, "from_bytes") == 0)) {
 return 6LL;
 }
-if ((((((((((((((((strcmp(ache_v_name, "arg") == 0) || (strcmp(ache_v_name, "exit") == 0)) || (strcmp(ache_v_name, "chr") == 0)) || (strcmp(ache_v_name, "str") == 0)) || (strcmp(ache_v_name, "sleep_ms") == 0)) || (strcmp(ache_v_name, "is_digit") == 0)) || (strcmp(ache_v_name, "is_alpha") == 0)) || (strcmp(ache_v_name, "is_space") == 0)) || (strcmp(ache_v_name, "is_upper") == 0)) || (strcmp(ache_v_name, "is_lower") == 0)) || (strcmp(ache_v_name, "is_hex_digit") == 0)) || (strcmp(ache_v_name, "to_float") == 0)) || (strcmp(ache_v_name, "is_space") == 0)) || (strcmp(ache_v_name, "is_alnum") == 0)) || (strcmp(ache_v_name, "pow_int") == 0))) {
+if (((((((((((((((((strcmp(ache_v_name, "arg") == 0) || (strcmp(ache_v_name, "exit") == 0)) || (strcmp(ache_v_name, "chr") == 0)) || (strcmp(ache_v_name, "str") == 0)) || (strcmp(ache_v_name, "sleep_ms") == 0)) || (strcmp(ache_v_name, "is_digit") == 0)) || (strcmp(ache_v_name, "is_alpha") == 0)) || (strcmp(ache_v_name, "is_space") == 0)) || (strcmp(ache_v_name, "is_upper") == 0)) || (strcmp(ache_v_name, "is_lower") == 0)) || (strcmp(ache_v_name, "is_hex_digit") == 0)) || (strcmp(ache_v_name, "to_float") == 0)) || (strcmp(ache_v_name, "is_space") == 0)) || (strcmp(ache_v_name, "is_alnum") == 0)) || (strcmp(ache_v_name, "pow_int") == 0)) || (strcmp(ache_v_name, "random_bytes") == 0))) {
 return 0LL;
 }
 if (((((((((((strcmp(ache_v_name, "str_float") == 0) || (strcmp(ache_v_name, "is_nan") == 0)) || (strcmp(ache_v_name, "is_inf") == 0)) || (strcmp(ache_v_name, "is_finite") == 0)) || (strcmp(ache_v_name, "floor") == 0)) || (strcmp(ache_v_name, "ceil") == 0)) || (strcmp(ache_v_name, "sqrt") == 0)) || (strcmp(ache_v_name, "to_int") == 0)) || (strcmp(ache_v_name, "round") == 0)) || (strcmp(ache_v_name, "trunc") == 0))) {
@@ -11582,7 +11630,7 @@ return false;
 if ((strcmp(ache_v_kind, "call") == 0)) {
 int64_t ache_v_f = ache_arr_get(ache_v_nchild, ache_v_idx); (void)ache_v_f;
 if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_f)), "ident") == 0)) {
-AcheArray* ache_v_fresh = ache_arr_of(13, (int64_t)(uintptr_t)("copy"), (int64_t)(uintptr_t)("split"), (int64_t)(uintptr_t)("split_once"), (int64_t)(uintptr_t)("rsplit_once"), (int64_t)(uintptr_t)("map_keys"), (int64_t)(uintptr_t)("map_values"), (int64_t)(uintptr_t)("fields"), (int64_t)(uintptr_t)("lines"), (int64_t)(uintptr_t)("list_dir"), (int64_t)(uintptr_t)("to_bytes"), (int64_t)(uintptr_t)("read_bytes"), (int64_t)(uintptr_t)("slice"), (int64_t)(uintptr_t)("map_new")); (void)ache_v_fresh;
+AcheArray* ache_v_fresh = ache_arr_of(14, (int64_t)(uintptr_t)("copy"), (int64_t)(uintptr_t)("split"), (int64_t)(uintptr_t)("split_once"), (int64_t)(uintptr_t)("rsplit_once"), (int64_t)(uintptr_t)("map_keys"), (int64_t)(uintptr_t)("map_values"), (int64_t)(uintptr_t)("fields"), (int64_t)(uintptr_t)("lines"), (int64_t)(uintptr_t)("list_dir"), (int64_t)(uintptr_t)("to_bytes"), (int64_t)(uintptr_t)("read_bytes"), (int64_t)(uintptr_t)("random_bytes"), (int64_t)(uintptr_t)("slice"), (int64_t)(uintptr_t)("map_new")); (void)ache_v_fresh;
 { AcheArray* _a0 = ache_arr_snapshot(ache_v_fresh); int64_t _n0 = _a0->len;
 for (int64_t _i0 = 0; _i0 < _n0; _i0++) { const char* ache_v_name = (const char*)(uintptr_t)_a0->data[_i0]; (void)ache_v_name;
 if (({ const char* _a0 = ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_f)); const char* _a1 = ache_v_name; (strcmp(_a0, _a1) == 0); })) {
@@ -11665,7 +11713,7 @@ int64_t ache_u_native_arity(__attribute__((unused)) const char* ache_v_name) {
 if (((((((((strcmp(ache_v_name, "arg_count") == 0) || (strcmp(ache_v_name, "map_new") == 0)) || (strcmp(ache_v_name, "now_ms") == 0)) || (strcmp(ache_v_name, "monotonic_ms") == 0)) || (strcmp(ache_v_name, "read_line") == 0)) || (strcmp(ache_v_name, "read_stdin") == 0)) || (strcmp(ache_v_name, "cwd") == 0)) || (strcmp(ache_v_name, "pid") == 0))) {
 return 0LL;
 }
-if (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((strcmp(ache_v_name, "len") == 0) || (strcmp(ache_v_name, "str") == 0)) || (strcmp(ache_v_name, "chr") == 0)) || (strcmp(ache_v_name, "is_digit") == 0)) || (strcmp(ache_v_name, "is_hex_digit") == 0)) || (strcmp(ache_v_name, "arg") == 0)) || (strcmp(ache_v_name, "read_file") == 0)) || (strcmp(ache_v_name, "make_executable") == 0)) || (strcmp(ache_v_name, "exit") == 0)) || (strcmp(ache_v_name, "print") == 0)) || (strcmp(ache_v_name, "file_exists") == 0)) || (strcmp(ache_v_name, "is_dir") == 0)) || (strcmp(ache_v_name, "is_file") == 0)) || (strcmp(ache_v_name, "file_size") == 0)) || (strcmp(ache_v_name, "eprint") == 0)) || (strcmp(ache_v_name, "lower") == 0)) || (strcmp(ache_v_name, "parse_float") == 0)) || (strcmp(ache_v_name, "str_float") == 0)) || (strcmp(ache_v_name, "is_nan") == 0)) || (strcmp(ache_v_name, "is_inf") == 0)) || (strcmp(ache_v_name, "is_finite") == 0)) || (strcmp(ache_v_name, "floor") == 0)) || (strcmp(ache_v_name, "ceil") == 0)) || (strcmp(ache_v_name, "sqrt") == 0)) || (strcmp(ache_v_name, "abs") == 0)) || (strcmp(ache_v_name, "copy") == 0)) || (strcmp(ache_v_name, "remove_file") == 0)) || (strcmp(ache_v_name, "file_readable") == 0)) || (strcmp(ache_v_name, "pop") == 0)) || (strcmp(ache_v_name, "clear") == 0)) || (strcmp(ache_v_name, "parse_int") == 0)) || (strcmp(ache_v_name, "is_alpha") == 0)) || (strcmp(ache_v_name, "is_space") == 0)) || (strcmp(ache_v_name, "upper") == 0)) || (strcmp(ache_v_name, "trim") == 0)) || (strcmp(ache_v_name, "fields") == 0)) || (strcmp(ache_v_name, "path_dir") == 0)) || (strcmp(ache_v_name, "path_base") == 0)) || (strcmp(ache_v_name, "path_ext") == 0)) || (strcmp(ache_v_name, "path_stem") == 0)) || (strcmp(ache_v_name, "sleep_ms") == 0)) || (strcmp(ache_v_name, "sort") == 0)) || (strcmp(ache_v_name, "sort_strings") == 0)) || (strcmp(ache_v_name, "reverse") == 0)) || (strcmp(ache_v_name, "env_get") == 0)) || (strcmp(ache_v_name, "env_has") == 0)) || (strcmp(ache_v_name, "env_unset") == 0)) || (strcmp(ache_v_name, "chdir") == 0)) || (strcmp(ache_v_name, "list_dir") == 0)) || (strcmp(ache_v_name, "mkdir") == 0)) || (strcmp(ache_v_name, "to_bytes") == 0)) || (strcmp(ache_v_name, "from_bytes") == 0)) || (strcmp(ache_v_name, "map_len") == 0)) || (strcmp(ache_v_name, "map_keys") == 0)) || (strcmp(ache_v_name, "is_lower") == 0)) || (strcmp(ache_v_name, "is_upper") == 0)) || (strcmp(ache_v_name, "mkdir_all") == 0)) || (strcmp(ache_v_name, "to_int") == 0)) || (strcmp(ache_v_name, "to_float") == 0)) || (strcmp(ache_v_name, "trim_start") == 0)) || (strcmp(ache_v_name, "trim_end") == 0)) || (strcmp(ache_v_name, "lines") == 0)) || (strcmp(ache_v_name, "map_values") == 0)) || (strcmp(ache_v_name, "read_bytes") == 0)) || (strcmp(ache_v_name, "remove_dir") == 0)) || (strcmp(ache_v_name, "round") == 0)) || (strcmp(ache_v_name, "trunc") == 0)) || (strcmp(ache_v_name, "capitalize") == 0)) || (strcmp(ache_v_name, "is_alnum") == 0)) || (strcmp(ache_v_name, "signum") == 0))) {
+if ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((strcmp(ache_v_name, "len") == 0) || (strcmp(ache_v_name, "str") == 0)) || (strcmp(ache_v_name, "chr") == 0)) || (strcmp(ache_v_name, "is_digit") == 0)) || (strcmp(ache_v_name, "is_hex_digit") == 0)) || (strcmp(ache_v_name, "arg") == 0)) || (strcmp(ache_v_name, "read_file") == 0)) || (strcmp(ache_v_name, "make_executable") == 0)) || (strcmp(ache_v_name, "exit") == 0)) || (strcmp(ache_v_name, "print") == 0)) || (strcmp(ache_v_name, "file_exists") == 0)) || (strcmp(ache_v_name, "is_dir") == 0)) || (strcmp(ache_v_name, "is_file") == 0)) || (strcmp(ache_v_name, "file_size") == 0)) || (strcmp(ache_v_name, "eprint") == 0)) || (strcmp(ache_v_name, "lower") == 0)) || (strcmp(ache_v_name, "parse_float") == 0)) || (strcmp(ache_v_name, "str_float") == 0)) || (strcmp(ache_v_name, "is_nan") == 0)) || (strcmp(ache_v_name, "is_inf") == 0)) || (strcmp(ache_v_name, "is_finite") == 0)) || (strcmp(ache_v_name, "floor") == 0)) || (strcmp(ache_v_name, "ceil") == 0)) || (strcmp(ache_v_name, "sqrt") == 0)) || (strcmp(ache_v_name, "abs") == 0)) || (strcmp(ache_v_name, "copy") == 0)) || (strcmp(ache_v_name, "remove_file") == 0)) || (strcmp(ache_v_name, "file_readable") == 0)) || (strcmp(ache_v_name, "pop") == 0)) || (strcmp(ache_v_name, "clear") == 0)) || (strcmp(ache_v_name, "parse_int") == 0)) || (strcmp(ache_v_name, "is_alpha") == 0)) || (strcmp(ache_v_name, "is_space") == 0)) || (strcmp(ache_v_name, "upper") == 0)) || (strcmp(ache_v_name, "trim") == 0)) || (strcmp(ache_v_name, "fields") == 0)) || (strcmp(ache_v_name, "path_dir") == 0)) || (strcmp(ache_v_name, "path_base") == 0)) || (strcmp(ache_v_name, "path_ext") == 0)) || (strcmp(ache_v_name, "path_stem") == 0)) || (strcmp(ache_v_name, "sleep_ms") == 0)) || (strcmp(ache_v_name, "sort") == 0)) || (strcmp(ache_v_name, "sort_strings") == 0)) || (strcmp(ache_v_name, "reverse") == 0)) || (strcmp(ache_v_name, "env_get") == 0)) || (strcmp(ache_v_name, "env_has") == 0)) || (strcmp(ache_v_name, "env_unset") == 0)) || (strcmp(ache_v_name, "chdir") == 0)) || (strcmp(ache_v_name, "list_dir") == 0)) || (strcmp(ache_v_name, "mkdir") == 0)) || (strcmp(ache_v_name, "to_bytes") == 0)) || (strcmp(ache_v_name, "from_bytes") == 0)) || (strcmp(ache_v_name, "map_len") == 0)) || (strcmp(ache_v_name, "map_keys") == 0)) || (strcmp(ache_v_name, "is_lower") == 0)) || (strcmp(ache_v_name, "is_upper") == 0)) || (strcmp(ache_v_name, "mkdir_all") == 0)) || (strcmp(ache_v_name, "to_int") == 0)) || (strcmp(ache_v_name, "to_float") == 0)) || (strcmp(ache_v_name, "trim_start") == 0)) || (strcmp(ache_v_name, "trim_end") == 0)) || (strcmp(ache_v_name, "lines") == 0)) || (strcmp(ache_v_name, "map_values") == 0)) || (strcmp(ache_v_name, "read_bytes") == 0)) || (strcmp(ache_v_name, "random_bytes") == 0)) || (strcmp(ache_v_name, "remove_dir") == 0)) || (strcmp(ache_v_name, "round") == 0)) || (strcmp(ache_v_name, "trunc") == 0)) || (strcmp(ache_v_name, "capitalize") == 0)) || (strcmp(ache_v_name, "is_alnum") == 0)) || (strcmp(ache_v_name, "signum") == 0))) {
 return 1LL;
 }
 if ((((((((((((((((((((((((((((((((((((strcmp(ache_v_name, "push") == 0) || (strcmp(ache_v_name, "byte_at") == 0)) || (strcmp(ache_v_name, "contains") == 0)) || (strcmp(ache_v_name, "index_of") == 0)) || (strcmp(ache_v_name, "write_bytes") == 0)) || (strcmp(ache_v_name, "split") == 0)) || (strcmp(ache_v_name, "join") == 0)) || (strcmp(ache_v_name, "map_get") == 0)) || (strcmp(ache_v_name, "min") == 0)) || (strcmp(ache_v_name, "max") == 0)) || (strcmp(ache_v_name, "rename_file") == 0)) || (strcmp(ache_v_name, "remove_at") == 0)) || (strcmp(ache_v_name, "truncate") == 0)) || (strcmp(ache_v_name, "starts_with") == 0)) || (strcmp(ache_v_name, "ends_with") == 0)) || (strcmp(ache_v_name, "last_index_of") == 0)) || (strcmp(ache_v_name, "count") == 0)) || (strcmp(ache_v_name, "repeat") == 0)) || (strcmp(ache_v_name, "trim_chars") == 0)) || (strcmp(ache_v_name, "path_join") == 0)) || (strcmp(ache_v_name, "write_file") == 0)) || (strcmp(ache_v_name, "append_file") == 0)) || (strcmp(ache_v_name, "map_has") == 0)) || (strcmp(ache_v_name, "gcd") == 0)) || (strcmp(ache_v_name, "lcm") == 0)) || (strcmp(ache_v_name, "copy_file") == 0)) || (strcmp(ache_v_name, "parse_int_or") == 0)) || (strcmp(ache_v_name, "parse_float_or") == 0)) || (strcmp(ache_v_name, "strip_prefix") == 0)) || (strcmp(ache_v_name, "strip_suffix") == 0)) || (strcmp(ache_v_name, "split_once") == 0)) || (strcmp(ache_v_name, "rsplit_once") == 0)) || (strcmp(ache_v_name, "env_set") == 0)) || (strcmp(ache_v_name, "map_remove") == 0)) || (strcmp(ache_v_name, "pow_int") == 0))) {
@@ -17491,6 +17539,82 @@ if ((ache_arr_get(ache_v_rt_used, 148LL) == 1LL)) {
 (void)(ache_u_emit_syscall());
 (void)(ache_u_emit_ret());
 }
+if ((ache_arr_get(ache_v_rt_used, 152LL) == 1LL)) {
+(void)(ache_u_label_define(ache_arr_get(ache_v_rt, 152LL)));
+(void)(ache_u_emit_prologue(6LL));
+(void)(ache_u_emit_spill_args(1LL));
+int64_t ache_v_rnd_bad_len = ache_u_label_new(); (void)ache_v_rnd_bad_len;
+int64_t ache_v_rnd_failed = ache_u_label_new(); (void)ache_v_rnd_failed;
+(void)(ache_u_emit_mov_load_rbp(ache_v_rax, -8LL));
+(void)(ache_u_emit_test_rr(ache_v_rax, ache_v_rax));
+(void)(ache_u_emit_jcc(12LL, ache_v_rnd_bad_len));
+(void)(ache_u_emit_mov_imm32(ache_v_rcx, 1048576LL));
+(void)(ache_u_emit_cmp_rr(ache_v_rax, ache_v_rcx));
+(void)(ache_u_emit_jcc(15LL, ache_v_rnd_bad_len));
+(void)(ache_u_emit_call(ache_arr_get(ache_v_rt, 18LL)));
+(void)(ache_u_emit_mov_store_rbp(-16LL, ache_v_rax));
+(void)(ache_u_emit_mov_imm32(ache_v_rdi, 4096LL));
+(void)(ache_u_emit_call(ache_arr_get(ache_v_rt, 2LL)));
+(void)(ache_u_emit_mov_store_rbp(-24LL, ache_v_rax));
+(void)(ache_u_emit_xor_rr(ache_v_rax, ache_v_rax));
+(void)(ache_u_emit_mov_store_rbp(-32LL, ache_v_rax));
+int64_t ache_v_rnd_fill = ache_u_label_new(); (void)ache_v_rnd_fill;
+int64_t ache_v_rnd_done = ache_u_label_new(); (void)ache_v_rnd_done;
+(void)(ache_u_label_define(ache_v_rnd_fill));
+(void)(ache_u_emit_mov_load_rbp(ache_v_rax, -32LL));
+(void)(ache_u_emit_mov_load_rbp(ache_v_rcx, -8LL));
+(void)(ache_u_emit_cmp_rr(ache_v_rax, ache_v_rcx));
+(void)(ache_u_emit_jcc(13LL, ache_v_rnd_done));
+(void)(ache_u_emit_mov_load_rbp(ache_v_rdi, -24LL));
+(void)(ache_u_emit_mov_load_rbp(ache_v_rsi, -8LL));
+(void)(ache_u_emit_sub_rr(ache_v_rsi, ache_v_rax));
+(void)(ache_u_emit_mov_imm32(ache_v_rcx, 4096LL));
+(void)(ache_u_emit_cmp_rr(ache_v_rsi, ache_v_rcx));
+int64_t ache_v_rnd_want = ache_u_label_new(); (void)ache_v_rnd_want;
+(void)(ache_u_emit_jcc(14LL, ache_v_rnd_want));
+(void)(ache_u_emit_mov_imm32(ache_v_rsi, 4096LL));
+(void)(ache_u_label_define(ache_v_rnd_want));
+(void)(ache_u_emit_xor_rr(ache_v_rdx, ache_v_rdx));
+(void)(ache_u_emit_mov_imm32(ache_v_rax, 318LL));
+(void)(ache_u_emit_syscall());
+(void)(ache_u_emit_cmp_imm8(ache_v_rax, -4LL));
+(void)(ache_u_emit_jcc(4LL, ache_v_rnd_fill));
+(void)(ache_u_emit_test_rr(ache_v_rax, ache_v_rax));
+(void)(ache_u_emit_jcc(14LL, ache_v_rnd_failed));
+(void)(ache_u_emit_mov_store_rbp(-40LL, ache_v_rax));
+(void)(ache_u_emit_xor_rr(ache_v_rax, ache_v_rax));
+(void)(ache_u_emit_mov_store_rbp(-48LL, ache_v_rax));
+int64_t ache_v_rnd_push = ache_u_label_new(); (void)ache_v_rnd_push;
+int64_t ache_v_rnd_pushed = ache_u_label_new(); (void)ache_v_rnd_pushed;
+(void)(ache_u_label_define(ache_v_rnd_push));
+(void)(ache_u_emit_mov_load_rbp(ache_v_rax, -48LL));
+(void)(ache_u_emit_mov_load_rbp(ache_v_rcx, -40LL));
+(void)(ache_u_emit_cmp_rr(ache_v_rax, ache_v_rcx));
+(void)(ache_u_emit_jcc(13LL, ache_v_rnd_pushed));
+(void)(ache_u_emit_mov_load_rbp(ache_v_rcx, -24LL));
+(void)(ache_u_emit_movzx_byte_indexed(ache_v_rsi, ache_v_rcx, ache_v_rax, 0LL, 0LL));
+(void)(ache_u_emit_mov_load_rbp(ache_v_rdi, -16LL));
+(void)(ache_u_emit_call(ache_arr_get(ache_v_rt, 19LL)));
+(void)(ache_u_emit_mov_load_rbp(ache_v_rax, -48LL));
+(void)(ache_u_emit_inc_rr(ache_v_rax));
+(void)(ache_u_emit_mov_store_rbp(-48LL, ache_v_rax));
+(void)(ache_u_emit_jmp(ache_v_rnd_push));
+(void)(ache_u_label_define(ache_v_rnd_pushed));
+(void)(ache_u_emit_mov_load_rbp(ache_v_rax, -32LL));
+(void)(ache_u_emit_mov_load_rbp(ache_v_rcx, -40LL));
+(void)(ache_u_emit_add_rr(ache_v_rax, ache_v_rcx));
+(void)(ache_u_emit_mov_store_rbp(-32LL, ache_v_rax));
+(void)(ache_u_emit_jmp(ache_v_rnd_fill));
+(void)(ache_u_label_define(ache_v_rnd_done));
+(void)(ache_u_emit_mov_load_rbp(ache_v_rax, -16LL));
+(void)(ache_u_emit_epilogue());
+(void)(ache_u_label_define(ache_v_rnd_bad_len));
+(void)(ache_u_emit_err_text("random_bytes: length out of range\n"));
+(void)(ache_u_emit_exit(1LL));
+(void)(ache_u_label_define(ache_v_rnd_failed));
+(void)(ache_u_emit_err_text("random_bytes: cannot read randomness\n"));
+(void)(ache_u_emit_exit(2LL));
+}
 if ((ache_arr_get(ache_v_rt_used, 104LL) == 1LL)) {
 (void)(ache_u_label_define(ache_arr_get(ache_v_rt, 104LL)));
 (void)(ache_u_emit_mov_imm32(ache_v_rdx, 577LL));
@@ -18871,7 +18995,7 @@ ache_v_r13 = 13LL;
 ache_v_r14 = 14LL;
 ache_v_r15 = 15LL;
 ache_v_rt = ache_arr_of(0);
-ache_v_rt_count = 152LL;
+ache_v_rt_count = 153LL;
 ache_v_rt_used = ache_arr_of(0);
 ache_v_globals_native = ache_arr_of(1, (int64_t)(uintptr_t)(""));
 ache_v_global_k = ache_arr_of(1, (int64_t)(uintptr_t)(0LL));

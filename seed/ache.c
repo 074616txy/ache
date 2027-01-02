@@ -1091,10 +1091,31 @@ static uint64_t hash_finish(uint64_t h) {
     h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ULL;
     h ^= h >> 33; return h;
 }
+/* Word-at-a-time mixing: eight bytes per multiply instead of one.
+   Loads stay inside the caller's length (the tail copies only the
+   remaining bytes), so no read crosses the allocation. The length
+   is mixed in up front so zero-padded tails cannot collide across
+   lengths, and the per-process seed plus fmix64 finish keep bucket
+   placement unpredictable to a crafted source. */
+static uint64_t hash_mix(uint64_t h, const char *s, size_t n) {
+    h ^= (uint64_t)n * 0x9e3779b97f4a7c15ULL;
+    while (n >= 8) {
+        uint64_t w; memcpy(&w, s, 8);
+        h = (h ^ w) * 1099511628211ULL;
+        h = (h << 27) | (h >> 37);
+        s += 8; n -= 8;
+    }
+    if (n) {
+        uint64_t w = 0; memcpy(&w, s, n);
+        h = (h ^ w) * 1099511628211ULL;
+    }
+    return h;
+}
+static uint64_t hash_bytes(const char *s, size_t n) {
+    return hash_finish(hash_mix(14695981039346656037ULL ^ hash_seed(), s, n));
+}
 static uint64_t local_hash(const char *s, size_t n) {
-    uint64_t h = 14695981039346656037ULL ^ hash_seed();
-    for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
-    return hash_finish(h);
+    return hash_bytes(s, n);
 }
 static void local_add(const char *s, size_t n, int ty) {
     if (local_buckets_cap < 2 * (nsyms + 1)) {
@@ -1168,11 +1189,9 @@ typedef struct { int *slots; int cap, built, mode; } SymIndex;
 static uint64_t sym_key_hash(const char *owner, size_t on,
                              const char *name, size_t n, int mode) {
     uint64_t h = 14695981039346656037ULL ^ hash_seed();
-    if (mode != IDX_NAME)
-        for (size_t i = 0; i < on; i++) { h ^= (unsigned char)owner[i]; h *= 1099511628211ULL; }
+    if (mode != IDX_NAME) h = hash_mix(h, owner, on);
     if (mode == IDX_OWNER_NAME) { h ^= 0xff; h *= 1099511628211ULL; }
-    if (mode != IDX_OWNER)
-        for (size_t i = 0; i < n; i++) { h ^= (unsigned char)name[i]; h *= 1099511628211ULL; }
+    if (mode != IDX_OWNER) h = hash_mix(h, name, n);
     return hash_finish(h);
 }
 static int sym_key_eq(Sym *e, const char *owner, size_t on,
@@ -1578,6 +1597,7 @@ static int infer_compute(int idx) {
                 if (nodes[f].n==9 && !strncmp(nodes[f].s,"path_stem",9)) return TY_STR;
                 if (nodes[f].n==8 && !strncmp(nodes[f].s,"to_bytes",8)) return TY_ARR;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"read_bytes",10)) return TY_ARR;
+                if (nodes[f].n==12 && !strncmp(nodes[f].s,"random_bytes",12)) return TY_ARR;
                 if (nodes[f].n==10 && !strncmp(nodes[f].s,"from_bytes",10)) return TY_STR;
                 if (nodes[f].n==11 && !strncmp(nodes[f].s,"file_exists",11)) return TY_BOOL;
                 if (nodes[f].n==6 && !strncmp(nodes[f].s,"is_dir",6)) return TY_BOOL;
@@ -1751,8 +1771,9 @@ static int args_need_seq(int first) {
     for (int a = first; a >= 0; a = nodes[a].next) {
         /* a trapping literal expression like 1 / 0 reads nothing,
            but which trap fires first is still observable */
-        if (expr_observable(a) || expr_has_effect(a)) observable++;
-        if (expr_has_effect(a)) effect = 1;
+        int eff = expr_has_effect(a);
+        if (expr_observable(a) || eff) observable++;
+        if (eff) effect = 1;
     }
     return observable >= 2 && effect;
 }
@@ -2641,6 +2662,7 @@ static void gen_expr(int idx) {
                         (nodes[f].n==11 && !strncmp(nodes[f].s,"rename_file",11)) ||
                         (nodes[f].n==9 && !strncmp(nodes[f].s,"copy_file",9)) ||
                         (nodes[f].n==10 && !strncmp(nodes[f].s,"read_bytes",10)) ||
+                        (nodes[f].n==12 && !strncmp(nodes[f].s,"random_bytes",12)) ||
                         (nodes[f].n==10 && !strncmp(nodes[f].s,"remove_dir",10)))) {
                 int seq = gen_arg_temps(nodes[f].next);
                 printf("ache_%.*s(", (int)nodes[f].n, nodes[f].s);
@@ -3268,7 +3290,7 @@ static int expr_aliases_immutable(int idx, const ShadowName *shadow) {
             static const char *fresh[] = {
                 "copy", "split", "split_once", "rsplit_once",
                 "map_keys", "map_values", "fields", "lines",
-                "list_dir", "to_bytes", "read_bytes", "slice", "map_new", 0
+                "list_dir", "to_bytes", "read_bytes", "random_bytes", "slice", "map_new", 0
             };
             for (int i = 0; fresh[i]; i++)
                 if (strlen(fresh[i]) == nodes[f].n &&
@@ -3801,9 +3823,7 @@ static char *pattern_key(int pat) {
    owns its keys; strset_free releases them with the slots. */
 typedef struct { char **slots; int cap, count; } StrSet;
 static uint64_t str_hash(const char *s) {
-    uint64_t h = 14695981039346656037ULL ^ hash_seed();
-    for (; *s; s++) { h ^= (unsigned char)*s; h *= 1099511628211ULL; }
-    return hash_finish(h);
+    return hash_bytes(s, strlen(s));
 }
 /* Returns 1 if key was already present; otherwise inserts it. */
 static int strset_add(StrSet *set, char *key) {
@@ -4701,6 +4721,7 @@ static void check_expr(int idx) {
                     {"mkdir_all",1,{TY_STR,0,0}},
                     {"remove_file",1,{TY_STR,0,0}},
                     {"read_bytes",1,{TY_STR,0,0}},
+                    {"random_bytes",1,{TY_INT,0,0}},
                     {"remove_dir",1,{TY_STR,0,0}},
                     {"rename_file",2,{TY_STR,TY_STR,0}},
                     {"copy_file",2,{TY_STR,TY_STR,0}},
@@ -4931,7 +4952,7 @@ static int is_builtin_name(const char *s, size_t n) {
         case 9: return !memcmp(s, "remove_at", 9) || !memcmp(s, "read_file", 9) || !memcmp(s, "arg_count", 9) || !memcmp(s, "parse_int", 9) || !memcmp(s, "is_finite", 9) || !memcmp(s, "ends_with", 9) || !memcmp(s, "pad_right", 9) || !memcmp(s, "str_float", 9) || !memcmp(s, "read_line", 9) || !memcmp(s, "path_join", 9) || !memcmp(s, "path_base", 9) || !memcmp(s, "path_stem", 9) || !memcmp(s, "file_size", 9) || !memcmp(s, "mkdir_all", 9) || !memcmp(s, "copy_file", 9) || !memcmp(s, "env_unset", 9);
         case 10: return !memcmp(s, "write_file", 10) || !memcmp(s, "map_get_or", 10) || !memcmp(s, "trim_chars", 10) || !memcmp(s, "trim_start", 10) || !memcmp(s, "split_once", 10) || !memcmp(s, "read_stdin", 10) || !memcmp(s, "from_bytes", 10) || !memcmp(s, "map_values", 10) || !memcmp(s, "read_bytes", 10) || !memcmp(s, "remove_dir", 10) || !memcmp(s, "map_remove", 10) || !memcmp(s, "capitalize", 10);
         case 11: return !memcmp(s, "starts_with", 11) || !memcmp(s, "parse_float", 11) || !memcmp(s, "rsplit_once", 11) || !memcmp(s, "append_file", 11) || !memcmp(s, "write_bytes", 11) || !memcmp(s, "file_exists", 11) || !memcmp(s, "remove_file", 11) || !memcmp(s, "rename_file", 11);
-        case 12: return !memcmp(s, "is_hex_digit", 12) || !memcmp(s, "parse_int_or", 12) || !memcmp(s, "strip_prefix", 12) || !memcmp(s, "strip_suffix", 12) || !memcmp(s, "monotonic_ms", 12) || !memcmp(s, "sort_strings", 12);
+        case 12: return !memcmp(s, "random_bytes", 12) || !memcmp(s, "is_hex_digit", 12) || !memcmp(s, "parse_int_or", 12) || !memcmp(s, "strip_prefix", 12) || !memcmp(s, "strip_suffix", 12) || !memcmp(s, "monotonic_ms", 12) || !memcmp(s, "sort_strings", 12);
         case 13: return !memcmp(s, "last_index_of", 13) || !memcmp(s, "index_of_from", 13) || !memcmp(s, "file_readable", 13);
         case 14: return !memcmp(s, "parse_float_or", 14);
         case 15: return !memcmp(s, "make_executable", 15);
@@ -5479,11 +5500,13 @@ static void gen_program(int prog) {
        unless the feature-test macro asks for POSIX 2008
        with XSI first (sigaltstack/SA_ONSTACK are XSI). */
     printf("#ifndef _XOPEN_SOURCE\n#define _XOPEN_SOURCE 700\n#endif\n"
+           "#if defined(__linux__) && !defined(_GNU_SOURCE)\n#define _GNU_SOURCE\n#endif\n"
            "#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdarg.h>\n"
            "#include <string.h>\n#include <stdlib.h>\n#include <sys/stat.h>\n"
            "#include <time.h>\n#include <errno.h>\n"
            "#include <signal.h>\n"
            "#include <unistd.h>\n#include <dirent.h>\n#include <fcntl.h>\n"
+           "#if defined(__linux__)\n#include <sys/random.h>\n#endif\n"
            "/* Legal Ache can look like a C bug: x == x is a valid\n"
            "   comparison, a baseless recursive function is dead\n"
            "   code until called, and an equality condition is\n"
@@ -5813,13 +5836,13 @@ static void gen_program(int prog) {
            "   cache is sound; the s[n] check keeps it honest\n"
            "   even if an address were ever reused. Without it, a\n"
            "   byte_at loop over one string is quadratic (strlen per\n"
-           "   call) -- the self-hosted lexer hit exactly that. 64\n"
+           "   call) -- the self-hosted lexer hit exactly that. 1024\n"
            "   direct-mapped slots, because one entry thrashes as\n"
            "   soon as two long strings alternate (len(slice(...))\n"
            "   in a scan, byte_at over two buffers). */\n"
-           "static const char* ache_len_cs[64]; static int64_t ache_len_cn[64];\n"
+           "static const char* ache_len_cs[1024]; static int64_t ache_len_cn[1024];\n"
            "static size_t ache_len_slot(const char* s) {\n"
-           "  return (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 58);\n"
+           "  return (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 54);\n"
            "}\n"
            "/* Producers that already know the length they just built\n"
            "   record it here, so the next len/byte_at/strcat on the\n"
@@ -5935,19 +5958,21 @@ static void gen_program(int prog) {
            "   loop, and map_has immediately followed by map_get\n"
            "   with the same string. Strings are immutable\n"
            "   and never freed, so a pointer-keyed cache is sound\n"
-           "   for the same reason the length cache above is: 64\n"
+           "   for the same reason the length cache above is: 1024\n"
            "   direct-mapped slots, because a few hot keys alternate.\n"
            "   Each map also stores its keys' hashes, so growing\n"
            "   never rehashes a key and a probe only strcmp's a\n"
            "   slot whose hash matches (or the identical string\n"
            "   object, which needs no comparison at all). */\n"
            "static uint64_t ache_hash(const char* s) {\n"
-           "  static const char* cs[64]; static uint64_t ch[64];\n"
-           "  size_t slot = (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 58);\n"
+           "  static const char* cs[1024]; static uint64_t ch[1024];\n"
+           "  size_t slot = (size_t)(((uintptr_t)s * 0x9E3779B97F4A7C15ULL) >> 54);\n"
            "  if (s == cs[slot]) return ch[slot];\n"
-           "  uint64_t h = 14695981039346656037ULL ^ ache_hash_seed();\n"
+           "  size_t n = strlen(s);\n"
+           "  uint64_t h = (14695981039346656037ULL ^ ache_hash_seed()) ^ (uint64_t)n * 0x9e3779b97f4a7c15ULL;\n"
            "  const char* p = s;\n"
-           "  while (*p) { h ^= (unsigned char)*p++; h *= 1099511628211ULL; }\n"
+           "  while (n >= 8) { uint64_t w; memcpy(&w, p, 8); h = (h ^ w) * 1099511628211ULL; h = (h << 27) | (h >> 37); p += 8; n -= 8; }\n"
+           "  if (n) { uint64_t w = 0; memcpy(&w, p, n); h = (h ^ w) * 1099511628211ULL; }\n"
            "  h ^= h >> 33; h *= 0xff51afd7ed558ccdULL;\n"
            "  h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ULL;\n"
            "  h ^= h >> 33;\n"
@@ -7271,6 +7296,46 @@ static void gen_program(int prog) {
            "  ache_close_stream(f);\n"
            "  return a;\n"
            "}\n"
+           "/* random_bytes(n) -> [int]: n bytes from the operating\n"
+           "   system CSPRNG, values 0..255. On Linux this is the\n"
+           "   getrandom(2) syscall with flags 0, which waits for the\n"
+           "   kernel pool to initialize; elsewhere /dev/urandom.\n"
+           "   Fail-closed: a length outside 0..1048576 is a programmer\n"
+           "   error (exit 1) and any failure to read randomness exits\n"
+           "   2; there is no fallback to time, pid, or a PRNG, because\n"
+           "   a caller asking for random bytes is usually minting a\n"
+           "   key or nonce. */\n"
+           "#if defined(__linux__)\n"
+           "ssize_t getrandom(void* buf, size_t len, unsigned int flags);\n"
+           "#endif\n"
+           "static __attribute__((unused)) AcheArray* ache_random_bytes(int64_t n) {\n"
+           "  if (n < 0 || n > 1048576) { fprintf(stderr, \"random_bytes: length out of range\\n\"); exit(1); }\n"
+           "  AcheArray* a = malloc(sizeof(AcheArray));\n"
+           "  a->len = n; a->cap = n > 0 ? n : 1;\n"
+           "  a->data = malloc(sizeof(int64_t) * (size_t)a->cap);\n"
+           "  if (n == 0) return a;\n"
+           "#if defined(__linux__)\n"
+           "  int fd = -1;\n"
+           "#else\n"
+           "  int fd = open(\"/dev/urandom\", O_RDONLY);\n"
+           "  if (fd < 0) { fprintf(stderr, \"random_bytes: cannot read randomness\\n\"); exit(2); }\n"
+           "#endif\n"
+           "  unsigned char buf[4096]; int64_t done = 0;\n"
+           "  while (done < n) {\n"
+           "    int64_t want = n - done;\n"
+           "    if (want > 4096) want = 4096;\n"
+           "#if defined(__linux__)\n"
+           "    ssize_t r = getrandom(buf, (size_t)want, 0u);\n"
+           "#else\n"
+           "    ssize_t r = read(fd, buf, (size_t)want);\n"
+           "#endif\n"
+           "    if (r < 0 && errno == EINTR) continue;\n"
+           "    if (r <= 0 || r > want) { fprintf(stderr, \"random_bytes: cannot read randomness\\n\"); exit(2); }\n"
+           "    for (ssize_t i = 0; i < r; i++) a->data[done++] = buf[i];\n"
+           "  }\n"
+           "  if (fd >= 0) close(fd);\n"
+           "  return a;\n"
+           "}\n"
            /* write_bytes is how a program emits binary output (an ELF
               image, say): strings cannot hold NUL, an int array can.
               A byte outside 0..255 is a program bug and traps before
@@ -7980,13 +8045,11 @@ static size_t varint_len(uint64_t v) {
     return n;
 }
 /* string interning */
-typedef struct { const char *s; size_t n; } StrEnt;
+typedef struct { const char *s; size_t n; uint64_t h; } StrEnt;
 static StrEnt *strtab; static int nstrtab, strtab_cap;
 static int *intern_tab; static int intern_cap;
 static uint64_t fnv(const char *s, size_t n) {
-    uint64_t h = 14695981039346656037ULL ^ hash_seed();
-    for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
-    return hash_finish(h);
+    return hash_bytes(s, n);
 }
 static int intern(const char *s, size_t n) {
     if (!intern_tab) {
@@ -7999,16 +8062,18 @@ static int intern(const char *s, size_t n) {
         intern_tab = calloc(intern_cap, sizeof(int));
         for (int i = 0; i < ocap; i++) if (otab[i]) {
             int id = otab[i] - 1;
-            uint64_t h = fnv(strtab[id].s, strtab[id].n) & (intern_cap - 1);
+            uint64_t h = strtab[id].h & (intern_cap - 1);
             while (intern_tab[h]) h = (h + 1) & (intern_cap - 1);
             intern_tab[h] = id + 1;
         }
         free(otab);
     }
-    uint64_t h = fnv(s, n) & (intern_cap - 1);
+    uint64_t full = fnv(s, n);
+    uint64_t h = full & (intern_cap - 1);
     while (intern_tab[h]) {
         int id = intern_tab[h] - 1;
-        if (strtab[id].n == n && !strncmp(strtab[id].s, s, n)) return id + 1;
+        if (strtab[id].h == full && strtab[id].n == n &&
+            !strncmp(strtab[id].s, s, n)) return id + 1;
         h = (h + 1) & (intern_cap - 1);
     }
     if (nstrtab == strtab_cap) {
@@ -8016,7 +8081,7 @@ static int intern(const char *s, size_t n) {
         strtab = realloc(strtab, strtab_cap * sizeof(StrEnt));
         if (!strtab) exit(1);
     }
-    strtab[nstrtab] = (StrEnt){s, n};
+    strtab[nstrtab] = (StrEnt){s, n, full};
     intern_tab[h] = nstrtab + 1;
     return ++nstrtab;
 }
@@ -9132,7 +9197,7 @@ static int load_module(const char *path, int dump_ast) {
             uint64_t n = rvarint(&r);
             char *text = aalloc(n + 1);
             memcpy(text, r.p + r.at, n); text[n] = 0; r.at += n;
-            loaded_strs[s] = (StrEnt){text, (size_t)n};
+            loaded_strs[s] = (StrEnt){text, (size_t)n, 0};
         }
     }
     /* Meta is exactly a u64 source hash and a node-count varint. */

@@ -58,8 +58,8 @@
 // - No constant-time guarantee: arithmetic on secret data can
 //   leak through timing like any pure-language implementation.
 //   Do not build MACs or password hashing out of these pieces;
-//   there is no HMAC, no PBKDF, and a bare SHA-256 of a password
-//   is not password storage.
+//   HMAC and HKDF live in std/crypto.ache, there is no PBKDF,
+//   and a bare SHA-256 of a password is not password storage.
 // - MD5 is deliberately absent: nothing current mandates it, and
 //   its collision resistance is worse than SHA-1's.
 //

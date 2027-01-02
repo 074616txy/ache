@@ -6110,13 +6110,13 @@ awk '/^fn call_native/{on=1} /^\/\/ Bits of a float literal/{on=0} on' \
     "$root/compiler/native/lower.ache" \
     | grep -o 'name == "[a-z_]*"' | sed 's/name == "//;s/"//' \
     | sort -u >"$tmp/dispatch.txt"
-[[ $(wc -l <"$tmp/reserved.txt") == 123 ]]
-[[ $(wc -l <"$tmp/dispatch.txt") == 123 ]]
+[[ $(wc -l <"$tmp/reserved.txt") == 124 ]]
+[[ $(wc -l <"$tmp/dispatch.txt") == 124 ]]
 comm -23 "$tmp/reserved.txt" "$tmp/dispatch.txt" >"$tmp/undispatched.txt"
 : >"$tmp/undispatched.expected"
 cmp "$tmp/undispatched.expected" "$tmp/undispatched.txt"
 [[ -z $(comm -13 "$tmp/reserved.txt" "$tmp/dispatch.txt") ]]
-echo "PASS native builtin coverage: 123 of 123 reserved names dispatched"
+echo "PASS native builtin coverage: 124 of 124 reserved names dispatched"
 # The final twelve reserved builtins, differentially against
 # the C backend: trim sides, strip affixes, split_once pair,
 # lines, map_values, round/trunc; read_bytes/remove_dir in
@@ -7726,6 +7726,48 @@ elif [[ -n ${ACHE_REQUIRE_PYTHON3:-} ]]; then
 else
     echo "SKIP native differential fuzz: python3 not found"
 fi
+# std/crypto natively: RFC 8439 vector, seal/open round-trip
+# with real randomness (properties only, so the seed/native
+# differential stays deterministic), and random_bytes shape.
+cat "$root/std/crypto.ache" >crypto.ache
+cat >>crypto.ache <<'EOF'
+
+fn main() -> int {
+    let key = crypto_hex_decode("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+    let nonce = crypto_hex_decode("070000004041424344454647")
+    let pt = to_bytes("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
+    let aad = crypto_hex_decode("50515253c0c1c2c3c4c5c6c7")
+    print(crypto_hex_encode(crypto_chacha20poly1305_encrypt(key, nonce, pt, aad)))
+    let k2 = crypto_generate_key()
+    print(len(k2))
+    let blob = crypto_seal(k2, to_bytes("hello ache"), to_bytes("ctx"))
+    print(len(blob))
+    print(from_bytes(crypto_open(k2, blob, to_bytes("ctx"))))
+    let xs = random_bytes(1000)
+    print(len(xs))
+    let mut bad = 0
+    let mut i = 0
+    while i < len(xs) {
+        if xs[i] < 0 || xs[i] > 255 {
+            bad += 1
+        }
+        i += 1
+    }
+    print(bad)
+    print(len(random_bytes(0)))
+    return 0
+}
+EOF
+run_probe crypto 0
+echo "PASS native crypto and random_bytes"
+cat >cryptobad.ache <<'EOF'
+fn main() -> int {
+    print(len(random_bytes(-1)))
+    return 0
+}
+EOF
+run_probe cryptobad 1
+echo "PASS native random_bytes length trap"
 # Finish semantics: SIGPIPE/SIGXFSZ are ignored and a failed
 # print/eprint never traps or stops the program; it surfaces
 # only when main or exit() ends with a low byte of 0, as exit 2
