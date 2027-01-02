@@ -1788,6 +1788,12 @@ def main():
          "    print(1)\n"
          "if __name__ == \"__main__\":\n"
          "    print(2)\n", "unsupported"),
+        # a plain user class is not subscriptable, so this
+        # evaluated annotation raises TypeError in Python
+        ("class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "x: C[int] = 1\n", "unsupported-type"),
     ]
     for code, want_code in py_bad:
         r = tool("convert_library",

@@ -367,12 +367,15 @@ class Converter:
             return False
 
         def subscript_ok(a):
+            # Only the builtin generic aliases are subscriptable;
+            # a plain user class is not (C[int] raises TypeError
+            # unless the class defines __class_getitem__).
             v = a.value
             if not isinstance(v, ast.Name):
                 return False
-            if not ((v.id in PY_TYPE_BUILTINS and
-                     v.id not in shadowed) or
-                    (v.id in self.classes and v.id in known)):
+            if v.id not in ("list", "dict", "set", "tuple",
+                            "frozenset", "type") or \
+                    v.id in shadowed:
                 return False
             return type_like(a.slice, allow_string=True)
 
