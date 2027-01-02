@@ -365,6 +365,24 @@ fn main() {
         eprint("error: output is the input file")
         exit(2)
     }
+    // The same guard for every module the entry imported:
+    // overwriting an imported source with the binary is the
+    // same footgun one file removed. mod_seen_paths is the
+    // parser chunk's record of resolved import paths.
+    let mut imp_i = 1
+    while imp_i < len(mod_seen_paths) {
+        let imp = mod_seen_paths[imp_i]
+        if normalize_build(output) == normalize_build(imp) ||
+           (is_file(output) && file_readable(output) &&
+            is_file(imp) &&
+            file_size(output) == file_size(imp) &&
+            read_file(output) == read_file(imp)) {
+            remove_file(tmp)
+            eprint("error: output is an imported module file")
+            exit(2)
+        }
+        imp_i += 1
+    }
     if file_exists(output) && !force {
         remove_file(tmp)
         eprint("error: output exists (use --force) " +

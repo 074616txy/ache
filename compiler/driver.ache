@@ -298,6 +298,24 @@ fn cli_tmp_candidate(output: string, n: int) -> string {
     return cand
 }
 
+fn cli_output_is_import(output: string) -> bool {
+    let mut i = 1
+    while i < len(mod_seen_paths) {
+        let imp = mod_seen_paths[i]
+        if cli_normalize(output) == cli_normalize(imp) {
+            return true
+        }
+        if is_file(output) && file_readable(output) &&
+           is_file(imp) &&
+           file_size(output) == file_size(imp) &&
+           read_file(output) == read_file(imp) {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
 fn cli_build(input: string, output: string) {
     if cli_normalize(input) == cli_normalize(output) {
         eprint("ache: output is the input file")
@@ -318,6 +336,10 @@ fn cli_build(input: string, output: string) {
     src_name = input
     lex_all(src)
     let prog = expand_imports(parse_program(), input, len(src))
+    if cli_output_is_import(output) {
+        eprint("ache: output is an imported module file")
+        exit(2)
+    }
     register_structs(prog)
     check_program(prog)
     lower_program(prog)
@@ -378,6 +400,11 @@ fn cli_pack(input: string, output: string) {
     src_name = input
     lex_all(src)
     let prog = expand_imports(parse_program(), input, len(src))
+    if cli_output_is_import(output) {
+        eprint("pack: output " + esc(output) +
+               " is an imported module file")
+        exit(2)
+    }
     // Checking instantiates generics by appending instance
     // clones to the program; the module stores the source
     // tree, so restore the original child list and node
