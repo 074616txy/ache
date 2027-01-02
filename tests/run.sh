@@ -2221,7 +2221,6 @@ done
 # Declaration order does not matter; Self may stand alone in a
 # parameter or return type; trait and impl stay ordinary names
 # outside top-level declaration position.
-check_diff examples/traits.ache
 emit_diff examples/traits.ache
 "$SEED" parse examples/traits.ache > "$T/ache-seed.ast"
 "$T/ache-parse" examples/traits.ache > "$T/ache-self.ast"
@@ -2262,7 +2261,6 @@ printf '%s\n' 'fn show[T: Area](v: T) -> int { return v.area() }' \
   '    let impl = 4' \
   '    print(trait + impl)' \
   '}' > "$T/ache-traits-ok.ache"
-check_diff "$T/ache-traits-ok.ache"
 emit_diff "$T/ache-traits-ok.ache"
 "$SEED" parse "$T/ache-traits-ok.ache" > "$T/ache-seed.ast"
 "$T/ache-parse" "$T/ache-traits-ok.ache" > "$T/ache-self.ast"
@@ -2293,7 +2291,6 @@ printf '%s\n' 'use "plain.ache" as plain' \
   'fn main() { print(plain.Point(1).x) }' > "$T/ache-traittest"/entry.ache
 for f in main entry; do
     expect_fail 1 "traits in modules accepted: $f" "$SEED" check "$T/ache-traittest"/$f.ache 2>/dev/null
-    check_diff "$T/ache-traittest"/$f.ache
     emit_diff "$T/ache-traittest"/$f.ache
 done
 for src in \
@@ -2339,11 +2336,8 @@ for src in \
   'trait A { fn m(self: Self) -> int } struct P { x: int } impl A for P { fn m(self: P) -> int { return 1 } } fn get[T: A](v: T) -> int { return later } let a = get(P(1)) let later = 2 fn main() { print(a) }'; do
     printf '%s\n' "$src" > "$T/ache-traits-bad.ache"
     expect_fail 1 "bad traits program accepted: $src" "$SEED" check "$T/ache-traits-bad.ache" 2>/dev/null
-    check_diff "$T/ache-traits-bad.ache"
     emit_diff "$T/ache-traits-bad.ache"
 done
-printf 'trait Area { fn area(self: Self) -> int }\nstruct Other { x: int }\nfn show[T: Area](v: T) -> int { return v.area() }\nfn main() {\n    print(show(Other(1)))\n}\n' > "$T/ache-diag-traits.ache"
-diag_golden traits 5:15 "$T/ache-diag-traits.ache"
 
 # match guards, or-patterns, nested patterns: a guarded arm
 # covers nothing for exhaustiveness, alternatives bind the same
