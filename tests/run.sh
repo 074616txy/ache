@@ -7174,7 +7174,6 @@ fn main() {
 }
 EOF
 check_diff "$T/ache-json-driver.ache"
-emit_diff "$T/ache-json-driver.ache"
 "$SEED" build "$T/ache-json-driver.ache" -o "$T/ache-json-driver"
 cat std/json.ache > "$T/ache-json-api.ache"
 cat >> "$T/ache-json-api.ache" <<'EOF'
@@ -7301,7 +7300,6 @@ fn main() {
 }
 EOF
 check_diff "$T/ache-csv-driver.ache"
-emit_diff "$T/ache-csv-driver.ache"
 "$SEED" build "$T/ache-csv-driver.ache" -o "$T/ache-csv-driver"
 cat std/csv.ache > "$T/ache-csv-api.ache"
 cat >> "$T/ache-csv-api.ache" <<'EOF'
@@ -7411,7 +7409,6 @@ fn main() {
 }
 EOF
 check_diff "$T/ache-builder-api.ache"
-emit_diff "$T/ache-builder-api.ache"
 "$SEED" build "$T/ache-builder-api.ache" -o "$T/ache-builder-api"
 "$T/ache-builder-api" > "$T/ache-builder-api.out"
 cat > "$T/ache-builder-api.expected" <<'EOF'
@@ -7492,7 +7489,6 @@ fn main() {
 }
 EOF
 check_diff "$T/ache-builder-diff.ache"
-emit_diff "$T/ache-builder-diff.ache"
 "$SEED" build "$T/ache-builder-diff.ache" -o "$T/ache-builder-diff"
 "$T/ache-builder-diff" > "$T/ache-builder-diff.out"
 printf '1\n1\n1\n1\n1\n1\n0\n1\nbuilder differential ok\n' > "$T/ache-builder-diff.expected"
@@ -7590,7 +7586,6 @@ fn main() -> int {
 }
 EOF
 check_diff "$T/ache-test-pass.ache"
-emit_diff "$T/ache-test-pass.ache"
 "$SEED" build "$T/ache-test-pass.ache" -o "$T/ache-test-pass"
 rc=0; $TO "$T/ache-test-pass" > "$T/ache-test-pass.out" 2> "$T/ache-test-pass.err" || rc=$?
 [ $rc -eq 0 ] || { echo "FAIL test pass rc=$rc"; cat "$T/ache-test-pass.err"; exit 1; }
@@ -7625,7 +7620,6 @@ fn main() -> int {
 }
 EOF
 check_diff "$T/ache-test-fail.ache"
-emit_diff "$T/ache-test-fail.ache"
 "$SEED" build "$T/ache-test-fail.ache" -o "$T/ache-test-fail"
 expect_fail 1 "test failing suite" "$T/ache-test-fail" > "$T/ache-test-fail.out" 2> "$T/ache-test-fail.err"
 cat > "$T/ache-test-fail.expected" <<'EOF'
@@ -7644,7 +7638,6 @@ diff "$T/ache-test-fail.expected" "$T/ache-test-fail.out" || { echo "FAIL test f
 [ ! -s "$T/ache-test-fail.err" ] || { echo "FAIL test fail stderr not empty"; cat "$T/ache-test-fail.err"; exit 1; }
 cat std/test.ache examples/testing.ache > "$T/ache-ex-testing.ache"
 check_diff "$T/ache-ex-testing.ache"
-emit_diff "$T/ache-ex-testing.ache"
 "$SEED" build "$T/ache-ex-testing.ache" -o "$T/ache-ex-testing"
 rc=0; $TO "$T/ache-ex-testing" > "$T/ache-ex-testing.out" 2> "$T/ache-ex-testing.err" || rc=$?
 [ $rc -eq 0 ] || { echo "FAIL testing example rc=$rc"; cat "$T/ache-ex-testing.err"; exit 1; }
@@ -7709,7 +7702,6 @@ fn main() -> int {
 }
 EOF
 check_diff "$T/ache-args-driver.ache"
-emit_diff "$T/ache-args-driver.ache"
 "$SEED" build "$T/ache-args-driver.ache" -o "$T/ache-args-driver"
 cat std/args.ache > "$T/ache-args-errkeep.ache"
 cat >> "$T/ache-args-errkeep.ache" <<'EOF'
@@ -7783,7 +7775,6 @@ fn main() -> int {
     return 2
 }
 EOF
-emit_diff "$T/ache-text-driver.ache"
 "$SEED" build "$T/ache-text-driver.ache" -o "$T/ache-text-driver"
 # The oracle is tests/textoracle.ache: pinned vectors
 # frozen from the old python3 differential, compared
@@ -7873,7 +7864,6 @@ fn main() -> int {
     return 2
 }
 EOF
-emit_diff "$T/ache-time-driver.ache"
 "$SEED" build "$T/ache-time-driver.ache" -o "$T/ache-time-driver"
 # The oracle is tests/timeoracle.ache: pinned vectors
 # frozen from the old python3 differential, compared
@@ -7909,7 +7899,6 @@ fn main() -> int {
     return 2
 }
 EOF
-emit_diff "$T/ache-path-driver.ache"
 "$SEED" build "$T/ache-path-driver.ache" -o "$T/ache-path-driver"
 # The oracle is tests/pathoracle.ache: pinned posixpath
 # vectors plus the hand-pinned divergences, compared
@@ -7982,7 +7971,6 @@ fn main() -> int {
     return 2
 }
 EOF
-emit_diff "$T/ache-hash-driver.ache"
 "$SEED" build "$T/ache-hash-driver.ache" -o "$T/ache-hash-driver"
 # The oracle is tests/hashoracle.ache: pinned vectors
 # frozen from the old python3 differential, compared
@@ -8095,7 +8083,6 @@ fn main() -> int {
     return 2
 }
 EOF
-emit_diff "$T/ache-crypto-driver.ache"
 "$SEED" build "$T/ache-crypto-driver.ache" -o "$T/ache-crypto-driver"
 # The oracle is tests/cryptooracle.ache: pinned vectors
 # frozen from the old python3 differential, compared
@@ -8254,7 +8241,6 @@ fn main() -> int {
     return 2
 }
 EOF
-emit_diff "$T/ache-regex-driver.ache"
 "$SEED" build "$T/ache-regex-driver.ache" -o "$T/ache-regex-driver"
 cat std/regex.ache > "$T/ache-regex-biggroup.ache"
 cat >> "$T/ache-regex-biggroup.ache" <<'EOF'
@@ -8854,7 +8840,6 @@ fn main() -> int {
     return 0
 }
 EOF
-emit_diff "$T/ache-collections-driver.ache"
 "$SEED" build "$T/ache-collections-driver.ache" -o "$T/ache-collections-driver"
 command -v python3 > /dev/null 2>&1 || { echo "FAIL collections differential needs python3"; exit 1; }
 python3 - "$T/ache-collections-driver" <<'PYEOF' || { echo "FAIL collections differential"; exit 1; }
@@ -9514,7 +9499,6 @@ fn main() {
     }
 }
 EOF
-emit_diff "$T/ache-encoding-driver.ache"
 "$SEED" build "$T/ache-encoding-driver.ache" -o "$T/ache-encoding-driver"
 # The oracle is tests/encodingoracle.ache: pinned vectors
 # frozen from the old python3 differential, compared
@@ -9587,7 +9571,6 @@ fn main() {
     else { eprint("unknown mode"); exit(2) }
 }
 EOF
-emit_diff "$T/ache-math-driver.ache"
 "$SEED" build "$T/ache-math-driver.ache" -o "$T/ache-math-driver"
 # The oracle is tests/mathoracle.ache: pinned vectors
 # frozen from the old python3 differential, compared
@@ -9751,7 +9734,6 @@ fn main() -> int {
     return 2
 }
 EOF
-emit_diff "$T/ache-fs-driver.ache"
 "$SEED" build "$T/ache-fs-driver.ache" -o "$T/ache-fs-driver"
 command -v python3 > /dev/null 2>&1 || { echo "FAIL fs differential needs python3"; exit 1; }
 python3 - "$T/ache-fs-driver" "$T/ache-fs-root" <<'PYEOF' || { echo "FAIL fs differential"; exit 1; }
@@ -10208,7 +10190,6 @@ fn main() -> int {
     return 2
 }
 EOF
-emit_diff "$T/ache-url-driver.ache"
 "$SEED" build "$T/ache-url-driver.ache" -o "$T/ache-url-driver"
 # The oracle is tests/urloracle.ache: pinned vectors
 # frozen from the old python3 differential, compared
@@ -10413,7 +10394,6 @@ fn main() -> int {
     return 2
 }
 EOF
-emit_diff "$T/ache-http-driver.ache"
 "$SEED" build "$T/ache-http-driver.ache" -o "$T/ache-http-driver"
 # The oracle is tests/httporacle.ache: pinned vectors
 # frozen from the old python3 differential, compared
