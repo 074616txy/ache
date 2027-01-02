@@ -37,27 +37,47 @@ trap 'exit 143' TERM
 # PASS manifest guard: a deleted PASS group or corpus
 # entry fails here instead of silently shrinking the
 # suite; the runtime half at the end requires every
-# required PASS line to have actually been printed.
-. tests/pass-manifest.sh
+# required PASS line to have actually been printed. The
+# guard itself is tests/pass-manifest.ache, built with
+# the seed below; all that stays in shell is this echo
+# recorder, which logs every PASS/SKIP line this shell
+# prints to the suite's stdout for the runtime half.
+# Only the first line of the first argument can be
+# recorded: a multi-line blob echoed at once (captured
+# subprocess output, say) must not forge the PASS lines
+# embedded after its first line. A line printed into a
+# pipe, a command substitution, or a redirected group or
+# function call never reaches the suite's stdout, so it
+# is not recorded either: the recorder compares stdout's
+# identity (via /proc, where present) with the identity
+# captured here. Where /proc is unavailable (stock
+# macOS) the identity is empty and recording falls back
+# to the guard's static redirection/pipe ban alone. The
+# pid is captured before the command substitution:
+# inside it, fd 1 is the capture pipe, not the suite's
+# stdout, and /proc/self would name the readlink process.
+_pm_pid=${BASHPID:-$$}
+_PASS_MANIFEST_STDOUT_ID=$(readlink /proc/$_pm_pid/fd/1 2>/dev/null || true)
+echo() {
+    builtin echo "$@"
+    if [ -n "${PASS_MANIFEST_LOG:-}" ]; then
+        _pm_line=${1:-}
+        _pm_line=${_pm_line%%$'\n'*}
+        case "$_pm_line" in
+            PASS*|SKIP*|ALL\ *\ PASS)
+                if [ -n "$_PASS_MANIFEST_STDOUT_ID" ]; then
+                    _pm_pid=${BASHPID:-$$}
+                    if [ "$(readlink /proc/$_pm_pid/fd/1 2>/dev/null || true)" \
+                         != "$_PASS_MANIFEST_STDOUT_ID" ]; then
+                        return 0
+                    fi
+                fi
+                printf '%s\n' "$_pm_line" >> "$PASS_MANIFEST_LOG" ;;
+        esac
+    fi
+}
 PASS_MANIFEST_LOG="$T/pass-manifest.log"
 : > "$PASS_MANIFEST_LOG"
-pass_manifest_static . || exit 1
-# A hang is a failure, not a slow pass. timeout is GNU coreutils;
-# where it is absent (stock macOS) the checks simply run unwrapped.
-TO=""
-command -v timeout > /dev/null 2>&1 && TO="timeout 30"
-TO_LONG=""
-command -v timeout > /dev/null 2>&1 && TO_LONG="timeout 180"
-# A negative test passes only on the exact expected exit code:
-# 1 is a source/module error or a runtime trap, 2 is usage/IO.
-# Anything else -- a crash (128+signal), timeout's 124, a missing
-# binary's 127 -- is a failure, not a rejection. Callers keep their
-# own redirections; they apply to the command run here.
-expect_fail() {
-    want=$1; label=$2; shift 2
-    rc=0; $TO "$@" || rc=$?
-    if [ $rc -ne "$want" ]; then echo "FAIL $label (rc=$rc, want $want)"; exit 1; fi
-}
 SEED="$T/seed"
 # stage0 is the checked-in bootstrap compiler. Tests pin its
 # hash and never compile C to obtain a compiler.
@@ -75,6 +95,31 @@ stage0_hash=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' bootstrap/manife
     || { echo "FAIL stage0 hash"; exit 1; }
 cp "$stage0_file" "$SEED"
 chmod 755 "$SEED"
+# The manifest guard needs no builtin newer than the
+# seed, so it is built and run before anything else: a
+# deleted PASS group fails here, not an hour in. The pin
+# file carries the manifest hash to the runtime checks.
+"$SEED" build tests/pass-manifest.ache \
+    -o "$T/pass-manifest" \
+    || { echo "FAIL tests/pass-manifest.ache build"; exit 1; }
+"$T/pass-manifest" static . "$T/pass-manifest.pin" \
+    || exit 1
+# A hang is a failure, not a slow pass. timeout is GNU coreutils;
+# where it is absent (stock macOS) the checks simply run unwrapped.
+TO=""
+command -v timeout > /dev/null 2>&1 && TO="timeout 30"
+TO_LONG=""
+command -v timeout > /dev/null 2>&1 && TO_LONG="timeout 180"
+# A negative test passes only on the exact expected exit code:
+# 1 is a source/module error or a runtime trap, 2 is usage/IO.
+# Anything else -- a crash (128+signal), timeout's 124, a missing
+# binary's 127 -- is a failure, not a rejection. Callers keep their
+# own redirections; they apply to the command run here.
+expect_fail() {
+    want=$1; label=$2; shift 2
+    rc=0; $TO "$@" || rc=$?
+    if [ $rc -ne "$want" ]; then echo "FAIL $label (rc=$rc, want $want)"; exit 1; fi
+}
 # Shadow test runner: tests/run.ache reimplements the pure
 # checks (sync guards, builtin documentation, VS Code files,
 # no C sources) plus a proc_run corpus (examples, fixtures,
@@ -104,7 +149,8 @@ $TO_LONG "$T/ache-test-runner" . "$SEED" "$T/run-proc" \
 cat "$T/ache-test-runner.out"
 grep -Fxq 'PASS tests/run.ache shadow checks' "$T/ache-test-runner.out" \
     || { echo "FAIL tests/run.ache (no PASS line)"; exit 1; }
-pass_manifest_runtime . tests/run.ache "$T/ache-test-runner.out" \
+"$T/pass-manifest" runtime . tests/run.ache \
+    "$T/ache-test-runner.out" "$T/pass-manifest.pin" \
     || exit 1
 # Platform-real suite: tests/platform-real.ache is
 # authoritative for host detection, target selection,
@@ -135,8 +181,9 @@ cat "$T/platform-real.out"
 grep -Fxq 'PASS tests/platform-real.ache checks' \
     "$T/platform-real.out" \
     || { echo "FAIL tests/platform-real.ache (no PASS line)"; exit 1; }
-pass_manifest_runtime . tests/platform-real.ache \
-    "$T/platform-real.out" || exit 1
+"$T/pass-manifest" runtime . tests/platform-real.ache \
+    "$T/platform-real.out" "$T/pass-manifest.pin" \
+    || exit 1
 # Same drift guard for the .acheb format constants: FORMAT.md is
 # the specification independent readers are written from, so its
 # kind table, magic, version, CRC/FNV parameters and caps must
@@ -13069,5 +13116,6 @@ case "$start" in
 esac
 cmp "$T/ache-self" "$T/ache-self2" || { echo "FAIL self-compile not a fixed point"; exit 1; }
 
-pass_manifest_runtime . tests/run.sh "$PASS_MANIFEST_LOG" || exit 1
+"$T/pass-manifest" runtime . tests/run.sh \
+    "$PASS_MANIFEST_LOG" "$T/pass-manifest.pin" || exit 1
 echo "ALL TESTS PASS"
