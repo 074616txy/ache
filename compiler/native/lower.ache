@@ -2060,8 +2060,6 @@ fn close_rt() {
         rt_dep(11, 1); rt_dep(11, 2)
         rt_dep(12, 1)
         rt_dep(13, 1)
-        rt_dep(14, 1)
-        rt_dep(15, 1)
         rt_dep(17, 26)
         rt_dep(18, 2)
         rt_dep(19, 1); rt_dep(19, 2); rt_dep(19, 3)
@@ -2334,8 +2332,16 @@ fn combine(s: string, lk: int, rk: int) -> int {
     else if s == "*" { emit_mov_rr(rax, rdi); emit_imul_rr(rax, rsi) }
     else if s == "/" { call_rt(12) }
     else if s == "%" { call_rt(13) }
-    else if s == "<<" { call_rt(14) }
-    else if s == ">>" { call_rt(15) }
+    else if s == "<<" || s == ">>" {
+        // Inline checked shift: trap outside 0..63 instead of
+        // masking the count, exactly as the old rt helper did.
+        emit_cmp_imm8(rsi, 63)
+        emit_jcc(7, trap("shift count out of range"))
+        emit_mov_rr(rcx, rsi)
+        emit_mov_rr(rax, rdi)
+        if s == "<<" { emit_shift_cl(4, rax) }
+        else { emit_shift_cl(7, rax) }
+    }
     else if s == "&" { emit_mov_rr(rax, rdi); emit_and_rr(rax, rsi) }
     else if s == "|" { emit_mov_rr(rax, rdi); emit_or_rr(rax, rsi) }
     else if s == "^" { emit_mov_rr(rax, rdi); emit_xor_rr(rax, rsi) }
@@ -11079,14 +11085,7 @@ fn native_runtime() {
     label_define(rt[13])
     emit_mod_checked(trap("division by zero"))
     }
-    if rt_used[14] == 1 {
-    label_define(rt[14])
-    emit_shift_checked(4, trap("shift count out of range"))
-    }
-    if rt_used[15] == 1 {
-    label_define(rt[15])
-    emit_shift_checked(7, trap("shift count out of range"))
-    }
+    // rt[14] and rt[15] are spare: checked shifts inline.
     if rt_used[16] == 1 {
     label_define(rt[16])
     emit_is_digit()

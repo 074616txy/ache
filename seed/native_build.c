@@ -12181,8 +12181,6 @@ while ((ache_v_pass < ache_v_rt_count)) {
 (void)(ache_u_rt_dep(11LL, 2LL));
 (void)(ache_u_rt_dep(12LL, 1LL));
 (void)(ache_u_rt_dep(13LL, 1LL));
-(void)(ache_u_rt_dep(14LL, 1LL));
-(void)(ache_u_rt_dep(15LL, 1LL));
 (void)(ache_u_rt_dep(17LL, 26LL));
 (void)(ache_u_rt_dep(18LL, 2LL));
 (void)(ache_u_rt_dep(19LL, 1LL));
@@ -12604,11 +12602,17 @@ else if ((strcmp(ache_v_s, "/") == 0)) {
 else if ((strcmp(ache_v_s, "%") == 0)) {
 (void)(ache_u_call_rt(13LL));
 }
-else if ((strcmp(ache_v_s, "<<") == 0)) {
-(void)(ache_u_call_rt(14LL));
+else if (((strcmp(ache_v_s, "<<") == 0) || (strcmp(ache_v_s, ">>") == 0))) {
+(void)(ache_u_emit_cmp_imm8(ache_v_rsi, 63LL));
+(void)(ache_u_emit_jcc(7LL, ache_u_trap("shift count out of range")));
+(void)(ache_u_emit_mov_rr(ache_v_rcx, ache_v_rsi));
+(void)(ache_u_emit_mov_rr(ache_v_rax, ache_v_rdi));
+if ((strcmp(ache_v_s, "<<") == 0)) {
+(void)(ache_u_emit_shift_cl(4LL, ache_v_rax));
 }
-else if ((strcmp(ache_v_s, ">>") == 0)) {
-(void)(ache_u_call_rt(15LL));
+else {
+(void)(ache_u_emit_shift_cl(7LL, ache_v_rax));
+}
 }
 else if ((strcmp(ache_v_s, "&") == 0)) {
 (void)(ache_u_emit_mov_rr(ache_v_rax, ache_v_rdi));
@@ -21052,14 +21056,6 @@ if ((ache_arr_get(ache_v_rt_used, 12LL) == 1LL)) {
 if ((ache_arr_get(ache_v_rt_used, 13LL) == 1LL)) {
 (void)(ache_u_label_define(ache_arr_get(ache_v_rt, 13LL)));
 (void)(ache_u_emit_mod_checked(ache_u_trap("division by zero")));
-}
-if ((ache_arr_get(ache_v_rt_used, 14LL) == 1LL)) {
-(void)(ache_u_label_define(ache_arr_get(ache_v_rt, 14LL)));
-(void)(ache_u_emit_shift_checked(4LL, ache_u_trap("shift count out of range")));
-}
-if ((ache_arr_get(ache_v_rt_used, 15LL) == 1LL)) {
-(void)(ache_u_label_define(ache_arr_get(ache_v_rt, 15LL)));
-(void)(ache_u_emit_shift_checked(7LL, ache_u_trap("shift count out of range")));
 }
 if ((ache_arr_get(ache_v_rt_used, 16LL) == 1LL)) {
 (void)(ache_u_label_define(ache_arr_get(ache_v_rt, 16LL)));
