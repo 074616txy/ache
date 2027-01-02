@@ -28,12 +28,12 @@
 # compiler elsewhere, copy it over, and set
 # ACHE_BUILD_BIN.
 #
-# Residual: tests/platform-real.ache cannot build for
-# linux-arm64 yet, whose driver dispatches none of the
-# host builtins (read_file is the first failure), so
-# on a Linux arm64 host this launcher fails loudly
-# instead of skipping; real arm64 execution stays
-# uncovered until that dispatch lands. Per-probe
+# Residual: tests/platform-real.ache builds for
+# linux-arm64, but running it on a Linux arm64 host
+# needs a unified compiler binary for that host
+# (ACHE_BUILD_BIN), which the subset driver cannot
+# yet produce from the unified source; real arm64
+# execution stays uncovered until then. Per-probe
 # timeouts are enforced inside the runner through
 # proc_run, so no external timeout wrapper is needed.
 # Run it as ./tests/platform-real.sh or with bash; it
@@ -109,11 +109,6 @@ if [ -z "$will_run" ]; then
     echo "SKIP platform-real: no requested target matches this host"
     exit 0
 fi
-if [ "$host_target" = "linux-arm64" ]; then
-    echo "FAIL linux-arm64 execution: tests/platform-real.ache cannot build for linux-arm64 yet (host builtins such as read_file are not dispatched); real arm64 execution is uncovered"
-    exit 1
-fi
-
 ACHE=${ACHE_BUILD_BIN:-}
 [ -n "$ACHE" ] || {
     echo "FAIL set ACHE_BUILD_BIN to a unified ache binary for this host"

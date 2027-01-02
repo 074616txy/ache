@@ -21,7 +21,7 @@ wrong machine.
 | `linux-x86_64` | ELF64 executable | full native subset |
 | `windows-x86_64` | PE32+ executable | int/float/string/array/map/struct/enum/match/proc_run/arg/arg_count/env/file builtins |
 | `macos-arm64` | Mach-O executable, ad-hoc signed | int/float/string/array/map/struct/enum/match/proc_run/host builtins (arg, env_get, file probes) |
-| `linux-arm64` | ELF64 executable | int/string/array/map/proc_run |
+| `linux-arm64` | ELF64 executable | int/string/array/map/proc_run/host builtins (arg, env_get/env_has, file probes) |
 | `wasm32-wasi` | WebAssembly module (WASI preview1) | int/string/array/map |
 | `linux-riscv64` | ELF64 executable | int/string/array/map |
 | `freebsd-x86_64` | ELF64 executable | int/string/array/map |
@@ -79,7 +79,15 @@ that binary being proven to run. In the test suite,
 `linux-x86_64` output is executed on the host.
 `linux-arm64` and `linux-riscv64` output is executed
 under qemu user-mode emulation when qemu is
-installed, and `wasm32-wasi` output under Node's
+installed (for `linux-arm64` that includes the host
+builtins -- `arg`/`arg_count`, `env_get`/`env_has`,
+`read_file`/`write_file`, `is_file`/`file_size` --
+and the `tests/platform-real.ache` runner's
+linux-arm64 leg, whose probe builds there used a
+host-architecture unified compiler binary; qemu
+user mode is not real arm64 hardware, and no real
+Linux arm64 machine has run these binaries yet),
+and `wasm32-wasi` output under Node's
 WASI preview1 host when Node is installed; when
 those tools are absent the execution checks are
 skipped, not faked -- check the `PASS`/`SKIP ...
@@ -150,18 +158,20 @@ and checks stdout, stderr, and exit codes exactly.
 Targets that do not match the host are reported as
 `SKIP`, never as `PASS`; naming a target explicitly
 makes a host mismatch a failure, so a real-machine CI
-leg cannot silently skip. On a Linux arm64 host the
-launcher fails loudly instead: the suite cannot build
-for `linux-arm64` yet (below), so real arm64
-execution is uncovered rather than skipped.
+leg cannot silently skip. The suite builds for
+`linux-arm64`, but running it on a Linux arm64 host
+still needs a unified compiler binary for that host
+(`ACHE_BUILD_BIN`), and the subset driver cannot yet
+compile the unified source, so real arm64 execution
+is uncovered rather than skipped.
 
 Every target except `linux-x86_64` compiles a subset
 of the language (see each driver header under
 `compiler/native/`): at most six parameters, a fixed
-16 MiB allocation arena that is never freed, and no
-file IO or most builtins. Programs outside a
-target's subset are rejected before any output is
-written.
+16 MiB allocation arena that is never freed, and
+only the builtins its driver dispatches. Programs
+outside a target's subset are rejected before any
+output is written.
 
 ## Test suites: shell originals and Ache shadows
 
@@ -235,9 +245,11 @@ See the bootstrap contract below.)
   probes through `proc_run`, checking stdout, stderr,
   and the exit code exactly; that path is live on
   macOS arm64, where the driver dispatches everything
-  the suite uses. Execution on a Linux arm64 host is
-  the one residual: the suite cannot build for that
-  target yet, so the launcher fails loudly there.
+  the suite uses. The suite also builds for
+  `linux-arm64` and its linux-arm64 leg passes under
+  qemu-aarch64 user mode; execution on a real Linux
+  arm64 host is the one residual, because no unified
+  compiler binary exists for that host yet.
 
 The shadows drive child processes through the
 `proc_run` builtin, dispatched on five targets:
@@ -268,10 +280,14 @@ array parameters are not; the suite avoids those
 four, so it cross-builds for Windows too, though
 running the Ache suite itself on real Windows
 hardware is still unproven (the probe set it carries
-passed there in its shell form, above). None of the
-host builtins are dispatched on the Linux arm64
-subset driver, so the suite cannot yet build for
-that host, and the launcher fails loudly there.
+passed there in its shell form, above). On
+`linux-arm64`, `arg`/`arg_count`, `env_get`/`env_has`,
+`read_file`/`write_file`, and `is_file`/`file_size`
+are dispatched but `pid`, `mkdir_all`, `clear`, and
+array parameters are not; the suite avoids those
+four, so it builds for that host too, though running
+it on real Linux arm64 hardware still needs a
+unified compiler binary for the host.
 `proc_run` also postdates the stage0 seed, so the
 shadows are built with a current compiler --
 `run.ache` and `platform-real.ache` with the unified
