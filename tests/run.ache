@@ -2221,7 +2221,292 @@ fn check_check_diff_corpus() {
     check_diff_named_async()
     check_diag_golden()
     check_diff_interp()
+    check_modules()
+    check_deep_reject()
 }
+// Source modules: use "path.ache" as alias, pub
+// visibility, alias.member access, transitive and
+// diamond imports flattened once in dependency order,
+// cycles rejected. Fixtures live in a scratch tree so
+// relative resolution is exercised for real. Ported
+// from the run.sh modtest block whole: check/emit
+// differentials, emit determinism, the emitted C
+// compiled with cc -O2 -Wall -Wextra -Werror and run
+// against its golden, resolution from a foreign cwd,
+// the default alias, pack flattening, the shipped
+// example, the negative entries, and the missing
+// module IO error (exit 2 in every front end, seed
+// and self-hosted stderr identical).
+fn check_modules() {
+    build_ache_emit()
+    let dir = scratch + "/modtest"
+    if!mkdir_all(dir + "/sub") {
+        fail("FAIL cannot create " + dir)
+    }
+    write_file(dir + "/math.ache",
+        "pub let base = 40\nlet secret = 2\n"
+        + "pub let mut counter = 0\n"
+        + "pub fn add_secret(x: int) -> int { return x + secret }\n"
+        + "pub fn id[T](x: T) -> T { return x }\n"
+        + "pub struct Point { x: int, y: int }\n"
+        + "pub enum Shape { Dot, Box(int) }\n"
+        + "fn hidden() -> int { return 9 }\n")
+    write_file(dir + "/sub/geom.ache",
+        "use \"../math.ache\" as math\n"
+        + "pub fn area(p: math.Point) -> int { return p.x * p.y }\n")
+    write_file(dir + "/main.ache",
+        "use \"math.ache\" as math\n"
+        + "use \"sub/geom.ache\" as geom\n"
+        + "use \"sub/../math.ache\" as again\n"
+        + "fn main() -> int {\n"
+        + "    let p = math.Point(3, 4)\n"
+        + "    let s = math.Shape.Box(5)\n"
+        + "    math.counter = math.counter + 1\n"
+        + "    print(math.base + math.add_secret(p.x))\n"
+        + "    print(geom.area(p))\n"
+        + "    print(again.id[int](7))\n"
+        + "    print(math.id(\"hi\"))\n"
+        + "    print(match s { math.Shape.Box(v) => v, _ => 0 })\n"
+        + "    print(math.Shape.Dot == math.Shape.Dot)\n"
+        + "    print(math.counter)\n"
+        + "    return 0\n}\n")
+    expect_rc("modtest main check", 0,
+        check_diff("modtest-main", dir + "/main.ache"))
+    expect_rc("modtest main emit", 0,
+        emit_diff("modtest-main", dir + "/main.ache"))
+    // Emit is deterministic, and the emitted C compiles
+    // clean and runs to the golden.
+    let c1 = dir + "/main.c"
+    expect_child("modtest emit c1",
+        [ache_emit, dir + "/main.ache"], c1, root, 0)
+    let c2 = dir + "/main2.c"
+    expect_child("modtest emit c2",
+        [ache_emit, dir + "/main.ache"], c2, root, 0)
+    expect_text_eq("modtest emit determinism",
+        read_file(c2), read_file(c1))
+    let bin = dir + "/main"
+    expect_child("modtest cc",
+        ["cc", "-O2", "-Wall", "-Wextra", "-Werror",
+         "-o", bin, c1], dir + "/cc.log", root, 0)
+    expect_child("modtest run", [bin], dir + "/run.out",
+        root, 0)
+    expect_text_eq("modtest output",
+        read_file(dir + "/run.out"),
+        "45\n12\n7\nhi\n5\n1\n1\n")
+    // Resolution is relative to the importing file,
+    // not the cwd.
+    let foreign = run_child(
+        [seed, "check", dir + "/main.ache"],
+        dir + "/foreign.out", dir + "/foreign.out.err",
+        "/")
+    expect_rc("module resolution from foreign cwd", 0,
+        foreign)
+    // Default alias is the file stem.
+    write_file(dir + "/default.ache",
+        "use \"math.ache\"\nfn main() { print(math.base) }\n")
+    expect_rc("modtest default check", 0,
+        check_diff("modtest-default", dir + "/default.ache"))
+    expect_rc("modtest default emit", 0,
+        emit_diff("modtest-default", dir + "/default.ache"))
+    // Pack stores the flattened program; dump shows
+    // qualified names.
+    expect_seed("modtest pack",
+        ["pack", dir + "/main.ache", dir + "/main.acheb"],
+        "modtest-pack.log", 0)
+    expect_seed("modtest dump",
+        ["dump", dir + "/main.acheb"], "modtest-dump.log", 0)
+    if!contains(read_file(scratch + "/modtest-dump.log"),
+        "math.add_secret") {
+        fail("FAIL pack did not flatten modules")
+    }
+    // The shipped example stays runnable.
+    expect_rc("examples/modules check", 0,
+        check_diff("examples/modules/main.ache",
+            "examples/modules/main.ache"))
+    expect_rc("examples/modules emit", 0,
+        emit_diff("examples/modules/main.ache",
+            "examples/modules/main.ache"))
+    // Module negatives: private and unknown members,
+    // cycles, duplicate/colliding aliases, imported
+    // main, pub use; a local may shadow the alias.
+    write_file(dir + "/bad-private.ache",
+        "use \"math.ache\" as math\nfn main() { print(math.secret) }\n")
+    write_file(dir + "/bad-unknown.ache",
+        "use \"math.ache\" as math\nfn main() { print(math.nope) }\n")
+    write_file(dir + "/bad-hidden.ache",
+        "use \"math.ache\" as math\nfn main() { print(math.hidden()) }\n")
+    write_file(dir + "/a.ache",
+        "use \"b.ache\" as b\npub fn fa() -> int { return 1 }\nfn main() { print(b.fb()) }\n")
+    write_file(dir + "/b.ache",
+        "use \"a.ache\" as a\npub fn fb() -> int { return a.fa() }\n")
+    write_file(dir + "/self.ache",
+        "use \"self.ache\" as me\nfn main() { print(1) }\n")
+    write_file(dir + "/bad-dupalias.ache",
+        "use \"math.ache\" as math\nuse \"sub/geom.ache\" as math\nfn main() { print(1) }\n")
+    write_file(dir + "/bad-collide.ache",
+        "use \"math.ache\" as math\nfn math() -> int { return 1 }\nfn main() { print(1) }\n")
+    write_file(dir + "/withmain.ache",
+        "pub fn main() { print(1) }\n")
+    write_file(dir + "/bad-main.ache",
+        "use \"withmain.ache\" as w\nfn main() { print(1) }\n")
+    write_file(dir + "/bad-pubuse.ache",
+        "pub use \"math.ache\" as math\nfn main() { print(math.base) }\n")
+    write_file(dir + "/bad-alias.ache",
+        "use \"math.ache\" as Option\nfn main() { print(1) }\n")
+    write_file(dir + "/shadow.ache",
+        "use \"math.ache\" as math\nfn main() { let math = 3; print(math) }\n")
+    for name in ["bad-private", "bad-unknown",
+        "bad-hidden", "a", "self", "bad-dupalias",
+        "bad-collide", "bad-main", "bad-pubuse",
+        "bad-alias"] {
+        expect_rc("modtest " + name + " check", 1,
+            check_diff("modtest-" + name,
+                dir + "/" + name + ".ache"))
+        expect_rc("modtest " + name + " emit", 1,
+            emit_diff("modtest-" + name,
+                dir + "/" + name + ".ache"))
+    }
+    expect_rc("modtest shadow check", 0,
+        check_diff("modtest-shadow", dir + "/shadow.ache"))
+    expect_rc("modtest shadow emit", 0,
+        emit_diff("modtest-shadow", dir + "/shadow.ache"))
+    // A missing module file is an IO error (exit 2) in
+    // every front end; seed and self-hosted check
+    // stderr match byte for byte. check_diff/emit_diff
+    // cannot carry rc 2, so these run directly.
+    write_file(dir + "/missing.ache",
+        "use \"nope.ache\" as nope\nfn main() { print(1) }\n")
+    expect_seed("missing module seed check",
+        ["check", dir + "/missing.ache"],
+        "modtest-miss-seed.log", 2)
+    let miss_self = run_child([ache_check,
+        dir + "/missing.ache"],
+        dir + "/miss-self.out", dir + "/miss-self.out.err",
+        root)
+    expect_rc("missing module self check", 2, miss_self)
+    let miss_emit = run_child([ache_emit,
+        dir + "/missing.ache"],
+        dir + "/miss-emit.out", dir + "/miss-emit.out.err",
+        root)
+    expect_rc("missing module self emit", 2, miss_emit)
+    expect_text_eq("missing module stderr",
+        read_file(dir + "/miss-self.out.err"),
+        read_file(scratch + "/modtest-miss-seed.log.err"))
+    print("PASS source modules (proc_run)")
+}
+
+let mut ache_parse = ""
+
+fn build_ache_parse() {
+    if ache_parse != "" && is_file(ache_parse) {
+        return
+    }
+    ache_parse = scratch + "/ache-parse"
+    let rc = seed_run("build ache-parse",
+        ["build", "compiler/parse.ache", "-o", ache_parse],
+        "build-ache-parse.log")
+    expect_rc("build compiler/parse.ache", 0, rc)
+}
+
+// Deep nesting is a clean error in every recursive
+// construct, never a crash: seed parse and the
+// Ache-written parser both exit exactly 1 with empty
+// stdout (the seed message names the nesting budget),
+// and check/emit differentials agree on rejection.
+fn deep_reject(label: string, source: string) {
+    let path = scratch + "/deep.ache"
+    write_file(path, source)
+    let rc1 = seed_run("deep parse " + label,
+        ["parse", path], "deep-seed.log")
+    expect_rc("deep parse " + label, 1, rc1)
+    expect_empty("deep parse " + label + " stdout",
+        scratch + "/deep-seed.log")
+    if!contains(read_file(scratch + "/deep-seed.log.err"),
+        "nesting too deep") {
+        fail("FAIL deep parse message: " + label)
+    }
+    let rc2 = run_child([ache_parse, path],
+        scratch + "/deep-self.log",
+        scratch + "/deep-self.log.err", root)
+    expect_rc("deep ache-parse " + label, 1, rc2)
+    expect_empty("deep ache-parse " + label + " stdout",
+        scratch + "/deep-self.log")
+    expect_rc("deep check " + label, 1,
+        check_diff("deep-" + label, path))
+    expect_rc("deep emit " + label, 1,
+        emit_diff("deep-" + label, path))
+}
+
+fn check_deep_reject() {
+    build_ache_parse()
+    build_ache_emit()
+    deep_reject("call",
+        "fn f(x: int) -> int { return x }\nfn main() { print("
+        + repeat("f(", 300) + "1" + repeat(")", 300)
+        + ") }\n")
+    deep_reject("array",
+        "fn main() { let x = " + repeat("[", 300) + "1"
+        + repeat("]", 300) + "; print(1) }\n")
+    deep_reject("field",
+        "struct P { x: int }\nfn main() { let p = P(1); print(p"
+        + repeat(".x", 600) + ") }\n")
+    deep_reject("bin",
+        "fn main() { print(1" + repeat("+1", 600) + ") }\n")
+    deep_reject("try",
+        "fn main() { print(1" + repeat("?", 600) + ") }\n")
+    deep_reject("index",
+        "fn main() { let mut xs = [1]; print("
+        + repeat("xs[", 300) + "0" + repeat("]", 300)
+        + ") }\n")
+    deep_reject("match",
+        "fn main() { print("
+        + repeat("match 1 { _ => ", 300) + "1"
+        + repeat(" }", 300) + ") }\n")
+    deep_reject("lambda",
+        "fn main() { let f = " + repeat("|x| ", 300)
+        + "x; print(1) }\n")
+    deep_reject("assign",
+        "fn main() { let mut a = 0; "
+        + repeat("a = ", 300) + "1; print(a) }\n")
+    deep_reject("elseif",
+        "fn main() { "
+        + repeat("if false { print(0) } else ", 300)
+        + "{ print(1) } }\n")
+    deep_reject("block",
+        "fn main() { " + repeat("if true { ", 300)
+        + "print(1)" + repeat(" }", 300) + " }\n")
+    // A left-deep chain in a global initializer is
+    // parsed iteratively, so it reaches check with a
+    // very deep tree: clean rejection, seed and self
+    // alike, never a stack overflow.
+    let global_path = scratch + "/deepglobal.ache"
+    write_file(global_path,
+        "let g = 1" + repeat("+1", 200000)
+        + "\nfn main() { print(g) }\n")
+    expect_rc("deepglobal check", 1,
+        check_diff("deepglobal", global_path))
+    expect_rc("deepglobal emit", 1,
+        emit_diff("deepglobal", global_path))
+    let grc = seed_run("deepglobal seed check",
+        ["check", global_path], "deepglobal.log")
+    expect_rc("deepglobal seed check", 1, grc)
+    if!contains(read_file(scratch + "/deepglobal.log.err"),
+        "nesting") {
+        fail("FAIL deepglobal message")
+    }
+    // Many shallow calls in sequence do not accumulate
+    // nesting.
+    let shallow_path = scratch + "/shallowcalls.ache"
+    write_file(shallow_path,
+        "fn f(x: int) -> int { return x }\nfn main() {\n"
+        + repeat("    print(f(1))\n", 300) + "}\n")
+    expect_seed("shallowcalls seed check",
+        ["check", shallow_path], "shallowcalls.log", 0)
+    expect_rc("shallowcalls check", 0,
+        check_diff("shallowcalls", shallow_path))
+    print("PASS deep nesting rejection (proc_run)")
+}
+
 fn check_diff_named_early() {
     // Named fixtures from the first check_diff stretch
     // of run.sh, in shell order; their build/run
@@ -2494,8 +2779,8 @@ fn check_diff_named_traits() {
     // single-file module entries (sibling files
     // written beside the entry, as the shell
     // writes them), and the traits-bad reject
-    // list. Their emit_diff, parse, build/run
-    // and pack assertions stay in the shell; the
+    // list. Their parse, build/run and pack
+    // assertions stay in the shell; the
     // check_diff lines move here and the verdict
     // is pinned as the shell pins it.
     // examples/traits.ache needs no row: the
@@ -2519,6 +2804,15 @@ fn check_diff_named_traits() {
             dir + "/main.ache"))
     expect_rc("traits-module-entry", 1,
         check_diff("traits-module-entry",
+            dir + "/entry.ache"))
+    // The shell expect_fail + emit_diff lines for the
+    // same two entries: seed check already pinned rc 1
+    // by check_diff above; emit parity pinned here.
+    build_ache_emit()
+    expect_rc("traits-module-main emit", 1,
+        emit_diff("traits-module-main", dir + "/main.ache"))
+    expect_rc("traits-module-entry emit", 1,
+        emit_diff("traits-module-entry",
             dir + "/entry.ache"))
     expect_rc("traits-bad 1", 1,
         check_diff_source("traits-bad 1", "trait A { fn m(self: Self) -> int } trait A { fn m(self: Self) -> int } fn main() { print(1) }\n"))
@@ -3062,6 +3356,35 @@ fn check_diag_golden() {
         "trait Area { fn area(self: Self) -> int }\nstruct Other { x: int }\nfn show[T: Area](v: T) -> int { return v.area() }\nfn main() {\n    print(show(Other(1)))\n}\n")
     diag_golden("defer", "1:21",
         "fn main() { defer { return } }\n")
+    // A match whose every arm is [] binds under an
+    // array annotation; a scalar annotation rejects it.
+    diag_golden("annotmatchempty", "2:12",
+        "fn main() {\n    let x: int = match 0 { _ => [] }\n    print(x)\n}\n")
+    // Unknown array element types anchor at the bracket
+    // in every position; mismatches anchor at the
+    // boundary they cross. A struct payload is still
+    // not a payload, and main still returns int or
+    // nothing.
+    diag_golden("arrparam", "1:10",
+        "fn f(xs: [Nope]) -> int { return 0 }\nfn main() { print(0) }\n")
+    diag_golden("arrreturn", "1:11",
+        "fn f() -> [Nope] { return [] }\nfn main() { print(0) }\n")
+    diag_golden("arrfield", "1:18",
+        "struct Bag { xs: [Nope] }\nfn main() { print(0) }\n")
+    diag_golden("arrpayload", "1:12",
+        "enum E { V([Nope]), N }\nfn main() { print(0) }\n")
+    diag_golden("payloadstruct", "2:12",
+        "struct P { x: int }\nenum E { V(P), N }\nfn main() { print(0) }\n")
+    diag_golden("arrarg", "2:19",
+        "fn f(xs: [string]) -> int { return len(xs) }\nfn main() { print(f([1])) }\n")
+    diag_golden("arrret", "1:22",
+        "fn f() -> [string] { return [1] }\nfn main() { print(len(f())) }\n")
+    diag_golden("arrctor", "2:21",
+        "struct Bag { xs: [string] }\nfn main() { let b = Bag([1]); print(len(b.xs)) }\n")
+    diag_golden("arrvariant", "2:23",
+        "enum E { V([string]), N }\nfn main() { let e = E.V([1]); print(0) }\n")
+    diag_golden("arrmain", "1:4",
+        "fn main() -> [int] { return [1] }\n")
     print("PASS diag golden corpus (proc_run)")
 }
 
