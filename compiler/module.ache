@@ -1390,7 +1390,7 @@ fn mod_load(path: string, dump_ast: bool) -> int {
     let mut crcs = [0]
     let mut i = 0
     while i < nsec {
-        map_set(types, mod_read_u8(, 1))
+        push(types, mod_read_u8())
         push(lens, mod_read_varint())
         mod_need(4)
         let crc = mod_r[mod_at] | (mod_r[mod_at + 1] << 8) | (mod_r[mod_at + 2] << 16) | (mod_r[mod_at + 3] << 24)
