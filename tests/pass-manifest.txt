@@ -138,7 +138,7 @@ pass	tests/native.sh	PASS native many-symbols compile is not quadratic
 pass	tests/native.sh	PASS native long-literal compile is not quadratic
 pass	tests/native.sh	PASS native long-number compile is not quadratic
 pass	tests/native.sh	PASS native split runtime is not quadratic (
-conditional	tests/native.sh	PASS native arena loop RSS	SKIP native arena loop RSS
+pass	tests/native.sh	PASS native arena loop RSS
 pass	tests/native.sh	PASS native read_file matches stage0 reference
 pass	tests/native.sh	PASS native source budget and env
 pass	tests/native.sh	PASS native path escaping

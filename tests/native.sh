@@ -5096,10 +5096,13 @@ echo "PASS native split runtime is not quadratic (${cpu}s CPU, budget 3s)"
 # repeat and resetting must stay near baseline. Without the
 # reset this loop peaks around 78 MiB (20000 x 4096 bytes of
 # touched arena); with it, one chunk is recycled and the peak
-# is baseline plus that chunk. ru_maxrss is a cumulative max
-# over waited-for children, so each measurement runs in a
-# fresh python3 wrapper. The 32 MiB bound sits several-fold
-# above the reset peak and several-fold below the leak.
+# is baseline plus that chunk. The probe reports its own
+# peak_rss_bytes high-water mark (whole KiB on Linux), the
+# same quantity ru_maxrss gave the old python3 wait4 wrapper,
+# so no python3 is needed and the group never skips. The
+# 32 MiB bound sits several-fold above the reset peak and
+# several-fold below the leak; a zero or unparsed reading
+# fails instead of passing under the bound vacuously.
 cat >arenaloop.ache <<'EOF'
 fn main() {
     let mut total = 0
@@ -5112,33 +5115,28 @@ fn main() {
         i += 1
     }
     print(total)
+    print(peak_rss_bytes() / 1024)
 }
 EOF
 timeout 30 env -i PATH=/none ./N3 build arenaloop.ache -o arenaloop.bin
-if command -v python3 >/dev/null 2>&1; then
-    arena_rss=$(python3 - <<'PYEOF'
-import os, sys
-pid = os.fork()
-if pid == 0:
-    fd = os.open(os.devnull, os.O_WRONLY)
-    os.dup2(fd, 1)
-    os.execv("./arenaloop.bin", ["arenaloop.bin"])
-_, status, ru = os.wait4(pid, 0)
-if os.waitstatus_to_exitcode(status) != 0:
-    sys.exit(1)
-print(ru.ru_maxrss)
-PYEOF
-) || { echo "FAIL native arena loop run"; exit 1; }
-    if [[ $arena_rss -gt 32768 ]]; then
-        echo "FAIL native arena loop RSS ${arena_rss} KiB, budget 32768 KiB"
-        exit 1
-    fi
-    echo "PASS native arena loop RSS ${arena_rss} KiB (budget 32768 KiB)"
-else
-    echo "SKIP native arena loop RSS (python3 not found)"
-fi
 timeout 30 env -i PATH=/none ./arenaloop.bin >"$tmp/actual.out"
-printf '2400000\n' | cmp - "$tmp/actual.out"
+arena_total=$(sed -n '1p' "$tmp/actual.out")
+arena_rss=$(sed -n '2p' "$tmp/actual.out")
+if [[ $arena_total != 2400000 ]]; then
+    echo "FAIL native arena loop total '${arena_total:-unparsed}'"
+    exit 1
+fi
+case $arena_rss in
+    ''|*[!0-9]*)
+        echo "FAIL native arena loop RSS '${arena_rss:-unparsed}'"
+        exit 1
+        ;;
+esac
+if [[ $arena_rss -le 0 || $arena_rss -gt 32768 ]]; then
+    echo "FAIL native arena loop RSS ${arena_rss} KiB, budget 32768 KiB"
+    exit 1
+fi
+echo "PASS native arena loop RSS ${arena_rss} KiB (budget 32768 KiB)"
 # read_file matches the C backend at any size and on failure:
 # a 3 MiB file (past the old 2 MiB native cap) reads whole,
 # a missing path and /dev/stdout are "cannot open <path>"
