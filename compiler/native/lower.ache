@@ -123,6 +123,8 @@ let mut variant_idx = map_new()
 // One stub per distinct trap message; trap() hands out its label.
 let mut trap_texts = [""]
 let mut trap_labels = [0]
+let mut simd_needed = 0
+let mut simd_cache_off = 0
 
 fn fail_native(msg: string) {
     eprint("native subset: " + msg)
@@ -5070,7 +5072,156 @@ fn lo_setup_for(i: int, a: int, range: int,
     lo_emit_hoists()
 }
 
+// SIMD reduction recognition. A for loop whose whole body is
+// one accumulation statement -- s += xs[j] over 0..len(xs) or
+// c..len(xs), s += x over xs, or s += xs[j] * ys[j] over
+// 0..len(xs) -- lowers to one call to a runtime helper
+// (rt[125] sum, rt[126] dot) that walks the element buffer
+// with AVX2 or SSE2 lanes when the CPU allows and a scalar
+// loop otherwise, chosen at runtime by rt[127]. Wrapping
+// int64 addition is associative modulo 2^64, so lane partial
+// sums are exact; the dot product decomposes each factor into
+// low and high 32-bit halves and keeps the low 64 bits,
+// which the unsigned PMULUDQ products give exactly because
+// the sign corrections land above bit 63. Anything outside
+// the exact shape falls through to the ordinary loop, so no
+// diagnostic or trap changes: a dot whose second array is
+// short traps in the helper with the same index and length
+// the scalar loop would report, and the accumulator, arrays
+// and loop variable must resolve to mutable int and [int]
+// bindings the body cannot otherwise touch (the body is the
+// one statement, so nothing can mutate them mid-walk, and
+// the for-in snapshot is unobservable). Helpers and the
+// dispatch cache global are emitted only when a loop fires,
+// so programs without one keep their old bytes exactly.
+
+fn simd_index_array(node: int, var: string) -> int {
+    if nkind[node] != "index" { return -1 }
+    let base = nchild[node]
+    let idx = nnext[base]
+    if nkind[base] != "ident" || nkind[idx] != "ident" ||
+       ntext[idx] != var || nnext[idx] >= 0 {
+        return -1
+    }
+    return base
+}
+
+fn simd_array_id(node: int) -> int {
+    let id = lo_safe_id(ntext[node])
+    if id == 0 || ident_kind(id) != 3 { return 0 }
+    return id
+}
+
+fn simd_try(i: int) -> int {
+    let var = ntext[i]
+    let a = nchild[i]
+    let body = nnext[a]
+    if nkind[body] != "block" { return 0 }
+    let stmt = nchild[body]
+    if stmt < 0 || nnext[stmt] >= 0 || nkind[stmt] != "expr" {
+        return 0
+    }
+    let e = nchild[stmt]
+    if nkind[e] != "bin" { return 0 }
+    let lhs = nchild[e]
+    if nkind[lhs] != "ident" || ntext[lhs] == var { return 0 }
+    let s_id = lo_safe_id(ntext[lhs])
+    if s_id == 0 || ident_kind(s_id) != 1 { return 0 }
+    if s_id > 0 && local_mut[s_id] == 0 { return 0 }
+    if s_id < 0 && global_mut[-s_id] == 0 { return 0 }
+    let mut rhs = nnext[lhs]
+    if ntext[e] == "=" {
+        if nkind[rhs] != "bin" || ntext[rhs] != "+" { return 0 }
+        let first = nchild[rhs]
+        if nkind[first] != "ident" ||
+           ntext[first] != ntext[lhs] {
+            return 0
+        }
+        rhs = nnext[first]
+    } else if ntext[e] != "+=" { return 0 }
+    let range = nkind[a] == "bin" && ntext[a] == ".."
+    if range {
+        let lo = nchild[a]
+        let hi = nnext[lo]
+        if nkind[hi] != "call" { return 0 }
+        let callee = nchild[hi]
+        let argn = nnext[callee]
+        if nkind[callee] != "ident" || ntext[callee] != "len" ||
+           argn < 0 || nnext[argn] >= 0 ||
+           nkind[argn] != "ident" || ntext[argn] == var ||
+           ntext[argn] == ntext[lhs] {
+            return 0
+        }
+        let xs_id = simd_array_id(argn)
+        if xs_id == 0 { return 0 }
+        let one = simd_index_array(rhs, var)
+        if one >= 0 && ntext[one] == ntext[argn] {
+            if const_kind(lo) != 1 || const_value(lo) < 0 {
+                return 0
+            }
+            let start = const_value(lo)
+            check_decl_name(var)
+            load_ident(rax, xs_id)
+            emit_mov_load_mem(rdi, rax, 16)
+            emit_mov_load_mem(rsi, rax, 0)
+            if start > 0 {
+                emit_lea_mem(rdi, rdi, start * 8)
+                emit_alu_imm32(5, rsi, start)
+            }
+            load_ident(rdx, s_id)
+            emit_call(rt[125])
+            store_ident(s_id)
+            simd_needed = 1
+            return 1
+        }
+        if nkind[rhs] == "bin" && ntext[rhs] == "*" &&
+           const_kind(lo) == 1 && const_value(lo) == 0 {
+            let p = simd_index_array(nchild[rhs], var)
+            let q = simd_index_array(nnext[nchild[rhs]], var)
+            if p < 0 || q < 0 { return 0 }
+            let mut ys = q
+            if ntext[p] != ntext[argn] {
+                if ntext[q] != ntext[argn] { return 0 }
+                ys = p
+            }
+            if ntext[ys] == ntext[lhs] { return 0 }
+            let ys_id = simd_array_id(ys)
+            if ys_id == 0 { return 0 }
+            check_decl_name(var)
+            load_ident(rax, xs_id)
+            emit_mov_load_mem(rdi, rax, 16)
+            emit_mov_load_mem(rdx, rax, 0)
+            load_ident(rax, ys_id)
+            emit_mov_load_mem(rsi, rax, 16)
+            emit_mov_load_mem(rcx, rax, 0)
+            load_ident(r8, s_id)
+            emit_call(rt[126])
+            store_ident(s_id)
+            simd_needed = 1
+            return 1
+        }
+        return 0
+    }
+    if nkind[a] == "ident" && ntext[a] != var &&
+       ntext[a] != ntext[lhs] && nkind[rhs] == "ident" &&
+       ntext[rhs] == var {
+        let xs_id = simd_array_id(a)
+        if xs_id == 0 { return 0 }
+        check_decl_name(var)
+        load_ident(rax, xs_id)
+        emit_mov_load_mem(rdi, rax, 16)
+        emit_mov_load_mem(rsi, rax, 0)
+        load_ident(rdx, s_id)
+        emit_call(rt[125])
+        store_ident(s_id)
+        simd_needed = 1
+        return 1
+    }
+    return 0
+}
+
 fn loop_native(i: int) {
+    if nkind[i] == "for" && simd_try(i) == 1 { return }
     let saved = live
     let end_saved = loop_end
     let next_saved = loop_next
@@ -9606,6 +9757,446 @@ fn native_finish() {
     emit_epilogue()
 }
 
+// SIMD runtime helpers, emitted only when a recognized
+// reduction loop fired (see simd_try). rt[127] resolves the
+// dispatch level once and caches it in a BSS word registered
+// after the user and float globals: 1 scalar, 2 SSE2 (the
+// x86-64 baseline), 3 AVX2. AVX2 needs CPUID leaf 7 EBX.5
+// plus OSXSAVE and XCR0 ymm state, or the ymm instructions
+// would fault on an OS that does not save them. The
+// environment can pin the level for testing and as a kill
+// switch: ACHE_NO_SIMD set to anything but "0" forces
+// scalar, ACHE_SIMD=0/1/2 forces scalar/SSE2/AVX2. Only
+// caller-saved registers and xmm0-7/ymm0-7 are touched, and
+// every AVX2 path ends in vzeroupper before returning to
+// scalar or SSE code. Vector loads never read past the
+// element count: full vectors only while that many elements
+// remain, then a scalar tail.
+
+fn emit_vex2(op: int, dst: int, src1: int, src2: int,
+             wide: int, pp: int) {
+    emit_u8(0xC5)
+    emit_u8(128 + (15 - src1) * 8 + wide * 4 + pp)
+    emit_u8(op)
+    emit_modrm(3, dst, src2)
+}
+
+fn emit_vex2_mem(op: int, dst: int, ptr: int, disp: int,
+                 wide: int, pp: int) {
+    emit_u8(0xC5)
+    emit_u8(128 + 15 * 8 + wide * 4 + pp)
+    emit_u8(op)
+    emit_modrm(disp_mod(ptr, disp), dst, ptr)
+    if (ptr & 7) == 4 { emit_u8(0x24) }
+    emit_disp(ptr, disp)
+}
+
+fn emit_sse2_rr(op: int, dst: int, src: int) {
+    emit_u8(0x66)
+    emit_u8(0x0F)
+    emit_u8(op)
+    emit_modrm(3, dst, src)
+}
+
+fn emit_movdqu_mem(dst: int, ptr: int, disp: int) {
+    emit_u8(0xF3)
+    emit_u8(0x0F)
+    emit_u8(0x6F)
+    emit_modrm(disp_mod(ptr, disp), dst, ptr)
+    if (ptr & 7) == 4 { emit_u8(0x24) }
+    emit_disp(ptr, disp)
+}
+
+fn emit_pshufd(dst: int, src: int, imm: int) {
+    emit_sse2_rr(0x70, dst, src)
+    emit_u8(imm)
+}
+
+fn emit_vpshufd(dst: int, src: int, imm: int) {
+    emit_vex2(0x70, dst, 0, src, 1, 1)
+    emit_u8(imm)
+}
+
+fn emit_psllq_imm(dst: int, imm: int) {
+    emit_u8(0x66)
+    emit_u8(0x0F)
+    emit_u8(0x73)
+    emit_modrm(3, 6, dst)
+    emit_u8(imm)
+}
+
+fn emit_add_mem(reg: int, ptr: int, disp: int) {
+    emit_rex(true, reg >= 8, false, ptr >= 8)
+    emit_u8(0x03)
+    emit_modrm(disp_mod(ptr, disp), reg, ptr)
+    if (ptr & 7) == 4 { emit_u8(0x24) }
+    emit_disp(ptr, disp)
+}
+
+fn emit_imul_mem(reg: int, ptr: int, disp: int) {
+    emit_rex(true, reg >= 8, false, ptr >= 8)
+    emit_u8(0x0F)
+    emit_u8(0xAF)
+    emit_modrm(disp_mod(ptr, disp), reg, ptr)
+    if (ptr & 7) == 4 { emit_u8(0x24) }
+    emit_disp(ptr, disp)
+}
+
+// cmp byte [rax + disp], imm8.
+fn emit_cmp_byte_rax(disp: int, imm: int) {
+    emit_u8(0x80)
+    emit_modrm(disp_mod(rax, disp), 7, rax)
+    emit_disp(rax, disp)
+    emit_u8(imm)
+}
+
+// test reg32, imm32 (no REX: the flags are the point).
+fn emit_test_imm32(reg: int, imm: int) {
+    emit_u8(0xF7)
+    emit_modrm(3, 0, reg)
+    emit_u32(imm)
+}
+
+fn native_simd_detect() {
+    label_define(rt[127])
+    emit_mov_load_rip_add(rax, rt[0], simd_cache_off)
+    emit_test_rr(rax, rax)
+    let cached = label_new()
+    emit_jcc(5, cached)
+    emit_push(rbx)
+    emit_push(rdi)
+    emit_push(rsi)
+    emit_push(rdx)
+    emit_push(rcx)
+    emit_push(r8)
+    emit_push(r9)
+    emit_push(r10)
+    emit_push(r11)
+    let scalar = label_new()
+    let sse2 = label_new()
+    let avx2 = label_new()
+    let store = label_new()
+    let env_simd = label_new()
+    let cpuid_path = label_new()
+    emit_lea_rip(rdi, pool("ACHE_NO_SIMD"))
+    emit_call(rt[102])
+    emit_test_rr(rax, rax)
+    emit_jcc(4, env_simd)
+    emit_cmp_byte_rax(0, 0)
+    emit_jcc(4, env_simd)
+    emit_cmp_byte_rax(0, 48)
+    emit_jcc(5, scalar)
+    emit_cmp_byte_rax(1, 0)
+    emit_jcc(5, scalar)
+    label_define(env_simd)
+    emit_lea_rip(rdi, pool("ACHE_SIMD"))
+    emit_call(rt[102])
+    emit_test_rr(rax, rax)
+    emit_jcc(4, cpuid_path)
+    emit_cmp_byte_rax(0, 48)
+    emit_jcc(4, scalar)
+    emit_cmp_byte_rax(0, 49)
+    emit_jcc(4, sse2)
+    emit_cmp_byte_rax(0, 50)
+    emit_jcc(4, avx2)
+    label_define(cpuid_path)
+    emit_xor_rr(rax, rax)
+    emit_u8(0x0F)
+    emit_u8(0xA2)
+    emit_alu_imm32(7, rax, 7)
+    emit_jcc(12, sse2)
+    emit_mov_imm32(rax, 1)
+    emit_u8(0x0F)
+    emit_u8(0xA2)
+    emit_test_imm32(rdx, 67108864)
+    emit_jcc(4, sse2)
+    emit_alu_imm32(4, rcx, 402653184)
+    emit_alu_imm32(7, rcx, 402653184)
+    emit_jcc(5, sse2)
+    emit_xor_rr(rcx, rcx)
+    emit_u8(0x0F)
+    emit_u8(0x01)
+    emit_u8(0xD0)
+    emit_alu_imm32(4, rax, 6)
+    emit_alu_imm32(7, rax, 6)
+    emit_jcc(5, sse2)
+    emit_mov_imm32(rax, 7)
+    emit_xor_rr(rcx, rcx)
+    emit_u8(0x0F)
+    emit_u8(0xA2)
+    emit_test_imm32(rbx, 32)
+    emit_jcc(4, sse2)
+    label_define(avx2)
+    emit_mov_imm32(rax, 3)
+    emit_jmp(store)
+    label_define(sse2)
+    emit_mov_imm32(rax, 2)
+    emit_jmp(store)
+    label_define(scalar)
+    emit_mov_imm32(rax, 1)
+    label_define(store)
+    emit_mov_store_rip_add(rax, rt[0], simd_cache_off)
+    emit_pop(r11)
+    emit_pop(r10)
+    emit_pop(r9)
+    emit_pop(r8)
+    emit_pop(rcx)
+    emit_pop(rdx)
+    emit_pop(rsi)
+    emit_pop(rdi)
+    emit_pop(rbx)
+    label_define(cached)
+    emit_ret()
+}
+
+// Horizontal sum of the two ymm accumulators into rcx,
+// then vzeroupper. Clobbers ymm0, ymm1, xmm1.
+fn emit_hsum_ymm() {
+    emit_vex2(0xD4, 0, 0, 1, 1, 1)
+    emit_u8(0xC4)
+    emit_u8(0xE3)
+    emit_u8(0x7D)
+    emit_u8(0x39)
+    emit_modrm(3, 0, 1)
+    emit_u8(1)
+    emit_vex2(0xD4, 0, 0, 1, 0, 1)
+    emit_vex2(0x70, 1, 0, 0, 0, 1)
+    emit_u8(0x4E)
+    emit_vex2(0xD4, 0, 0, 1, 0, 1)
+    emit_u8(0xC4)
+    emit_u8(0xE1)
+    emit_u8(0xF9)
+    emit_u8(0x7E)
+    emit_modrm(3, 0, rcx)
+    emit_u8(0xC5)
+    emit_u8(0xF8)
+    emit_u8(0x77)
+}
+
+fn emit_hsum_xmm() {
+    emit_sse2_rr(0xD4, 0, 1)
+    emit_pshufd(1, 0, 0x4E)
+    emit_sse2_rr(0xD4, 0, 1)
+    emit_movq_gp_xmm(rcx, 0)
+}
+
+// One AVX2 dot group: ymm2 and ymm3 hold four factors each,
+// the exact low-64 products accumulate into ymm acc.
+fn emit_dot4_ymm(acc: int) {
+    emit_vpshufd(4, 2, 0xB1)
+    emit_vpshufd(5, 3, 0xB1)
+    emit_vex2(0xF4, 6, 2, 3, 1, 1)
+    emit_vex2(0xF4, 7, 4, 3, 1, 1)
+    emit_vex2(0xF4, 4, 2, 5, 1, 1)
+    emit_vex2(0xD4, 7, 7, 4, 1, 1)
+    emit_vex2(0x73, 6, 7, 7, 1, 1)
+    emit_u8(32)
+    emit_vex2(0xD4, 6, 6, 7, 1, 1)
+    emit_vex2(0xD4, acc, acc, 6, 1, 1)
+}
+
+fn emit_dot2_xmm(acc: int) {
+    emit_pshufd(4, 2, 0xB1)
+    emit_pshufd(5, 3, 0xB1)
+    emit_sse2_rr(0x6F, 6, 2)
+    emit_sse2_rr(0xF4, 6, 3)
+    emit_sse2_rr(0x6F, 7, 4)
+    emit_sse2_rr(0xF4, 7, 3)
+    emit_sse2_rr(0xF4, 2, 5)
+    emit_sse2_rr(0xD4, 7, 2)
+    emit_psllq_imm(7, 32)
+    emit_sse2_rr(0xD4, 6, 7)
+    emit_sse2_rr(0xD4, acc, 6)
+}
+
+fn native_simd_sum() {
+    label_define(rt[125])
+    emit_mov_rr(rax, rdx)
+    let scalar = label_new()
+    let done = label_new()
+    let avx2 = label_new()
+    let sse2 = label_new()
+    emit_alu_imm32(7, rsi, 8)
+    emit_jcc(12, scalar)
+    emit_push(rax)
+    emit_call(rt[127])
+    emit_mov_rr(rcx, rax)
+    emit_pop(rax)
+    emit_alu_imm32(7, rcx, 3)
+    emit_jcc(4, avx2)
+    emit_alu_imm32(7, rcx, 2)
+    emit_jcc(4, sse2)
+    label_define(scalar)
+    emit_test_rr(rsi, rsi)
+    emit_jcc(14, done)
+    let step = label_new()
+    label_define(step)
+    emit_add_mem(rax, rdi, 0)
+    emit_add_imm8(rdi, 8)
+    emit_dec_rr(rsi)
+    emit_jcc(5, step)
+    label_define(done)
+    emit_ret()
+    label_define(avx2)
+    emit_vex2(0xEF, 0, 0, 0, 1, 1)
+    emit_vex2(0xEF, 1, 1, 1, 1, 1)
+    let loop8 = label_new()
+    let rem4 = label_new()
+    let hsum_a = label_new()
+    label_define(loop8)
+    emit_alu_imm32(7, rsi, 8)
+    emit_jcc(12, rem4)
+    emit_vex2_mem(0x6F, 2, rdi, 0, 1, 2)
+    emit_vex2(0xD4, 0, 0, 2, 1, 1)
+    emit_vex2_mem(0x6F, 3, rdi, 32, 1, 2)
+    emit_vex2(0xD4, 1, 1, 3, 1, 1)
+    emit_add_imm8(rdi, 64)
+    emit_alu_imm32(5, rsi, 8)
+    emit_jmp(loop8)
+    label_define(rem4)
+    emit_alu_imm32(7, rsi, 4)
+    emit_jcc(12, hsum_a)
+    emit_vex2_mem(0x6F, 2, rdi, 0, 1, 2)
+    emit_vex2(0xD4, 0, 0, 2, 1, 1)
+    emit_add_imm8(rdi, 32)
+    emit_alu_imm32(5, rsi, 4)
+    label_define(hsum_a)
+    emit_hsum_ymm()
+    emit_add_rr(rax, rcx)
+    emit_jmp(scalar)
+    label_define(sse2)
+    emit_sse2_rr(0xEF, 0, 0)
+    emit_sse2_rr(0xEF, 1, 1)
+    let loop4 = label_new()
+    let rem2 = label_new()
+    label_define(loop4)
+    emit_alu_imm32(7, rsi, 4)
+    emit_jcc(12, rem2)
+    emit_movdqu_mem(2, rdi, 0)
+    emit_sse2_rr(0xD4, 0, 2)
+    emit_movdqu_mem(3, rdi, 16)
+    emit_sse2_rr(0xD4, 1, 3)
+    emit_add_imm8(rdi, 32)
+    emit_alu_imm32(5, rsi, 4)
+    emit_jmp(loop4)
+    label_define(rem2)
+    emit_alu_imm32(7, rsi, 2)
+    let hsum_s = label_new()
+    emit_jcc(12, hsum_s)
+    emit_movdqu_mem(2, rdi, 0)
+    emit_sse2_rr(0xD4, 0, 2)
+    emit_add_imm8(rdi, 16)
+    emit_alu_imm32(5, rsi, 2)
+    label_define(hsum_s)
+    emit_hsum_xmm()
+    emit_add_rr(rax, rcx)
+    emit_jmp(scalar)
+}
+
+fn native_simd_dot() {
+    label_define(rt[126])
+    emit_cmp_rr(rcx, rdx)
+    let ok = label_new()
+    emit_jcc(13, ok)
+    emit_mov_rr(rdi, rcx)
+    emit_mov_rr(rsi, rcx)
+    emit_jmp(rt[89])
+    label_define(ok)
+    emit_mov_rr(rax, r8)
+    let scalar = label_new()
+    let done = label_new()
+    let avx2 = label_new()
+    let sse2 = label_new()
+    emit_alu_imm32(7, rdx, 4)
+    emit_jcc(12, scalar)
+    emit_push(rax)
+    emit_call(rt[127])
+    emit_mov_rr(rcx, rax)
+    emit_pop(rax)
+    emit_alu_imm32(7, rcx, 3)
+    emit_jcc(4, avx2)
+    emit_alu_imm32(7, rcx, 2)
+    emit_jcc(4, sse2)
+    label_define(scalar)
+    emit_test_rr(rdx, rdx)
+    emit_jcc(14, done)
+    let step = label_new()
+    label_define(step)
+    emit_mov_load_mem(rcx, rdi, 0)
+    emit_imul_mem(rcx, rsi, 0)
+    emit_add_rr(rax, rcx)
+    emit_add_imm8(rdi, 8)
+    emit_add_imm8(rsi, 8)
+    emit_dec_rr(rdx)
+    emit_jcc(5, step)
+    label_define(done)
+    emit_ret()
+    label_define(avx2)
+    emit_vex2(0xEF, 0, 0, 0, 1, 1)
+    emit_vex2(0xEF, 1, 1, 1, 1, 1)
+    let loop8 = label_new()
+    let rem4 = label_new()
+    let hsum_a = label_new()
+    label_define(loop8)
+    emit_alu_imm32(7, rdx, 8)
+    emit_jcc(12, rem4)
+    emit_vex2_mem(0x6F, 2, rdi, 0, 1, 2)
+    emit_vex2_mem(0x6F, 3, rsi, 0, 1, 2)
+    emit_dot4_ymm(0)
+    emit_vex2_mem(0x6F, 2, rdi, 32, 1, 2)
+    emit_vex2_mem(0x6F, 3, rsi, 32, 1, 2)
+    emit_dot4_ymm(1)
+    emit_add_imm8(rdi, 64)
+    emit_add_imm8(rsi, 64)
+    emit_alu_imm32(5, rdx, 8)
+    emit_jmp(loop8)
+    label_define(rem4)
+    emit_alu_imm32(7, rdx, 4)
+    emit_jcc(12, hsum_a)
+    emit_vex2_mem(0x6F, 2, rdi, 0, 1, 2)
+    emit_vex2_mem(0x6F, 3, rsi, 0, 1, 2)
+    emit_dot4_ymm(0)
+    emit_add_imm8(rdi, 32)
+    emit_add_imm8(rsi, 32)
+    emit_alu_imm32(5, rdx, 4)
+    label_define(hsum_a)
+    emit_hsum_ymm()
+    emit_add_rr(rax, rcx)
+    emit_jmp(scalar)
+    label_define(sse2)
+    emit_sse2_rr(0xEF, 0, 0)
+    emit_sse2_rr(0xEF, 1, 1)
+    let loop4 = label_new()
+    let rem2 = label_new()
+    let hsum_s = label_new()
+    label_define(loop4)
+    emit_alu_imm32(7, rdx, 4)
+    emit_jcc(12, rem2)
+    emit_movdqu_mem(2, rdi, 0)
+    emit_movdqu_mem(3, rsi, 0)
+    emit_dot2_xmm(0)
+    emit_movdqu_mem(2, rdi, 16)
+    emit_movdqu_mem(3, rsi, 16)
+    emit_dot2_xmm(1)
+    emit_add_imm8(rdi, 32)
+    emit_add_imm8(rsi, 32)
+    emit_alu_imm32(5, rdx, 4)
+    emit_jmp(loop4)
+    label_define(rem2)
+    emit_alu_imm32(7, rdx, 2)
+    emit_jcc(12, hsum_s)
+    emit_movdqu_mem(2, rdi, 0)
+    emit_movdqu_mem(3, rsi, 0)
+    emit_dot2_xmm(0)
+    emit_add_imm8(rdi, 16)
+    emit_add_imm8(rsi, 16)
+    emit_alu_imm32(5, rdx, 2)
+    label_define(hsum_s)
+    emit_hsum_xmm()
+    emit_add_rr(rax, rcx)
+    emit_jmp(scalar)
+}
+
 fn native_runtime() {
     // rt[1] is the stack-overflow handler installer, called
     // unconditionally at entry; its trap stub and every other
@@ -9764,6 +10355,11 @@ fn native_runtime() {
     native_split()
     native_io()
     native_maps()
+    if simd_needed == 1 {
+        native_simd_detect()
+        native_simd_sum()
+        native_simd_dot()
+    }
     if rt_used[25] == 1 {
     // join(array, sep) -> string: the elements with sep
     // between them, sized in one pass first. The total follows
@@ -10356,6 +10952,12 @@ fn lower_program(prog: int) {
             id += 1
         }
         emit_ret()
+    }
+    if simd_needed == 1 {
+        simd_cache_off = 64 + 8 * len(globals_native)
+        push(globals_native, "ache_native_simd_level")
+        push(global_k, 1)
+        push(global_mut, 1)
     }
     native_runtime()
     i = 1

@@ -184,6 +184,30 @@ fn emit_modrm(mod: int, reg: int, rm: int) {
     emit_u8((mod << 6) | ((reg & 7) << 3) | (rm & 7))
 }
 
+// Displacement size class for a memory operand: mod 0 (none),
+// 1 (disp8) or 2 (disp32). A base of rbp/r13 (rm 5) at mod 0
+// means rip-relative, so disp 0 there stays mod 1.
+fn disp_mod(base: int, disp: int) -> int {
+    if disp == 0 && (base & 7) != 5 {
+        return 0
+    }
+    if disp >= -128 && disp <= 127 {
+        return 1
+    }
+    return 2
+}
+
+fn emit_disp(base: int, disp: int) {
+    if disp == 0 && (base & 7) != 5 {
+        return
+    }
+    if disp >= -128 && disp <= 127 {
+        emit_u8(disp)
+    } else {
+        emit_u32(disp)
+    }
+}
+
 // A label is an index into labels; -1 until defined at the current
 // code offset. Fixups record where a rel32 placeholder sits and
 // which label it must point at; patch_labels resolves them all.
