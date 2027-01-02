@@ -567,6 +567,7 @@ static int parse_expr(void) {
 static int parse_type_node(void) {
     if (cur()->kind == T_IDENT &&
         ((cur()->n == 6 && !strncmp(cur()->s, "Option", 6)) ||
+         (cur()->n == 3 && !strncmp(cur()->s, "map", 3)) ||
          (cur()->n == 6 && !strncmp(cur()->s, "Result", 6)))) {
         Token *t = cur(); tp++;
         if (!is_op("[")) return new_node(N_IDENT, t->s, t->n);
@@ -1091,6 +1092,33 @@ static int opt_spelling_fits(const char *got, size_t gn,
     }
     return 1;
 }
+/* Unify two arm type names: a "?" part takes the other side's
+   known part, so None then Some("x") is Option[string], never
+   Option[?] fitting an unrelated annotation. Sets *conflict when
+   both sides know a part and disagree (or the names differ
+   outright); the caller reports it. */
+static const char *merge_type_name(const char *a, size_t an,
+                                   const char *b, size_t bn,
+                                   size_t *out_n, int *conflict) {
+    *conflict = 0;
+    if (!a) { *out_n = bn; return b; }
+    if (!b) { *out_n = an; return a; }
+    if (an == bn && !strncmp(a, b, an)) { *out_n = an; return a; }
+    if (!opt_spelling_fits(a, an, b, bn)) {
+        *conflict = 1; *out_n = an; return a;
+    }
+    int is_result = an > 6 && !strncmp(a, "Result", 6);
+    int pa = opt_payload_ty(a, an, 0), pb = opt_payload_ty(b, bn, 0);
+    const char *first = scalar_ty_name(pa != TY_UNKNOWN ? pa : pb);
+    char *sp;
+    if (is_result) {
+        int ea = opt_payload_ty(a, an, 1), eb = opt_payload_ty(b, bn, 1);
+        sp = opt_spelling(1, first,
+                          scalar_ty_name(ea != TY_UNKNOWN ? ea : eb));
+    } else sp = opt_spelling(0, first, 0);
+    *out_n = strlen(sp);
+    return sp;
+}
 static int child_at(int idx, int k) {
     int c = nodes[idx].child;
     while (c >= 0 && k--) c = nodes[c].next;
@@ -1158,8 +1186,16 @@ static int infer_compute(int idx) {
             return sn ? opt_payload_ty(sn, snn, 0) : TY_UNKNOWN;
         }
         case N_MATCH: {
+            /* first arm with a determined type: a leading [] has
+               no element type, the next array arm pins it */
             int arm = nodes[nd->child].next;
             if (arm < 0) return TY_UNKNOWN;
+            while (nodes[arm].next >= 0) {
+                int b0 = nodes[nodes[arm].child].next;
+                if (!(nodes[b0].kind == N_ARRAY && nodes[b0].child < 0))
+                    break;
+                arm = nodes[arm].next;
+            }
             int pat = nodes[arm].child, body = nodes[pat].next;
             int bound = 0;
             if (nodes[pat].kind == N_CALL) {
@@ -2783,6 +2819,15 @@ static int decl_type_ty(int tnode) {
             return TY_UNKNOWN;
         if (is_ctor_name(nodes[f].s, nodes[f].n, "Option"))
             return nodes[a].next < 0 ? TY_OPTION : TY_UNKNOWN;
+        if (is_ctor_name(nodes[f].s, nodes[f].n, "map")) {
+            /* the one map type there is: string keys, int values */
+            int b = nodes[a].next;
+            if (b < 0 || nodes[b].next >= 0 || nodes[b].kind != N_IDENT ||
+                type_of_name(nodes[a].s, nodes[a].n) != TY_STR ||
+                type_of_name(nodes[b].s, nodes[b].n) != TY_INT)
+                return TY_UNKNOWN;
+            return TY_MAP;
+        }
         if (is_ctor_name(nodes[f].s, nodes[f].n, "Result")) {
             int b = nodes[a].next;
             if (b < 0 || nodes[b].next >= 0 || nodes[b].kind != N_IDENT ||
@@ -3249,8 +3294,50 @@ static const char *expr_type_name_compute(int idx, size_t *out_n) {
         ((nd->n == 1 && nd->s[0] == '=') || is_compound_op(nd->s, nd->n)))
         return expr_type_name(nd->child, out_n);
     if (nd->kind == N_MATCH) {
-        int arm = nodes[nd->child].next;
-        if (arm >= 0) return expr_type_name(nodes[nodes[arm].child].next, out_n);
+        /* the unified arm type, not the first arm's: a leading
+           None must not spell the whole match Option[?] */
+        const char *merged = 0; size_t merged_n = 0;
+        size_t snn = 0;
+        const char *sn = expr_type_name(nd->child, &snn);
+        for (int arm = nodes[nd->child].next; arm >= 0;
+             arm = nodes[arm].next) {
+            /* rebind the pattern name, or Some(v) => Some(v)
+               spells Option[?] and fits any annotation */
+            int pat = nodes[arm].child, bound = 0;
+            if (nodes[pat].kind == N_CALL) {
+                int pf = nodes[pat].child;
+                int bind = pf >= 0 ? nodes[pf].next : -1;
+                if (bind >= 0 && nodes[bind].kind == N_IDENT &&
+                    !(nodes[bind].n == 1 && nodes[bind].s[0] == '_')) {
+                    if (nodes[pf].kind == N_FIELD &&
+                        nodes[nodes[pf].child].kind == N_IDENT) {
+                        int base = nodes[pf].child;
+                        local_add(nodes[bind].s, nodes[bind].n,
+                                  variant_payload(nodes[base].s, nodes[base].n,
+                                                  nodes[pf].s, nodes[pf].n));
+                        bound = 1;
+                    } else if (nodes[pf].kind == N_IDENT &&
+                               (is_ctor_name(nodes[pf].s, nodes[pf].n, "Some") ||
+                                is_ctor_name(nodes[pf].s, nodes[pf].n, "Ok") ||
+                                is_ctor_name(nodes[pf].s, nodes[pf].n, "Err"))) {
+                        int pt = sn ? opt_payload_ty(sn, snn,
+                            is_ctor_name(nodes[pf].s, nodes[pf].n, "Err")
+                                ? 1 : 0) : TY_UNKNOWN;
+                        local_add(nodes[bind].s, nodes[bind].n, pt);
+                        bound = 1;
+                    }
+                }
+            }
+            size_t bn = 0;
+            const char *bt = expr_type_name(nodes[nodes[arm].child].next, &bn);
+            if (bound) locals_truncate(nsyms - 1);
+            int conflict = 0;
+            merged = merge_type_name(merged, merged_n, bt, bn,
+                                     &merged_n, &conflict);
+            if (conflict) break;
+        }
+        *out_n = merged_n;
+        return merged;
     }
     return 0;
 }
@@ -3698,6 +3785,8 @@ static void check_expr(int idx) {
                                 check_die("reserved name", nodes[bind].s, nodes[bind].n);
                             }
                             int pt = en ? opt_payload_ty(en, enn, which) : TY_UNKNOWN;
+                            if (pt == TY_UNKNOWN)
+                                check_die("match binder needs a fully known payload type in", cname, cn);
                             local_add(nodes[bind].s, nodes[bind].n, pt);
                         }
                     }
@@ -3723,15 +3812,25 @@ static void check_expr(int idx) {
                 int bt = infer(body);
                 if (bt == TY_VOID)
                     check_die("match arm cannot be void in", "match", 5);
+                /* [] has no element type of its own: it fits any
+                   array arm, like None fits any Option */
+                int empty_arr = nodes[body].kind == N_ARRAY &&
+                                nodes[body].child < 0;
                 if (arm_ty == TY_UNKNOWN) {
-                    arm_ty = bt;
+                    if (!empty_arr) arm_ty = bt;
                     arm_tn = expr_type_name(body, &arm_tn_n);
-                } else if (bt != TY_UNKNOWN && bt != arm_ty)
+                } else if (!empty_arr && bt != TY_UNKNOWN && bt != arm_ty)
                     check_die("match arms have different types in", "match", 5);
-                else if (bt == TY_STRUCT || bt == TY_ENUM || bt == TY_OPTION || bt == TY_RESULT)
-                    check_same_type_name(body, arm_tn, arm_tn_n,
-                                         "match arms have different types in",
-                                         "match", 5);
+                else if (bt == TY_STRUCT || bt == TY_ENUM || bt == TY_OPTION || bt == TY_RESULT) {
+                    size_t bn = 0;
+                    const char *btn = expr_type_name(body, &bn);
+                    int conflict = 0;
+                    arm_tn = merge_type_name(arm_tn, arm_tn_n, btn, bn,
+                                             &arm_tn_n, &conflict);
+                    if (conflict)
+                        check_die("match arms have different types in",
+                                  btn ? btn : "match", btn ? bn : 5);
+                }
                 locals_truncate(saved);
             }
             check_node = idx;
