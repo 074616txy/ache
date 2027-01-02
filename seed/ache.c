@@ -341,6 +341,45 @@ static NodeCache *cache_at(int idx) {
     }
     return &node_cache[idx];
 }
+/* Operator ids, append-only, mirroring op_id in the .ache
+   parsers: 1 * 2 / 3 % 4 + 5 - 6 << 7 >> 8 .. 9 < 10 >
+   11 <= 12 >= 13 == 14 != 15 & 16 ^ 17 | 18 && 19 ||
+   20 = 21 += 22 -= 23 *= 24 /= 25 %= 26 &= 27 |= 28 ^=
+   29 <<= 30 >>=. Stored in a bin node's flag in memory only;
+   pack writes 0 and load re-derives it from the spelling. */
+static int op_id_of(const char *s, size_t n) {
+    if (n == 1) {
+        switch (s[0]) {
+        case '*': return 1; case '/': return 2; case '%': return 3;
+        case '+': return 4; case '-': return 5; case '<': return 9;
+        case '>': return 10; case '=': return 20; case '&': return 15;
+        case '^': return 16; case '|': return 17;
+        default: return 0;
+        }
+    }
+    if (n == 2) {
+        if (s[1] == '=') {
+            switch (s[0]) {
+            case '<': return 11; case '>': return 12; case '=': return 13;
+            case '!': return 14; case '+': return 21; case '-': return 22;
+            case '*': return 23; case '/': return 24; case '%': return 25;
+            case '&': return 26; case '|': return 27; case '^': return 28;
+            default: return 0;
+            }
+        }
+        if (s[0] == '<' && s[1] == '<') return 6;
+        if (s[0] == '>' && s[1] == '>') return 7;
+        if (s[0] == '.' && s[1] == '.') return 8;
+        if (s[0] == '&' && s[1] == '&') return 18;
+        if (s[0] == '|' && s[1] == '|') return 19;
+        return 0;
+    }
+    if (n == 3 && s[2] == '=') {
+        if (s[0] == '<' && s[1] == '<') return 29;
+        if (s[0] == '>' && s[1] == '>') return 30;
+    }
+    return 0;
+}
 static int tp;
 static int new_node(int kind, const char *s, size_t n) {
     if (nnodes == nodes_cap) { nodes_cap = nodes_cap*2 + 256; nodes = realloc(nodes, nodes_cap*sizeof(Node)); }
@@ -354,7 +393,8 @@ static int new_node(int kind, const char *s, size_t n) {
     int at = tp > 0 ? tp - 1 : tp;
     int line = toks && at < ntoks ? toks[at].line : 0;
     int col = toks && at < ntoks ? toks[at].col : 0;
-    nodes[nnodes] = (Node){kind, -1, -1, -1, 0, line, col, s, n};
+    nodes[nnodes] = (Node){kind, -1, -1, -1,
+        kind == N_BIN ? op_id_of(s, n) : 0, line, col, s, n};
     /* Node indices are never reused in one process (one command,
        append-only arena), but if the arena were ever reset, a
        recycled index must not inherit the old node's cache. */
@@ -7545,7 +7585,9 @@ static void write_ast(Bytes *b, int idx) {
     Node *nd = &nodes[idx];
     unsigned char kind = (unsigned char)nd->kind;
     bput(b, &kind, 1);
-    bvarint(b, (uint64_t)nd->flag);
+    /* A bin flag is the in-memory operator id; it is not
+       stored, load re-derives it from the spelling. */
+    bvarint(b, nd->kind == N_BIN ? 0 : (uint64_t)nd->flag);
     bvarint(b, (uint64_t)nd->line);
     bvarint(b, (uint64_t)nd->col);
     bvarint(b, nd->n ? (uint64_t)intern(nd->s, nd->n) : 0);

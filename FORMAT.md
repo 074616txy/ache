@@ -23,7 +23,9 @@ Section types:
 - `1` AST: preorder nodes. Each node is kind u8, flag varint, line varint, col varint, text_id varint
   (0 = none, else string index + 1), child_count varint, children.
   The root is a program node and no other node is; flag is 0 or
-  1, and 1 only on a `let` (the mut bit); line and col are
+  1, and 1 only on a `let` (the mut bit); a bin node's
+  in-memory operator id is not stored and is re-derived
+  from its spelling on load; line and col are
   1-based and fit in a
   signed 32-bit int; text is present exactly on the kinds that
   carry a token (names, operators, literals) and absent on

@@ -2355,6 +2355,7 @@ int64_t ache_u_parse_primary();
 int64_t ache_u_parse_postfix();
 int64_t ache_u_parse_unary();
 bool ache_u_is_bin_op(int64_t, const char*);
+int64_t ache_u_op_id(const char*);
 int64_t ache_u_parse_level(int64_t);
 int64_t ache_u_parse_expr();
 int64_t ache_u_parse_type_node();
@@ -3344,6 +3345,114 @@ return (strcmp(ache_v_op, "&&") == 0);
 }
 return (strcmp(ache_v_op, "||") == 0);
 }
+int64_t ache_u_op_id(__attribute__((unused)) const char* ache_v_op) {
+int64_t ache_v_n = ache_str_len(ache_v_op); (void)ache_v_n;
+if ((ache_v_n == 1LL)) {
+int64_t ache_v_c = ache_byte_at(ache_v_op, 0LL); (void)ache_v_c;
+if ((ache_v_c == 43LL)) {
+return 4LL;
+}
+if ((ache_v_c == 45LL)) {
+return 5LL;
+}
+if ((ache_v_c == 42LL)) {
+return 1LL;
+}
+if ((ache_v_c == 47LL)) {
+return 2LL;
+}
+if ((ache_v_c == 37LL)) {
+return 3LL;
+}
+if ((ache_v_c == 60LL)) {
+return 9LL;
+}
+if ((ache_v_c == 62LL)) {
+return 10LL;
+}
+if ((ache_v_c == 61LL)) {
+return 20LL;
+}
+if ((ache_v_c == 38LL)) {
+return 15LL;
+}
+if ((ache_v_c == 124LL)) {
+return 17LL;
+}
+if ((ache_v_c == 94LL)) {
+return 16LL;
+}
+return 0LL;
+}
+if ((ache_v_n == 2LL)) {
+int64_t ache_v_c = ache_byte_at(ache_v_op, 0LL); (void)ache_v_c;
+int64_t ache_v_d = ache_byte_at(ache_v_op, 1LL); (void)ache_v_d;
+if ((ache_v_d == 61LL)) {
+if ((ache_v_c == 61LL)) {
+return 13LL;
+}
+if ((ache_v_c == 33LL)) {
+return 14LL;
+}
+if ((ache_v_c == 60LL)) {
+return 11LL;
+}
+if ((ache_v_c == 62LL)) {
+return 12LL;
+}
+if ((ache_v_c == 43LL)) {
+return 21LL;
+}
+if ((ache_v_c == 45LL)) {
+return 22LL;
+}
+if ((ache_v_c == 42LL)) {
+return 23LL;
+}
+if ((ache_v_c == 47LL)) {
+return 24LL;
+}
+if ((ache_v_c == 37LL)) {
+return 25LL;
+}
+if ((ache_v_c == 38LL)) {
+return 26LL;
+}
+if ((ache_v_c == 124LL)) {
+return 27LL;
+}
+if ((ache_v_c == 94LL)) {
+return 28LL;
+}
+return 0LL;
+}
+if (((ache_v_c == 60LL) && (ache_v_d == 60LL))) {
+return 6LL;
+}
+if (((ache_v_c == 62LL) && (ache_v_d == 62LL))) {
+return 7LL;
+}
+if (((ache_v_c == 38LL) && (ache_v_d == 38LL))) {
+return 18LL;
+}
+if (((ache_v_c == 124LL) && (ache_v_d == 124LL))) {
+return 19LL;
+}
+if (((ache_v_c == 46LL) && (ache_v_d == 46LL))) {
+return 8LL;
+}
+return 0LL;
+}
+if (((ache_v_n == 3LL) && (ache_byte_at(ache_v_op, 2LL) == 61LL))) {
+if (((ache_byte_at(ache_v_op, 0LL) == 60LL) && (ache_byte_at(ache_v_op, 1LL) == 60LL))) {
+return 29LL;
+}
+if (((ache_byte_at(ache_v_op, 0LL) == 62LL) && (ache_byte_at(ache_v_op, 1LL) == 62LL))) {
+return 30LL;
+}
+}
+return 0LL;
+}
 int64_t ache_u_parse_level(__attribute__((unused)) int64_t ache_v_level) {
 if ((ache_v_level < 0LL)) {
 return ache_u_parse_unary();
@@ -3353,6 +3462,7 @@ while (((strcmp(ache_u_cur_kind(), "OP") == 0) && ({ int64_t _a0 = ache_v_level;
 const char* ache_v_op = ache_u_cur_text(); (void)ache_v_op;
 (void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
 int64_t ache_v_node = ache_u_new_node("bin", ache_v_op); (void)ache_v_node;
+(void)(({ AcheArray* _a = ache_v_nflag; int64_t _i = ache_v_node; int64_t _v = (int64_t)(uintptr_t)(ache_u_op_id(ache_v_op)); ache_arr_set(_a, _i, _v); _v; }));
 (void)(ache_u_add_child(ache_v_node, ache_v_e));
 (void)(({ int64_t _a0 = ache_v_node; int64_t _a1 = ache_u_parse_level(((int64_t)((uint64_t)(ache_v_level) - (uint64_t)(1LL)))); ache_u_add_child(_a0, _a1); }));
 (void)((ache_v_e = ache_v_node));
@@ -3366,6 +3476,7 @@ if (((((((((((ache_u_is_op("=") || ache_u_is_op("+=")) || ache_u_is_op("-=")) ||
 const char* ache_v_op = ache_u_cur_text(); (void)ache_v_op;
 (void)(({ int64_t _v = ache_v_tp; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_tp = _v; _v; }));
 int64_t ache_v_node = ache_u_new_node("bin", ache_v_op); (void)ache_v_node;
+(void)(({ AcheArray* _a = ache_v_nflag; int64_t _i = ache_v_node; int64_t _v = (int64_t)(uintptr_t)(ache_u_op_id(ache_v_op)); ache_arr_set(_a, _i, _v); _v; }));
 (void)(ache_u_add_child(ache_v_node, ache_v_e));
 (void)(({ int64_t _a0 = ache_v_node; int64_t _a1 = ache_u_parse_expr(); ache_u_add_child(_a0, _a1); }));
 (void)(({ int64_t _v = ache_v_parse_depth; _v = (int64_t)((uint64_t)(_v) - (uint64_t)(1LL)); ache_v_parse_depth = _v; _v; }));

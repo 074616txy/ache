@@ -680,6 +680,7 @@ fn parse_level(level: int) -> int {
         let op = cur_text()
         tp += 1
         let node = new_node("bin", op)
+        nflag[node] = op_id(op)
         add_child(node, e)
         add_child(node, parse_level(level - 1))
         e = node
@@ -696,6 +697,7 @@ fn parse_expr() -> int {
         let op = cur_text()
         tp += 1
         let node = new_node("bin", op)
+        nflag[node] = op_id(op)
         add_child(node, e)
         add_child(node, parse_expr())
         parse_depth -= 1
@@ -5891,7 +5893,7 @@ fn op_base(oid: int) -> string {
 
 fn gen_bin(idx: int, lt: string, rt: string) {
     let op = ntext[idx]
-    let oid = op_id(op)
+    let oid = nflag[idx]
     let a = nchild[idx]
     let b = nnext[a]
     if oid == 8 {
