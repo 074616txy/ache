@@ -298,90 +298,122 @@ fn sorted_join(names: [string]) -> string {
 
 
 // Member names declared inside a struct/enum/trait/impl
-// body: indented method declarations, struct fields
-// (name:) and enum variants (Name, Name(...) or Name,).
-// The renamer prefixes top-level names but never a member
-// after '.', so a member spelled like a top-level name in
-// the same chunk would be prefixed at its declaration and
-// left alone at call sites. Refuse that collision, like
-// the local/parameter shadow refusal below.
+// body: method declarations (fn, async fn, pub fn), struct
+// fields (name:) and enum variants (Name, Name(...) or
+// Name,). The renamer prefixes top-level names but never a
+// member after '.', so a member spelled like a top-level
+// name in the same chunk would be prefixed at its
+// declaration and left alone at call sites. Refuse that
+// collision, like the local/parameter shadow refusal below.
+// This is a token scan, not a line scan: a one-line body
+// (struct S { show: int }, impl S { pub fn show(..) .. })
+// declares members too. Only depth-1 positions where a
+// member declaration can start count, so calls and field
+// types inside the body are not mistaken for members, and
+// braces in strings or comments open nothing.
 fn member_names(text: string) -> map[string, int] {
     let n = len(text)
     let mut set = map_new()
     let mut depth = 0
+    let mut paren = 0
+    let mut bracket = 0
+    let mut pending = false
     let mut in_member = false
+    let mut expect = false
+    let mut prev_fn = false
     let mut i = 0
     while i < n {
-        let e = line_end(text, i)
-        let mut j = i
-        while j < e && (byte_at(text, j) == 32 ||
-            byte_at(text, j) == 9) {
-            j += 1
-        }
-        if depth == 0 && (starts_at(text, j, "struct ") ||
-            starts_at(text, j, "enum ") ||
-            starts_at(text, j, "trait ") ||
-            starts_at(text, j, "impl ") ||
-            starts_at(text, j, "pub struct ") ||
-            starts_at(text, j, "pub enum ") ||
-            starts_at(text, j, "pub trait ")) {
-            in_member = true
-        }
-        if in_member && depth >= 1 && j > i && j < e &&
-            is_ident_start(byte_at(text, j)) {
+        let c = byte_at(text, i)
+        if c == 47 && i + 1 < n && byte_at(text, i + 1) == 47 {
+            i = line_end(text, i)
+        } else if c == 34 {
+            i += 1
+            while i < n && byte_at(text, i) != 34 {
+                if byte_at(text, i) == 92 {
+                    i += 1
+                }
+                i += 1
+            }
+            i += 1
+            prev_fn = false
+        } else if is_ident_start(c) {
+            let mut j = i
+            while j < n && is_ident_char(byte_at(text, j)) {
+                j += 1
+            }
+            let word = slice(text, i, j)
             let mut k = j
-            if starts_at(text, j, "async fn ") {
-                k = j + 9
-            } else if starts_at(text, j, "fn ") {
-                k = j + 3
+            while k < n && is_space_byte(byte_at(text, k)) {
+                k += 1
             }
-            if k < e && is_ident_start(byte_at(text, k)) {
-                let mut m = k
-                while m < e && is_ident_char(byte_at(text, m)) {
-                    m += 1
-                }
-                let name = slice(text, k, m)
-                if k != j {
-                    map_set(set, name, 1)
-                } else if m < e && (byte_at(text, m) == 58 ||
-                    byte_at(text, m) == 40 ||
-                    byte_at(text, m) == 44) {
-                    map_set(set, name, 1)
-                }
+            let mut nc = -1
+            if k < n {
+                nc = byte_at(text, k)
             }
-        }
-        // Count braces in code only: a brace inside a
-        // string or comment must not open or close the
-        // member body early (or keep it open forever).
-        let mut b = i
-        while b < e {
-            let c = byte_at(text, b)
-            if c == 47 && b + 1 < e &&
-                byte_at(text, b + 1) == 47 {
-                b = e
-            } else if c == 34 {
-                b += 1
-                while b < e && byte_at(text, b) != 34 {
-                    if byte_at(text, b) == 92 {
-                        b += 1
+            if depth == 0 && (word == "struct" ||
+                word == "enum" || word == "trait" ||
+                word == "impl") {
+                pending = true
+            } else if in_member && depth == 1 &&
+                    paren == 0 && bracket == 0 && expect {
+                if prev_fn {
+                    map_set(set, word, 1)
+                    expect = false
+                } else if word == "pub" || word == "async" ||
+                        word == "fn" {
+                    // Declaration prefixes: the member name
+                    // still follows.
+                } else {
+                    if nc == 58 || nc == 40 || nc == 44 ||
+                            nc == 125 {
+                        map_set(set, word, 1)
                     }
-                    b += 1
+                    expect = false
                 }
-                b += 1
-            } else {
-                if c == 123 {
-                    depth += 1
-                } else if c == 125 {
-                    depth -= 1
-                    if depth <= 0 {
-                        depth = 0
-                        in_member = false
-                    }
-                }
-                b += 1
             }
+            prev_fn = word == "fn"
+            i = j
+        } else {
+            if c == 123 {
+                depth += 1
+                if pending && depth == 1 {
+                    in_member = true
+                    pending = false
+                    expect = true
+                }
+            } else if c == 125 {
+                depth -= 1
+                if depth <= 0 {
+                    depth = 0
+                    in_member = false
+                    pending = false
+                    expect = false
+                } else if in_member && depth == 1 {
+                    expect = true
+                }
+            } else if c == 40 {
+                paren += 1
+            } else if c == 41 {
+                paren -= 1
+                if paren < 0 {
+                    paren = 0
+                }
+            } else if c == 91 {
+                bracket += 1
+            } else if c == 93 {
+                bracket -= 1
+                if bracket < 0 {
+                    bracket = 0
+                }
+            } else if (c == 44 || c == 59) && in_member &&
+                    depth == 1 && paren == 0 && bracket == 0 {
+                expect = true
+            }
+            if !is_space_byte(c) {
+                prev_fn = false
+            }
+            i += 1
         }
-        i = e + 1
     }
     return set
 }
