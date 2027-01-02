@@ -158,6 +158,172 @@ def main():
         assert want_code in codes, (want_code, r)
     print("PASS go refusal diagnostics")
 
+    # Go regression programs: each pins a class of silent
+    # mistranslation (init never called, scope leaks, byte
+    # width, evaluation order, range snapshot, printf
+    # rounding, string edge cases) to its Go output.
+    go_regressions = [
+        ("init-scope-order",
+         "package main\nimport \"fmt\"\n"
+         "func init() { fmt.Println(\"init1\") }\n"
+         "func init() { fmt.Println(\"init2\") }\n"
+         "func f() int { fmt.Println(\"f\"); return 1 }\n"
+         "func idx() int { fmt.Println(\"idx\"); return 0 }\n"
+         "func val() int { fmt.Println(\"val\"); return 9 }\n"
+         "type R struct { W int; H int }\n"
+         "var xs = []int{1, 2}\n"
+         "func grow() { xs = append(xs, 9) }\n"
+         "func main() {\n"
+         " x := 1\n"
+         " if x := 2; x > 0 { fmt.Println(x) }\n"
+         " fmt.Println(x)\n"
+         " for i := 0; i < 1; i++ { fmt.Println(i) }\n"
+         " i := 99\n"
+         " { x := 3; fmt.Println(x) }\n"
+         " fmt.Println(x, i)\n"
+         " _ = f()\n"
+         " _, y := f(), 2\n"
+         " fmt.Println(y)\n"
+         " a := 1; b := 2\n"
+         " { a, b := b, a; fmt.Println(a, b) }\n"
+         " fmt.Println(a, b)\n"
+         " ys := []int{1}\n"
+         " ys[idx()] = val()\n"
+         " ys[idx()] += 10\n"
+         " fmt.Println(ys[0])\n"
+         " r := R{H: val(), W: f()}\n"
+         " fmt.Println(r.W, r.H)\n"
+         " for _, v := range xs { grow(); fmt.Println(v) }\n"
+         " fmt.Println(len(xs))\n"
+         " last := 0\n"
+         " for _, last = range xs { }\n"
+         " fmt.Println(last)\n"
+         " for i, r := range \"a\\u00e9 b\" {\n"
+         "  fmt.Println(i, r)\n }\n"
+         "}\n",
+         "init1\ninit2\n2\n1\n0\n3\n1 99\nf\nf\n2\n2 1\n1 2\n"
+         "idx\nval\nidx\n19\nval\nf\n1 9\n1\n2\n4\n9\n"
+         "0 97\n1 233\n3 32\n4 98\n"),
+        ("byte-printf-strings",
+         "package main\n"
+         "import (\"fmt\"; \"strings\")\n"
+         "func capv() int { fmt.Println(\"cap\"); return 5 }\n"
+         "func main() {\n"
+         " var b byte = 200\n"
+         " b += 100\n"
+         " n := 300\n"
+         " var r rune = 2147483647\n"
+         " r++\n"
+         " fmt.Println(b, byte(n), r)\n"
+         " fmt.Println(int(1234567.0), int(1e18), int(-0.5))\n"
+         " x := 7.0; x /= 2.0\n"
+         " y := -9223372036854775807 - 1\n"
+         " fmt.Println(x, y%-1, y/-1)\n"
+         " made := make([]int, 2, capv())\n"
+         " fmt.Println(len(made))\n"
+         " print := 1; print_v := 2\n"
+         " fmt.Println(print + print_v)\n"
+         " fmt.Println(len(strings.Split(\"\", \",\")),\n"
+         "  len(strings.Split(\"abc\", \"\")))\n"
+         " fmt.Println(strings.ReplaceAll(\"aaa\", \"\", \"-\"),\n"
+         "  strings.Replace(\"aaa\", \"\", \"-\", 2))\n"
+         " fmt.Println(len(strings.TrimSpace(\n"
+         "  \"\\u00a0hi\\u2003\")),\n"
+         "  len(strings.Fields(\"a\\u00a0b\\u3000c\")))\n"
+         " s := \"\\xff\\x80A\"\n"
+         " fmt.Println(len(s), s[0], s[1], s[2])\n"
+         " fmt.Printf(\"%.2f %.2f %.0f %.0f %.20f %.1f\\n\",\n"
+         "  2.675, 0.125, 2.5, 3.5, 0.1, 1.15)\n"
+         " fmt.Printf(\"%q\\n\", \"a\\tb\\x01c\")\n"
+         "}\n",
+         "44 44 -2147483648\n"
+         "1234567 1000000000000000000 0\n"
+         "3.5 0 -9223372036854775808\n"
+         "cap\n2\n3\n1 3\n-a-a-a- -a-aa\n2 3\n3 255 128 65\n"
+         "2.67 0.12 2 4 0.10000000000000000555 1.1\n"
+         "\"a\\tb\\x01c\"\n"),
+        ("builder-bytes-map",
+         "package main\n"
+         "import (\"fmt\"; \"strings\"; \"sort\"; \"math\")\n"
+         "func key() string { fmt.Println(\"key\"); return \"a\" }\n"
+         "func main() {\n"
+         " var b strings.Builder\n"
+         " b.WriteString(\"hi\")\n"
+         " b.WriteByte(33)\n"
+         " b.WriteRune(233)\n"
+         " fmt.Println(b.String(), b.Len())\n"
+         " bs := []byte(\"abc\")\n"
+         " bs[0] = 122\n"
+         " fmt.Println(string(bs), len(bs))\n"
+         " rs := []rune(\"a\\u00e9\")\n"
+         " fmt.Println(len(rs), rs[1], string(rs))\n"
+         " xs := []int{3, 1, 2}\n"
+         " sort.Ints(xs)\n"
+         " fmt.Println(xs[0], xs[2], math.Abs(-2),\n"
+         "  math.Max(1, 2.5))\n"
+         " m := map[string]int{\"a\": 5}\n"
+         " v, ok := m[key()]\n"
+         " fmt.Println(v, ok)\n"
+         " delete(m, \"a\")\n"
+         " fmt.Println(len(m), m[\"a\"])\n"
+         "}\n",
+         "hi!\u00e9 5\nzbc 3\n2 233 a\u00e9\n1 3 2 2.5\n"
+         "key\n5 true\n0 0\n"),
+    ]
+    for name, src, want_out in go_regressions:
+        conv = tool("convert_library",
+                    {"language": "go", "code": src,
+                     "name": name})
+        assert conv["ok"], (name, conv)
+        assert conv["check"]["ok"], (name, conv)
+        ran = tool("run_ache", {"code": conv["ache_code"]})
+        assert ran["rc"] == 0 and ran["stdout"] == want_out, \
+            (name, ran)
+        print("PASS go regression %s" % name)
+
+    # Go refusals for the same classes: fake/unused imports,
+    # printf precision, constant overflow, explicit init,
+    # hoist reordering, ranging over a slice being appended.
+    go_bad2 = [
+        ("package main\nimport \"example.com/fmt\"\n"
+         "func main() { fmt.Println(1) }\n",
+         "unsupported-import"),
+        ("package main\nimport (\"fmt\"; \"strings\")\n"
+         "func main() { fmt.Println(1) }\n", "unused-import"),
+        ("package main\nimport \"fmt\"\n"
+         "func main() { fmt.Printf(\"%.3g\\n\", 123456.0) }\n",
+         "unsupported"),
+        ("package main\nimport \"fmt\"\n"
+         "func main() { fmt.Printf(\"%.5d\\n\", 3) }\n",
+         "unsupported"),
+        ("package main\nimport \"fmt\"\n"
+         "func main() { fmt.Println(byte(300)) }\n",
+         "const-overflow"),
+        ("package main\nfunc init() {}\n"
+         "func main() { init() }\n", "unsupported"),
+        ("package main\nimport \"fmt\"\n"
+         "func f() int { return 1 }\n"
+         "func main() {\n"
+         " fmt.Println(f() + len(make([]int, 2))) }\n",
+         "evaluation-order"),
+        ("package main\nimport \"fmt\"\n"
+         "func main() {\n"
+         " xs := []int{1}\n"
+         " for _, x := range xs {\n"
+         "  xs = append(xs, 2); fmt.Println(x) } }\n",
+         "unsupported"),
+        ("package main\nfunc main() { fmt.Println(1) }\n",
+         "unsupported-import"),
+    ]
+    for code, want_code in go_bad2:
+        r = tool("convert_library",
+                 {"language": "go", "code": code})
+        assert not r["ok"], r
+        codes = [d["code"] for d in r["diagnostics"]]
+        assert want_code in codes, (want_code, r)
+    print("PASS go regression refusals")
+
+
     # Rust samples: convert + run against pinned expected
     # output. No rustc is assumed; differential_test must then
     # report runtime-unavailable instead of faking a pass.

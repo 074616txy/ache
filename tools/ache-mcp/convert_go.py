@@ -10,6 +10,9 @@ so unlike Python/JavaScript there is no type inference guessing:
 declared types drive emission, and anything outside the supported
 subset (goroutines, channels, interfaces, generics, pointers,
 reflection, multiple return values, ...) is refused by name.
+Two runtime guards remain where Ache has no equivalent:
+strings.ToUpper/ToLower and %q on non-ASCII input exit(2)
+instead of silently applying ASCII-only rules.
 """
 
 import re
@@ -35,8 +38,12 @@ RESERVED = {
 RESERVED |= {"remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "eprint", "map_remove", "last_index_of", "index_of_from", "count", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "is_hex_digit", "is_nan", "is_inf", "is_finite", "map_get_or", "to_int", "to_float", "parse_int_or", "parse_float_or", "round", "trunc", "strip_prefix", "strip_suffix", "split_once", "rsplit_once", "trim_chars", "pad_left", "pad_right", "trim_start", "trim_end", "lines", "env_get", "env_has", "env_set", "env_unset", "cwd", "chdir", "pid", "append_file", "read_line", "read_stdin", "write_bytes", "make_executable", "now_ms", "monotonic_ms", "sleep_ms", "gcd", "lcm", "clamp", "signum", "pow_int", "capitalize", "is_alnum", "list_dir", "path_join", "path_dir", "path_base", "path_ext", "path_stem", "to_bytes", "from_bytes", "file_exists", "is_dir", "is_file", "file_size", "file_readable", "mkdir", "mkdir_all", "remove_file", "rename_file", "copy_file", "copy", "map_values", "read_bytes", "remove_dir", "map", "Option", "Result", "Ok", "Err", "void", "never", "array", "and", "or", "not"}
 SUPPORTED_IMPORTS = {"fmt", "strings", "strconv", "sort", "math"}
 SCALARS = {"int": "int", "int64": "int", "float64": "float",
-           "bool": "bool", "string": "string", "byte": "int",
-           "rune": "int"}
+           "bool": "bool", "string": "string", "byte": "byte",
+           "rune": "rune"}
+# Integer types Ache stores in its int64. byte/rune keep their
+# Go width in the converter's type system so arithmetic and
+# conversions wrap exactly as Go does.
+INTLIKE = ("int", "byte", "rune")
 # Go integer types whose width Ache (int64) cannot reproduce.
 NARROW_INTS = {"int8", "int16", "int32", "uint", "uint8", "uint16",
                "uint32", "uint64", "uintptr", "float32",
@@ -59,9 +66,26 @@ class Refuse(Exception):
 
 
 def ache_str(s):
+    r"""Ache expression for a decoded Go string.
+
+    Byte escapes (\xNN, \NNN) are stored during decoding as
+    lone surrogates U+DC80..U+DCFF (surrogateescape style) so
+    they stay distinct from the same code point written as a
+    Unicode escape: "\xff" is the single byte 0xFF, "\u00ff"
+    is U+00FF encoded in UTF-8 as two bytes. A raw U+00FF in
+    the emitted source would be written back out as UTF-8 and
+    silently expand, so byte-escape bytes are emitted as
+    chr(N) pieces joined to the literal parts.
+    """
+    parts = []
     out = []
     for ch in s:
-        if ch == '"':
+        o = ord(ch)
+        if 0xDC80 <= o <= 0xDCFF:
+            parts.append('"' + "".join(out) + '"')
+            out = []
+            parts.append("chr(%d)" % (o - 0xDC00))
+        elif ch == '"':
             out.append('\\"')
         elif ch == "\\":
             out.append("\\\\")
@@ -76,7 +100,11 @@ def ache_str(s):
             # UTF-8 bytes; only NUL is unrepresentable (refused
             # at the literal site). Ache has no \x escape.
             out.append(ch)
-    return '"' + "".join(out) + '"'
+    parts.append('"' + "".join(out) + '"')
+    parts = [x for x in parts if x != '""'] or ['""']
+    if len(parts) == 1:
+        return parts[0]
+    return "(" + " + ".join(parts) + ")"
 
 
 
@@ -125,7 +153,14 @@ def _decode_go_string(src, i, line, diags):
                 out.append(simple[e])
                 i += 1
             elif e == "x":
-                out.append(chr(int(src[i + 1:i + 3], 16)))
+                try:
+                    b = int(src[i + 1:i + 3], 16)
+                except ValueError:
+                    diags.append(Diag(line, "syntax",
+                                      "bad \\x escape"))
+                    b = 0
+                out.append(chr(0xDC00 + b) if b >= 128
+                           else chr(b))
                 i += 3
             elif e == "u":
                 out.append(chr(int(src[i + 1:i + 5], 16)))
@@ -134,7 +169,14 @@ def _decode_go_string(src, i, line, diags):
                 out.append(chr(int(src[i + 1:i + 9], 16)))
                 i += 9
             elif e in "01234567":
-                out.append(chr(int(src[i:i + 3], 8)))
+                b = int(src[i:i + 3], 8)
+                if b > 255:
+                    diags.append(Diag(line, "syntax",
+                                      "octal escape out of "
+                                      "range"))
+                    b = 255
+                out.append(chr(0xDC00 + b) if b >= 128
+                           else chr(b))
                 i += 3
             else:
                 diags.append(Diag(line, "syntax",
@@ -160,7 +202,16 @@ def _decode_rune(src, i, line, diags):
             j += 1
         text, _ = _decode_go_string('"' + src[i:j] + '"', 0, line,
                                     diags)
-        return (ord(text[0]) if text else 0), j + 1
+        if not text:
+            return 0, j + 1
+        if len(text) != 1:
+            diags.append(Diag(line, "syntax",
+                              "rune literal holds more than "
+                              "one character"))
+        o = ord(text[0])
+        if 0xDC80 <= o <= 0xDCFF:
+            o -= 0xDC00
+        return o, j + 1
     ch = src[i]
     j = i + 1
     if j < len(src) and src[j] == "'":
@@ -429,11 +480,12 @@ class Parser:
             self.next()
             results = []
             while not self.at(")"):
-                # named result: name type
-                save = self.i
                 if (self.peek().kind == "id"
                         and self.peek(1).kind == "id"):
-                    self.next()  # name, dropped
+                    self.fail(t, "unsupported",
+                              "named result parameters are "
+                              "not converted; declare a "
+                              "variable and return it")
                 results.append(self.parse_type())
                 if not self.accept(","):
                     break
@@ -825,12 +877,18 @@ class Parser:
             self.expect(")")
             return e
         if t.val == "[":
-            # []T{...} composite or conversion
+            # []T{...} composite or []byte(s) conversion
             ty = self.parse_type()
             if self.at("{"):
                 elems = self.parse_composite_body()
                 return node("composite", t.line, type=ty,
                             elems=elems)
+            if ty in ("[]byte", "[]rune") and self.at("("):
+                self.next()
+                arg = self.parse_expr()
+                self.expect(")")
+                return node("convslice", t.line, type=ty,
+                            arg=arg)
             self.fail(t, "unsupported",
                       "slice conversion is not converted")
         if t.val == "map":
@@ -991,32 +1049,6 @@ HELPERS = {
         "}",
         "",
     ],
-    "go_replace_n": [
-        "fn go_replace_n(s: string, old: string, new: string, "
-        "n: int) -> string {",
-        "    if n < 0 { return replace(s, old, new) }",
-        "    if old == \"\" { return s }",
-        "    let mut out = \"\"",
-        "    let mut rest = s",
-        "    let mut done = 0",
-        "    while done < n {",
-        "        let at = index_of(rest, old)",
-        "        if at < 0 { return out + rest }",
-        "        out = out + slice(rest, 0, at) + new",
-        "        rest = slice(rest, at + len(old), len(rest))",
-        "        done += 1",
-        "    }",
-        "    return out + rest",
-        "}",
-        "",
-    ],
-    "go_trunc": [
-        "fn go_trunc(x: float) -> int {",
-        "    if x >= 0.0 { return int_of_float(floor(x)) }",
-        "    return int_of_float(ceil(x))",
-        "}",
-        "",
-    ],
     "go_div": [
         "fn go_div(a: int, b: int) -> int {",
         "    if a == 0 - 9223372036854775807 - 1 && b == 0 - 1 {",
@@ -1077,74 +1109,423 @@ HELPERS = {
         "}",
         "",
     ],
-    "go_quote": [
-        "fn go_quote(s: string) -> string {",
-        "    let mut out = \"\\\"\"",
+    "go_bytes_str": [
+        "fn go_bytes_str(xs: [int]) -> string {",
+        "    let mut out = \"\"",
         "    let mut i = 0",
-        "    while i < len(s) {",
-        "        let c = byte_at(s, i)",
-        "        if c == 34 { out = out + \"\\\\\\\"\" }",
-        "        else {",
-        "            if c == 92 { out = out + \"\\\\\\\\\" }",
-        "            else {",
-        "                if c == 10 { out = out + \"\\\\n\" }",
-        "                else {",
-        "                    if c == 9 { out = out + \"\\\\t\" }",
-        "                    else {",
-        "                        if c == 13 {",
-        "                            out = out + \"\\\\r\"",
-        "                        } else {",
-        "                            out = out + chr(c)",
-        "                        }",
-        "                    }",
-        "                }",
-        "            }",
-        "        }",
+        "    while i < len(xs) {",
+        "        if xs[i] == 0 { exit(2) }",
+        "        out = out + chr(xs[i])",
         "        i += 1",
-        "    }",
-        "    return out + \"\\\"\"",
-        "}",
-        "",
-    ],
-    "go_fixed": [
-        "fn go_fixed(x: float, places: int) -> string {",
-        "    if is_nan(x) { return \"NaN\" }",
-        "    if is_inf(x) {",
-        "        if x > 0.0 { return \"+Inf\" }",
-        "        return \"-Inf\"",
-        "    }",
-        "    let mut sign = \"\"",
-        "    let mut v = x",
-        "    if v < 0.0 { sign = \"-\"; v = 0.0 - v }",
-        "    let mut scale = 1.0",
-        "    let mut i = 0",
-        "    while i < places { scale = scale * 10.0; i += 1 }",
-        "    let scaled = floor(v * scale + 0.5)",
-        "    let whole = floor(scaled / scale)",
-        "    let mut frac = scaled - whole * scale",
-        "    let mut out = sign + go_ftoa(whole)",
-        "    if places > 0 {",
-        "        out = out + \".\"",
-        "        let mut div = scale / 10.0",
-        "        while div >= 1.0 {",
-        "            let digit = floor(frac / div)",
-        "            out = out + go_ftoa(digit)",
-        "            frac = frac - digit * div",
-        "            div = div / 10.0",
-        "        }",
         "    }",
         "    return out",
         "}",
         "",
     ],
+    "go_runes_str": [
+        "fn go_runes_str(xs: [int]) -> string {",
+        "    let mut out = \"\"",
+        "    let mut i = 0",
+        "    while i < len(xs) {",
+        "        out = out + go_rune_str(xs[i])",
+        "        i += 1",
+        "    }",
+        "    return out",
+        "}",
+        "",
+    ],
+    "go_decode_rune": [
+        "fn go_decode_rune(s: string, i: int) -> int {",
+        "    let n = go_rune_len(s, i)",
+        "    if n == 1 {",
+        "        if byte_at(s, i) < 128 { return byte_at(s, i) }",
+        "        return 65533",
+        "    }",
+        "    if n == 2 { return (byte_at(s, i) - 192) * 64 + byte_at(s, i + 1) - 128 }",
+        "    if n == 3 { return (byte_at(s, i) - 224) * 4096 + (byte_at(s, i + 1) - 128) * 64 + byte_at(s, i + 2) - 128 }",
+        "    return (byte_at(s, i) - 240) * 262144 + (byte_at(s, i + 1) - 128) * 4096 + (byte_at(s, i + 2) - 128) * 64 + byte_at(s, i + 3) - 128",
+        "}",
+        "",
+    ],
+    "go_compare": [
+        "fn go_compare(a: string, b: string) -> int {",
+        "    let c = go_strcmp(a, b)",
+        "    if c < 0 { return 0 - 1 }",
+        "    if c > 0 { return 1 }",
+        "    return 0",
+        "}",
+        "",
+    ],
+    "go_mod": [
+        'fn go_mod(a: int, b: int) -> int {',
+        '    if a == 0 - 9223372036854775807 - 1 && b == 0 - 1 {',
+        '        return 0',
+        '    }',
+        '    return a % b',
+        '}',
+        '',
+    ],
+    # Byte length of the UTF-8 rune at s[i], matching
+    # Go utf8.DecodeRuneInString (invalid = 1 byte).
+    "go_rune_len": [
+        'fn go_rune_len(s: string, i: int) -> int {',
+        '    let b = byte_at(s, i)',
+        '    if b < 128 { return 1 }',
+        '    if b >= 194 && b <= 223 {',
+        '        if i + 1 < len(s) {',
+        '            let c = byte_at(s, i + 1)',
+        '            if c >= 128 && c <= 191 { return 2 }',
+        '        }',
+        '        return 1',
+        '    }',
+        '    if b >= 224 && b <= 239 {',
+        '        if i + 2 < len(s) {',
+        '            let c = byte_at(s, i + 1)',
+        '            let d = byte_at(s, i + 2)',
+        '            let mut lo = 128',
+        '            let mut hi = 191',
+        '            if b == 224 { lo = 160 }',
+        '            if b == 237 { hi = 159 }',
+        '            if c >= lo && c <= hi && d >= 128 && d <= 191 { return 3 }',
+        '        }',
+        '        return 1',
+        '    }',
+        '    if b >= 240 && b <= 244 {',
+        '        if i + 3 < len(s) {',
+        '            let c = byte_at(s, i + 1)',
+        '            let d = byte_at(s, i + 2)',
+        '            let e = byte_at(s, i + 3)',
+        '            let mut lo = 128',
+        '            let mut hi = 191',
+        '            if b == 240 { lo = 144 }',
+        '            if b == 244 { hi = 143 }',
+        '            if c >= lo && c <= hi && d >= 128 && d <= 191 && e >= 128 && e <= 191 { return 4 }',
+        '        }',
+        '        return 1',
+        '    }',
+        '    return 1',
+        '}',
+        '',
+    ],
+    # Byte length of the Go unicode.IsSpace rune at
+    # s[i], or 0.
+    "go_space_len": [
+        'fn go_space_len(s: string, i: int) -> int {',
+        '    let b = byte_at(s, i)',
+        '    if b == 9 || b == 10 || b == 11 || b == 12 || b == 13 || b == 32 { return 1 }',
+        '    if b == 194 && i + 1 < len(s) {',
+        '        let c = byte_at(s, i + 1)',
+        '        if c == 133 || c == 160 { return 2 }',
+        '        return 0',
+        '    }',
+        '    if i + 2 < len(s) {',
+        '        let c = byte_at(s, i + 1)',
+        '        let d = byte_at(s, i + 2)',
+        '        if b == 225 && c == 154 && d == 128 { return 3 }',
+        '        if b == 226 && c == 128 && d >= 128 && d <= 138 { return 3 }',
+        '        if b == 226 && c == 128 && (d == 168 || d == 169 || d == 175) { return 3 }',
+        '        if b == 226 && c == 129 && d == 159 { return 3 }',
+        '        if b == 227 && c == 128 && d == 128 { return 3 }',
+        '    }',
+        '    return 0',
+        '}',
+        '',
+    ],
+    "go_trim_space": [
+        'fn go_trim_space(s: string) -> string {',
+        '    let mut start = 0 - 1',
+        '    let mut end = 0',
+        '    let mut i = 0',
+        '    while i < len(s) {',
+        '        let sl = go_space_len(s, i)',
+        '        if sl > 0 {',
+        '            i += sl',
+        '        } else {',
+        '            if start < 0 { start = i }',
+        '            i += go_rune_len(s, i)',
+        '            end = i',
+        '        }',
+        '    }',
+        '    if start < 0 { return "" }',
+        '    return slice(s, start, end)',
+        '}',
+        '',
+    ],
+    "go_fields": [
+        'fn go_fields(s: string) -> [string] {',
+        '    let mut out = [""]',
+        '    truncate(out, 0)',
+        '    let mut i = 0',
+        '    while i < len(s) {',
+        '        let sl = go_space_len(s, i)',
+        '        if sl > 0 {',
+        '            i += sl',
+        '        } else {',
+        '            let start = i',
+        '            while i < len(s) && go_space_len(s, i) == 0 {',
+        '                i += go_rune_len(s, i)',
+        '            }',
+        '            push(out, slice(s, start, i))',
+        '        }',
+        '    }',
+        '    return out',
+        '}',
+        '',
+    ],
+    "go_split": [
+        'fn go_split(s: string, sep: string) -> [string] {',
+        '    if sep != "" {',
+        '        if s == "" {',
+        '            let mut one = [""]',
+        '            return one',
+        '        }',
+        '        return split(s, sep)',
+        '    }',
+        '    let mut out = [""]',
+        '    truncate(out, 0)',
+        '    if s == "" {',
+        '        push(out, "")',
+        '        return out',
+        '    }',
+        '    let mut i = 0',
+        '    while i < len(s) {',
+        '        let n = go_rune_len(s, i)',
+        '        push(out, slice(s, i, i + n))',
+        '        i += n',
+        '    }',
+        '    return out',
+        '}',
+        '',
+    ],
+    "go_replace_all": [
+        'fn go_replace_all(s: string, old: string, new: string) -> string {',
+        '    if old != "" { return replace(s, old, new) }',
+        '    let mut out = new',
+        '    let mut i = 0',
+        '    while i < len(s) {',
+        '        let n = go_rune_len(s, i)',
+        '        out = out + slice(s, i, i + n) + new',
+        '        i += n',
+        '    }',
+        '    return out',
+        '}',
+        '',
+    ],
+    "go_replace_n": [
+        'fn go_replace_n(s: string, old: string, new: string, n: int) -> string {',
+        '    if n == 0 { return s }',
+        '    if old == "" {',
+        '        if n < 0 {',
+        '            let mut all = new',
+        '            let mut j = 0',
+        '            while j < len(s) {',
+        '                let m = go_rune_len(s, j)',
+        '                all = all + slice(s, j, j + m) + new',
+        '                j += m',
+        '            }',
+        '            return all',
+        '        }',
+        '        let mut out = ""',
+        '        let mut i = 0',
+        '        let mut done = 0',
+        '        while done < n {',
+        '            out = out + new',
+        '            done += 1',
+        '            if i < len(s) {',
+        '                let m = go_rune_len(s, i)',
+        '                out = out + slice(s, i, i + m)',
+        '                i += m',
+        '            }',
+        '        }',
+        '        return out + slice(s, i, len(s))',
+        '    }',
+        '    if n < 0 { return replace(s, old, new) }',
+        '    let mut out = ""',
+        '    let mut rest = s',
+        '    let mut done = 0',
+        '    while done < n {',
+        '        let at = index_of(rest, old)',
+        '        if at < 0 { return out + rest }',
+        '        out = out + slice(rest, 0, at) + new',
+        '        rest = slice(rest, at + len(old), len(rest))',
+        '        done += 1',
+        '    }',
+        '    return out + rest',
+        '}',
+        '',
+    ],
+    # Ache upper/lower fold ASCII only; Go folds all of
+    # Unicode. Exit on non-ASCII rather than return a
+    # half-folded string.
+    "go_upper": [
+        'fn go_upper(s: string) -> string {',
+        '    let mut i = 0',
+        '    while i < len(s) {',
+        '        if byte_at(s, i) >= 128 { exit(2) }',
+        '        i += 1',
+        '    }',
+        '    return upper(s)',
+        '}',
+        '',
+    ],
+    "go_lower": [
+        'fn go_lower(s: string) -> string {',
+        '    let mut i = 0',
+        '    while i < len(s) {',
+        '        if byte_at(s, i) >= 128 { exit(2) }',
+        '        i += 1',
+        '    }',
+        '    return lower(s)',
+        '}',
+        '',
+    ],
+    # Go %q exactly for ASCII; non-ASCII exits rather
+    # than guess Unicode printability tables.
+    "go_quote": [
+        'fn go_quote(s: string) -> string {',
+        '    let hex = "0123456789abcdef"',
+        '    let mut out = "\\""',
+        '    let mut i = 0',
+        '    while i < len(s) {',
+        '        let c = byte_at(s, i)',
+        '        if c >= 128 { exit(2) }',
+        '        if c == 34 { out = out + "\\\\\\"" }',
+        '        else if c == 92 { out = out + "\\\\\\\\" }',
+        '        else if c == 7 { out = out + "\\\\a" }',
+        '        else if c == 8 { out = out + "\\\\b" }',
+        '        else if c == 12 { out = out + "\\\\f" }',
+        '        else if c == 10 { out = out + "\\\\n" }',
+        '        else if c == 13 { out = out + "\\\\r" }',
+        '        else if c == 9 { out = out + "\\\\t" }',
+        '        else if c == 11 { out = out + "\\\\v" }',
+        '        else if c < 32 || c == 127 {',
+        '            out = out + "\\\\x" + slice(hex, c / 16, c / 16 + 1) + slice(hex, c % 16, c % 16 + 1)',
+        '        } else { out = out + chr(c) }',
+        '        i += 1',
+        '    }',
+        '    return out + "\\""',
+        '}',
+        '',
+    ],
+    # Exact %.Nf: round-half-even on the exact binary
+    # value via decimal digit-array arithmetic.
+    # floor(v*scale+0.5) prints 2.675 as 2.68; Go 2.67.
+    "go_fixed": [
+        'fn go_fixed(x: float, places: int) -> string {',
+        '    if is_nan(x) { return "NaN" }',
+        '    if is_inf(x) {',
+        '        if x > 0.0 { return "+Inf" }',
+        '        return "-Inf"',
+        '    }',
+        '    let mut sign = ""',
+        '    if x < 0.0 { sign = "-" }',
+        '    if x == 0.0 && 1.0 / x < 0.0 { sign = "-" }',
+        '    let mut v = x',
+        '    if v < 0.0 { v = 0.0 - v }',
+        '    let mut digs = [0]',
+        '    truncate(digs, 0)',
+        '    if v == 0.0 {',
+        '        push(digs, 0)',
+        '    } else {',
+        '        let mut e = 0',
+        '        while v >= 2.0 { v = v / 2.0; e += 1 }',
+        '        while v < 1.0 { v = v * 2.0; e -= 1 }',
+        '        let mut mf = v',
+        '        let mut i = 0',
+        '        while i < 52 { mf = mf * 2.0; i += 1 }',
+        '        let ms = str(to_int(mf))',
+        '        i = 0',
+        '        while i < len(ms) {',
+        '            push(digs, byte_at(ms, i) - 48)',
+        '            i += 1',
+        '        }',
+        '        i = 0',
+        '        while i < places { push(digs, 0); i += 1 }',
+        '        let exp2 = e - 52',
+        '        if exp2 >= 0 {',
+        '            let mut step = 0',
+        '            while step < exp2 {',
+        '                let mut carry = 0',
+        '                let mut j = len(digs) - 1',
+        '                while j >= 0 {',
+        '                    let cur = digs[j] * 2 + carry',
+        '                    digs[j] = cur % 10',
+        '                    carry = cur / 10',
+        '                    j -= 1',
+        '                }',
+        '                if carry > 0 { insert(digs, 0, carry) }',
+        '                step += 1',
+        '            }',
+        '        } else {',
+        '            let k = 0 - exp2',
+        '            let mut last = 0',
+        '            let mut earlier = false',
+        '            let mut step = 0',
+        '            while step < k {',
+        '                let mut carry = 0',
+        '                let mut j = 0',
+        '                while j < len(digs) {',
+        '                    let cur = carry * 10 + digs[j]',
+        '                    digs[j] = cur / 2',
+        '                    carry = cur % 2',
+        '                    j += 1',
+        '                }',
+        '                while len(digs) > 1 && digs[0] == 0 {',
+        '                    remove_at(digs, 0)',
+        '                }',
+        '                if step == k - 1 {',
+        '                    last = carry',
+        '                } else {',
+        '                    if carry == 1 { earlier = true }',
+        '                }',
+        '                step += 1',
+        '            }',
+        '            let mut roundup = false',
+        '            if last == 1 && earlier { roundup = true }',
+        '            if last == 1 && !earlier && digs[len(digs) - 1] % 2 == 1 { roundup = true }',
+        '            if roundup {',
+        '                let mut carry = 1',
+        '                let mut j = len(digs) - 1',
+        '                while j >= 0 && carry > 0 {',
+        '                    let cur = digs[j] + carry',
+        '                    digs[j] = cur % 10',
+        '                    carry = cur / 10',
+        '                    j -= 1',
+        '                }',
+        '                if carry > 0 { insert(digs, 0, carry) }',
+        '            }',
+        '        }',
+        '    }',
+        '    let mut ds = ""',
+        '    let mut i = 0',
+        '    while i < len(digs) {',
+        '        ds = ds + chr(48 + digs[i])',
+        '        i += 1',
+        '    }',
+        '    if places == 0 { return sign + ds }',
+        '    while len(ds) <= places { ds = "0" + ds }',
+        '    return sign + slice(ds, 0, len(ds) - places) + "." + slice(ds, len(ds) - places, len(ds))',
+        '}',
+        '',
+    ],
 }
-# int_of_float is not an Ache builtin; go_trunc is patched at
-# emit time to use a conversion the checker accepts. See
-# _helper_lines.
+# Helpers that call other helpers; expanded before emission so
+# a helper is never emitted without its dependencies.
+HELPER_DEPS = {
+    "go_replace_n": {"go_rune_len"},
+    "go_replace_all": {"go_rune_len"},
+    "go_split": {"go_rune_len"},
+    "go_trim_space": {"go_space_len", "go_rune_len"},
+    "go_fields": {"go_space_len", "go_rune_len"},
+    "go_runes_str": {"go_rune_str"},
+    "go_decode_rune": {"go_rune_len"},
+    "go_compare": {"go_strcmp"},
+}
 
 
 def zero_value(ty):
-    return {"int": "0", "float": "0.0", "bool": "false",
+    return {"int": "0", "byte": "0", "rune": "0",
+            "float": "0.0", "bool": "false",
             "string": '""', "builder": '""'}.get(ty)
 
 
@@ -1159,10 +1540,18 @@ class Converter:
         self.methods = {}      # (struct, method) -> (params, ret)
         self.globals = {}      # name -> type
         self.consts = {}
+        self.const_values = {}
         self.imports = set()
+        self.import_lines = {}
+        self.used_imports = set()
+        self.inits = []        # ache names of init() bodies
+        self.source_names = set()
+        self._ache_names = {}
         self.has_main = False
         self.tmp = 0
-        self.hoist = None      # list of lines or None (refuse)
+        self._hoist = None     # list of lines or None (refuse)
+        self._inline_call = False
+        self._in_hoist = 0
         self.loop_post = []    # stack of post-stmt emitters
         self.cur_ret = None
         self.switch_depth = 0
@@ -1175,11 +1564,42 @@ class Converter:
         self.tmp += 1
         return "%s%d" % (prefix, self.tmp)
 
+    # Hoisted lines run before the statement they belong to.
+    # If an inline call was already emitted into that statement
+    # (so it would run after the hoisted lines, reversing Go's
+    # left-to-right evaluation), refuse instead of reordering
+    # side effects. Calls whose code lands inside a hoisted
+    # line are bracketed with _in_hoist and do not count.
+    @property
+    def hoist(self):
+        return self._hoist
+
+    @hoist.setter
+    def hoist(self, value):
+        self._hoist = value
+        if value is not None:
+            self._inline_call = False
+
+    def add_hoist(self, line, src_line=0):
+        if self._hoist is None:
+            self.diag(src_line, "unsupported",
+                      "this construct needs a hoisted "
+                      "statement and cannot appear here "
+                      "(for example in a loop condition)")
+        if self._inline_call:
+            self.diag(src_line, "evaluation-order",
+                      "a call before this construct would be "
+                      "reordered after it; split the "
+                      "expression into separate statements")
+        self._hoist.append(line)
+
     # ---------- top level ----------
     def run(self):
         toks = tokenize(self.source, self.diags)
         if self.diags:
             return self._fail()
+        self.source_names = {t.val for t in toks
+                             if t.kind == "id"}
         struct_names = set()
         for a, b, c in zip(toks, toks[1:], toks[2:]):
             if a.val == "type" and b.kind == "id" \
@@ -1196,7 +1616,10 @@ class Converter:
         # order reads best.
         for d in decls:
             if d["kind"] == "structdecl":
-                lines += self.emit_struct(d)
+                try:
+                    lines += self.emit_struct(d)
+                except Refuse:
+                    pass
         for d in decls:
             if d["kind"] in ("vardecl", "constdecl"):
                 try:
@@ -1209,10 +1632,28 @@ class Converter:
                     lines += self.emit_func(d)
                 except Refuse:
                     pass
+        for pkg in sorted(self.imports - self.used_imports):
+            self.diags.append(Diag(
+                self.import_lines.get(pkg, 1),
+                "unused-import",
+                "import %r is not used (Go rejects unused "
+                "imports)" % pkg))
         if self.diags:
             return self._fail()
         if not self.has_main:
-            lines += ["fn main() {", "}", ""]
+            lines += ["fn main() {"]
+            lines += ["    %s()" % n for n in self.inits]
+            lines += ["}", ""]
+        helpers = set(self.helpers)
+        changed = True
+        while changed:
+            changed = False
+            for h in list(helpers):
+                for dep in HELPER_DEPS.get(h, ()):
+                    if dep not in helpers:
+                        helpers.add(dep)
+                        changed = True
+        self.helpers = helpers
         helper_lines = []
         for h in sorted(self.helpers):
             helper_lines += self._helper_lines(h)
@@ -1231,24 +1672,6 @@ class Converter:
         return {"ok": False, "ache_code": None, "diagnostics": out}
 
     def _helper_lines(self, h):
-        if h == "go_trunc":
-            # Ache converts float->int via int(x)? No: there is no
-            # such builtin. floor/ceil return float; the checker
-            # accepts float where int is returned only via the
-            # truncating conversion in emit. Use str/parse round
-            # trip is wrong for large values; instead rely on
-            # Ache's implicit float->int in return position if it
-            # exists -- it does not. So go_trunc is implemented
-            # with a helper the seed checker accepts: see tests.
-            return [
-                "fn go_trunc(x: float) -> int {",
-                "    if x >= 0.0 {",
-                "        return parse_int(go_ftoa(floor(x)))",
-                "    }",
-                "    return parse_int(go_ftoa(ceil(x)))",
-                "}",
-                "",
-            ]
         return HELPERS[h]
 
     def parse_file(self, p):
@@ -1303,16 +1726,23 @@ class Converter:
         else:
             specs.append(self.parse_import_spec(p))
         for alias, path, line in specs:
-            pkg = path.split("/")[-1]
-            if alias and alias != pkg:
-                self.diag(line, "unsupported-import",
-                          "import aliases are not converted")
-            if pkg not in SUPPORTED_IMPORTS:
+            # Exact paths only: "example.com/fmt" is some other
+            # package that happens to share the name, and
+            # converting its calls as stdlib fmt would be a
+            # silent mistranslation.
+            if path not in SUPPORTED_IMPORTS:
                 self.diag(line, "unsupported-import",
                           "import %r is not converted; supported: "
                           "fmt, strings, strconv, sort, math"
                           % path)
-            self.imports.add(pkg)
+            if alias and alias != path:
+                self.diag(line, "unsupported-import",
+                          "import aliases are not converted")
+            if path in self.imports:
+                self.diag(line, "unsupported-import",
+                          "duplicate import %r" % path)
+            self.imports.add(path)
+            self.import_lines[path] = line
 
     def parse_import_spec(self, p):
         alias = None
@@ -1421,9 +1851,24 @@ class Converter:
                       "functions without a body are not converted")
         body = p.parse_block()
         d = node("funcdecl", t.line, name=name, params=params,
-                 ret=ret, body=body, receiver=receiver)
+                 ret=ret, body=body, receiver=receiver,
+                 init_name=None)
         if receiver:
+            if (receiver[1], name) in self.methods:
+                self.diag(t.line, "unsupported",
+                          "duplicate method %s.%s"
+                          % (receiver[1], name))
             self.methods[(receiver[1], name)] = (params, ret)
+        elif name == "init":
+            # Go runs every init() before main, in declaration
+            # order, and forbids calling it explicitly. Rename
+            # each body and call them at the top of main.
+            if params or ret is not None:
+                self.diag(t.line, "syntax",
+                          "func init must take no arguments "
+                          "and return nothing")
+            d["init_name"] = "go_init_%d" % (len(self.inits) + 1)
+            self.inits.append(d["init_name"])
         else:
             if name in self.funcs:
                 self.diag(t.line, "unsupported",
@@ -1436,10 +1881,19 @@ class Converter:
     # ---------- emission: declarations ----------
     def ache_name(self, name):
         # Locals/params/globals colliding with Ache builtins are
-        # renamed, not refused: the rename is internal.
+        # renamed, not refused: the rename is internal. The
+        # rename must not land on another name the program
+        # already uses (len -> len_v while a len_v exists would
+        # merge two variables), so keep suffixing until free.
+        if name in self._ache_names:
+            return self._ache_names[name]
+        out = name
         if name in RESERVED or name.startswith("go_"):
-            return name + "_v"
-        return name
+            out = name + "_v"
+            while out in self.source_names or out in RESERVED:
+                out += "_v"
+        self._ache_names[name] = out
+        return out
 
     def check_name(self, name, line):
         if name in RESERVED or name.startswith("go_"):
@@ -1448,6 +1902,8 @@ class Converter:
                       "converter helper; rename it" % name)
 
     def ache_type(self, ty, line, boundary=False):
+        if ty in ("byte", "rune"):
+            return "int"
         if ty in ("int", "float", "bool", "string"):
             return ty
         if ty.startswith("struct:"):
@@ -1478,33 +1934,88 @@ class Converter:
         lines = []
         for decl in d["decls"]:
             env = [dict(self.globals)]
-            for idx, name in enumerate(decl["names"]):
+            names, exprs = decl["names"], decl["exprs"]
+            if exprs and len(exprs) != len(names):
+                self.diag(decl["line"], "syntax",
+                          "assignment count mismatch")
+            if decl["type"] == "builder":
+                self.used_imports.add("strings")
+            self.hoist = []
+            codes = [self.expr(e, env) for e in exprs]
+            if self.hoist:
+                self.diag(decl["line"], "unsupported",
+                          "global initializer needs a "
+                          "statement; move it into init code "
+                          "in main")
+            self.hoist = None
+            if len(names) > 1:
+                temps = []
+                for code, ty in codes:
+                    tmp = self.fresh()
+                    temps.append(tmp)
+                    lines.append("let %s = %s" % (tmp, code))
+                codes = [(t, ty) for t, (_, ty)
+                         in zip(temps, codes)]
+            for idx, name in enumerate(names):
                 ty = decl["type"]
-                expr = decl["exprs"][idx] \
-                    if idx < len(decl["exprs"]) else None
-                if expr is not None:
-                    self.hoist = []
-                    code, ety = self.expr(expr, env)
-                    if self.hoist:
+                expr = exprs[idx] if idx < len(exprs) else None
+                if d["kind"] == "constdecl":
+                    if expr is None or not self.is_const_expr(
+                            expr, env):
                         self.diag(decl["line"], "unsupported",
-                                  "global initializer needs a "
-                                  "statement; move it into init "
-                                  "code in main")
-                    self.hoist = None
+                                  "const initializer must be "
+                                  "a constant expression")
+                if expr is not None:
+                    code, ety = codes[idx]
+                    if ty is not None:
+                        code, ety = self.adapt_value(
+                            expr, code, ety, ty,
+                            decl["line"], env)
                     ty = ty or ety
+                    if name == "_":
+                        if len(names) == 1:
+                            tmp = self.fresh()
+                            lines.append("let %s = %s"
+                                         % (tmp, code))
+                        continue
                 else:
+                    if name == "_":
+                        continue
+                    if ty == "[]string":
+                        self.diag(decl["line"],
+                                  "unsupported-type",
+                                  "a package-level []string "
+                                  "zero value is not converted "
+                                  "(Ache [] is an int array); "
+                                  "initialize it in init or "
+                                  "main")
                     code = self.zero_code(ty, decl["line"])
                 if ty is None:
                     self.diag(decl["line"], "ambiguous-type",
-                              "cannot infer the type of %s" % name)
+                              "cannot infer the type of %s"
+                              % name)
+                if d["kind"] == "constdecl" and \
+                        ty in INTLIKE and \
+                        self.const_int(expr) is not None:
+                    self.adapt_value(expr, code, ty, ty,
+                                     decl["line"], env)
+                if name in self.globals:
+                    self.diag(decl["line"], "syntax",
+                              "%s redeclared at package level"
+                              % name)
                 self.globals[name] = ty
                 if d["kind"] == "constdecl":
                     self.consts[name] = ty
+                    v = self.const_int(expr)
+                    if v is not None:
+                        self.const_values[name] = v
                     lines.append("let %s = %s"
                                  % (self.ache_name(name), code))
                 else:
                     lines.append("let mut %s = %s"
-                                 % (self.ache_name(name), code))
+                                 % (self.ache_name(name),
+                                    self.bind_code(expr, code,
+                                                   ty)))
         lines.append("")
         return lines
 
@@ -1546,6 +2057,9 @@ class Converter:
                           "method on unknown type %s" % rtype)
             fname = "%s_%s" % (rtype, d["name"])
             params = [(rname, "struct:" + rtype)] + d["params"]
+        elif d.get("init_name"):
+            fname = d["init_name"]
+            params = d["params"]
         else:
             fname = d["name"]
             params = d["params"]
@@ -1574,6 +2088,8 @@ class Converter:
         assigned = set()
         self._collect_assigned(d["body"], assigned)
         body_lines = []
+        if fname == "main" and not receiver:
+            body_lines += ["    %s()" % n for n in self.inits]
         for pname, pty in params:
             if pname in assigned:
                 body_lines.append("    let mut %s = %s"
@@ -1584,23 +2100,37 @@ class Converter:
         return [header] + body_lines + ["}", ""]
 
     def _collect_assigned(self, stmts, out):
-        for s in stmts:
-            k = s["kind"]
+        # Walk every nested statement/expression shape: a
+        # parameter assigned anywhere (for post, range assign
+        # form, field write) needs a mutable shadow.
+        def walk(x):
+            if isinstance(x, list):
+                for y in x:
+                    walk(y)
+                return
+            if not isinstance(x, dict):
+                return
+            k = x.get("kind")
             if k == "assign":
-                for lhs in s["lhs"]:
-                    if lhs["kind"] == "ident":
-                        out.add(lhs["name"])
+                for lhs in x.get("lhs", []):
+                    base = lhs
+                    while base.get("kind") in ("selector",
+                                               "index"):
+                        base = base["expr"]
+                    if base.get("kind") == "ident":
+                        out.add(base["name"])
             elif k in ("compound", "incdec"):
-                if s["lhs"]["kind"] == "ident":
-                    out.add(s["lhs"]["name"])
-            for key in ("body", "els"):
-                if isinstance(s.get(key), list):
-                    self._collect_assigned(
-                        [x for x in s[key] if isinstance(x, dict)],
-                        out)
-            if k == "switch":
-                for _, body, _ in s["cases"]:
-                    self._collect_assigned(body, out)
+                base = x.get("lhs") or {}
+                while base.get("kind") in ("selector", "index"):
+                    base = base["expr"]
+                if base.get("kind") == "ident":
+                    out.add(base["name"])
+            elif k == "range" and not x.get("declare", True):
+                for v in x.get("vars", []):
+                    out.add(v["name"])
+            for v in x.values():
+                walk(v)
+        walk(stmts)
 
     # ---------- emission: statements ----------
     def lookup(self, env, name):
@@ -1624,7 +2154,12 @@ class Converter:
         pad = "    " * indent
         k = s["kind"]
         if k == "block":
-            return self.block(s["body"], env, indent)
+            # Ache has no bare blocks; an if-true wrapper gives
+            # the block its own scope so declarations inside
+            # cannot leak or clobber outer names.
+            return [pad + "if true {"] \
+                + self.block(s["body"], env, indent + 1) \
+                + [pad + "}"]
         if k == "decl":
             lines = []
             for decl in s["decls"]:
@@ -1667,47 +2202,238 @@ class Converter:
         self.diag(s["line"], "unsupported",
                   "statement %s is not converted" % k)
 
+    # ----- value adaptation / wrapping -----
+    def const_int(self, e):
+        """Integer value of a literal constant expression."""
+        if e is None:
+            return None
+        if e["kind"] == "rune":
+            return e["code"]
+        if e["kind"] == "num":
+            text = e["text"].replace("_", "")
+            low = text.lower()
+            try:
+                if low.startswith("0x"):
+                    return int(text, 16)
+                if low.startswith("0b"):
+                    return int(text, 2)
+                if low.startswith("0o"):
+                    return int(text, 8)
+                if any(c in text for c in ".eE"):
+                    v = float(text)
+                    return int(v) if v == int(v) else None
+                if len(text) > 1 and text[0] == "0":
+                    return int(text, 8)
+                return int(text)
+            except (ValueError, OverflowError):
+                return None
+        if e["kind"] == "unary" and e["op"] in ("-", "+"):
+            v = self.const_int(e["expr"])
+            if v is None:
+                return None
+            return -v if e["op"] == "-" else v
+        if e["kind"] == "binary":
+            a = self.const_int(e["left"])
+            b = self.const_int(e["right"])
+            if a is None or b is None:
+                return None
+            op = e["op"]
+            try:
+                if op == "+":
+                    return a + b
+                if op == "-":
+                    return a - b
+                if op == "*":
+                    return a * b
+                if op == "/" and b != 0:
+                    q = abs(a) // abs(b)
+                    return q if (a < 0) == (b < 0) else -q
+                if op == "%" and b != 0:
+                    q = abs(a) // abs(b)
+                    q = q if (a < 0) == (b < 0) else -q
+                    return a - q * b
+                if op == "<<":
+                    return a << b if 0 <= b < 128 else None
+                if op == ">>":
+                    return a >> b if 0 <= b < 128 else None
+                if op == "&":
+                    return a & b
+                if op == "|":
+                    return a | b
+                if op == "^":
+                    return a ^ b
+                if op == "&^":
+                    return a & ~b
+            except (ValueError, OverflowError):
+                return None
+        return None
+
+    def is_const_expr(self, e, env):
+        k = e["kind"]
+        if k in ("num", "str", "bool", "rune"):
+            return True
+        if k == "ident":
+            return e["name"] in self.consts and \
+                not any(e["name"] in scope for scope in env[1:])
+        if k == "unary":
+            return self.is_const_expr(e["expr"], env)
+        if k == "binary":
+            return self.is_const_expr(e["left"], env) and \
+                self.is_const_expr(e["right"], env)
+        return False
+
+    def wrap_code(self, code, ty):
+        if ty == "byte":
+            return "((%s) & 255)" % code
+        if ty == "rune":
+            return "(((%s) << 32) >> 32)" % code
+        return code
+
+    def adapt_or_none(self, e, code, ty, want, env=None):
+        v = self.const_int(e)
+        if v is None and e is not None and e["kind"] == "ident" \
+                and e["name"] in self.const_values \
+                and env is not None and not any(
+                    e["name"] in scope for scope in env[1:]):
+            v = self.const_values[e["name"]]
+        if v is not None and want in INTLIKE:
+            lo, hi = {"byte": (0, 255),
+                      "rune": (-2147483648, 2147483647),
+                      "int": (-9223372036854775808,
+                              9223372036854775807)}[want]
+            if not lo <= v <= hi:
+                return None
+        if want is None or ty == want:
+            return code, ty
+        if v is not None and ty in INTLIKE:
+            if want in INTLIKE:
+                return str(v), want
+            if want == "float":
+                return repr(float(v)), "float"
+        return None
+
+    def adapt_value(self, e, code, ty, want, line, env=None):
+        """(code, want) if a value of type ty may be assigned
+        to want in Go, else refuse. Untyped constants adapt
+        to byte/rune/float (with range checks); typed values
+        never convert implicitly."""
+        got = self.adapt_or_none(e, code, ty, want, env)
+        if got is not None:
+            return got
+        v = self.const_int(e)
+        if v is not None and want in INTLIKE + ("float",):
+            self.diag(line, "const-overflow",
+                      "constant %d overflows %s" % (v, want))
+        self.diag(line, "type-mismatch",
+                  "cannot use %s as %s (Go does not implicitly "
+                  "convert)" % (ty, want))
+
+    def bind_code(self, expr, code, ty):
+        # Ache will not bind a mutable alias of an array/map
+        # returned by a function (the strings helpers);
+        # copy() gives the mutable value Go's slice header
+        # assignment would. Identifiers keep aliasing.
+        if expr is not None and expr["kind"] == "call" and \
+                ty is not None and \
+                (ty.startswith("[]") or ty.startswith("map[")):
+            return "copy(%s)" % code
+        return code
+
+    def contains_call(self, e):
+        if isinstance(e, list):
+            return any(self.contains_call(x) for x in e)
+        if not isinstance(e, dict):
+            return False
+        if e.get("kind") in ("call", "make"):
+            return True
+        return any(self.contains_call(v) for v in e.values())
+
     def decl_stmt(self, decl, const, env, indent):
         pad = "    " * indent
-        lines = []
-        for idx, name in enumerate(decl["names"]):
-            if name == "_":
-                continue
+        names = decl["names"]
+        exprs = decl["exprs"]
+        if exprs and len(exprs) != len(names):
+            self.diag(decl["line"], "syntax",
+                      "assignment count mismatch")
+        if decl["type"] == "builder":
+            self.used_imports.add("strings")
+        # Evaluate every initializer before declaring any name:
+        # var a, b = b, a reads the outer a/b, and a blank
+        # target still evaluates its initializer.
+        self.hoist = []
+        codes = [self.expr(e, env) for e in exprs]
+        lines = [pad + h for h in self.hoist]
+        self.hoist = None
+        if len(names) > 1:
+            temps = []
+            for code, ty in codes:
+                tmp = self.fresh()
+                temps.append(tmp)
+                lines.append("%slet %s = %s" % (pad, tmp, code))
+            codes = [(t, ty) for t, (_, ty)
+                     in zip(temps, codes)]
+        for idx, name in enumerate(names):
             ty = decl["type"]
-            expr = decl["exprs"][idx] \
-                if idx < len(decl["exprs"]) else None
+            expr = exprs[idx] if idx < len(exprs) else None
+            if const:
+                if expr is None or not self.is_const_expr(
+                        expr, env):
+                    self.diag(decl["line"], "unsupported",
+                              "const initializer must be a "
+                              "constant expression")
             if expr is not None:
-                self.hoist = []
-                code, ety = self.expr(expr, env)
-                lines += [pad + h for h in self.hoist]
-                self.hoist = None
-                if ty is not None and not self.type_compat(ty, ety):
-                    self.diag(decl["line"], "type-mismatch",
-                              "%s declared %s but initialized "
-                              "with %s" % (name, ty, ety))
+                code, ety = codes[idx]
+                if ty is not None:
+                    code, ety = self.adapt_value(
+                        expr, code, ety, ty, decl["line"], env)
                 ty = ty or ety
+                if name == "_":
+                    if len(names) == 1:
+                        tmp = self.fresh()
+                        lines.append("%slet %s = %s"
+                                     % (pad, tmp, code))
+                    continue
             else:
-                code = self.zero_code(ty, decl["line"])
+                if name == "_":
+                    continue
+                if ty and ty.startswith("[]") and \
+                        ty[2:] == "string":
+                    # Ache [] is an int array; seed a string
+                    # array and truncate it to empty.
+                    seed = self.fresh()
+                    lines.append('%slet mut %s = [""]'
+                                 % (pad, seed))
+                    lines.append("%struncate(%s, 0)"
+                                 % (pad, seed))
+                    code = seed
+                else:
+                    code = self.zero_code(ty, decl["line"])
             if ty is None:
                 self.diag(decl["line"], "ambiguous-type",
                           "cannot infer the type of %s" % name)
+            if const and ty in INTLIKE and \
+                    self.const_int(expr) is not None:
+                self.adapt_value(expr, code, ty, ty,
+                                 decl["line"], env)
+            if name in env[-1]:
+                self.diag(decl["line"], "syntax",
+                          "%s redeclared in this block" % name)
             env[-1][name] = ty
+            if const:
+                self.consts[name] = ty
+                v = self.const_int(expr)
+                if v is not None:
+                    self.const_values[name] = v
             kw = "let" if const else "let mut"
+            if not const:
+                code = self.bind_code(expr, code, ty)
             lines.append("%s%s %s = %s"
                          % (pad, kw, self.ache_name(name), code))
         return lines
 
-    def type_compat(self, want, got):
-        if want == got:
-            return True
-        if want == "float" and got == "int":
-            return False  # Go does not implicitly convert either
-        return False
-
     def shortdecl(self, s, env, indent):
         pad = "    " * indent
         lhs, rhs = s["lhs"], s["rhs"]
-        # Comma-ok map read: v, ok := m[k]
         if len(lhs) == 2 and len(rhs) == 1 \
                 and rhs[0]["kind"] == "index":
             return self.comma_ok(s, env, indent, declare=True)
@@ -1729,39 +2455,45 @@ class Converter:
         if len(lhs) != len(rhs):
             self.diag(s["line"], "syntax",
                       "assignment count mismatch")
-        lines = []
-        # Evaluate all RHS first when swapping existing vars.
-        self.hoist = []
-        codes = []
-        for e in rhs:
-            codes.append(self.expr(e, env))
-        lines += [pad + h for h in self.hoist]
-        self.hoist = None
-        any_new = False
-        for target, (code, ty) in zip(lhs, codes):
+        for target in lhs:
             if target["kind"] != "ident":
                 self.diag(s["line"], "unsupported",
                           ":= target must be a name")
+        # All RHS values first, into temps when there is more
+        # than one: a, b := b, a in a nested block reads the
+        # outer a/b, and _ := f() still calls f.
+        self.hoist = []
+        codes = [self.expr(e, env) for e in rhs]
+        lines = [pad + h for h in self.hoist]
+        self.hoist = None
+        if len(lhs) > 1:
+            temps = []
+            for code, ty in codes:
+                tmp = self.fresh()
+                temps.append(tmp)
+                lines.append("%slet %s = %s" % (pad, tmp, code))
+            codes = [(t, ty) for t, (_, ty)
+                     in zip(temps, codes)]
+        for target, expr, (code, ty) in zip(lhs, rhs, codes):
             name = target["name"]
             if name == "_":
+                if len(lhs) == 1:
+                    tmp = self.fresh()
+                    lines.append("%slet %s = %s"
+                                 % (pad, tmp, code))
                 continue
-            existing = name in env[-1]
-            if not existing:
-                any_new = True
+            if name not in env[-1]:
                 env[-1][name] = ty
                 lines.append("%slet mut %s = %s"
-                             % (pad, self.ache_name(name), code))
+                             % (pad, self.ache_name(name),
+                                self.bind_code(expr, code, ty)))
             else:
-                if env[-1][name] != ty:
-                    self.diag(s["line"], "type-mismatch",
-                              "%s redeclared with a different "
-                              "type" % name)
+                code, ty = self.adapt_value(
+                    expr, code, ty, env[-1][name], s["line"],
+                    env)
                 lines.append("%s%s = %s"
-                             % (pad, self.ache_name(name), code))
-        if not any_new and lhs:
-            # Go requires at least one new variable; converting
-            # anyway preserves behavior of valid programs only.
-            pass
+                             % (pad, self.ache_name(name),
+                                self.bind_code(expr, code, ty)))
         return lines
 
     def _is_call_to(self, e, pkg, name):
@@ -1779,37 +2511,60 @@ class Converter:
             self.diag(s["line"], "unsupported",
                       "comma-ok form is only converted for "
                       "map[string]int reads")
+        lines = []
+        plans = []
+        if not declare:
+            # LHS index expressions evaluate before the RHS.
+            for target in s["lhs"]:
+                pl, plan = self.prepare_target(
+                    target, env, indent, s["line"])
+                lines += pl
+                plans.append(plan)
+        self.hoist = []
         mcode, _ = self.expr(idx["expr"], env)
         kcode, kty = self.expr(idx["index"], env)
+        lines += [pad + h for h in self.hoist]
+        self.hoist = None
         if kty != "string":
             self.diag(s["line"], "type-mismatch",
                       "map key must be a string")
-        lines = []
-        vname = s["lhs"][0]["name"] \
-            if s["lhs"][0]["kind"] == "ident" else None
-        okname = s["lhs"][1]["name"] \
-            if s["lhs"][1]["kind"] == "ident" else None
-        if vname and vname != "_":
-            env[-1][vname] = "int"
-            lines.append("%slet mut %s = 0"
-                         % (pad, self.ache_name(vname)))
-        if okname and okname != "_":
-            env[-1][okname] = "bool"
-            lines.append("%slet mut %s = map_has(%s, %s)"
-                         % (pad, self.ache_name(okname),
-                            mcode, kcode))
-            cond = self.ache_name(okname)
-        else:
-            cond = "map_has(%s, %s)" % (mcode, kcode)
-        if vname and vname != "_":
-            lines.append("%sif %s { %s = map_get(%s, %s) }"
-                         % (pad, cond, self.ache_name(vname),
-                            mcode, kcode))
+        # Capture map and key once: re-emitting the key
+        # expression in map_has and map_get would call it
+        # twice.
+        mt = self.fresh()
+        kt = self.fresh()
+        lines.append("%slet %s = %s" % (pad, mt, mcode))
+        lines.append("%slet %s = %s" % (pad, kt, kcode))
+        vt = self.fresh()
+        okt = self.fresh()
+        lines.append("%slet %s = map_get_or(%s, %s, 0)"
+                     % (pad, vt, mt, kt))
+        lines.append("%slet %s = map_has(%s, %s)"
+                     % (pad, okt, mt, kt))
+        for target, code, ty, plan in zip(
+                s["lhs"], (vt, okt), ("int", "bool"),
+                plans or (None, None)):
+            if declare and target["kind"] == "ident" \
+                    and target["name"] != "_" \
+                    and target["name"] not in env[-1]:
+                env[-1][target["name"]] = ty
+                lines.append("%slet mut %s = %s"
+                             % (pad,
+                                self.ache_name(target["name"]),
+                                code))
+            elif target["kind"] == "ident" \
+                    and target["name"] == "_":
+                continue
+            else:
+                lines += self.assign_target(
+                    target, code, ty, env, indent, s["line"],
+                    plan=plan)
         return lines
 
     def atoi_stmt(self, s, env, indent, declare):
         pad = "    " * indent
         call = s["rhs"][0]
+        self.used_imports.add("strconv")
         if len(call["args"]) != 1:
             self.diag(s["line"], "syntax", "strconv.Atoi takes "
                       "one argument")
@@ -1823,14 +2578,39 @@ class Converter:
                       "converted; use n, _ := strconv.Atoi(s) "
                       "only where the input is known valid "
                       "(invalid input traps)")
+        lines = []
+        plan = None
+        if not declare:
+            lines, plan = self.prepare_target(
+                s["lhs"][0], env, indent, s["line"])
+        self.hoist = []
         code, ty = self.expr(call["args"][0], env)
+        lines += [pad + h for h in self.hoist]
+        self.hoist = None
         if ty != "string":
             self.diag(s["line"], "type-mismatch",
                       "strconv.Atoi needs a string")
-        name = s["lhs"][0]["name"]
-        env[-1][name] = "int"
-        return ["%slet mut %s = parse_int(%s)"
-                % (pad, self.ache_name(name), code)]
+        target = s["lhs"][0]
+        if declare and target["kind"] == "ident" \
+                and target["name"] != "_" \
+                and target["name"] not in env[-1]:
+            env[-1][target["name"]] = "int"
+            lines.append("%slet mut %s = parse_int(%s)"
+                         % (pad, self.ache_name(target["name"]),
+                            code))
+        elif target["kind"] == "ident" \
+                and target["name"] == "_":
+            tmp = self.fresh()
+            lines.append("%slet %s = parse_int(%s)"
+                         % (pad, tmp, code))
+        else:
+            tmp = self.fresh()
+            lines.append("%slet %s = parse_int(%s)"
+                         % (pad, tmp, code))
+            lines += self.assign_target(
+                target, tmp, "int", env, indent, s["line"],
+                plan=plan)
+        return lines
 
     def assign(self, s, env, indent):
         pad = "    " * indent
@@ -1838,6 +2618,9 @@ class Converter:
         if len(lhs) == 2 and len(rhs) == 1 \
                 and rhs[0]["kind"] == "index":
             return self.comma_ok(s, env, indent, declare=False)
+        if len(lhs) == 2 and len(rhs) == 1 \
+                and self._is_call_to(rhs[0], "strconv", "Atoi"):
+            return self.atoi_stmt(s, env, indent, declare=False)
         if len(rhs) == 1 and len(lhs) > 1:
             self.diag(s["line"], "multiple-returns",
                       "multiple assignment from one call is not "
@@ -1848,7 +2631,8 @@ class Converter:
         if len(lhs) == 1 and len(rhs) == 1 \
                 and rhs[0]["kind"] == "call" \
                 and rhs[0]["func"]["kind"] == "ident" \
-                and rhs[0]["func"]["name"] == "append":
+                and rhs[0]["func"]["name"] == "append" \
+                and self.lookup(env, "append") is None:
             return self.append_lines(lhs[0], rhs[0], env,
                                      indent, declare=False)
         # Slice truncation: xs = xs[:n]
@@ -1869,27 +2653,78 @@ class Converter:
                 hcode, hty = self.expr(hi, env)
                 lines = [pad + h for h in self.hoist]
                 self.hoist = None
+                if hty not in INTLIKE:
+                    self.diag(s["line"], "type-mismatch",
+                              "slice bound must be an integer")
                 lines.append("%struncate(%s, %s)"
-                             % (pad, lhs[0]["name"], hcode))
+                             % (pad,
+                                self.ache_name(lhs[0]["name"]),
+                                hcode))
                 return lines
+        # Go evaluation order: LHS index expressions first,
+        # then every RHS, then the assignments left to right.
+        lines = []
+        plans = []
+        for target in lhs:
+            pl, plan = self.prepare_target(
+                target, env, indent, s["line"])
+            lines += pl
+            plans.append(plan)
         self.hoist = []
         codes = [self.expr(e, env) for e in rhs]
-        lines = [pad + h for h in self.hoist]
+        lines += [pad + h for h in self.hoist]
         self.hoist = None
-        # Temps first so a, b = b, a swaps correctly.
-        temps = []
-        if len(lhs) > 1:
+        if len(lhs) > 1 or lhs[0]["kind"] != "ident":
+            temps = []
             for code, ty in codes:
                 tmp = self.fresh()
                 temps.append(tmp)
                 lines.append("%slet %s = %s" % (pad, tmp, code))
-            codes = [(t, ty) for t, (_, ty) in zip(temps, codes)]
-        for target, (code, ty) in zip(lhs, codes):
-            lines += self.assign_target(target, code, ty, env,
-                                        indent, s["line"])
+            codes = [(t, ty) for t, (_, ty)
+                     in zip(temps, codes)]
+        for target, expr, (code, ty), plan in zip(
+                lhs, rhs, codes, plans):
+            if target["kind"] == "ident" \
+                    and target["name"] == "_":
+                if len(lhs) == 1:
+                    tmp = self.fresh()
+                    lines.append("%slet %s = %s"
+                                 % (pad, tmp, code))
+                continue
+            lines += self.assign_target(
+                target, code, ty, env, indent, s["line"],
+                expr=expr, plan=plan)
         return lines
 
-    def assign_target(self, target, code, ty, env, indent, line):
+    def prepare_target(self, target, env, indent, line):
+        """Evaluate an assignment target's index/key (and a
+        non-trivial container) into temps, in Go's order:
+        before any RHS. Returns (lines, plan)."""
+        pad = "    " * indent
+        if target["kind"] != "index":
+            if target["kind"] == "selector" and \
+                    self.contains_call(target["expr"]):
+                self.diag(line, "unsupported",
+                          "field assignment through a call "
+                          "result is not converted")
+            return [], None
+        cty = self.type_of(target["expr"], env)
+        self.hoist = []
+        ccode, _ = self.expr(target["expr"], env)
+        icode, ity = self.expr(target["index"], env)
+        lines = [pad + h for h in self.hoist]
+        self.hoist = None
+        if target["expr"]["kind"] != "ident":
+            tmp = self.fresh()
+            lines.append("%slet %s = %s" % (pad, tmp, ccode))
+            ccode = tmp
+        itmp = self.fresh()
+        lines.append("%slet %s = %s" % (pad, itmp, icode))
+        return lines, {"cty": cty, "ccode": ccode,
+                       "icode": itmp, "ity": ity}
+
+    def assign_target(self, target, code, ty, env, indent,
+                      line, expr=None, plan=None):
         pad = "    " * indent
         k = target["kind"]
         if k == "ident":
@@ -1900,32 +2735,38 @@ class Converter:
             if known is None:
                 self.diag(line, "unknown-name",
                           "assignment to undeclared %s" % name)
-            if name in self.consts:
+            if name in self.consts and not any(
+                    name in scope for scope in env[1:]):
                 self.diag(line, "unsupported",
                           "assignment to const %s" % name)
-            if known != ty and not (known == "float"
-                                    and ty == "int"
-                                    and False):
-                self.diag(line, "type-mismatch",
-                          "cannot assign %s to %s (%s)"
-                          % (ty, name, known))
+            code, ty = self.adapt_value(expr, code, ty, known,
+                                        line, env)
             return ["%s%s = %s"
-                    % (pad, self.ache_name(name), code)]
+                    % (pad, self.ache_name(name),
+                       self.bind_code(expr, code, ty))]
         if k == "index":
-            cty = self.type_of(target["expr"], env)
-            ccode, _ = self.expr(target["expr"], env)
-            icode, ity = self.expr(target["index"], env)
+            if plan is None:
+                _, plan = self.prepare_target(
+                    target, env, indent, line)
+                # prepare_target lines are dropped here only
+                # when the caller already evaluated the target
+                # through a plan; direct callers pass a plan.
+            cty, ccode = plan["cty"], plan["ccode"]
+            icode, ity = plan["icode"], plan["ity"]
             if cty == "map[string]int":
-                if ity != "string" or ty != "int":
+                if ity != "string":
                     self.diag(line, "type-mismatch",
-                              "map[string]int assignment needs "
-                              "string key and int value")
+                              "map key must be a string")
+                code, ty = self.adapt_value(
+                    expr, code, ty, "int", line, env)
                 return ["%smap_set(%s, %s, %s)"
                         % (pad, ccode, icode, code)]
             if cty and cty.startswith("[]"):
-                if cty[2:] != ty:
+                if ity not in INTLIKE:
                     self.diag(line, "type-mismatch",
-                              "slice element type mismatch")
+                              "slice index must be an integer")
+                code, ty = self.adapt_value(
+                    expr, code, ty, cty[2:], line, env)
                 return ["%s%s[%s] = %s" % (pad, ccode, icode,
                                            code)]
             if cty == "string":
@@ -1944,11 +2785,9 @@ class Converter:
                     self.diag(line, "unknown-field",
                               "%s has no field %s"
                               % (oty[7:], target["name"]))
-                if fields[target["name"]] != ty:
-                    self.diag(line, "type-mismatch",
-                              "field %s is %s, not %s"
-                              % (target["name"],
-                                 fields[target["name"]], ty))
+                code, ty = self.adapt_value(
+                    expr, code, ty, fields[target["name"]],
+                    line, env)
                 return ["%s%s.%s = %s" % (pad, ocode,
                                           target["name"], code)]
             self.diag(line, "unsupported",
@@ -1957,70 +2796,135 @@ class Converter:
         self.diag(line, "unsupported",
                   "assignment target is not converted")
 
+    def _binary_code(self, op, lcode, lty, rcode, rty, line,
+                     rexpr=None, env=None):
+        """Code+type for lcode op rcode with Go semantics,
+        shared by binary expressions and compound assignment.
+        Operands are already evaluated left to right."""
+        if op == "+" and lty == "string" and rty == "string":
+            return "(%s + %s)" % (lcode, rcode), "string"
+        if op in ("<<", ">>"):
+            if lty not in INTLIKE or rty not in INTLIKE:
+                self.diag(line, "type-mismatch",
+                          "shift needs integer operands")
+            helper = "go_shl" if op == "<<" else "go_shr"
+            self.helpers.add(helper)
+            return self.wrap_code(
+                "%s(%s, %s)" % (helper, lcode, rcode), lty), lty
+        if lty != rty:
+            # Untyped constant on the right adapts to the left
+            # type (compound assignment, byte + 200, ...).
+            rcode, rty = self.adapt_value(
+                rexpr, rcode, rty, lty, line, env)
+        if lty not in ("int", "byte", "rune", "float"):
+            self.diag(line, "type-mismatch",
+                      "operator %s on %s" % (op, lty))
+        if op in ("%", "&", "|", "^", "&^") and lty == "float":
+            self.diag(line, "type-mismatch",
+                      "operator %s needs integer operands" % op)
+        if op == "&^":
+            return self.wrap_code(
+                "(%s & (0 - 1 ^ %s))" % (lcode, rcode), lty), lty
+        if op == "/" and lty in INTLIKE:
+            self.helpers.add("go_div")
+            return self.wrap_code(
+                "go_div(%s, %s)" % (lcode, rcode), lty), lty
+        if op == "%" and lty in INTLIKE:
+            self.helpers.add("go_mod")
+            return self.wrap_code(
+                "go_mod(%s, %s)" % (lcode, rcode), lty), lty
+        return self.wrap_code(
+            "(%s %s %s)" % (lcode, op, rcode), lty), lty
+
     def compound(self, s, env, indent):
         pad = "    " * indent
-        # counts[k] += v and xs[i] += v via read-modify-write.
-        self.hoist = []
-        rcode, rty = self.expr(s["rhs"], env)
-        lines = [pad + h for h in self.hoist]
-        self.hoist = None
         lhs = s["lhs"]
-        if lhs["kind"] == "ident":
-            ty = self.lookup(env, lhs["name"])
-            if ty is None:
-                self.diag(s["line"], "unknown-name",
-                          "undeclared %s" % lhs["name"])
-            if s["op"] in ("<<", ">>", "&", "|", "^", "&^") \
-                    and ty != "int":
-                self.diag(s["line"], "type-mismatch",
-                          "bitwise compound assignment needs int")
-            if s["op"] == "&^":
-                an = self.ache_name(lhs["name"])
-                lines.append("%s%s = %s & (0 - 1 ^ %s)"
-                             % (pad, an, an, rcode))
-            elif s["op"] in ("/", "<<", ">>"):
-                helper = {"/": "go_div", "<<": "go_shl",
-                          ">>": "go_shr"}[s["op"]]
-                self.helpers.add(helper)
-                an = self.ache_name(lhs["name"])
-                lines.append("%s%s = %s(%s, %s)"
-                             % (pad, an, helper, an, rcode))
-            elif s["op"] in ("+", "-", "*", "%", "&", "|",
-                             "^"):
-                lines.append("%s%s %s= %s"
-                             % (pad, self.ache_name(lhs["name"]),
-                                s["op"], rcode))
-            else:
-                self.diag(s["line"], "unsupported",
-                          "compound operator %s=" % s["op"])
-            return lines
-        # index / field: expand to target = target op rhs, with
-        # map zero-read hoisting for the read side.
+        lines = []
+        plan = None
+        if lhs["kind"] == "index":
+            lines, plan = self.prepare_target(
+                lhs, env, indent, s["line"])
+        elif lhs["kind"] == "selector" and \
+                self.contains_call(lhs["expr"]):
+            self.diag(s["line"], "unsupported",
+                      "field assignment through a call result "
+                      "is not converted")
+        # Old value is read before the RHS runs (x += f()
+        # where f mutates x reads the old x), and the target
+        # index is evaluated exactly once.
         self.hoist = []
-        lcode, lty = self.expr(lhs, env)
+        lcode, lty = self.expr(lhs, env) \
+            if lhs["kind"] != "index" else (None, None)
         lines += [pad + h for h in self.hoist]
         self.hoist = None
-        combined = "(%s %s %s)" % (lcode, s["op"], rcode) \
-            if s["op"] != "&^" else \
-            "(%s & (0 - 1 ^ %s))" % (lcode, rcode)
-        lines += self.assign_target(lhs, combined, lty, env,
-                                    indent, s["line"])
+        if lhs["kind"] == "index":
+            cty = plan["cty"]
+            if cty == "map[string]int":
+                lcode = "map_get_or(%s, %s, 0)" % (
+                    plan["ccode"], plan["icode"])
+                lty = "int"
+            elif cty and cty.startswith("[]"):
+                lcode = "%s[%s]" % (plan["ccode"],
+                                    plan["icode"])
+                lty = cty[2:]
+            else:
+                self.diag(s["line"], "unsupported",
+                          "compound assignment on %s is not "
+                          "converted" % cty)
+        if lhs["kind"] == "ident" and \
+                self.lookup(env, lhs["name"]) is None:
+            self.diag(s["line"], "unknown-name",
+                      "undeclared %s" % lhs["name"])
+        old = self.fresh()
+        lines.append("%slet %s = %s" % (pad, old, lcode))
+        self.hoist = []
+        rcode, rty = self.expr(s["rhs"], env)
+        lines += [pad + h for h in self.hoist]
+        self.hoist = None
+        combined, _ = self._binary_code(
+            s["op"], old, lty, rcode, rty, s["line"],
+            rexpr=s["rhs"], env=env)
+        lines += self.assign_target(
+            lhs, combined, lty, env, indent, s["line"],
+            plan=plan)
         return lines
 
     def incdec(self, s, env, indent):
         pad = "    " * indent
         op = "+" if s["op"] == "++" else "-"
         lhs = s["lhs"]
-        if lhs["kind"] == "ident":
-            return ["%s%s %s= 1"
-                    % (pad, self.ache_name(lhs["name"]), op)]
-        self.hoist = []
-        lcode, lty = self.expr(lhs, env)
-        lines = [pad + h for h in self.hoist]
-        self.hoist = None
+        lines = []
+        plan = None
+        if lhs["kind"] == "index":
+            lines, plan = self.prepare_target(
+                lhs, env, indent, s["line"])
+            cty = plan["cty"]
+            if cty == "map[string]int":
+                lcode = "map_get_or(%s, %s, 0)" % (
+                    plan["ccode"], plan["icode"])
+                lty = "int"
+            elif cty and cty.startswith("[]"):
+                lcode = "%s[%s]" % (plan["ccode"],
+                                    plan["icode"])
+                lty = cty[2:]
+            else:
+                self.diag(s["line"], "unsupported",
+                          "increment on %s is not converted"
+                          % cty)
+        else:
+            self.hoist = []
+            lcode, lty = self.expr(lhs, env)
+            lines += [pad + h for h in self.hoist]
+            self.hoist = None
+        if lty not in INTLIKE and lty != "float":
+            self.diag(s["line"], "type-mismatch",
+                      "increment needs a number, not %s" % lty)
+        one = "1.0" if lty == "float" else "1"
+        combined = self.wrap_code(
+            "(%s %s %s)" % (lcode, op, one), lty)
         lines += self.assign_target(
-            lhs, "(%s %s 1)" % (lcode, op), lty, env, indent,
-            s["line"])
+            lhs, combined, lty, env, indent, s["line"],
+            plan=plan)
         return lines
 
     def expr_stmt(self, s, env, indent):
@@ -2053,15 +2957,20 @@ class Converter:
         if self.cur_ret is None:
             self.diag(s["line"], "type-mismatch",
                       "returning a value from a void function")
-        if ty != self.cur_ret:
-            self.diag(s["line"], "type-mismatch",
-                      "returning %s, function returns %s"
-                      % (ty, self.cur_ret))
+        code, ty = self.adapt_value(
+            s["exprs"][0], code, ty, self.cur_ret, s["line"],
+            env)
         lines.append(pad + "return " + code)
         return lines
 
-    def if_stmt(self, s, env, indent):
+    def if_stmt(self, s, env, indent, _wrapped=False):
         pad = "    " * indent
+        if s["init"] is not None and not _wrapped:
+            # Init scope covers cond/body/else and ends after
+            # the if; wrap so it cannot leak past it.
+            return [pad + "if true {"] \
+                + self.if_stmt(s, env, indent + 1, True) \
+                + [pad + "}"]
         lines = []
         env.append({})
         if s["init"] is not None:
@@ -2082,14 +2991,19 @@ class Converter:
         env.pop()
         return lines
 
-    def for_stmt(self, s, env, indent):
+    def for_stmt(self, s, env, indent, _wrapped=False):
         pad = "    " * indent
+        if s["init"] is not None and not _wrapped:
+            return [pad + "if true {"] \
+                + self.for_stmt(s, env, indent + 1, True) \
+                + [pad + "}"]
         lines = []
         env.append({})
         if s["init"] is not None:
             lines += self.stmt(s["init"], env, indent)
         if s["cond"] is not None:
-            self.hoist = None  # map reads cannot hoist here
+            self.hoist = None  # hoisted constructs cannot
+            # re-run per iteration in a loop condition
             ccode, cty = self.expr(s["cond"], env)
             if cty != "bool":
                 self.diag(s["line"], "type-mismatch",
@@ -2116,120 +3030,225 @@ class Converter:
         env.pop()
         return lines
 
+    def _range_var_lines(self, s, env, pad, pairs):
+        """pairs: [(name, type, code)] for range variables.
+        Declare form lets inside the loop body; assign form
+        writes the existing variables (visible after the
+        loop, as in Go)."""
+        lines = []
+        for name, ty, code in pairs:
+            if name == "_":
+                continue
+            if s["declare"]:
+                env[-1][name] = ty
+                lines.append("%s    let mut %s = %s"
+                             % (pad, self.ache_name(name), code))
+            else:
+                known = self.lookup(env, name)
+                if known is None:
+                    self.diag(s["line"], "unknown-name",
+                              "range assignment to undeclared "
+                              "%s" % name)
+                if known != ty:
+                    self.diag(s["line"], "type-mismatch",
+                              "range variable %s is %s, not %s"
+                              % (name, known, ty))
+                lines.append("%s    %s = %s"
+                             % (pad, self.ache_name(name), code))
+        return lines
+
+    def _range_body(self, s, env, indent, post_tmp):
+        self.loop_post.append(
+            (lambda e2, i2, t=post_tmp:
+             ["    " * i2 + "%s += 1" % t])
+            if post_tmp else None)
+        saved = self.switch_depth
+        self.switch_depth = 0
+        lines = self.block(s["body"], env, indent + 1)
+        self.switch_depth = saved
+        self.loop_post.pop()
+        return lines
+
+    def _check_range_source(self, s):
+        # Appending to (or reassigning) the ranged slice in
+        # the body: Go iterates the original length over the
+        # original backing array; Ache arrays grow in place,
+        # so element writes after a grow could be seen here
+        # and not in Go. Refuse that shape.
+        if s["expr"]["kind"] != "ident":
+            return
+        name = s["expr"]["name"]
+
+        def walk(x):
+            if isinstance(x, list):
+                return any(walk(y) for y in x)
+            if not isinstance(x, dict):
+                return False
+            if x.get("kind") in ("assign", "shortdecl"):
+                for lhs in x.get("lhs", []):
+                    if lhs.get("kind") == "ident" and \
+                            lhs.get("name") == name and \
+                            x["kind"] == "assign":
+                        return True
+            if x.get("kind") in ("compound", "incdec"):
+                lhs = x.get("lhs") or {}
+                if lhs.get("kind") == "ident" and \
+                        lhs.get("name") == name:
+                    return True
+            return any(walk(v) for v in x.values())
+        if walk(s["body"]):
+            self.diag(s["line"], "unsupported",
+                      "assigning to %s while ranging over it "
+                      "is not converted (backing-array "
+                      "aliasing); range over a copy or use an "
+                      "index loop" % name)
+
     def range_stmt(self, s, env, indent):
         pad = "    " * indent
         vars_ = [v["name"] for v in s["vars"]]
         ety = self.type_of(s["expr"], env)
         lines = []
         env.append({})
+        try:
+            return self._range_stmt(s, env, indent, vars_, ety,
+                                    lines)
+        finally:
+            env.pop()
+
+    def _range_stmt(self, s, env, indent, vars_, ety, lines):
+        pad = "    " * indent
         if ety and ety.startswith("[]"):
             elem = ety[2:]
+            if len(vars_) > 2:
+                self.diag(s["line"], "syntax", "bad range vars")
+            self._check_range_source(s)
             self.hoist = []
             ecode, _ = self.expr(s["expr"], env)
             lines += [pad + h for h in self.hoist]
             self.hoist = None
-            if len(vars_) == 0:
-                tmp = self.fresh()
-                lines.append("%sfor %s in %s {" % (pad, tmp, ecode))
-                self.loop_post.append(None)
-                lines += self.block(s["body"], env, indent + 1)
-                self.loop_post.pop()
-                lines.append(pad + "}")
-            elif len(vars_) == 1:
-                # index only
-                idx = vars_[0]
-                if idx != "_":
-                    env[-1][idx] = "int"
-                    lines.append("%slet mut %s = 0"
-                                 % (pad, self.ache_name(idx)))
-                    lines.append("%swhile %s < len(%s) {"
-                                 % (pad, self.ache_name(idx),
-                                    ecode))
-                else:
-                    tmp = self.fresh()
-                    lines.append("%sfor %s in %s {"
-                                 % (pad, tmp, ecode))
-                    self.loop_post.append(None)
-                    lines += self.block(s["body"], env,
-                                        indent + 1)
-                    self.loop_post.pop()
-                    lines.append(pad + "}")
-                    env.pop()
-                    return lines
-                self.loop_post.append(
-                    lambda e2, i2, idx=self.ache_name(idx):
-                    ["    " * i2 + "%s += 1" % idx])
-                lines += self.block(s["body"], env, indent + 1)
-                self.loop_post.pop()
-                lines.append("%s    %s += 1"
-                             % (pad, self.ache_name(idx)))
-                lines.append(pad + "}")
-            elif len(vars_) == 2:
-                idx, val = vars_
+            # Evaluate the range expression once and snapshot
+            # the length: Go fixes both before the first
+            # iteration, even if the body appends.
+            src = self.fresh()
+            lines.append("%slet %s = %s" % (pad, src, ecode))
+            ntmp = self.fresh()
+            lines.append("%slet %s = len(%s)"
+                         % (pad, ntmp, src))
+            tmp = self.fresh()
+            lines.append("%slet mut %s = 0" % (pad, tmp))
+            lines.append("%swhile %s < %s {"
+                         % (pad, tmp, ntmp))
+            pairs = []
+            if len(vars_) >= 1:
+                pairs.append((vars_[0], "int", tmp))
+            if len(vars_) == 2:
+                pairs.append((vars_[1], elem,
+                              "%s[%s]" % (src, tmp)))
+            lines += self._range_var_lines(s, env, pad, pairs)
+            lines += self._range_body(s, env, indent, tmp)
+            lines.append("%s    %s += 1" % (pad, tmp))
+            lines.append(pad + "}")
+            return lines
+        if ety == "map[string]int":
+            # Only the collect-keys idiom converts: Go map
+            # order is randomized, Ache map_keys is sorted,
+            # which is one of the orders Go may produce.
+            if len(vars_) == 1 and self._is_collect_keys(s):
+                self.hoist = []
+                ecode, _ = self.expr(s["expr"], env)
+                lines += [pad + h for h in self.hoist]
+                self.hoist = None
+                keys = self.fresh()
+                lines.append("%slet %s = map_keys(%s)"
+                             % (pad, keys, ecode))
                 tmp = self.fresh()
                 lines.append("%slet mut %s = 0" % (pad, tmp))
                 lines.append("%swhile %s < len(%s) {"
-                             % (pad, tmp, ecode))
-                inner = []
-                if idx != "_":
-                    env[-1][idx] = "int"
-                    inner.append("%s    let mut %s = %s"
-                                 % (pad, self.ache_name(idx), tmp))
-                if val != "_":
-                    env[-1][val] = elem
-                    inner.append("%s    let mut %s = %s[%s]"
-                                 % (pad, self.ache_name(val),
-                                    ecode, tmp))
-                self.loop_post.append(
-                    lambda e2, i2, tmp=tmp:
-                    ["    " * i2 + "%s += 1" % tmp])
-                inner += self.block(s["body"], env, indent + 1)
-                self.loop_post.pop()
-                inner.append("%s    %s += 1" % (pad, tmp))
-                lines += inner
+                             % (pad, tmp, keys))
+                lines += self._range_var_lines(
+                    s, env, pad,
+                    [(vars_[0], "string",
+                      "%s[%s]" % (keys, tmp))])
+                lines += self._range_body(s, env, indent, tmp)
+                lines.append("%s    %s += 1" % (pad, tmp))
                 lines.append(pad + "}")
-            else:
-                self.diag(s["line"], "syntax", "bad range vars")
-            env.pop()
-            return lines
-        if ety == "map[string]int":
-            # Only the collect-keys idiom converts: Go map order
-            # is randomized, Ache map_keys is sorted, which is
-            # one of the orders Go may produce. Any other use
-            # would silently pick an order.
-            if len(vars_) == 1 and self._is_collect_keys(s):
+                return lines
+            if len(vars_) == 0:
+                # No variables: only the iteration count is
+                # observable, and that is len(m) in any order.
+                self.hoist = []
                 ecode, _ = self.expr(s["expr"], env)
-                key = vars_[0]
-                env[-1][key] = "string"
-                lines.append("%sfor %s in map_keys(%s) {"
-                             % (pad, self.ache_name(key), ecode))
-                self.loop_post.append(None)
-                lines += self.block(s["body"], env, indent + 1)
-                self.loop_post.pop()
+                lines += [pad + h for h in self.hoist]
+                self.hoist = None
+                tmp = self.fresh()
+                lines.append("%slet mut %s = 0" % (pad, tmp))
+                lines.append("%swhile %s < map_len(%s) {"
+                             % (pad, tmp, ecode))
+                lines += self._range_body(s, env, indent, tmp)
+                lines.append("%s    %s += 1" % (pad, tmp))
                 lines.append(pad + "}")
-                env.pop()
                 return lines
             self.diag(s["line"], "map-order",
                       "ranging over a map is not converted "
                       "(Go order is randomized); collect keys, "
                       "sort them, then range over the slice")
         if ety == "string":
-            self.diag(s["line"], "unsupported",
-                      "ranging over a string yields runes in Go; "
-                      "use an index loop over bytes instead")
-        if ety == "int":
-            if len(vars_) != 1:
+            if len(vars_) > 2:
                 self.diag(s["line"], "syntax", "bad range vars")
+            self.helpers.add("go_decode_rune")
+            self.helpers.add("go_rune_len")
+            self.hoist = []
             ecode, _ = self.expr(s["expr"], env)
-            var = vars_[0]
-            env[-1][var] = "int"
-            lines.append("%sfor %s in 0..%s {"
-                         % (pad, self.ache_name(var), ecode))
-            self.loop_post.append(None)
+            lines += [pad + h for h in self.hoist]
+            self.hoist = None
+            src = self.fresh()
+            lines.append("%slet %s = %s" % (pad, src, ecode))
+            tmp = self.fresh()
+            lines.append("%slet mut %s = 0" % (pad, tmp))
+            lines.append("%swhile %s < len(%s) {"
+                         % (pad, tmp, src))
+            pairs = []
+            if len(vars_) >= 1:
+                pairs.append((vars_[0], "int", tmp))
+            if len(vars_) == 2:
+                pairs.append((vars_[1], "rune",
+                              "go_decode_rune(%s, %s)"
+                              % (src, tmp)))
+            lines += self._range_var_lines(s, env, pad, pairs)
+            # Continue must advance by the rune width, which
+            # depends on the current position.
+            self.loop_post.append(
+                lambda e2, i2, t=tmp, src=src:
+                ["    " * i2 + "%s += go_rune_len(%s, %s)"
+                 % (t, src, t)])
+            saved = self.switch_depth
+            self.switch_depth = 0
             lines += self.block(s["body"], env, indent + 1)
+            self.switch_depth = saved
             self.loop_post.pop()
+            lines.append("%s    %s += go_rune_len(%s, %s)"
+                         % (pad, tmp, src, tmp))
             lines.append(pad + "}")
-            env.pop()
+            return lines
+        if ety in INTLIKE:
+            if len(vars_) > 1:
+                self.diag(s["line"], "syntax", "bad range vars")
+            self.hoist = []
+            ecode, _ = self.expr(s["expr"], env)
+            lines += [pad + h for h in self.hoist]
+            self.hoist = None
+            ntmp = self.fresh()
+            lines.append("%slet %s = %s" % (pad, ntmp, ecode))
+            tmp = self.fresh()
+            lines.append("%slet mut %s = 0" % (pad, tmp))
+            lines.append("%swhile %s < %s {"
+                         % (pad, tmp, ntmp))
+            if vars_:
+                lines += self._range_var_lines(
+                    s, env, pad, [(vars_[0], ety, tmp)])
+            lines += self._range_body(s, env, indent, tmp)
+            lines.append("%s    %s += 1" % (pad, tmp))
+            lines.append(pad + "}")
             return lines
         self.diag(s["line"], "unsupported",
                   "range over %s is not converted" % ety)
@@ -2250,8 +3269,12 @@ class Converter:
             and rhs["args"][1]["kind"] == "ident" \
             and rhs["args"][1]["name"] == s["vars"][0]["name"]
 
-    def switch_stmt(self, s, env, indent):
+    def switch_stmt(self, s, env, indent, _wrapped=False):
         pad = "    " * indent
+        if s["init"] is not None and not _wrapped:
+            return [pad + "if true {"] \
+                + self.switch_stmt(s, env, indent + 1, True) \
+                + [pad + "}"]
         lines = []
         env.append({})
         if s["init"] is not None:
@@ -2263,7 +3286,8 @@ class Converter:
             tag_code, tag_ty = self.expr(s["tag"], env)
             lines += [pad + h for h in self.hoist]
             self.hoist = None
-            if tag_ty not in ("int", "string", "bool", "float"):
+            if tag_ty not in INTLIKE + ("string", "bool",
+                                        "float"):
                 self.diag(s["line"], "unsupported",
                           "switch on %s is not converted" % tag_ty)
             if tag_ty == "string":
@@ -2273,21 +3297,23 @@ class Converter:
             tag_code = tmp
         cases = []
         default = None
+        # One hoist session across all case values: a hoisted
+        # construct in a case would run before the switch,
+        # even when an earlier case matches, so refuse it.
+        self.hoist = []
         for vals, body, cline in s["cases"]:
             if vals is None:
+                if default is not None:
+                    self.diag(cline, "syntax",
+                              "duplicate default in switch")
                 default = body
                 continue
             conds = []
             for v in vals:
-                self.hoist = []
                 vcode, vty = self.expr(v, env)
-                lines += [pad + h for h in self.hoist]
-                self.hoist = None
                 if tag_code is not None:
-                    if vty != tag_ty:
-                        self.diag(cline, "type-mismatch",
-                                  "case type %s vs switch %s"
-                                  % (vty, tag_ty))
+                    vcode, vty = self.adapt_value(
+                        v, vcode, vty, tag_ty, cline, env)
                     if tag_ty == "string":
                         conds.append("go_strcmp(%s, %s) == 0"
                                      % (tag_code, vcode))
@@ -2301,6 +3327,12 @@ class Converter:
                                   "be bool")
                     conds.append(vcode)
             cases.append((" || ".join(conds), body))
+        if self.hoist:
+            self.diag(s["line"], "unsupported",
+                      "a switch case needing a hoisted "
+                      "statement is not converted; compute it "
+                      "before the switch")
+        self.hoist = None
 
         def emit_cases(idx, ind):
             p = "    " * ind
@@ -2340,9 +3372,13 @@ class Converter:
             if ct and ct.startswith("[]"):
                 return ct[2:]
             if ct == "string":
-                return "int"
+                return "byte"
             return None
         if k == "selector":
+            if e["expr"]["kind"] == "ident" and \
+                    e["expr"]["name"] == "math" and \
+                    self.lookup(env, "math") is None:
+                return "float"
             ot = self.type_of(e["expr"], env)
             if ot and ot.startswith("struct:"):
                 return dict(self.structs.get(ot[7:], [])) \
@@ -2350,18 +3386,93 @@ class Converter:
             return None
         if k == "composite":
             return e["type"]
+        if k == "make":
+            return e["type"]
         if k == "str":
             return "string"
+        if k == "rune":
+            return "rune"
         if k == "num":
-            return "float" if any(c in e["text"] for c in ".eE") \
-                and not e["text"].lower().startswith("0x") \
-                else "int"
+            if e["text"].lower().startswith(("0x", "0b", "0o")):
+                return "int"
+            return "float" if any(c in e["text"]
+                                  for c in ".eE") else "int"
         if k == "bool":
             return "bool"
-        if k == "call" and e["func"]["kind"] == "ident":
-            sig = self.funcs.get(e["func"]["name"])
-            if sig:
-                return sig[1]
+        if k == "unary":
+            return "bool" if e["op"] == "!" else \
+                self.type_of(e["expr"], env)
+        if k == "binary":
+            if e["op"] in ("&&", "||", "==", "!=", "<",
+                           "<=", ">", ">="):
+                return "bool"
+            lt = self.type_of(e["left"], env)
+            if lt == "string" and e["op"] == "+":
+                return "string"
+            return lt
+        if k == "sliceexpr":
+            return "string" if self.type_of(
+                e["expr"], env) == "string" else None
+        if k == "call":
+            f = e["func"]
+            if f["kind"] == "ident":
+                name = f["name"]
+                if self.lookup(env, name) is not None:
+                    return None
+                sig = self.funcs.get(name)
+                if sig:
+                    return sig[1]
+                if name in ("int", "int64"):
+                    return "int"
+                if name in ("byte", "rune", "float64",
+                            "string", "bool"):
+                    return {"float64": "float"}.get(name, name)
+                if name == "len":
+                    return "int"
+                if name in ("min", "max") and e["args"]:
+                    return self.type_of(e["args"][0], env)
+                if name == "append" and e["args"]:
+                    return self.type_of(e["args"][0], env)
+                return None
+            if f["kind"] == "selector":
+                base = f["expr"]
+                if base["kind"] == "ident" and \
+                        base["name"] in SUPPORTED_IMPORTS and \
+                        self.lookup(env, base["name"]) is None:
+                    pkg, m = base["name"], f["name"]
+                    table = {
+                        ("fmt", "Sprint"): "string",
+                        ("fmt", "Sprintln"): "string",
+                        ("fmt", "Sprintf"): "string",
+                        ("strings", "ToUpper"): "string",
+                        ("strings", "ToLower"): "string",
+                        ("strings", "TrimSpace"): "string",
+                        ("strings", "Fields"): "[]string",
+                        ("strings", "Split"): "[]string",
+                        ("strings", "Join"): "string",
+                        ("strings", "Replace"): "string",
+                        ("strings", "ReplaceAll"): "string",
+                        ("strings", "Repeat"): "string",
+                        ("strings", "Contains"): "bool",
+                        ("strings", "HasPrefix"): "bool",
+                        ("strings", "HasSuffix"): "bool",
+                        ("strings", "Index"): "int",
+                        ("strings", "LastIndex"): "int",
+                        ("strings", "Count"): "int",
+                        ("strconv", "Itoa"): "string",
+                    }
+                    if (pkg, m) in table:
+                        return table[(pkg, m)]
+                    if pkg == "math":
+                        return "float"
+                    return None
+                ot = self.type_of(base, env)
+                if ot == "builder":
+                    return {"String": "string",
+                            "Len": "int"}.get(f["name"])
+                if ot and ot.startswith("struct:"):
+                    sig = self.methods.get((ot[7:], f["name"]))
+                    return sig[1] if sig else None
         return None
 
     def expr(self, e, env, stmt=False):
@@ -2384,6 +3495,9 @@ class Converter:
             return self._int_literal(int(text, 8), e)
         if any(c in text for c in ".eE"):
             val = float(text)
+            if val in (float("inf"), float("-inf")):
+                self.diag(e["line"], "const-overflow",
+                          "float literal overflows float64")
             return repr(val), "float"
         if len(text) > 1 and text[0] == "0":
             # Go legacy octal.
@@ -2407,7 +3521,7 @@ class Converter:
         return ache_str(e["text"]), "string"
 
     def e_rune(self, e, env, stmt=False):
-        return str(e["code"]), "int"
+        return str(e["code"]), "rune"
 
     def e_bool(self, e, env, stmt=False):
         return ("true" if e["val"] else "false"), "bool"
@@ -2421,6 +3535,10 @@ class Converter:
         ty = self.lookup(env, name)
         if ty is not None:
             return self.ache_name(name), ty
+        if name == "init":
+            self.diag(e["line"], "unsupported",
+                      "init cannot be called or used as a "
+                      "value")
         if name in self.funcs:
             self.diag(e["line"], "unsupported",
                       "function %s used as a value is not "
@@ -2429,29 +3547,63 @@ class Converter:
                   "undeclared name %s" % name)
 
     def e_unary(self, e, env, stmt=False):
-        code, ty = self.expr(e["expr"], env)
         op = e["op"]
+        if op == "-" and self.const_int(e) == \
+                -9223372036854775808:
+            return "(0 - 9223372036854775807 - 1)", "int"
+        code, ty = self.expr(e["expr"], env)
         if op == "!":
             if ty != "bool":
                 self.diag(e["line"], "type-mismatch",
                           "! needs bool")
             return "(!%s)" % code, "bool"
         if op == "-":
-            if ty not in ("int", "float"):
+            if ty not in INTLIKE and ty != "float":
                 self.diag(e["line"], "type-mismatch",
                           "unary - needs a number")
-            return "(0 - %s)" % code, ty
+            return self.wrap_code("(0 - %s)" % code, ty), ty
         if op == "+":
+            if ty not in INTLIKE and ty != "float":
+                self.diag(e["line"], "type-mismatch",
+                          "unary + needs a number")
             return code, ty
         if op == "^":
-            if ty != "int":
+            if ty not in INTLIKE:
                 self.diag(e["line"], "type-mismatch",
-                          "^ complement needs int")
-            return "(0 - 1 ^ %s)" % code, "int"
+                          "^ complement needs an integer")
+            return self.wrap_code("(0 - 1 ^ %s)" % code, ty), ty
         self.diag(e["line"], "unsupported", "unary %s" % op)
 
     def e_binary(self, e, env, stmt=False):
         op = e["op"]
+        if op in ("/", "%"):
+            if self.const_int(e["right"]) == 0 and \
+                    self.type_of(e["left"], env) in INTLIKE:
+                self.diag(e["line"], "syntax",
+                          "division by constant zero")
+        if op in ("<<", ">>"):
+            rv = self.const_int(e["right"])
+            if rv is not None and rv < 0:
+                self.diag(e["line"], "syntax",
+                          "negative shift count")
+        cv = self.const_int(e)
+        if cv is not None and op not in (
+                "&&", "||", "==", "!=", "<", "<=", ">", ">="):
+            if -9223372036854775808 <= cv \
+                    <= 9223372036854775807:
+                # Fold untyped constant arithmetic exactly;
+                # emitting it as int64 operations would wrap
+                # where Go keeps arbitrary precision until
+                # the value is typed.
+                if cv == -9223372036854775808:
+                    return "(0 - 9223372036854775807 - 1)", \
+                        "int"
+                return str(cv), "int"
+            # Out of int64: placeholder code. adapt_value
+            # refuses it for integer targets and replaces it
+            # for float targets; other uses are refused
+            # below and in format arguments.
+            return "0", "int"
         lcode, lty = self.expr(e["left"], env)
         rcode, rty = self.expr(e["right"], env)
         if op in ("&&", "||"):
@@ -2459,20 +3611,17 @@ class Converter:
                 self.diag(e["line"], "type-mismatch",
                           "%s needs bool operands" % op)
             return "(%s %s %s)" % (lcode, op, rcode), "bool"
-        if op in ("==", "!="):
+        if op in ("==", "!=", "<", "<=", ">", ">="):
             if lty != rty:
-                self.diag(e["line"], "type-mismatch",
-                          "comparing %s with %s" % (lty, rty))
-            if lty == "string":
-                self.helpers.add("go_strcmp")
-                cmp_op = "==" if op == "==" else "!="
-                return "(go_strcmp(%s, %s) %s 0)" \
-                    % (lcode, rcode, cmp_op), "bool"
-            if lty not in ("int", "float", "bool"):
-                self.diag(e["line"], "unsupported",
-                          "equality on %s is not converted" % lty)
-            return "(%s %s %s)" % (lcode, op, rcode), "bool"
-        if op in ("<", "<=", ">", ">="):
+                got = self.adapt_or_none(
+                    e["left"], lcode, lty, rty, env)
+                if got is not None:
+                    lcode, lty = got
+                else:
+                    got = self.adapt_or_none(
+                        e["right"], rcode, rty, lty, env)
+                    if got is not None:
+                        rcode, rty = got
             if lty != rty:
                 self.diag(e["line"], "type-mismatch",
                           "comparing %s with %s" % (lty, rty))
@@ -2480,39 +3629,50 @@ class Converter:
                 self.helpers.add("go_strcmp")
                 return "(go_strcmp(%s, %s) %s 0)" \
                     % (lcode, rcode, op), "bool"
-            if lty not in ("int", "float"):
+            if op in ("==", "!="):
+                if lty not in INTLIKE + ("float", "bool"):
+                    self.diag(e["line"], "unsupported",
+                              "equality on %s is not converted"
+                              % lty)
+            elif lty not in INTLIKE + ("float",):
                 self.diag(e["line"], "type-mismatch",
                           "ordering needs numbers or strings")
+            for side in (e["left"], e["right"]):
+                sv = self.const_int(side)
+                if sv is not None and lty in INTLIKE and not \
+                        -9223372036854775808 <= sv \
+                        <= 9223372036854775807:
+                    self.diag(e["line"], "const-overflow",
+                              "constant %d overflows %s"
+                              % (sv, lty))
             return "(%s %s %s)" % (lcode, op, rcode), "bool"
         if op == "+" and lty == "string" and rty == "string":
             return "(%s + %s)" % (lcode, rcode), "string"
-        if lty != rty:
-            lcode, lty = self.adapt_const(e["left"], lcode, lty,
-                                          rty)
-            rcode, rty = self.adapt_const(e["right"], rcode, rty,
-                                          lty)
-        if lty != rty or lty not in ("int", "float"):
+        if lty != rty and op not in ("<<", ">>"):
+            got = self.adapt_or_none(
+                e["left"], lcode, lty, rty, env)
+            if got is not None:
+                lcode, lty = got
+            else:
+                got = self.adapt_or_none(
+                    e["right"], rcode, rty, lty, env)
+                if got is not None:
+                    rcode, rty = got
+        if op not in ("<<", ">>") and lty != rty:
             self.diag(e["line"], "type-mismatch",
                       "operator %s on %s and %s (Go does not "
                       "implicitly convert)" % (op, lty, rty))
-        if op in ("%", "<<", ">>", "&", "|", "^", "&^") \
-                and lty != "int":
-            self.diag(e["line"], "type-mismatch",
-                      "operator %s needs int operands" % op)
-        if op == "&^":
-            return "(%s & (0 - 1 ^ %s))" % (lcode, rcode), "int"
-        if op == "/" and lty == "int":
-            # Truncation matches Ache, but MinInt64 / -1 wraps
-            # in Go and traps in Ache.
-            self.helpers.add("go_div")
-            return "go_div(%s, %s)" % (lcode, rcode), "int"
-        if op == "<<":
-            self.helpers.add("go_shl")
-            return "go_shl(%s, %s)" % (lcode, rcode), "int"
-        if op == ">>":
-            self.helpers.add("go_shr")
-            return "go_shr(%s, %s)" % (lcode, rcode), "int"
-        return "(%s %s %s)" % (lcode, op, rcode), lty
+        for side in (e["left"], e["right"]):
+            sv = self.const_int(side)
+            if sv is not None and lty in INTLIKE and not \
+                    -9223372036854775808 <= sv \
+                    <= 9223372036854775807:
+                self.diag(e["line"], "const-overflow",
+                          "constant %d overflows %s"
+                          % (sv, lty))
+        return self._binary_code(
+            op, lcode, lty, rcode, rty, e["line"],
+            rexpr=e["right"], env=env)
 
     def e_index(self, e, env, stmt=False):
         cty = self.type_of(e["expr"], env)
@@ -2522,28 +3682,21 @@ class Converter:
             if ity != "string":
                 self.diag(e["line"], "type-mismatch",
                           "map key must be a string")
-            # Zero-value read: hoist a guarded temp.
-            if self.hoist is None:
-                self.diag(e["line"], "unsupported",
-                          "map read in a loop condition is not "
-                          "converted; hoist it into a variable "
-                          "before the loop")
-            tmp = self.fresh()
-            self.hoist.append("let mut %s = 0" % tmp)
-            self.hoist.append(
-                "if map_has(%s, %s) { %s = map_get(%s, %s) }"
-                % (ccode, icode, tmp, ccode, icode))
-            return tmp, "int"
+            # Inline zero-value read: no hoisting, so the read
+            # happens exactly where Go evaluates it, including
+            # in loop conditions.
+            return "map_get_or(%s, %s, 0)" % (ccode, icode), \
+                "int"
         if cty and cty.startswith("[]"):
-            if ity != "int":
+            if ity not in INTLIKE:
                 self.diag(e["line"], "type-mismatch",
-                          "slice index must be int")
+                          "slice index must be an integer")
             return "%s[%s]" % (ccode, icode), cty[2:]
         if cty == "string":
-            if ity != "int":
+            if ity not in INTLIKE:
                 self.diag(e["line"], "type-mismatch",
-                          "string index must be int")
-            return "byte_at(%s, %s)" % (ccode, icode), "int"
+                          "string index must be an integer")
+            return "byte_at(%s, %s)" % (ccode, icode), "byte"
         self.diag(e["line"], "unsupported",
                   "indexing %s is not converted" % cty)
 
@@ -2551,12 +3704,31 @@ class Converter:
         cty = self.type_of(e["expr"], env)
         if cty == "string":
             ccode, _ = self.expr(e["expr"], env)
+            if e["hi"] is None and \
+                    e["expr"]["kind"] not in ("ident", "str"):
+                # len(ccode) would evaluate the container a
+                # second time.
+                if self.hoist is None:
+                    self.diag(e["line"], "unsupported",
+                              "string slice of a computed "
+                              "value in a loop condition is "
+                              "not converted")
+                tmp = self.fresh()
+                self.add_hoist("let %s = %s" % (tmp, ccode),
+                               e["line"])
+                ccode = tmp
             lo = "0"
             if e["lo"] is not None:
-                lo, _ = self.expr(e["lo"], env)
+                lo, lty = self.expr(e["lo"], env)
+                if lty not in INTLIKE:
+                    self.diag(e["line"], "type-mismatch",
+                              "slice bound must be an integer")
             hi = "len(%s)" % ccode
             if e["hi"] is not None:
-                hi, _ = self.expr(e["hi"], env)
+                hi, hty = self.expr(e["hi"], env)
+                if hty not in INTLIKE:
+                    self.diag(e["line"], "type-mismatch",
+                              "slice bound must be an integer")
             return "slice(%s, %s, %s)" % (ccode, lo, hi), "string"
         self.diag(e["line"], "unsupported",
                   "slice expressions are not converted "
@@ -2566,8 +3738,13 @@ class Converter:
     def e_selector(self, e, env, stmt=False):
         # Package selector used as value (math.Pi).
         if e["expr"]["kind"] == "ident" \
-                and e["expr"]["name"] in SUPPORTED_IMPORTS:
+                and e["expr"]["name"] in SUPPORTED_IMPORTS \
+                and self.lookup(env, e["expr"]["name"]) is None:
             pkg = e["expr"]["name"]
+            self.used_imports.add(pkg)
+            if pkg not in self.imports:
+                self.diag(e["line"], "unsupported-import",
+                          "%s is used but not imported" % pkg)
             if pkg == "math" and e["name"] == "Pi":
                 return repr(3.141592653589793), "float"
             if pkg == "math" and e["name"] == "E":
@@ -2590,10 +3767,11 @@ class Converter:
         ty = e["type"]
         if ty.startswith("[]"):
             elem = ty[2:]
-            if elem not in ("int", "string"):
+            if elem not in ("int", "string", "byte", "rune"):
                 self.diag(e["line"], "unsupported-type",
-                          "only []int and []string slices are "
-                          "converted, not %s" % ty)
+                          "only []int, []string, []byte and "
+                          "[]rune slices are converted, not %s"
+                          % ty)
             if not e["elems"]:
                 # Ache infers an empty array's element type from
                 # later pushes only for int; seed it explicitly.
@@ -2603,9 +3781,10 @@ class Converter:
                               "condition is not converted")
                 tmp = self.fresh()
                 seed = '""' if elem == "string" else "0"
-                self.hoist.append("let mut %s = [%s]"
-                                  % (tmp, seed))
-                self.hoist.append("truncate(%s, 0)" % tmp)
+                self.add_hoist("let mut %s = [%s]"
+                               % (tmp, seed), e["line"])
+                self.add_hoist("truncate(%s, 0)" % tmp,
+                               e["line"])
                 return tmp, ty
             codes = []
             for key, val in e["elems"]:
@@ -2614,10 +3793,8 @@ class Converter:
                               "indexed slice literals are not "
                               "converted")
                 code, vty = self.expr(val, env)
-                if vty != elem:
-                    self.diag(e["line"], "type-mismatch",
-                              "slice element is %s, want %s"
-                              % (vty, elem))
+                code, vty = self.adapt_value(
+                    val, code, vty, elem, e["line"], env)
                 codes.append(code)
             return "[%s]" % ", ".join(codes), ty
         if ty.startswith("map["):
@@ -2625,23 +3802,32 @@ class Converter:
                 self.diag(e["line"], "unsupported-type",
                           "only map[string]int is converted, "
                           "not %s" % ty)
-            if self.hoist is None:
-                self.diag(e["line"], "unsupported",
-                          "map literal in a loop condition is "
-                          "not converted")
             tmp = self.fresh()
-            self.hoist.append("let mut %s = map_new()" % tmp)
+            self.add_hoist("let mut %s = map_new()" % tmp,
+                           e["line"])
+            seen_keys = set()
             for key, val in e["elems"]:
                 if key is None:
                     self.diag(e["line"], "syntax",
                               "map literal needs key: value")
+                if key["kind"] == "str":
+                    if key["text"] in seen_keys:
+                        self.diag(e["line"], "syntax",
+                                  "duplicate map key %r"
+                                  % key["text"])
+                    seen_keys.add(key["text"])
+                self._in_hoist += 1
                 kcode, kty = self.expr(key, env)
                 vcode, vty = self.expr(val, env)
-                if kty != "string" or vty != "int":
+                self._in_hoist -= 1
+                if kty != "string":
                     self.diag(e["line"], "type-mismatch",
-                              "map[string]int literal entry")
-                self.hoist.append("map_set(%s, %s, %s)"
-                                  % (tmp, kcode, vcode))
+                              "map key must be a string")
+                vcode, vty = self.adapt_value(
+                    val, vcode, vty, "int", e["line"], env)
+                self.add_hoist("map_set(%s, %s, %s)"
+                               % (tmp, kcode, vcode),
+                               e["line"])
             return tmp, ty
         if ty.startswith("struct:"):
             name = ty[7:]
@@ -2658,70 +3844,147 @@ class Converter:
                     if key["kind"] != "ident":
                         self.diag(e["line"], "syntax",
                                   "bad struct literal key")
+                    if key["name"] in values:
+                        self.diag(e["line"], "syntax",
+                                  "duplicate field %s in "
+                                  "struct literal"
+                                  % key["name"])
                     values[key["name"]] = val
             if positional and values:
                 self.diag(e["line"], "syntax",
                           "mixed positional and keyed struct "
                           "literal")
-            codes = []
+            field_types = dict(fields)
+            for fname in values:
+                if fname not in field_types:
+                    self.diag(e["line"], "unknown-field",
+                              "%s has no field %s"
+                              % (name, fname))
             if positional:
                 if len(positional) != len(fields):
                     self.diag(e["line"], "syntax",
                               "struct literal needs %d values"
                               % len(fields))
-                for (fname, fty), val in zip(fields, positional):
+                codes = []
+                for (fname, fty), val in zip(fields,
+                                             positional):
                     code, vty = self.expr(val, env)
-                    if vty != fty:
-                        self.diag(e["line"], "type-mismatch",
-                                  "field %s is %s" % (fname, fty))
+                    code, vty = self.adapt_value(
+                        val, code, vty, fty, e["line"], env)
                     codes.append(code)
-            else:
-                for fname, fty in fields:
-                    if fname in values:
-                        code, vty = self.expr(values[fname], env)
-                        if vty != fty:
-                            self.diag(e["line"], "type-mismatch",
-                                      "field %s is %s"
-                                      % (fname, fty))
-                        codes.append(code)
-                    else:
-                        codes.append(self.zero_code(fty,
-                                                    e["line"]))
-                extra = set(values) - {f for f, _ in fields}
-                if extra:
-                    self.diag(e["line"], "unknown-field",
-                              "%s has no field %s"
-                              % (name, sorted(extra)[0]))
+                return "%s(%s)" % (name, ", ".join(codes)), ty
+            # Keyed literal: Go evaluates values in source
+            # order, not field order. Capture each into a
+            # temp in source order when the orders differ.
+            by_field = {}
+            source_order = [k["name"] for k, _ in e["elems"]]
+            field_order = [f for f, _ in fields
+                           if f in values]
+            reorder = source_order != field_order
+            for key, val in e["elems"]:
+                fname = key["name"]
+                if reorder:
+                    self._in_hoist += 1
+                code, vty = self.expr(val, env)
+                if reorder:
+                    self._in_hoist -= 1
+                code, vty = self.adapt_value(
+                    val, code, vty, field_types[fname],
+                    e["line"], env)
+                if reorder and self.contains_call(val):
+                    tmp = self.fresh()
+                    self.add_hoist("let %s = %s" % (tmp, code),
+                                   e["line"])
+                    code = tmp
+                by_field[fname] = code
+            codes = []
+            for fname, fty in fields:
+                if fname in by_field:
+                    codes.append(by_field[fname])
+                else:
+                    codes.append(self.zero_code(fty,
+                                                e["line"]))
             return "%s(%s)" % (name, ", ".join(codes)), ty
         self.diag(e["line"], "unsupported-type",
                   "composite literal %s is not converted" % ty)
 
     # ---------- calls ----------
+    def e_convslice(self, e, env, stmt=False):
+        code, ty = self.expr(e["arg"], env)
+        if ty != "string":
+            self.diag(e["line"], "unsupported",
+                      "%s conversion needs a string, not %s"
+                      % (e["type"], ty))
+        if self.hoist is None:
+            self.diag(e["line"], "unsupported",
+                      "%s conversion in a loop condition is "
+                      "not converted" % e["type"])
+        tmp = self.fresh()
+        seed = "0"
+        self.add_hoist("let mut %s = [%s]" % (tmp, seed),
+                       e["line"])
+        self.add_hoist("truncate(%s, 0)" % tmp, e["line"])
+        src = self.fresh()
+        self._in_hoist += 1
+        self.add_hoist("let %s = %s" % (src, code), e["line"])
+        self._in_hoist -= 1
+        idx = self.fresh()
+        if e["type"] == "[]byte":
+            self.add_hoist("let mut %s = 0" % idx, e["line"])
+            self.add_hoist(
+                "while %s < len(%s) { push(%s, byte_at(%s, %s)); %s += 1 }"
+                % (idx, src, tmp, src, idx, idx), e["line"])
+        else:
+            self.helpers.add("go_rune_len")
+            self.helpers.add("go_decode_rune")
+            self.add_hoist("let mut %s = 0" % idx, e["line"])
+            self.add_hoist(
+                "while %s < len(%s) { push(%s, go_decode_rune(%s, %s)); %s += go_rune_len(%s, %s) }"
+                % (idx, src, tmp, src, idx, idx, src, idx),
+                e["line"])
+        return tmp, e["type"]
+
     def e_call(self, e, env, stmt=False):
         f = e["func"]
         if e["spread"]:
             self.diag(e["line"], "unsupported",
                       "spread calls f(xs...) are not converted")
+        result = None
         if f["kind"] == "selector" \
                 and f["expr"]["kind"] == "ident" \
-                and f["expr"]["name"] in SUPPORTED_IMPORTS:
-            return self.pkg_call(f["expr"]["name"], f["name"], e,
-                                 env, stmt)
+                and f["expr"]["name"] in SUPPORTED_IMPORTS \
+                and self.lookup(env, f["expr"]["name"]) is None:
+            result = self.pkg_call(f["expr"]["name"],
+                                   f["name"], e, env, stmt)
+            if f["expr"]["name"] == "fmt":
+                self._mark_inline()
+            return result
         if f["kind"] == "selector":
-            return self.method_call(f, e, env)
+            result = self.method_call(f, e, env)
+            self._mark_inline()
+            return result
         if f["kind"] != "ident":
             self.diag(e["line"], "unsupported",
                       "calling a computed value is not converted")
         name = f["name"]
+        if name == "init":
+            self.diag(e["line"], "unsupported",
+                      "init cannot be called explicitly")
+        if self.lookup(env, name) is not None:
+            self.diag(e["line"], "unsupported",
+                      "calling %s, which is a variable here "
+                      "(function values are not converted)"
+                      % name)
         if name in self.funcs:
             params, ret = self.funcs[name]
             codes = self.checked_args(e, params, env)
             if ret is None and not stmt:
                 self.diag(e["line"], "type-mismatch",
                           "%s returns nothing" % name)
+            self._mark_inline()
             return "%s(%s)" % (name, ", ".join(codes)), ret
-        if name in ("int", "int64", "float64", "string", "byte",
-                    "rune", "bool"):
+        if name in ("int", "int64", "float64", "string",
+                    "byte", "rune", "bool"):
             return self.conversion(name, e, env)
         if name in NARROW_INTS:
             self.diag(e["line"], "unsupported-type",
@@ -2732,17 +3995,9 @@ class Converter:
                       "use a composite literal" % name)
         return self.builtin_call(name, e, env, stmt)
 
-    def adapt_const(self, arg, code, aty, want):
-        """Go untyped numeric constants adapt to float."""
-        if want == "float" and aty == "int" \
-                and arg["kind"] in ("num", "rune"):
-            return code + ".0", "float"
-        if want == "float" and aty == "int" \
-                and arg["kind"] == "unary" \
-                and arg["expr"]["kind"] in ("num", "rune"):
-            return code.replace("0 - ", "0.0 - ", 1) \
-                .rstrip(")") + ".0)", "float"
-        return code, aty
+    def _mark_inline(self):
+        if self.hoist is not None and self._in_hoist == 0:
+            self._inline_call = True
 
     def checked_args(self, e, params, env):
         if len(e["args"]) != len(params):
@@ -2752,11 +4007,8 @@ class Converter:
         codes = []
         for arg, (pname, pty) in zip(e["args"], params):
             code, aty = self.expr(arg, env)
-            code, aty = self.adapt_const(arg, code, aty, pty)
-            if aty != pty:
-                self.diag(e["line"], "type-mismatch",
-                          "argument %s is %s, want %s"
-                          % (pname, aty, pty))
+            code, aty = self.adapt_value(
+                arg, code, aty, pty, e["line"], env)
             codes.append(code)
         return codes
 
@@ -2764,32 +4016,53 @@ class Converter:
         if len(e["args"]) != 1:
             self.diag(e["line"], "syntax",
                       "conversion takes one argument")
-        code, ty = self.expr(e["args"][0], env)
+        arg = e["args"][0]
+        code, ty = self.expr(arg, env)
         if name in ("int", "int64", "byte", "rune"):
-            if ty == "int":
-                return code, "int"
+            want = "int" if name in ("int", "int64") else name
+            v = self.const_int(arg)
+            if v is not None and ty in INTLIKE:
+                # Constant conversion must fit, as in Go:
+                # byte(300) is a compile error, not 44.
+                return self.adapt_value(arg, code, ty, want,
+                                        e["line"], env)
+            if ty in INTLIKE:
+                return self.wrap_code(code, want), want
             if ty == "float":
-                self.helpers.add("go_trunc")
-                self.helpers.add("go_ftoa")
-                return "go_trunc(%s)" % code, "int"
+                # to_int truncates toward zero exactly, at
+                # any magnitude that fits int64. Out-of-range
+                # and NaN trap; Go leaves those
+                # implementation-defined.
+                return self.wrap_code(
+                    "to_int(%s)" % code, want), want
             self.diag(e["line"], "unsupported",
-                      "converting %s to int is not converted" % ty)
+                      "converting %s to %s is not converted"
+                      % (ty, name))
         if name == "float64":
             if ty == "float":
                 return code, "float"
-            if ty == "int":
-                return "(%s * 1.0)" % code, "float"
+            if ty in INTLIKE:
+                v = self.const_int(arg)
+                if v is not None:
+                    return repr(float(v)), "float"
+                return "to_float(%s)" % code, "float"
             self.diag(e["line"], "unsupported",
                       "converting %s to float64 is not converted"
                       % ty)
         if name == "string":
-            if ty == "int":
-                # string(rune) in Go UTF-8-encodes the code
-                # point; chr() is a single raw byte.
+            if ty in INTLIKE:
+                # string(rune) UTF-8-encodes the code point;
+                # chr() is a single raw byte.
                 self.helpers.add("go_rune_str")
                 return "go_rune_str(%s)" % code, "string"
             if ty == "string":
                 return code, "string"
+            if ty == "[]byte":
+                self.helpers.add("go_bytes_str")
+                return "go_bytes_str(%s)" % code, "string"
+            if ty == "[]rune":
+                self.helpers.add("go_runes_str")
+                return "go_runes_str(%s)" % code, "string"
             self.diag(e["line"], "unsupported",
                       "converting %s to string is not converted"
                       % ty)
@@ -2823,9 +4096,20 @@ class Converter:
         if name == "make":
             return self.make_call(e, env)
         if name == "delete":
-            self.diag(e["line"], "unsupported",
-                      "delete(map, k) is not converted; Ache "
-                      "maps have no delete yet")
+            if len(args) != 2:
+                self.diag(e["line"], "syntax",
+                          "delete takes two arguments")
+            if not stmt:
+                self.diag(e["line"], "unsupported",
+                          "delete returns nothing")
+            mty = self.type_of(args[0], env)
+            mcode, _ = self.expr(args[0], env)
+            kcode, kty = self.expr(args[1], env)
+            if mty != "map[string]int" or kty != "string":
+                self.diag(e["line"], "unsupported",
+                          "delete is only converted for "
+                          "map[string]int")
+            return "map_remove(%s, %s)" % (mcode, kcode), None
         if name == "copy":
             self.diag(e["line"], "unsupported",
                       "copy is not converted")
@@ -2842,15 +4126,24 @@ class Converter:
                 c, t = self.expr(a, env)
                 codes.append(c)
                 tys.append(t)
-            if len(set(tys)) != 1 or tys[0] not in ("int",
-                                                    "float"):
+            want = None
+            for t in tys:
+                if t in INTLIKE + ("float",) and \
+                        self.const_int(args[tys.index(t)]) is None:
+                    want = t
+                    break
+            want = want or tys[0]
+            if want not in INTLIKE + ("float",):
                 self.diag(e["line"], "unsupported",
                           "%s on %s is not converted"
-                          % (name, tys))
+                          % (name, want))
+            codes = [self.adapt_value(a, c, t, want,
+                                      e["line"], env)[0]
+                     for a, c, t in zip(args, codes, tys)]
             code = codes[0]
             for c in codes[1:]:
                 code = "%s(%s, %s)" % (name, code, c)
-            return code, tys[0]
+            return code, want
         if name == "print" or name == "println":
             self.diag(e["line"], "unsupported",
                       "builtin %s writes to stderr in Go; use "
@@ -2905,32 +4198,45 @@ class Converter:
         if f["expr"]["kind"] != "ident":
             self.diag(e["line"], "unsupported",
                       "strings.Builder must be a plain variable")
+        self.used_imports.add("strings")
         name = self.ache_name(f["expr"]["name"])
-        if f["name"] == "WriteString":
+        if f["name"] in ("WriteString", "WriteByte",
+                         "WriteRune"):
             if len(e["args"]) != 1:
                 self.diag(e["line"], "syntax",
-                          "WriteString takes one argument")
+                          "%s takes one argument" % f["name"])
+            self._in_hoist += 1
             code, ty = self.expr(e["args"][0], env)
-            if ty != "string":
-                self.diag(e["line"], "type-mismatch",
-                          "WriteString needs a string")
-            if self.hoist is None:
-                self.diag(e["line"], "unsupported",
-                          "WriteString in a loop condition is "
-                          "not converted")
-            self.hoist.append("%s = %s + %s" % (name, name, code))
-            # Go returns (int, error); statement use only.
+            self._in_hoist -= 1
+            if f["name"] == "WriteString":
+                if ty != "string":
+                    self.diag(e["line"], "type-mismatch",
+                              "WriteString needs a string")
+                piece = code
+            elif f["name"] == "WriteByte":
+                code, ty = self.adapt_value(
+                    e["args"][0], code, ty, "byte",
+                    e["line"], env)
+                piece = "chr(%s)" % code
+            else:
+                code, ty = self.adapt_value(
+                    e["args"][0], code, ty, "rune",
+                    e["line"], env)
+                self.helpers.add("go_rune_str")
+                piece = "go_rune_str(%s)" % code
+            self.add_hoist("%s = %s + %s" % (name, name, piece),
+                           e["line"])
+            # Go returns (int, error) / error; statement only.
             return "", None
         if f["name"] == "String":
+            if e["args"]:
+                self.diag(e["line"], "syntax",
+                          "String takes no arguments")
             return name, "string"
         if f["name"] == "Len":
             return "len(%s)" % name, "int"
         if f["name"] == "Reset":
-            if self.hoist is None:
-                self.diag(e["line"], "unsupported",
-                          "Reset in a loop condition is not "
-                          "converted")
-            self.hoist.append('%s = ""' % name)
+            self.add_hoist('%s = ""' % name, e["line"])
             return "", None
         self.diag(e["line"], "unsupported",
                   "strings.Builder.%s is not converted"
@@ -2940,30 +4246,72 @@ class Converter:
         ty = e["type"]
         if ty == "map[string]int":
             if len(e["args"]) > 1:
-                self.diag(e["line"], "unsupported",
-                          "make with a capacity hint is not "
-                          "converted")
+                self.diag(e["line"], "syntax",
+                          "make(map[string]int) takes at most "
+                          "one size argument")
+            if e["args"]:
+                # The size hint is evaluated and must not be
+                # negative, even though Ache maps ignore it.
+                self._in_hoist += 1
+                code, nty = self.expr(e["args"][0], env)
+                self._in_hoist -= 1
+                if nty not in INTLIKE:
+                    self.diag(e["line"], "type-mismatch",
+                              "make size must be an integer")
+                tmp = self.fresh()
+                self.add_hoist("let %s = %s" % (tmp, code),
+                               e["line"])
+                self.add_hoist(
+                    "if %s < 0 { exit(2) }" % tmp, e["line"])
             return "map_new()", ty
-        if ty in ("[]int", "[]string"):
-            if self.hoist is None:
-                self.diag(e["line"], "unsupported",
-                          "make in a loop condition is not "
-                          "converted")
+        if ty in ("[]int", "[]string", "[]byte", "[]rune"):
+            if len(e["args"]) > 2:
+                self.diag(e["line"], "syntax",
+                          "make takes length and optional "
+                          "capacity")
             tmp = self.fresh()
             seed = '""' if ty == "[]string" else "0"
-            self.hoist.append("let mut %s = [%s]" % (tmp, seed))
-            self.hoist.append("truncate(%s, 0)" % tmp)
+            self.add_hoist("let mut %s = [%s]" % (tmp, seed),
+                           e["line"])
+            self.add_hoist("truncate(%s, 0)" % tmp, e["line"])
             if e["args"]:
+                # Length (and capacity) are evaluated once,
+                # in order, and checked: Go panics on a
+                # negative length or capacity below length.
+                # Capacity itself is otherwise unobservable
+                # in the converted subset (cap is refused).
+                self._in_hoist += 1
                 ncode, nty = self.expr(e["args"][0], env)
-                if nty != "int":
+                ccode = None
+                if len(e["args"]) == 2:
+                    ccode, cty = self.expr(e["args"][1], env)
+                    if cty not in INTLIKE:
+                        self.diag(e["line"], "type-mismatch",
+                                  "make capacity must be an "
+                                  "integer")
+                self._in_hoist -= 1
+                if nty not in INTLIKE:
                     self.diag(e["line"], "type-mismatch",
-                              "make length must be int")
-                zero = "0" if ty == "[]int" else '\"\"'
+                              "make length must be an integer")
+                nt = self.fresh()
+                self.add_hoist("let %s = %s" % (nt, ncode),
+                               e["line"])
+                self.add_hoist(
+                    "if %s < 0 { exit(2) }" % nt, e["line"])
+                if ccode is not None:
+                    ct = self.fresh()
+                    self.add_hoist("let %s = %s" % (ct, ccode),
+                                   e["line"])
+                    self.add_hoist(
+                        "if %s < %s { exit(2) }" % (ct, nt),
+                        e["line"])
+                zero = '""' if ty == "[]string" else "0"
                 cnt = self.fresh()
-                self.hoist.append("let mut %s = 0" % cnt)
-                self.hoist.append(
+                self.add_hoist("let mut %s = 0" % cnt,
+                               e["line"])
+                self.add_hoist(
                     "while %s < %s { push(%s, %s); %s += 1 }"
-                    % (cnt, ncode, tmp, zero, cnt))
+                    % (cnt, nt, tmp, zero, cnt), e["line"])
             return tmp, ty
         self.diag(e["line"], "unsupported-type",
                   "make(%s) is not converted" % ty)
@@ -2974,53 +4322,87 @@ class Converter:
         if target["kind"] != "ident":
             self.diag(call["line"], "unsupported",
                       "append target must be a plain variable")
-        name = self.ache_name(target["name"])
-        if len(call["args"]) < 2:
+        if len(call["args"]) < 1:
             self.diag(call["line"], "syntax",
-                      "append needs a slice and values")
+                      "append needs a slice")
         src_ty = self.type_of(call["args"][0], env)
         if not src_ty or not src_ty.startswith("[]"):
             self.diag(call["line"], "type-mismatch",
                       "append needs a slice")
         elem = src_ty[2:]
-        lines = []
-        same = call["args"][0]["kind"] == "ident" \
-            and call["args"][0]["name"] == target["name"]
-        if declare:
-            if name in env[-1]:
+        if elem not in ("int", "string", "byte", "rune"):
+            self.diag(call["line"], "unsupported-type",
+                      "append on %s is not converted" % src_ty)
+        blank = target["name"] == "_"
+        name = self.fresh() if blank else \
+            self.ache_name(target["name"])
+        same = call["args"][0]["kind"] == "ident" and \
+            call["args"][0]["name"] == target["name"] and \
+            not blank
+        if declare and not blank:
+            if target["name"] in env[-1]:
                 self.diag(call["line"], "unsupported",
                           ":= with append to an existing "
                           "variable; use =")
-            env[-1][target["name"]] = src_ty
             if same:
                 self.diag(call["line"], "unknown-name",
                           "append source %s is not declared"
-                          % name)
-            scode, _ = self.expr(call["args"][0], env)
-            lines.append("%slet mut %s = []" % (pad, name))
-            tmp = self.fresh()
-            lines.append("%sfor %s in %s { push(%s, %s) }"
-                         % (pad, tmp, scode, name, tmp))
-        elif not same:
-            # xs = append(ys, v): copy, then push.
-            scode, _ = self.expr(call["args"][0], env)
-            lines.append("%struncate(%s, 0)" % (pad, name))
-            tmp = self.fresh()
-            lines.append("%sfor %s in %s { push(%s, %s) }"
-                         % (pad, tmp, scode, name, tmp))
+                          % target["name"])
+        if not declare and not blank:
+            known = self.lookup(env, target["name"])
+            if known is None:
+                self.diag(call["line"], "unknown-name",
+                          "assignment to undeclared %s"
+                          % target["name"])
+            if known != src_ty:
+                self.diag(call["line"], "type-mismatch",
+                          "cannot assign %s to %s (%s)"
+                          % (src_ty, target["name"], known))
+        lines = []
+        # Source first, then every value into a temp, then the
+        # copy/push: append(ys, f()) where f mutates ys copies
+        # the mutated elements, as Go does.
+        self.hoist = []
+        scode, _ = self.expr(call["args"][0], env)
+        lines += [pad + h for h in self.hoist]
+        self.hoist = None
+        if not same and call["args"][0]["kind"] != "ident":
+            stmp = self.fresh()
+            lines.append("%slet %s = %s" % (pad, stmp, scode))
+            scode = stmp
+        temps = []
         for arg in call["args"][1:]:
             self.hoist = []
             code, ty = self.expr(arg, env)
             lines += [pad + h for h in self.hoist]
             self.hoist = None
-            if ty != elem:
-                self.diag(call["line"], "type-mismatch",
-                          "appending %s to %s" % (ty, src_ty))
-            lines.append("%spush(%s, %s)" % (pad, name, code))
+            code, ty = self.adapt_value(
+                arg, code, ty, elem, call["line"], env)
+            tmp = self.fresh()
+            temps.append(tmp)
+            lines.append("%slet %s = %s" % (pad, tmp, code))
+        seed = '""' if elem == "string" else "0"
+        if declare or blank:
+            if not blank:
+                env[-1][target["name"]] = src_ty
+            lines.append("%slet mut %s = [%s]"
+                         % (pad, name, seed))
+            lines.append("%struncate(%s, 0)" % (pad, name))
+            tmp = self.fresh()
+            lines.append("%sfor %s in %s { push(%s, %s) }"
+                         % (pad, tmp, scode, name, tmp))
+        elif not same:
+            lines.append("%struncate(%s, 0)" % (pad, name))
+            tmp = self.fresh()
+            lines.append("%sfor %s in %s { push(%s, %s) }"
+                         % (pad, tmp, scode, name, tmp))
+        for tmp in temps:
+            lines.append("%spush(%s, %s)" % (pad, name, tmp))
         return lines
 
     # ---------- package calls ----------
     def pkg_call(self, pkg, name, e, env, stmt):
+        self.used_imports.add(pkg)
         if pkg not in self.imports:
             self.diag(e["line"], "unsupported-import",
                       "%s is used but not imported" % pkg)
@@ -3033,6 +4415,13 @@ class Converter:
     def pkg_fmt(self, name, e, env, stmt):
         if name in ("Println", "Print", "Sprint", "Sprintln"):
             codes = self.arg_codes(e, env)
+            for a, (_, ty) in zip(e["args"], codes):
+                v = self.const_int(a)
+                if v is not None and ty in INTLIKE and not \
+                        -9223372036854775808 <= v \
+                        <= 9223372036854775807:
+                    self.diag(e["line"], "const-overflow",
+                              "constant %d overflows int" % v)
             parts = []
             for i, (code, ty) in enumerate(codes):
                 if i > 0:
@@ -3070,7 +4459,7 @@ class Converter:
     def format_value(self, code, ty, e):
         if ty == "string":
             return code
-        if ty == "int":
+        if ty in INTLIKE:
             return "str(%s)" % code
         if ty == "float":
             self.helpers.add("go_ftoa")
@@ -3078,7 +4467,7 @@ class Converter:
         if ty == "bool":
             self.helpers.add("go_bool_str")
             return "go_bool_str(%s)" % code
-        if ty in ("[]int", "[]string"):
+        if ty in ("[]int", "[]string", "[]byte", "[]rune"):
             self.diag(e["line"], "unsupported",
                       "printing a slice with fmt is not "
                       "converted; loop and print elements")
@@ -3115,7 +4504,7 @@ class Converter:
                 buf += "%"
                 i += 2
                 continue
-            m = re.match(r"%([-+ #0]*)(\d+)?(\.(\d+))?([a-zA-Z])",
+            m = re.match(r"%([-+ #0]*)(\d+)?(\.(\d*))?([a-zA-Z])",
                          fmt[i:])
             if not m:
                 self.diag(e["line"], "unsupported",
@@ -3133,8 +4522,17 @@ class Converter:
             if buf:
                 parts.append(ache_str(buf))
                 buf = ""
+            if prec is not None and verb != "f":
+                # Precision means something different for
+                # every verb (%.3g significant digits, %.3s
+                # truncation, %.5d zero padding); ignoring it
+                # would silently print the wrong thing.
+                self.diag(e["line"], "unsupported",
+                          "format precision %%.%s%s is not "
+                          "converted; only %%.Nf converts"
+                          % (prec, verb))
             if verb == "d":
-                if ty != "int":
+                if ty not in INTLIKE:
                     self.diag(e["line"], "type-mismatch",
                               "%%d needs int, got %s" % ty)
                 parts.append("str(%s)" % code)
@@ -3157,11 +4555,23 @@ class Converter:
                               "%%q needs string")
                 self.helpers.add("go_quote")
                 parts.append("go_quote(%s)" % code)
+            elif verb == "c":
+                if ty not in INTLIKE:
+                    self.diag(e["line"], "type-mismatch",
+                              "%%c needs an integer")
+                self.helpers.add("go_rune_str")
+                parts.append("go_rune_str(%s)" % code)
             elif verb == "f":
                 if ty != "float":
                     self.diag(e["line"], "type-mismatch",
                               "%%f needs float64")
-                places = int(prec) if prec is not None else 6
+                places = int(prec) if prec else 6
+                if prec == "":
+                    places = 0
+                if places > 1000:
+                    self.diag(e["line"], "unsupported",
+                              "%%f precision above 1000 is "
+                              "not converted")
                 self.helpers.add("go_fixed")
                 parts.append("go_fixed(%s, %d)" % (code, places))
             elif verb == "g":
@@ -3201,35 +4611,45 @@ class Converter:
     def pkg_strings(self, name, e, env, stmt):
         args = e["args"]
         simple = {
-            "ToUpper": ("upper", 1), "ToLower": ("lower", 1),
-            "TrimSpace": ("trim", 1), "Fields": ("fields", 1),
-            "Contains": ("contains", 2),
-            "HasPrefix": ("starts_with", 2),
-            "HasSuffix": ("ends_with", 2),
-            "Index": ("index_of", 2),
-            "LastIndex": ("last_index_of", 2),
-            "Count": ("count", 2),
-            "ReplaceAll": ("replace", 3),
+            "ToUpper": ("go_upper", 1, "string"),
+            "ToLower": ("go_lower", 1, "string"),
+            "TrimSpace": ("go_trim_space", 1, "string"),
+            "Fields": ("go_fields", 1, "[]string"),
+            "Contains": ("contains", 2, "bool"),
+            "HasPrefix": ("starts_with", 2, "bool"),
+            "HasSuffix": ("ends_with", 2, "bool"),
+            "Index": ("index_of", 2, "int"),
+            "LastIndex": ("last_index_of", 2, "int"),
+            "Count": ("count", 2, "int"),
+            "ReplaceAll": ("go_replace_all", 3, "string"),
+            "TrimPrefix": ("strip_prefix", 2, "string"),
+            "TrimSuffix": ("strip_suffix", 2, "string"),
         }
         if name in simple:
-            fn, arity = simple[name]
+            fn, arity, ret = simple[name]
             if len(args) != arity:
                 self.diag(e["line"], "syntax",
                           "strings.%s takes %d arguments"
                           % (name, arity))
             codes = self.arg_codes(e, env)
-            ret = {"upper": "string", "lower": "string",
-                   "trim": "string", "fields": "[]string",
-                   "contains": "bool", "starts_with": "bool",
-                   "ends_with": "bool", "index_of": "int",
-                   "last_index_of": "int", "count": "int",
-                   "repeat": "string", "replace": "string"}[fn]
-            return "%s(%s)" % (fn, ", ".join(c for c, _ in codes)), ret
+            for _, ty in codes:
+                if ty != "string":
+                    self.diag(e["line"], "type-mismatch",
+                              "strings.%s needs string "
+                              "arguments" % name)
+            if fn.startswith("go_"):
+                self.helpers.add(fn)
+            return "%s(%s)" % (fn, ", ".join(
+                c for c, _ in codes)), ret
         if name == "Repeat":
             if len(args) != 2:
                 self.diag(e["line"], "syntax",
                           "strings.Repeat takes 2 arguments")
             codes = self.arg_codes(e, env)
+            if codes[0][1] != "string" or \
+                    codes[1][1] not in INTLIKE:
+                self.diag(e["line"], "type-mismatch",
+                          "strings.Repeat needs (string, int)")
             self.helpers.add("go_repeat")
             return "go_repeat(%s, %s)" % (codes[0][0],
                                           codes[1][0]), "string"
@@ -3238,16 +4658,24 @@ class Converter:
                 self.diag(e["line"], "syntax",
                           "strings.Split takes 2 arguments")
             codes = self.arg_codes(e, env)
-            return "split(%s, %s)" % (codes[0][0], codes[1][0]), \
+            if codes[0][1] != "string" or \
+                    codes[1][1] != "string":
+                self.diag(e["line"], "type-mismatch",
+                          "strings.Split needs strings")
+            self.helpers.add("go_split")
+            return "go_split(%s, %s)" % (codes[0][0],
+                                         codes[1][0]), \
                 "[]string"
         if name == "Join":
             if len(args) != 2:
                 self.diag(e["line"], "syntax",
                           "strings.Join takes 2 arguments")
             codes = self.arg_codes(e, env)
-            if codes[0][1] != "[]string":
+            if codes[0][1] != "[]string" or \
+                    codes[1][1] != "string":
                 self.diag(e["line"], "type-mismatch",
-                          "strings.Join needs []string")
+                          "strings.Join needs ([]string, "
+                          "string)")
             return "join(%s, %s)" % (codes[0][0], codes[1][0]), \
                 "string"
         if name == "Replace":
@@ -3255,9 +4683,26 @@ class Converter:
                 self.diag(e["line"], "syntax",
                           "strings.Replace takes 4 arguments")
             codes = self.arg_codes(e, env)
+            if [t for _, t in codes[:3]] != ["string"] * 3 or \
+                    codes[3][1] not in INTLIKE:
+                self.diag(e["line"], "type-mismatch",
+                          "strings.Replace needs (string, "
+                          "string, string, int)")
             self.helpers.add("go_replace_n")
             return "go_replace_n(%s)" % ", ".join(
                 c for c, _ in codes), "string"
+        if name == "Compare":
+            if len(args) != 2:
+                self.diag(e["line"], "syntax",
+                          "strings.Compare takes 2 arguments")
+            codes = self.arg_codes(e, env)
+            if codes[0][1] != "string" or \
+                    codes[1][1] != "string":
+                self.diag(e["line"], "type-mismatch",
+                          "strings.Compare needs strings")
+            self.helpers.add("go_compare")
+            return "go_compare(%s, %s)" % (codes[0][0],
+                                           codes[1][0]), "int"
         if name == "Trim":
             self.diag(e["line"], "unsupported",
                       "strings.Trim (cutset) is not converted; "
@@ -3271,11 +4716,24 @@ class Converter:
 
     def pkg_strconv(self, name, e, env, stmt):
         if name == "Itoa":
+            if len(e["args"]) != 1:
+                self.diag(e["line"], "syntax",
+                          "strconv.Itoa takes one argument")
             codes = self.arg_codes(e, env)
             if codes[0][1] != "int":
                 self.diag(e["line"], "type-mismatch",
                           "strconv.Itoa needs int")
             return "str(%s)" % codes[0][0], "string"
+        if name == "Quote":
+            if len(e["args"]) != 1:
+                self.diag(e["line"], "syntax",
+                          "strconv.Quote takes one argument")
+            codes = self.arg_codes(e, env)
+            if codes[0][1] != "string":
+                self.diag(e["line"], "type-mismatch",
+                          "strconv.Quote needs a string")
+            self.helpers.add("go_quote")
+            return "go_quote(%s)" % codes[0][0], "string"
         if name == "Atoi":
             self.diag(e["line"], "multiple-returns",
                       "strconv.Atoi returns (int, error); only "
@@ -3312,19 +4770,28 @@ class Converter:
                   "sort.%s is not converted" % name)
 
     def pkg_math(self, name, e, env, stmt):
-        simple = {"Abs": "abs", "Sqrt": "sqrt", "Floor": "floor",
-                  "Ceil": "ceil", "Max": "max", "Min": "min"}
+        simple = {"Abs": ("abs", 1), "Sqrt": ("sqrt", 1),
+                  "Floor": ("floor", 1), "Ceil": ("ceil", 1),
+                  "Max": ("max", 2), "Min": ("min", 2),
+                  "Trunc": ("trunc", 1), "Round": ("round", 1)}
         if name in simple:
-            codes = self.arg_codes(e, env)
-            for _, ty in codes:
-                if ty != "float":
-                    self.diag(e["line"], "type-mismatch",
-                              "math.%s needs float64" % name)
-            return "%s(%s)" % (simple[name],
-                               ", ".join(c for c, _ in codes)), \
-                "float"
+            fn, arity = simple[name]
+            if len(e["args"]) != arity:
+                self.diag(e["line"], "syntax",
+                          "math.%s takes %d arguments"
+                          % (name, arity))
+            codes = []
+            for a in e["args"]:
+                code, ty = self.expr(a, env)
+                code, ty = self.adapt_value(
+                    a, code, ty, "float", e["line"], env)
+                codes.append(code)
+            if name == "Round":
+                # Go math.Round is half away from zero, like
+                # Ache round; but -0.4 rounds to -0 in Go.
+                pass
+            return "%s(%s)" % (fn, ", ".join(codes)), "float"
         if name == "Pow":
-            codes = self.arg_codes(e, env)
             self.diag(e["line"], "unsupported",
                       "math.Pow is not converted (no Ache pow "
                       "builtin); multiply in a loop")
