@@ -175,7 +175,7 @@ fn is_reserved(name: string) -> bool {
         "path_dir", "path_base", "path_ext", "path_stem",
         "to_bytes", "from_bytes", "file_exists", "is_dir",
         "is_file", "file_size", "mkdir", "remove_file",
-        "rename_file", "copy", "write_bytes", "make_executable",
+        "rename_file", "copy", "write_bytes", "append_bytes", "make_executable",
         "abs", "ceil", "floor", "is_finite", "is_inf",
         "is_nan", "max", "min", "parse_float", "sqrt",
         "str_float",

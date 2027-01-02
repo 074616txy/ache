@@ -27,7 +27,7 @@
 // return, global initializer, match binding -- deep-copies it
 // first, so no two bindings ever alias the same object.
 let mut rt = []
-let mut rt_count = 165
+let mut rt_count = 166
 let mut rt_used = []
 let mut globals_native = [""]
 let mut global_k = [0]
@@ -2313,6 +2313,7 @@ fn close_rt() {
         rt_dep(21, 2); rt_dep(21, 3); rt_dep(21, 4); rt_dep(21, 5); rt_dep(21, 7)
         rt_dep(21, 157)
         rt_dep(22, 2); rt_dep(22, 5); rt_dep(22, 7)
+        rt_dep(165, 2); rt_dep(165, 5); rt_dep(165, 7)
         rt_dep(24, 1); rt_dep(24, 4); rt_dep(24, 5)
         rt_dep(25, 2); rt_dep(25, 3); rt_dep(25, 4); rt_dep(25, 5)
         rt_dep(26, 2); rt_dep(26, 4)
@@ -4097,6 +4098,11 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 3 { fail_native("write_bytes type") }
         call_rt(22)
+        return 6
+    } else if name == "append_bytes" {
+        check_arity(name, nargs, 2)
+        if k != 2 || kinds[1] != 3 { fail_native("append_bytes type") }
+        call_rt(165)
         return 6
     } else if name == "make_executable" {
         check_arity(name, nargs, 1)
@@ -8892,6 +8898,128 @@ fn native_io() {
     emit_syscall()
     emit_mov_load_rbp(rdi, -24)
     emit_mov_imm32(rax, 87)
+    emit_syscall()
+    label_define(open_fail)
+    emit_mov_imm32(rax, 0)
+    emit_epilogue()
+    label_define(done_true)
+    emit_mov_imm32(rax, 1)
+    emit_epilogue()
+    }
+    // append_bytes(path, bytes) -> bool, as in C: the bytes are
+    // validated and converted first, so a value outside 0..255
+    // traps with C's message and exit 1 before the file is
+    // touched, and open, write and close failures return false.
+    // The open is O_WRONLY|O_CREAT|O_APPEND mode 0666 (before
+    // umask), like append_file: a missing file is created, an
+    // existing one is extended (symlinks followed), and a
+    // write or close failure returns false leaving whatever
+    // prefix landed -- nothing is unlinked, the file was not
+    // this call's to remove. The
+    // standard-stream names are the streams themselves, as
+    // in the C backend: /dev/stdout and /dev/stderr write to
+    // fd 1 and 2 (never reopened, closed or unlinked) and
+    // /dev/stdin is false.
+    // Slots: -8 bytes array, -16 fd, -24 path, -32 buffer,
+    // -40 close-the-fd flag (0 for the standard streams).
+    if rt_used[165] == 1 {
+    label_define(rt[165])
+    emit_prologue(5)
+    emit_mov_store_rbp(-8, rsi)
+    emit_mov_store_rbp(-24, rdi)
+    emit_mov_load_mem(rdi, rsi, 0)
+    emit_call(rt[2])
+    emit_mov_store_rbp(-32, rax)
+    emit_mov_rr(rsi, rax)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rdx, rcx, 0)
+    emit_mov_load_mem(rdi, rcx, 16)
+    emit_xor_rr(rcx, rcx)
+    let convert = label_new()
+    let converted = label_new()
+    let open_fail = label_new()
+    let write_fail = label_new()
+    label_define(convert)
+    emit_cmp_rr(rcx, rdx)
+    emit_jcc(3, converted)
+    emit_mov_load_indexed(rax, rdi, rcx, 3, 0)
+    // The range check runs while converting, before the open,
+    // so a bad byte traps with the file still untouched.
+    emit_alu_imm32(7, rax, 255)
+    emit_jcc(7, trap("append_bytes: byte out of range"))
+    emit_mov_rr(r8, rsi)
+    emit_add_rr(r8, rcx)
+    emit_mov_byte_mem_reg(r8, rax)
+    emit_inc_rr(rcx)
+    emit_jmp(convert)
+    label_define(converted)
+    let std_out = label_new()
+    let std_err = label_new()
+    let do_write = label_new()
+    let done_true = label_new()
+    emit_mov_imm32(rax, 1)
+    emit_mov_store_rbp(-40, rax)
+    emit_mov_load_rbp(rdi, -24)
+    emit_lea_rip(rsi, pool("/dev/stdin"))
+    emit_call(rt[7])
+    emit_test_rr(rax, rax)
+    emit_jcc(4, open_fail)
+    emit_mov_load_rbp(rdi, -24)
+    emit_lea_rip(rsi, pool("/dev/stdout"))
+    emit_call(rt[7])
+    emit_test_rr(rax, rax)
+    emit_jcc(4, std_out)
+    emit_mov_load_rbp(rdi, -24)
+    emit_lea_rip(rsi, pool("/dev/stderr"))
+    emit_call(rt[7])
+    emit_test_rr(rax, rax)
+    emit_jcc(4, std_err)
+    emit_mov_load_rbp(rdi, -24)
+    emit_mov_imm32(rsi, 1089)
+    emit_mov_imm32(rdx, 438)
+    emit_mov_imm32(rax, 2)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(12, open_fail)
+    emit_jmp(do_write)
+    label_define(std_out)
+    emit_mov_imm32(rax, 0)
+    emit_mov_store_rbp(-40, rax)
+    emit_mov_imm32(rax, 1)
+    emit_jmp(do_write)
+    label_define(std_err)
+    emit_mov_imm32(rax, 0)
+    emit_mov_store_rbp(-40, rax)
+    emit_mov_imm32(rax, 2)
+    label_define(do_write)
+    emit_mov_store_rbp(-16, rax)
+    emit_mov_rr(rdi, rax)
+    emit_mov_load_rbp(rsi, -32)
+    emit_mov_load_rbp(rcx, -8)
+    emit_mov_load_mem(rdx, rcx, 0)
+    emit_call(rt[5])
+    emit_test_rr(rax, rax)
+    emit_jcc(5, write_fail)
+    emit_mov_load_rbp(rax, -40)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, done_true)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_imm32(rax, 3)
+    emit_syscall()
+    emit_test_rr(rax, rax)
+    emit_jcc(5, write_fail)
+    emit_mov_imm32(rax, 1)
+    emit_epilogue()
+    // A failed write still closes the fd and returns false;
+    // nothing is unlinked. A close failure after a failed
+    // write lands here too, with the fd already closed --
+    // the second close just fails.
+    label_define(write_fail)
+    emit_mov_load_rbp(rax, -40)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, open_fail)
+    emit_mov_load_rbp(rdi, -16)
+    emit_mov_imm32(rax, 3)
     emit_syscall()
     label_define(open_fail)
     emit_mov_imm32(rax, 0)
