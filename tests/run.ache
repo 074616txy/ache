@@ -58,9 +58,12 @@
 //     map_values / map_remove through equality-condition
 //     fixtures), the floats through env fixtures after
 //     them, the env/arg through file_size fixtures after
-//     those, the lambda-bad reject list, and the
+//     those, the lambda-bad reject list, the
 //     initializer/assignment/pattern/trim fixtures after
-//     it. Exit code, stdout and stderr must match
+//     it, and the enum-builtin through insert fs/sort
+//     fixtures after those (carried by the fs/sort corpus
+//     below; their reject neighbours ride the reject
+//     corpus). Exit code, stdout and stderr must match
 //     exactly, and the exit code must be 0 or 1.
 //   - emit_diff differential: the self-hosted emitter
 //     (compiler/emit.ache built by the seed) against seed
@@ -5152,9 +5155,20 @@ fn check_emit_named_map() {
 // paths become this runner's scratch directory), the
 // sort/pop/insert/remove fixtures, and the awk-built
 // manyfns/manyglobals/manylocals sources, rebuilt
-// here with join over generated lines. Build/run and
-// check_diff assertions stay in the shell; only the
-// emit_diff lines move, verdicts pinned.
+// here with join over generated lines. Build/run
+// assertions stay in the shell; verdicts pinned. The
+// checks array also carries the check_diff sites of
+// the enum-builtin through insert stretch: those
+// sixteen named fixtures get seed-vs-self-hosted
+// check parity here, and the fifty-six reject-file
+// check_diff sites between them were already ported
+// by the reject corpus above with diff=true, so the
+// shell lines for the whole stretch are deleted. The
+// stdin through file_size fixtures keep checks=0
+// because the fs builtins corpus above already
+// check_diffs them; the trap fixtures and the clear
+// stretch onward keep checks=0 because their shell
+// check_diff sites (where any) have not moved yet.
 fn check_emit_named_fs() {
     let labels = [
         "stdin",
@@ -5243,14 +5257,16 @@ fn check_emit_named_fs() {
         "fn main() { let mut ws = [\"a\"]; ws[0 - 1] = \"b\" }\n"
     ]
     let wants = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let checks = [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     if len(labels) != len(sources)
-    || len(labels) != len(wants) {
+    || len(labels) != len(wants)
+    || len(labels) != len(checks) {
         fail("FAIL check_emit_named_fs corpus length drift")
     }
     let mut i = 0
     while i < len(labels) {
-        expect_rc("emit " + labels[i], wants[i],
-            emit_diff_source(labels[i], sources[i]))
+        check_emit_one(labels[i], sources[i], wants[i],
+            checks[i] == 1)
         i += 1
     }
     let mut manyfns = split("", ",")
@@ -5294,7 +5310,7 @@ fn check_emit_named_fs() {
     push(manylocals, "}\n")
     expect_rc("emit manylocals", 0, emit_diff_source(
         "manylocals", join(manylocals, "")))
-    pass("PASS emit_diff fs/sort corpus (proc_run)")
+    pass("PASS check_diff/emit_diff fs/sort corpus (proc_run)")
 }
 
 // The field-same through repeat emit_diff sites of
@@ -5680,11 +5696,11 @@ fn check_proc_corpus() {
     check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
-    if check_diff_count != 731
+    if check_diff_count != 747
     || emit_diff_count != 674 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 731/674")
+            + str(emit_diff_count) + " want 747/674")
     }
 }
 

@@ -198,7 +198,7 @@ pass	tests/run.ache	PASS emit_diff sep corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff greedy corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff tail corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff map/string corpus (proc_run)
-pass	tests/run.ache	PASS emit_diff fs/sort corpus (proc_run)
+pass	tests/run.ache	PASS check_diff/emit_diff fs/sort corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff field/string corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff arena/literal corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff std driver corpus (proc_run)
@@ -325,13 +325,13 @@ count	tests/run.ache	396	^[[:space:]]*add_reject\(
 count	tests/run.ache	34	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )?check_diff_source\(
 count	tests/run.ache	22	^[[:space:]]*expect_seed\(
 count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
-count	tests/run.ache	4	^[[:space:]]*check_emit_one\(
+count	tests/run.ache	5	^[[:space:]]*check_emit_one\(
 count	tests/native.ache	295	^[[:space:]]*seed_reject\(
 count	tests/native.ache	25	^[[:space:]]*subset_reject\(
 count	tests/native.ache	72	^[[:space:]]*probe_out\(
 count	tests/native.ache	72	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
-count	tests/run.sh	336	^[[:space:]]*check_diff[[:space:]]
+count	tests/run.sh	264	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	79	^[[:space:]]*diag_golden\(
 count	tests/native.sh	34	^run_probe[[:space:]]

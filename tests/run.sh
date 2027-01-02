@@ -4301,9 +4301,7 @@ reject "struct named int" 'struct int { x: int } fn main() { print(1) }'
 reject "enum named string" 'enum string { A } fn main() { print(1) }'
 reject "struct named bool" 'struct bool { x: int } fn main() { print(1) }'
 reject "enum named float" 'enum float { A, B } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 printf 'enum len { A(int), B } fn main() { let e = len.A(7); print(match e { len.A(v) => v, len.B => 0 }); print(len("abc")) }\n' > "$T/ache-enum-builtin.ache"
-check_diff "$T/ache-enum-builtin.ache"
 "$SEED" build "$T/ache-enum-builtin.ache" -o "$T/ache-enum-builtin"
 out=$("$T/ache-enum-builtin") || { echo "FAIL enum named like a builtin (rc=$?)"; exit 1; }
 [ "$out" = "7
@@ -4331,11 +4329,8 @@ keep
 0
 0" ] || { echo "FAIL mkdir/remove_file"; exit 1; }
 [ -d "$T/ache-fsops" ] && [ ! -e "$T/ache-fsops-link" ] || { echo "FAIL mkdir/remove_file state"; exit 1; }
-check_diff "$T/ache-fsops.ache"
 reject "mkdir type" 'fn main() { print(mkdir(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "remove_file redefinition" 'fn remove_file(p: string) -> bool { return true } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 # mkdir_all: mkdir -p semantics. Creates every missing parent and
 # is true when the path is a directory afterwards, so an existing
 # directory counts (unlike mkdir), as do ".", "/" and a symlink to
@@ -4365,13 +4360,9 @@ printf 'fn main() { print(mkdir_all("'"$T"'/ache-mkall/a/b/c")); print(mkdir_all
 0
 1" ] || { echo "FAIL mkdir_all"; exit 1; }
 [ -d "$T/ache-mkall/a/b/c" ] && [ -d "$T/ache-mkall/x/y" ] && [ -d "$T/ache-mkall/a/d" ] || { echo "FAIL mkdir_all state"; exit 1; }
-check_diff "$T/ache-mkall.ache"
 reject "mkdir_all type" 'fn main() { print(mkdir_all(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "mkdir_all arity" 'fn main() { print(mkdir_all("a", "b")) }'
-check_diff "$T/ache-reject.ache"
 reject "mkdir_all redefinition" 'fn mkdir_all(p: string) -> bool { return true } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # rename_file: moves a file, atomically replaces an existing
 # destination file, refuses a directory source or destination, and
 # moves a symlink itself (even a broken one) without following it.
@@ -4399,13 +4390,9 @@ old
 0
 0" ] || { echo "FAIL rename_file"; exit 1; }
 [ -L "$T/ache-rename/link2" ] && [ ! -e "$T/ache-rename-link" ] || { echo "FAIL rename_file symlink state"; exit 1; }
-check_diff "$T/ache-rename.ache"
 reject "rename_file type" 'fn main() { print(rename_file("a", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "rename_file arity" 'fn main() { print(rename_file("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "rename_file redefinition" 'fn rename_file(a: string, b: string) -> bool { return true } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 # copy_file: byte-for-byte copy (NUL and 0xff included, past one
 # chunk), a new destination takes the source's permission bits and
 # an existing one keeps its own. Copying onto itself -- same path
@@ -4473,11 +4460,8 @@ out=$( (umask 000; ulimit -f 1; exec $TO "$T/ache-copy-partial") ) || { echo "FA
 [ "$out" = "0" ] || { echo "FAIL copy_file partial result"; exit 1; }
 [ -s "$T/ache-copy/partial.bin" ] || { echo "FAIL copy_file partial empty"; exit 1; }
 [ "$(stat -c %a "$T/ache-copy/partial.bin")" = "600" ] || { echo "FAIL copy_file partial mode"; exit 1; }
-check_diff "$T/ache-copy.ache"
 reject "copy_file type" 'fn main() { print(copy_file("a", 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "copy_file arity" 'fn main() { print(copy_file("a")) }'
-check_diff "$T/ache-reject.ache"
 reject "copy_file redefinition" 'fn copy_file(a: string, b: string) -> bool { return true } fn main() { print(1) }'
 # read_bytes/remove_dir: binary input strings cannot hold (NUL
 # included) round-trips through write_bytes, an empty file is an
@@ -4516,7 +4500,6 @@ printf 'fn main() { let bs = read_bytes("'"$T"'/ache-fsbytes/data.bin"); print(l
 0
 0" ] || { echo "FAIL read_bytes/remove_dir"; exit 1; }
 [ ! -e "$T/ache-fsbytes/sub" ] && [ -L "$T/ache-fsbytes/dirlink" ] || { echo "FAIL remove_dir state"; exit 1; }
-check_diff "$T/ache-fsbytes.ache"
 # a missing path and a directory are read_file's failure, not an
 # empty array: message and exit 2
 printf 'fn main() { print(len(read_bytes("'"$T"'/ache-fsbytes/missing.bin"))) }\n' > "$T/ache-readbytes-missing.ache"
@@ -4532,19 +4515,12 @@ printf 'fn main() { print(len(read_bytes("no\\tsuch\\nfile"))) }\n' > "$T/ache-r
 rc=0; "$T/ache-readbytes-escape" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
 [ $rc -eq 2 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = 'cannot open no\x09such\x0afile' ] || { echo "FAIL read_bytes escaped path rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
 reject "read_bytes type" 'fn main() { print(len(read_bytes(1))) }'
-check_diff "$T/ache-reject.ache"
 reject "read_bytes arity" 'fn main() { print(len(read_bytes("a", "b"))) }'
-check_diff "$T/ache-reject.ache"
 reject "read_bytes redefinition" 'fn read_bytes(p: string) -> int { return 0 } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 reject "remove_dir type" 'fn main() { print(remove_dir(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "remove_dir arity" 'fn main() { print(remove_dir()) }'
-check_diff "$T/ache-reject.ache"
 reject "remove_dir redefinition" 'fn remove_dir(p: string) -> bool { return true } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 reject "let shadows remove_dir" 'fn main() { let remove_dir = 1; print(remove_dir) }'
-check_diff "$T/ache-reject.ache"
 # now_ms is wall-clock epoch ms; monotonic_ms never goes backwards;
 # sleep_ms waits at least roughly the requested time (lower bound
 # only, scheduling may overshoot) and traps on a negative duration.
@@ -4554,19 +4530,14 @@ out=$("$T/ache-time") || { echo "FAIL time builtins (rc=$?)"; exit 1; }
 [ "$out" = "1
 1
 1" ] || { echo "FAIL time builtins"; exit 1; }
-check_diff "$T/ache-time.ache"
 printf 'fn main() { sleep_ms(-1) }\n' > "$T/ache-sleepneg.ache"
 "$SEED" build "$T/ache-sleepneg.ache" -o "$T/ache-sleepneg"
 rc=0; "$T/ache-sleepneg" > /dev/null 2>&1 || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL sleep_ms negative rc=$rc"; exit 1; }
 reject "now_ms arity" 'fn main() { print(now_ms(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "sleep_ms type" 'fn main() { sleep_ms("x") }'
-check_diff "$T/ache-reject.ache"
 reject "sleep_ms is void" 'fn main() { print(sleep_ms(0)) }'
-check_diff "$T/ache-reject.ache"
 reject "monotonic_ms redefinition" 'fn monotonic_ms() -> int { return 0 } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # abs/min/max are polymorphic over int and float: the result type is
 # the argument type, float NaN propagates, abs(INT64_MIN) traps
 # instead of wrapping, and abs(-0.0) is +0.0.
@@ -4584,7 +4555,6 @@ out=$("$T/ache-absminmax") || { echo "FAIL abs/min/max (rc=$?)"; exit 1; }
 1
 1
 1" ] || { echo "FAIL abs/min/max"; "$T/ache-absminmax"; exit 1; }
-check_diff "$T/ache-absminmax.ache"
 # float min/max keep the signed zero: -0.0 is the minimum and 0.0
 # the maximum of the two zeros, in either argument order
 printf 'fn main() { print(str_float(min(-0.0, 0.0))); print(str_float(min(0.0, -0.0))); print(str_float(max(-0.0, 0.0))); print(str_float(max(0.0, -0.0))); print(str_float(min(-0.0, -0.0))); print(str_float(max(0.0, 0.0))) }\n' > "$T/ache-minmaxzero.ache"
@@ -4596,21 +4566,15 @@ out=$("$T/ache-minmaxzero") || { echo "FAIL min/max signed zero (rc=$?)"; exit 1
 0.0
 -0.0
 0.0" ] || { echo "FAIL min/max signed zero"; "$T/ache-minmaxzero"; exit 1; }
-check_diff "$T/ache-minmaxzero.ache"
 printf 'fn main() { print(abs(-9223372036854775807 - 1)) }\n' > "$T/ache-absmin.ache"
 "$SEED" build "$T/ache-absmin.ache" -o "$T/ache-absmin"
 rc=0; "$T/ache-absmin" > /dev/null 2>&1 || rc=$?
 [ $rc -eq 1 ] || { echo "FAIL abs INT64_MIN rc=$rc"; exit 1; }
 reject "abs string" 'fn main() { print(abs("x")) }'
-check_diff "$T/ache-reject.ache"
 reject "abs arity" 'fn main() { print(abs(1, 2)) }'
-check_diff "$T/ache-reject.ache"
 reject "min mixed types" 'fn main() { print(min(1, 2.0)) }'
-check_diff "$T/ache-reject.ache"
 reject "max string" 'fn main() { print(max("a", "b")) }'
-check_diff "$T/ache-reject.ache"
 reject "abs redefinition" 'fn abs(x: int) -> int { return x } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # gcd/lcm are exact integer math next to abs/min/max: signs are
 # ignored, gcd(0, 0) is 0 and lcm(0, x) is 0. A result of 2^63
 # (only reachable through INT64_MIN) traps like abs(INT64_MIN)
@@ -4636,7 +4600,6 @@ printf 'fn main() { print(gcd(12, 18)); print(gcd(-12, 18)); print(gcd(12, -18))
 42
 4611686018427387904
 9223372033963249500" ] || { echo "FAIL gcd/lcm"; "$T/ache-gcdlcm"; exit 1; }
-check_diff "$T/ache-gcdlcm.ache"
 for bad_gcd in 'gcd(-9223372036854775807 - 1, 0)' 'gcd(0, -9223372036854775807 - 1)' 'gcd(-9223372036854775807 - 1, -9223372036854775807 - 1)' 'lcm(-9223372036854775807 - 1, 1)' 'lcm(4611686018427387904, 3)' 'lcm(9223372036854775807, 2)'; do
     printf 'fn main() { print(%s) }\n' "$bad_gcd" > "$T/ache-gcdlcm-bad.ache"
     "$SEED" build "$T/ache-gcdlcm-bad.ache" -o "$T/ache-gcdlcm-bad"
@@ -4645,17 +4608,11 @@ for bad_gcd in 'gcd(-9223372036854775807 - 1, 0)' 'gcd(0, -9223372036854775807 -
     case "$err" in "gcd: overflow"|"lcm: overflow") ;; *) echo "FAIL $bad_gcd err=$err"; exit 1;; esac
 done
 reject "gcd float arg" 'fn main() { print(gcd(1.0, 2)) }'
-check_diff "$T/ache-reject.ache"
 reject "lcm string arg" 'fn main() { print(lcm(1, "x")) }'
-check_diff "$T/ache-reject.ache"
 reject "gcd arity" 'fn main() { print(gcd(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "gcd redefinition" 'fn gcd(a: int, b: int) -> int { return a } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "lcm redefinition" 'fn lcm(a: int, b: int) -> int { return a } fn main() { }'
-check_diff "$T/ache-reject.ache"
 reject "let shadows gcd" 'fn main() { let gcd = 1; print(gcd) }'
-check_diff "$T/ache-reject.ache"
 # sort_strings sorts a string array in place in byte order;
 # reverse reverses either array kind in place. Both need a mutable
 # place, like sort.
@@ -4670,19 +4627,12 @@ x
 2
 1
 pear|pear|apple|Apple|" ] || { echo "FAIL sort_strings/reverse"; "$T/ache-sortrev"; exit 1; }
-check_diff "$T/ache-sortrev.ache"
 reject "sort_strings int array" 'fn main() { let mut xs = [2, 1]; sort_strings(xs) }'
-check_diff "$T/ache-reject.ache"
 reject "sort_strings immutable" 'fn main() { let ws = ["b", "a"]; sort_strings(ws) }'
-check_diff "$T/ache-reject.ache"
 reject "reverse immutable" 'fn main() { let xs = [1, 2]; reverse(xs) }'
-check_diff "$T/ache-reject.ache"
 reject "reverse string" 'fn main() { let mut s = "ab"; reverse(s) }'
-check_diff "$T/ache-reject.ache"
 reject "reverse is void" 'fn main() { let mut xs = [1]; print(reverse(xs)) }'
-check_diff "$T/ache-reject.ache"
 reject "sort_strings redefinition" 'fn sort_strings(xs: int) { } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # Past the radix threshold the decorated sort must agree with
 # strcmp order exactly: short keys, a 2000-string run sharing a
 # long prefix, 1000 duplicates, the empty string, and strings
@@ -4702,7 +4652,6 @@ same-string-value
 k0
 k999
 28889" ] || { echo "FAIL sort_strings big"; "$T/ache-sortstr-big"; exit 1; }
-check_diff "$T/ache-sortstr-big.ache"
 # Every string sharing the first eight-byte chunk takes the
 # chunk-stepping path, not a strcmp qsort: 600 strings diverging
 # only past the chunk (plus the bare prefix), exactly 512 copies
@@ -4722,7 +4671,6 @@ abcdefgh
 513
 0
 0" ] || { echo "FAIL sort_strings common prefix: $out"; exit 1; }
-check_diff "$T/ache-sortstr-prefix.ache"
 # pop removes and returns the last element of either array kind;
 # the element type follows the array, and an empty array traps
 # like an out-of-bounds index. It needs a mutable place, like push.
@@ -4737,19 +4685,14 @@ b
 a
 7
 0" ] || { echo "FAIL pop"; "$T/ache-pop"; exit 1; }
-check_diff "$T/ache-pop.ache"
 printf 'fn main() { let mut xs = [1]; print(pop(xs)); print(pop(xs)) }\n' > "$T/ache-pop-empty.ache"
 "$SEED" build "$T/ache-pop-empty.ache" -o "$T/ache-pop-empty"
 if "$T/ache-pop-empty" > /dev/null 2> "$T/ache-pop-empty.err"; then echo "FAIL pop empty ran"; exit 1; fi
 grep -q "pop from empty array" "$T/ache-pop-empty.err" || { echo "FAIL pop empty message"; exit 1; }
 reject "pop immutable" 'fn main() { let xs = [1, 2]; print(pop(xs)) }'
-check_diff "$T/ache-reject.ache"
 reject "pop string" 'fn main() { let mut s = "ab"; print(pop(s)) }'
-check_diff "$T/ache-reject.ache"
 reject "pop arity" 'fn main() { let mut xs = [1]; print(pop(xs, xs)) }'
-check_diff "$T/ache-reject.ache"
 reject "pop redefinition" 'fn pop(xs: int) -> int { return xs } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # remove_at removes and returns element i of either array kind,
 # shifting the tail left; the element type follows the array and
 # an out-of-bounds index traps like a plain index. Mutable only.
@@ -4766,7 +4709,6 @@ c
 a|b
 1
 1" ] || { echo "FAIL remove_at"; "$T/ache-remove-at"; exit 1; }
-check_diff "$T/ache-remove-at.ache"
 printf 'fn main() { let mut xs = [1, 2]; print(remove_at(xs, 2)) }\n' > "$T/ache-remove-at-oob.ache"
 "$SEED" build "$T/ache-remove-at-oob.ache" -o "$T/ache-remove-at-oob"
 if "$T/ache-remove-at-oob" > /dev/null 2> "$T/ache-remove-at-oob.err"; then echo "FAIL remove_at oob ran"; exit 1; fi
@@ -4775,15 +4717,10 @@ printf 'fn main() { let mut xs = [1, 2]; print(remove_at(xs, 0 - 1)) }\n' > "$T/
 "$SEED" build "$T/ache-remove-at-neg.ache" -o "$T/ache-remove-at-neg"
 if "$T/ache-remove-at-neg" > /dev/null 2>&1; then echo "FAIL remove_at negative ran"; exit 1; fi
 reject "remove_at immutable" 'fn main() { let xs = [1, 2]; print(remove_at(xs, 0)) }'
-check_diff "$T/ache-reject.ache"
 reject "remove_at string" 'fn main() { let mut s = "ab"; print(remove_at(s, 0)) }'
-check_diff "$T/ache-reject.ache"
 reject "remove_at index type" 'fn main() { let mut xs = [1]; print(remove_at(xs, "0")) }'
-check_diff "$T/ache-reject.ache"
 reject "remove_at arity" 'fn main() { let mut xs = [1]; print(remove_at(xs)) }'
-check_diff "$T/ache-reject.ache"
 reject "remove_at redefinition" 'fn remove_at(xs: int, i: int) -> int { return i } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # insert puts a value at index i (0..len) in either array kind,
 # shifting the tail right and growing past capacity; i == len
 # appends and anything past it traps. Mutable place, like push.
@@ -4798,7 +4735,6 @@ out=$("$T/ache-insert") || { echo "FAIL insert (rc=$?)"; exit 1; }
 a|b|c
 18
 3" ] || { echo "FAIL insert"; "$T/ache-insert"; exit 1; }
-check_diff "$T/ache-insert.ache"
 printf 'fn main() { let mut xs = [1, 2]; insert(xs, 3, 9) }\n' > "$T/ache-insert-oob.ache"
 "$SEED" build "$T/ache-insert-oob.ache" -o "$T/ache-insert-oob"
 if "$T/ache-insert-oob" > /dev/null 2> "$T/ache-insert-oob.err"; then echo "FAIL insert oob ran"; exit 1; fi
@@ -4813,21 +4749,13 @@ printf 'fn main() { let mut xs = [1]; insert(xs, 9223372036854775807, 9) }\n' > 
 if "$T/ache-insert-huge" > /dev/null 2> "$T/ache-insert-huge.err"; then echo "FAIL insert huge ran"; exit 1; fi
 grep -q "index out of bounds: 9223372036854775807 (len 1)" "$T/ache-insert-huge.err" || { echo "FAIL insert huge message"; exit 1; }
 reject "insert immutable" 'fn main() { let xs = [1, 2]; insert(xs, 0, 9) }'
-check_diff "$T/ache-reject.ache"
 reject "insert string" 'fn main() { let mut s = "ab"; insert(s, 0, 9) }'
-check_diff "$T/ache-reject.ache"
 reject "insert index type" 'fn main() { let mut xs = [1]; insert(xs, "0", 9) }'
-check_diff "$T/ache-reject.ache"
 reject "insert value type" 'fn main() { let mut xs = [1]; insert(xs, 0, "9") }'
-check_diff "$T/ache-reject.ache"
 reject "insert string value type" 'fn main() { let mut ws = ["a"]; insert(ws, 0, 9) }'
-check_diff "$T/ache-reject.ache"
 reject "insert arity" 'fn main() { let mut xs = [1]; insert(xs, 0) }'
-check_diff "$T/ache-reject.ache"
 reject "insert is void" 'fn main() { let mut xs = [1]; print(insert(xs, 0, 9)) }'
-check_diff "$T/ache-reject.ache"
 reject "insert redefinition" 'fn insert(xs: int, i: int, v: int) { } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # clear empties either array kind but keeps it usable; the
 # capacity stays, so refilling a reused buffer does not regrow.
 printf 'fn main() { let mut xs = [1, 2, 3]; clear(xs); print(len(xs)); push(xs, 9); print(xs[0]); clear(xs); clear(xs); print(len(xs)); let mut ws = ["a", "b"]; clear(ws); print(len(ws)); push(ws, "z"); print(join(ws, "|")) }\n' > "$T/ache-clear.ache"
