@@ -1351,7 +1351,11 @@ fn regex_expand(repl: string) -> string {
             let mut digits = 0
             while j < len(repl) &&
                     regex_is_digit(byte_at(repl, j)) {
-                g = g * 10 + byte_at(repl, j) - 48
+                if g <= 100000000 {
+                    // Saturate: a huge group number must stay
+                    // out of range, not wrap back into range.
+                    g = g * 10 + byte_at(repl, j) - 48
+                }
                 digits = digits + 1
                 j = j + 1
             }
@@ -1414,7 +1418,11 @@ fn regex_validate_repl(repl: string) {
             let mut digits = 0
             while j < len(repl) &&
                     regex_is_digit(byte_at(repl, j)) {
-                g = g * 10 + byte_at(repl, j) - 48
+                if g <= 100000000 {
+                    // Saturate: a huge group number must stay
+                    // out of range, not wrap back into range.
+                    g = g * 10 + byte_at(repl, j) - 48
+                }
                 digits = digits + 1
                 j = j + 1
             }

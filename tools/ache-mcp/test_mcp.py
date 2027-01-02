@@ -1133,6 +1133,19 @@ def main():
     foot = tool("estimate_footprint", {"code": hello})
     assert foot["check_ok"] and foot["binary_bytes"] > 0, foot
     print("PASS all tools")
+
+    # A malformed (non-object) request must not kill the server.
+    proc.stdin.write("[]\n")
+    proc.stdin.flush()
+    resp = json.loads(proc.stdout.readline())
+    assert resp["error"]["code"] == -32600, resp
+    assert call("ping")["result"] == {}
+    # Lone surrogates come back as diagnostics, not exceptions.
+    r = tool("convert_library",
+             {"language": "python", "code": "# \ud800\nx = 1\n"})
+    assert not r["ok"], r
+    assert r["diagnostics"][0]["code"] == "unconvertible-source", r
+    print("PASS malformed request handling")
     proc.stdin.close()
     proc.wait(timeout=10)
     print("ALL MCP TESTS PASS")
