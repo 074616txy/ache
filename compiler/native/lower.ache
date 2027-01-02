@@ -1893,6 +1893,19 @@ fn combine(s: string, lk: int, rk: int) -> int {
     return 1
 }
 
+// Inline bounds check and address: rdi header, rsi index, rax
+// element address. The check is unsigned, so negative indices
+// trap as huge ones; a failure jumps to the rt[127] entry,
+// which prints the formatted index/length message.
+fn emit_index_addr() {
+    emit_mov_load_mem(rcx, rdi, 0)
+    emit_cmp_rr(rsi, rcx)
+    rt_used[20] = 1
+    emit_jcc(3, rt[127])
+    emit_mov_load_mem(rdx, rdi, 16)
+    emit_lea_indexed(rax, rdx, rsi, 3, 0)
+}
+
 fn array_address(i: int) -> int {
     let a = nchild[i]
     let k = expr_native(a)
@@ -1901,7 +1914,7 @@ fn array_address(i: int) -> int {
     if expr_native(nnext[a]) != 1 { fail_native("index type") }
     emit_mov_load_rbp(rdi, slot)
     emit_mov_rr(rsi, rax)
-    call_rt(20)
+    emit_index_addr()
     return k - 2
 }
 
@@ -2037,7 +2050,7 @@ fn bin_native(i: int) -> int {
             if op != "=" {
                 emit_mov_load_rbp(rdi, arr)
                 emit_mov_load_rbp(rsi, idx)
-                call_rt(20)
+                emit_index_addr()
                 emit_mov_load_mem(rax, rax, 0)
                 old = save_result()
             }
@@ -2716,7 +2729,7 @@ fn call_native(i: int, stmt_pos: int) -> int {
         emit_jcc(13, done)
         emit_mov_load_rbp(rdi, slot_disp(first))
         emit_mov_load_rbp(rsi, idx_slot)
-        call_rt(20)
+        emit_index_addr()
         emit_mov_load_mem(rax, rax, 0)
         emit_mov_rr(rsi, rax)
         emit_mov_load_rbp(rdi, dst)
@@ -2734,7 +2747,24 @@ fn call_native(i: int, stmt_pos: int) -> int {
         if (k != 3 && k != 4) || kinds[1] != k - 2 {
             fail_native("push type")
         }
+        // Args are already staged: rdi header, rsi value, both
+        // captured after evaluation, so reading len/cap/data
+        // here sees any growth the value expression caused.
+        let slow = label_new()
+        let done = label_new()
+        emit_mov_load_mem(rcx, rdi, 0)
+        emit_mov_load_mem(rdx, rdi, 8)
+        emit_cmp_rr(rcx, rdx)
+        emit_jcc(3, slow)
+        emit_mov_load_mem(rdx, rdi, 16)
+        emit_mov_store_indexed(rdx, rcx, 3, 0, rsi)
+        emit_inc_rr(rcx)
+        emit_mov_store_mem(rdi, 0, rcx)
+        emit_mov_rr(rax, rdi)
+        emit_jmp(done)
+        label_define(slow)
         call_rt(19)
+        label_define(done)
         return 7
     } else if name == "parse_float" {
         check_arity(name, nargs, 1)
@@ -4140,11 +4170,33 @@ fn expr_native(i: int) -> int {
         emit_mov_load_mem(rax, rax, 0)
         return t
     } else if k == "array" {
-        call_rt(18)
-        let home = save_result()
+        // One allocation for header and slots, sized to the
+        // capacity repeated pushes would have reached, then a
+        // direct store per element. The array stays unpublished
+        // until every element has run, so elements cannot
+        // observe it; length is set up front for the same reason.
+        let mut n = 0
         let mut c = a
+        while c >= 0 { n += 1 c = nnext[c] }
+        if n == 0 {
+            call_rt(18)
+            return 3
+        }
+        let mut cap = 0
+        while cap < n { cap = cap * 2 + 8 }
+        emit_mov_imm32(rdi, 24 + 8 * cap)
+        call_rt(2)
+        let home = save_result()
+        emit_lea_mem(rcx, rax, 24)
+        emit_mov_store_mem(rax, 16, rcx)
+        emit_mov_imm32(rcx, n)
+        emit_mov_store_mem(rax, 0, rcx)
+        emit_mov_imm32(rcx, cap)
+        emit_mov_store_mem(rax, 8, rcx)
+        c = a
         let mut t = 1
         let mut seen = false
+        let mut at = 0
         while c >= 0 {
             let e = expr_native(c)
             if e != 1 && e != 2 { fail_native("array element type") }
@@ -4152,8 +4204,10 @@ fn expr_native(i: int) -> int {
             seen = true
             t = e
             emit_mov_rr(rsi, rax)
-            emit_mov_load_rbp(rdi, home)
-            call_rt(19)
+            emit_mov_load_rbp(rcx, home)
+            emit_mov_load_mem(rdx, rcx, 16)
+            emit_mov_store_mem(rdx, 8 * at, rsi)
+            at += 1
             c = nnext[c]
         }
         emit_mov_load_rbp(rax, home)
@@ -5166,6 +5220,19 @@ fn native_arrays() {
     }
     if rt_used[19] == 1 {
     label_define(rt[19])
+    // Leaf fast path: no frame unless the buffer must grow.
+    let grow = label_new()
+    emit_mov_load_mem(rax, rdi, 0)
+    emit_mov_load_mem(rcx, rdi, 8)
+    emit_cmp_rr(rax, rcx)
+    emit_jcc(3, grow)
+    emit_mov_load_mem(rcx, rdi, 16)
+    emit_mov_store_indexed(rcx, rax, 3, 0, rsi)
+    emit_inc_rr(rax)
+    emit_mov_store_mem(rdi, 0, rax)
+    emit_mov_rr(rax, rdi)
+    emit_ret()
+    label_define(grow)
     emit_prologue(4)
     emit_spill_args(2)
     let enough = label_new()
