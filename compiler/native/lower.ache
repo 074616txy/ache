@@ -2566,6 +2566,40 @@ fn bin_native(i: int) -> int {
             emit_mov_rr(rax, local_regs[dest_id])
             return k
         }
+        // Two-address compound assignment: a register-resident
+        // int destination and a plain int identifier right side
+        // operate in place, no round trip through rax/rdi/rsi
+        // and no spill. The right side is a pure load, so
+        // evaluation order and trap behavior are unchanged;
+        // division, modulo and shifts keep the checked path.
+        if op != "=" && k == 1 && dest_id > 0 &&
+           local_regs[dest_id] != 0 && nkind[b] == "ident" &&
+           name_is_var(ntext[b]) &&
+           (op == "+=" || op == "-=" || op == "*=" ||
+            op == "&=" || op == "|=" || op == "^=") {
+            let rid = native_find(ntext[b])
+            if ident_kind(rid) == 1 {
+                let dreg = local_regs[dest_id]
+                if rid == dest_id {
+                    if op == "+=" { emit_add_rr(dreg, dreg) }
+                    else if op == "-=" { emit_xor_rr(dreg, dreg) }
+                    else if op == "*=" { emit_imul_rr(dreg, dreg) }
+                    else if op == "&=" { emit_and_rr(dreg, dreg) }
+                    else if op == "|=" { emit_or_rr(dreg, dreg) }
+                    else { emit_xor_rr(dreg, dreg) }
+                } else {
+                    load_ident(rcx, rid)
+                    if op == "+=" { emit_add_rr(dreg, rcx) }
+                    else if op == "-=" { emit_sub_rr(dreg, rcx) }
+                    else if op == "*=" { emit_imul_rr(dreg, rcx) }
+                    else if op == "&=" { emit_and_rr(dreg, rcx) }
+                    else if op == "|=" { emit_or_rr(dreg, rcx) }
+                    else { emit_xor_rr(dreg, rcx) }
+                }
+                emit_mov_rr(rax, dreg)
+                return k
+            }
+        }
         let mut done_op = 0
         if op != "=" && k == 1 && const_kind(b) == 1 {
             if defer_old == 1 { load_ident(rax, dest_id) }
