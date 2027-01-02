@@ -2,17 +2,21 @@
 // tests/native.sh, reimplemented so the shell blocks can
 // be deleted once fully shadowed. This suite is
 // authoritative for the groups whose shell originals
-// were deleted (seed native backend, size and cold
-// self-compile, CLI contract, check, plain builds,
-// default naming, selective sizes, search/string,
-// string/path/env, arity/string-kind/sleep-void and
-// env/write, directory/byte, stdin-arity and
-// bool/void rejection groups); the fixed-point and
-// seed-output groups also remain in shell as
-// scaffolding, and the umask and cc-shim/strace groups
-// stay shell-only. Building this file needs a current
-// compiler (proc_run postdates the stage0 seed):
-// native.sh builds it with the just-proven N3 binary.
+// were deleted (seed native backend, seed output
+// tmp-symlink contract, size and cold self-compile, CLI
+// contract, check, plain builds, default naming, CLI
+// output contract, output path guard, selective sizes
+// and closure, search/string, string/path/env, arity/
+// string-kind/sleep-void, map, struct, enum/match,
+// merged-kind, string, pad/replace/fields, path,
+// time/abs/min/max, array mutator, sort, env/write,
+// directory/byte, stdin-arity and bool/void rejection
+// groups); the fixed-point group also remains in shell
+// as scaffolding, and the umask, cc-shim/strace and
+// trap-only groups stay shell-only. Building this file
+// needs a current compiler (proc_run postdates the
+// stage0 seed): native.sh builds it with the
+// just-proven N3 binary.
 //
 // Usage: native [repo-root] [seed] [scratch-dir]
 //   repo-root defaults to "."; seed defaults to the

@@ -83,49 +83,29 @@ timeout 30 env -i PATH=/none ./N2 build native.ache -o N3
 cmp N1 N2
 cmp N2 N3
 echo "PASS native fixed point: three identical generations"
-# Shadow native suite: tests/native.ache reimplements, in
-# shell order, the fixed-point and bootstrap-adjacent
-# probes above (assembly markers, stage0 manifest hash,
-# three identical generations, seed native backend behind
-# a cc shim, seed output mode and tmp-symlink contract,
-# compiler size and cold self-compile) and the CLI
-# contract, check, plain builds, default naming, the
-# CLI output-contract groups (unreadable input, bad
-# source keeping an existing output, refusing output
-# onto the input, broken-symlink temp with long-name
-# and mode, rebuild and unwritable output) and the
-# no-toolchain group below, in Ache. It runs in addition
-# to the shell originals, which stay authoritative until
-# the shadow has proven itself; delete nothing yet.
-# contract, check, plain builds, default naming,
-# no-toolchain and output-path-guard groups below, in
-# Ache. It runs in addition to the shell originals,
-# which stay authoritative until the shadow has
-# proven itself; delete nothing yet.
-# proc_run postdates the stage0 seed, so the shadow is
-# built with the just-proven N3 binary. The timeout
-# covers its six extra compiler builds.
 # Native suite in Ache: tests/native.ache is authoritative
 # for the groups whose shell originals were deleted once
 # fully shadowed: seed native backend behind a cc shim,
-# compiler size and cold self-compile, the CLI contract,
-# check against the seed, plain builds, default output
-# naming, recursion/arrays/hello, selective-runtime sizes,
-# the closure probes and the arity, string-kind,
-# sleep_ms void, map, struct, enum/match, merged-kind,
-# string, pad/replace/fields, path, time/abs/min/max,
-# array mutator, sort, env/write, directory/byte,
-# stdin-arity and bool/void rejection groups. It also
-# re-proves the fixed point and seed output contract,
-# whose shell forms above
-# and below stay as scaffolding (the manifest hash gates
-# trusting the seed, the fixed point gates trusting N3 to
-# build this runner, and the umask variants have no Ache
-# equivalent). The no-toolchain cc-shim/strace group below
-# likewise stays shell-only. A failure here fails the
-# suite. proc_run postdates the stage0 seed, so the
-# runner is built with the just-proven N3 binary. The
-# timeout covers its extra compiler builds.
+# seed output tmp-symlink contract, compiler size and
+# cold self-compile, the CLI contract, check against the
+# seed, plain builds, default output naming, the CLI
+# output-contract groups, the output path guard,
+# selective-runtime sizes and closure probes, the
+# search/string and string/path/env groups, and the
+# arity, string-kind, sleep_ms void, map, struct,
+# enum/match, merged-kind, string, pad/replace/fields,
+# path, time/abs/min/max, array mutator, sort, env/write,
+# directory/byte, stdin-arity and bool/void rejection
+# groups. It also re-proves the fixed point, whose shell
+# form above stays as scaffolding (the manifest hash
+# gates trusting the seed and the fixed point gates
+# trusting N3 to build this runner). The umask variants,
+# the no-toolchain cc-shim/strace group and the trap-only
+# runtime paths below have no Ache equivalent and stay
+# shell-only. A failure here fails the suite. proc_run
+# postdates the stage0 seed, so the runner is built with
+# the just-proven N3 binary. The timeout covers its
+# extra compiler builds.
 mkdir -p "$tmp/native-proc"
 "$w/N3" build "$root/tests/native.ache" -o "$tmp/native-runner" \
     || { echo "FAIL tests/native.ache build"; exit 1; }
@@ -148,23 +128,22 @@ else
     echo "SKIP z3 proof: python3 not found"
 fi
 # The seed path gets the same output contract as the native
-# binary: mode 711 regardless of umask, and a broken symlink
-# squatting on the tmp name is skipped, never followed.
+# binary: mode 711 regardless of umask. The umask variants
+# stay shell-only (no umask builtin); the tmp-symlink half
+# of the contract lives in tests/native.ache, run above.
 (umask 022; timeout 30 env -i PATH=/none "$tmp/seed" build hello.ache -o seed-mode022.bin)
 [[ $(stat -c %a seed-mode022.bin) == 711 ]]
 (umask 000; timeout 30 env -i PATH=/none "$tmp/seed" build hello.ache -o seed-mode000.bin)
 [[ $(stat -c %a seed-mode000.bin) == 711 ]]
-ln -s seed-no-such-target seed-squat.bin.ache-tmp
-timeout 30 env -i PATH=/none "$tmp/seed" build hello.ache -o seed-squat.bin
-[[ -f seed-squat.bin && ! -L seed-squat.bin && -x seed-squat.bin ]]
-[[ -L seed-squat.bin.ache-tmp && ! -e seed-no-such-target ]]
-[[ ! -e seed-squat.bin.ache-tmp1 ]]
-echo "PASS seed build output mode and tmp symlink contract"
-# CLI groups that stay in shell (unreadable input, bad
-# source, output-onto-input, temp-symlink, rebuild and
-# unwritable output, no-toolchain shim/strace). The CLI
-# contract, check, plain builds and default naming groups
-# live in tests/native.ache, run above. Builds write
+echo "PASS seed build output mode under umask"
+# The CLI output-contract groups (unreadable input, bad
+# source, output-onto-input, temp-symlink, long name,
+# rebuild and unwritable output) live in
+# tests/native.ache, run above, as do the CLI contract,
+# check, plain builds and default naming groups. What
+# stays in shell here is what has no Ache equivalent:
+# the output mode under a pinned umask, and the
+# no-toolchain cc-shim/strace group below. Builds write
 # <output>.ache-tmp and rename it over the output, so a
 # failed build never touches an existing output and never
 # leaves the temp file behind.
@@ -185,6 +164,11 @@ fn main() {
     print(fib(20))
 }
 EOF
+cat >bad.ache <<'EOF'
+fn main() {
+    print(sort_strings(["b", "a"]))
+}
+EOF
 : >"$tmp/cli-empty.expected"
 cli_status=0
 run_cli() {
@@ -198,161 +182,18 @@ expect_cli() {
     cmp "$2" "$tmp/cli.out"
     cmp "$3" "$tmp/cli.err"
 }
-# Missing input and a directory as input: rc 2, exact stderr,
-# and no output or temp file created.
-printf 'ache: cannot read nope.ache\n' >"$tmp/cli-err.expected"
-run_cli build nope.ache -o nope.bin
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-[[ ! -e nope.bin && ! -e nope.bin.ache-tmp ]]
-printf 'ache: cannot read ghost.ache\n' >"$tmp/cli-err.expected"
-run_cli build ghost.ache
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-[[ ! -e ghost && ! -e ghost.ache-tmp ]]
-mkdir indir
-printf 'ache: cannot read indir\n' >"$tmp/cli-err.expected"
-run_cli build indir -o indir.bin
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-[[ ! -e indir.bin && ! -e indir.bin.ache-tmp ]]
-echo "PASS native CLI unreadable input"
-# Bad source: rc 1 with the checker's diagnostic (exact bytes,
-# as the seed reports it), empty stdout, a pre-existing output
-# left byte for byte untouched, and no temp file left behind.
-cat >bad.ache <<'EOF'
-fn main() {
-    print(sort_strings(["b", "a"]))
-}
-EOF
-printf 'sentinel\n' >bad.bin
-cp bad.bin "$tmp/cli-sentinel.expected"
-run_cli build bad.ache -o bad.bin
-[[ $cli_status == 1 && ! -s "$tmp/cli.out" && ! -e bad.bin.ache-tmp ]]
-"$tmp/seed" check bad.ache >"$tmp/cli-err-first.out" 2>&1 || true
-cmp "$tmp/cli-err-first.out" "$tmp/cli.err"
-cmp bad.bin "$tmp/cli-sentinel.expected"
-run_cli build bad.ache -o bad2.bin
-[[ $cli_status == 1 && ! -e bad2.bin && ! -e bad2.bin.ache-tmp ]]
-echo "PASS native CLI bad source keeps existing output"
-# -o onto the input file itself, however it is spelled or
-# reached: rc 2, exact stderr, input byte for byte unchanged.
-cp hello.ache self.ache
-cp self.ache "$tmp/cli-self.expected"
-printf 'ache: output is the input file\n' >"$tmp/cli-err.expected"
-run_cli build self.ache -o self.ache
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-cmp self.ache "$tmp/cli-self.expected"
-[[ ! -e self.ache.ache-tmp ]]
-run_cli build self.ache -o ./self.ache
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-cmp self.ache "$tmp/cli-self.expected"
-[[ ! -e self.ache.ache-tmp ]]
-run_cli build ./self.ache -o self.ache
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-cmp self.ache "$tmp/cli-self.expected"
-ln -s self.ache link.ache
-run_cli build self.ache -o link.ache
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-cmp self.ache "$tmp/cli-self.expected"
-[[ -L link.ache && ! -e link.ache.ache-tmp ]]
-run_cli build link.ache -o self.ache
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-cmp self.ache "$tmp/cli-self.expected"
-[[ -L link.ache ]]
-ln self.ache hard.ache
-run_cli build self.ache -o hard.ache
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-cmp self.ache "$tmp/cli-self.expected"
-# The temp name must not be the input either: building
-# prog.ache-tmp to prog would otherwise delete the source.
-cp hello.ache prog.ache-tmp
-run_cli build prog.ache-tmp -o prog
-expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
-cmp prog.ache-tmp "$tmp/cli-self.expected"
-timeout 30 env -i PATH=/none ./prog >"$tmp/actual.out"
-printf 'hello\n' | cmp - "$tmp/actual.out"
-[[ ! -e prog.ache-tmp1 ]]
-# A pre-existing file at the temp name is left alone; the
-# build takes the next suffix and cleans it up by renaming.
-printf 'keep\n' >keep.bin.ache-tmp
-run_cli build hello.ache -o keep.bin
-expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
-printf 'keep\n' | cmp - keep.bin.ache-tmp
-[[ -x keep.bin && ! -e keep.bin.ache-tmp1 ]]
-# A fifo as input is refused promptly, never opened.
-mkfifo in.fifo
-printf 'ache: cannot read in.fifo\n' >"$tmp/cli-err.expected"
-run_cli build in.fifo -o fifo.bin
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-[[ ! -e fifo.bin ]]
-# Paths echoed in diagnostics are escaped: no raw control
-# bytes reach the terminal.
-printf 'ache: cannot read miss\\x1b[31m.ache\n' >"$tmp/cli-err.expected"
-run_cli build "$(printf 'miss\033[31m.ache')" -o evil.bin
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-echo "PASS native CLI refuses output onto input"
-# A broken symlink squatting on the temp name must not block
-# the build: file_exists cannot see it, the exclusive create
-# refuses it, and the build takes the next suffix, leaving the
-# symlink itself untouched.
-ln -s no-such-target broken.bin.ache-tmp
-run_cli build hello.ache -o broken.bin
-expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
-[[ -L broken.bin.ache-tmp && ! -e broken.bin.ache-tmp1 && -x broken.bin ]]
-timeout 30 env -i PATH=/none ./broken.bin >"$tmp/actual.out"
-printf 'hello\n' | cmp - "$tmp/actual.out"
-# An input that exists but is unreadable: rc 2 cannot-read,
-# probed before read_file, no output created. (Root reads
-# regardless of mode bits, so skip there.)
-if [[ $(id -u) != 0 ]]; then
-    cp hello.ache noperm.ache
-    chmod 000 noperm.ache
-    printf 'ache: cannot read noperm.ache\n' >"$tmp/cli-err.expected"
-    run_cli build noperm.ache -o noperm.bin
-    expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-    [[ ! -e noperm.bin && ! -e noperm.bin.ache-tmp ]]
-    chmod 644 noperm.ache
-fi
-# A 250-byte output basename leaves no room for the
-# .ache-tmp suffix within the 255-byte name limit: the temp
-# file falls back to a plain .ache-tmp beside it and is
-# renamed away, so the build still succeeds.
-long=$(head -c 250 /dev/zero | tr '\0' 'a')
-run_cli build hello.ache -o "$long"
-expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
-[[ -x $long && ! -e .ache-tmp ]]
-timeout 30 env -i PATH=/none "./$long" >"$tmp/actual.out"
-printf 'hello\n' | cmp - "$tmp/actual.out"
-# Output mode: temp created 0600, execute bits added, so 0711
-# under umask 022 (owner read/write, execute for anyone).
+# Output mode under a pinned umask: temp created 0600,
+# execute bits added, so 0711 under umask 022 (owner
+# read/write, execute for anyone). The broken-symlink
+# temp, unreadable-input and long-name probes that used
+# to sit here live in tests/native.ache.
 old_umask=$(umask)
 umask 022
 run_cli build hello.ache -o mode.bin
 umask "$old_umask"
 expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
 [[ $(stat -c %a mode.bin) == 711 ]]
-echo "PASS native CLI broken-symlink temp, unreadable input, long name, mode"
-# A successful rebuild replaces an existing output (and makes
-# it executable), leaving no temp file behind.
-printf 'sentinel\n' >rebuild.bin
-run_cli build hello.ache -o rebuild.bin
-expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
-[[ -x rebuild.bin && ! -e rebuild.bin.ache-tmp ]]
-timeout 30 env -i PATH=/none ./rebuild.bin >"$tmp/actual.out"
-printf 'hello\n' | cmp - "$tmp/actual.out"
-# -o into a missing directory and -o onto an existing
-# directory: rc 2, exact stderr, nothing created or harmed,
-# no temp file left behind.
-printf 'ache: cannot write nodir/out.bin\n' >"$tmp/cli-err.expected"
-run_cli build hello.ache -o nodir/out.bin
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-[[ ! -e nodir ]]
-mkdir outdir
-printf 'keep\n' >outdir/keep
-printf 'ache: cannot write outdir\n' >"$tmp/cli-err.expected"
-run_cli build hello.ache -o outdir
-expect_cli 2 "$tmp/cli-empty.expected" "$tmp/cli-err.expected"
-[[ -d outdir && ! -e outdir.ache-tmp ]]
-printf 'keep\n' | cmp - outdir/keep
-echo "PASS native CLI rebuild and unwritable output"
+echo "PASS native CLI output mode under umask"
 # No C toolchain: a cc shim that fails loudly sits alone on
 # PATH. The CLI still builds, and what it built still runs.
 # (The fixed-point generations above already ran under
@@ -547,54 +388,6 @@ seed_reject() {
         exit 1
     fi
 }
-# A non-regular output (fifo, device, directory), a
-# standard-stream name, or the input itself is refused before
-# anything is read or written: without the guard a fifo output
-# would hang, /dev/null would report success, the ELF image
-# would dump to /dev/stdout, and input == output would replace
-# the source. All are IO errors (exit 2) with no binary on
-# stdout, and the source survives. An existing regular output
-# is replaced atomically (the rebuild rule), and a new output
-# compiles and runs.
-cat >outguard.ache <<'EOF'
-fn main() -> int {
-    print("guard")
-    return 0
-}
-EOF
-mkfifo outguard.fifo
-mkdir outguard.dir
-printf 'old\n' >outguard.old
-for out in outguard.fifo /dev/null /dev/stdout /dev/stderr \
-           outguard.dir; do
-    status=0
-    timeout 30 env -i PATH=/none ./N3 build outguard.ache -o "$out" \
-        </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
-    [[ $status == 2 && ! -s "$tmp/out" ]]
-    grep -Fxq "ache: cannot write $out" "$tmp/err"
-done
-printf 'old\n' | cmp - outguard.old
-timeout 30 env -i PATH=/none ./N3 build outguard.ache -o outguard.old
-timeout 30 env -i PATH=/none ./outguard.old >"$tmp/actual.out"
-printf 'guard\n' | cmp - "$tmp/actual.out"
-status=0
-timeout 30 env -i PATH=/none ./N3 build outguard.ache -o outguard.ache \
-    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
-[[ $status == 2 && ! -s "$tmp/out" ]]
-grep -Fxq "ache: output is the input file" "$tmp/err"
-grep -Fq 'print("guard")' outguard.ache
-mkdir "outguard$(printf '\033')[31m.dir"
-status=0
-timeout 30 env -i PATH=/none ./N3 build outguard.ache \
-    -o "outguard$(printf '\033')[31m.dir" \
-    </dev/null >"$tmp/out" 2>"$tmp/err" || status=$?
-[[ $status == 2 && ! -s "$tmp/out" ]]
-printf 'ache: cannot write outguard\\x1b[31m.dir\n' \
-    | cmp - "$tmp/err"
-timeout 30 env -i PATH=/none ./N3 build outguard.ache -o outguard.bin
-timeout 30 env -i PATH=/none ./outguard.bin >"$tmp/actual.out"
-printf 'guard\n' | cmp - "$tmp/actual.out"
-echo "PASS native output path guard"
 # The stat probes the guard uses are native builtins now, with
 # the C backend's contract: follow symlinks, a missing path or
 # broken symlink is false (or -1 for size), never a trap.
@@ -770,30 +563,6 @@ rx_size() {
     phoff=$(od -An -tu8 -j 32 -N 8 "$1" | tr -d ' ')
     od -An -tu8 -j $((phoff + 32)) -N 8 "$1" | tr -d ' '
 }
-# Closure probe source, staged for the closure/trap group
-# below; the closure probes themselves live in
-# tests/native.ache. Each call reaches a helper only
-# through another helper, so a missing dependency edge
-# either fails the compile or breaks the run.
-cat >closure.ache <<'EOF'
-fn main() -> int {
-    if contains("hello", "ell") { print("contains") }
-    let parts = ["a", "b"]
-    print(join(parts, ""))
-    let mut m = map_new()
-    map_set(m, "a", 1)
-    let mut c = copy(m)
-    map_set(c, "a", 2)
-    print(map_get(m, "a"))
-    print(map_get(c, "a"))
-    let mut words = ["pear", "apple", "fig"]
-    sort_strings(words)
-    print(join(words, ""))
-    print(parse_float("2.5") + 1.25)
-    print(str_float(0.1))
-    return 0
-}
-EOF
 # Deep recursion fails with a diagnostic, not a bare SIGSEGV:
 # the native runtime installs the seed C runtime's SIGSEGV
 # handler on a 64KiB alternate stack, so infinite self- and
@@ -875,21 +644,11 @@ fn main() {
     }
 }
 EOF
-timeout 30 env -i PATH=/none ./N3 build closure.ache -o closure.bin
-timeout 30 env -i PATH=/none ./closure.bin >"$tmp/actual.out"
-printf 'contains\nab\n1\n2\napplefigpear\n3.75\n0.1\n' | cmp - "$tmp/actual.out"
-# read_line alone must still pull the shared stdin body in
-# through rt[121]; read_stdin alone stands on its own.
-printf 'fn main() -> int { print(read_line()); return 0 }\n' >stdin-line.ache
-timeout 30 env -i PATH=/none ./N3 build stdin-line.ache -o stdin-line.bin
-printf 'only line\n' | timeout 30 env -i PATH=/none ./stdin-line.bin >"$tmp/actual.out"
-printf 'only line\n\n' | cmp - "$tmp/actual.out"
-printf 'fn main() -> int { print(read_stdin()); return 0 }\n' >stdin-all.ache
-timeout 30 env -i PATH=/none ./N3 build stdin-all.ache -o stdin-all.bin
-printf 'only stdin\n' | timeout 30 env -i PATH=/none ./stdin-all.bin >"$tmp/actual.out"
-printf 'only stdin\n\n' | cmp - "$tmp/actual.out"
 # Trap-only paths, print-free: each trap carries its own
-# message, as in the C backend.
+# message, as in the C backend. The selective-runtime
+# closure and stdin probes that used to sit here live in
+# tests/native.ache; these trap paths have no Ache
+# equivalent yet, so they stay in shell.
 for probe in index arg div; do
     case $probe in
         index) body='let a = [1]; return a[5]' want='index out of bounds: 5 (len 1)' ;;
@@ -904,7 +663,7 @@ for probe in index arg div; do
     [[ $status != 0 ]]
     grep -Fxq "$want" "$tmp/err"
 done
-echo "PASS native selective runtime closure"
+echo "PASS native trap-only runtime paths"
 # Bitwise/shift compound assignment matches the C backend,
 # including field and index targets and the shift trap.
 cat >cmpbit.ache <<'EOF'
