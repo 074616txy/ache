@@ -14396,8 +14396,11 @@ fn emit_prelude() {
     w("   memchr speed instead of byte by byte. An empty needle\n")
     w("   matches at the end, mirroring index_of at 0. */\n")
     w("static __attribute__((unused)) int64_t ache_last_index_of(const char* s, const char* p) {\n")
-    w("  size_t n = (size_t)ache_str_len(s), m = strlen(p);\n")
-    w("  if (!m) return (int64_t)n;\n")
+    w("  /* Empty needle first: measuring it through the cache\n")
+    w("     keeps the KMP loop reachable for a literal \"\" and\n")
+    w("     gcc then rejects p[j] as out of bounds under -Werror. */\n")
+    w("  if (!*p) return ache_str_len(s);\n")
+    w("  size_t n = (size_t)ache_str_len(s), m = (size_t)ache_str_len(p);\n")
     w("  if (m > n) return -1;\n")
     w("  size_t* pi = malloc(m * sizeof(size_t));\n")
     w("  if (!pi) {\n")
@@ -14450,8 +14453,8 @@ fn emit_prelude() {
     w("  return ache_split_once_at(s, sep, ache_last_index_of(s, sep));\n")
     w("}\n")
     w("static __attribute__((unused)) int64_t ache_count(const char* s, const char* p) {\n")
-    w("  size_t m = strlen(p);\n")
-    w("  if (!m) return (int64_t)strlen(s) + 1;\n")
+    w("  if (!*p) return ache_str_len(s) + 1;\n")
+    w("  size_t m = (size_t)ache_str_len(p);\n")
     w("  int64_t count = 0;\n")
     w("  for (const char* q = s; (q = strstr(q, p)) != 0; q += m) count++;\n")
     w("  return count;\n")
@@ -14547,14 +14550,18 @@ fn emit_prelude() {
     w("  }\n")
     w("}\n")
     w("static __attribute__((unused)) const char* ache_repeat(const char* s, int64_t n) {\n")
-    w("  size_t sl = strlen(s);\n")
+    w("  /* Barrier like byte_at: measuring a literal through the\n")
+    w("     cache lets the C compiler inline the lookup and\n")
+    w("     misprove the memcpy bounds below. */\n")
+    w("  __asm__ volatile(\"\" : \"+r\"(s));\n")
+    w("  size_t sl = (size_t)ache_str_len(s);\n")
     w("  if (n <= 0 || !sl) return \"\";\n")
     w("  if (n == 1) return s;\n")
     w("  if ((uint64_t)n > (SIZE_MAX / 2 - 1) / sl) { fprintf(stderr, \"repeat: result too large\\n\"); exit(1); }\n")
     w("  size_t total = sl * (size_t)n;\n")
     w("  char* r = malloc(total + 1);\n")
     w("  if (!r) { fprintf(stderr, \"repeat: result too large\\n\"); exit(1); }\n")
-    w("  if (sl >= 8) { for (int64_t i = 0; i < n; i++) memcpy(r + sl * (size_t)i, s, sl); }\n")
+    w("  if (sl >= 8) { for (size_t i = 0; i < (size_t)n; i++) memcpy(r + sl * i, s, sl); }\n")
     w("  else ache_fill_cycle(r, s, sl, total);\n")
     w("  r[total] = 0;\n")
     w("  ache_len_remember(r, (int64_t)total); return r;\n")
@@ -15560,6 +15567,8 @@ let mut rw_exports = [""]
 let mut rw_privates = [""]
 let mut rw_locals = "\n"
 
+let mut mod_total_bytes = 0
+
 fn mod_source_cap() -> int {
     let mut cap = 4194304
     if env_has("ACHE_MAX_SOURCE_BYTES") {
@@ -16100,11 +16109,24 @@ fn expand_module(prog: int, path: string, prefix: string,
                     eprint(esc_path(resolved) + ": not a regular file")
                     exit(2)
                 }
-                if file_size(resolved) > mod_source_cap() {
-                    eprint(esc_path(resolved) + ": source too large (limit " + str(mod_source_cap()) + " bytes)")
+                let cap = mod_source_cap()
+                let sz = file_size(resolved)
+                if sz > cap {
+                    eprint(esc_path(resolved) + ": source too large (limit " + str(cap) + " bytes)")
                     exit(2)
                 }
-                lex_all(read_file(resolved))
+                if sz > cap - mod_total_bytes {
+                    eprint(esc_path(resolved) + ": source too large (aggregate limit " + str(cap) + " bytes)")
+                    exit(2)
+                }
+                mod_total_bytes += sz
+                let isrc = read_file(resolved)
+                if len(isrc) - sz > cap - mod_total_bytes {
+                    eprint(esc_path(resolved) + ": source too large (aggregate limit " + str(cap) + " bytes)")
+                    exit(2)
+                }
+                if len(isrc) > sz { mod_total_bytes += len(isrc) - sz }
+                lex_all(isrc)
                 let sub = parse_program()
                 let expanded = expand_module(sub, resolved,
                                              myprefix, false)
@@ -16242,6 +16264,8 @@ fn expand_module(prog: int, path: string, prefix: string,
 }
 
 fn expand_imports(prog: int, entry_path: string) -> int {
+    mod_total_bytes = 0
+    if is_file(entry_path) { mod_total_bytes = file_size(entry_path) }
     mod_stack = ["", mod_normalize(entry_path)]
     return expand_module(prog, entry_path, "", true)
 }

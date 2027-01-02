@@ -53,10 +53,11 @@ expect_fail() {
 SEED="$T/seed"
 # stage0 is the checked-in bootstrap compiler. Tests pin its
 # hash and never compile C to obtain a compiler.
-stage0_hash=12ab35487508168813502d87b193e6a2c19584d5a12e9a5f37a39ff9c9d1d3a2
-[ "$(sha256sum bootstrap/ache-linux-x86_64 | awk '{print $1}')" = "$stage0_hash" ] \
+stage0_file=$(sed -n 's/^stage0_file = "\([^"]*\)"$/\1/p' bootstrap/manifest.toml)
+stage0_hash=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' bootstrap/manifest.toml)
+[ "$(sha256sum "$stage0_file" | awk '{print $1}')" = "$stage0_hash" ] \
     || { echo "FAIL stage0 hash"; exit 1; }
-cp bootstrap/ache-linux-x86_64 "$SEED"
+cp "$stage0_file" "$SEED"
 chmod 755 "$SEED"
 # Sync guard: the builtin name set is written in is_reserved in
 # check.ache and emit.ache, plus each subset driver. The native
@@ -641,6 +642,7 @@ emit_diff() {
     ee=0; $TO "$T/ache-emit" "$1" > "$T/ache-self.c" 2> "$T/ache-self.err" || ee=$?
     if [ $se -ne $ee ]; then echo "FAIL emit exit differs: $1"; exit 1; fi
     [ $se -le 1 ] || { echo "FAIL emit exit not clean: $1 (rc=$se)"; exit 1; }
+    diff "$T/ache-seed.err" "$T/ache-self.err"
     if [ $se -eq 0 ]; then
         [ -s "$T/ache-self.c" ] || { echo "FAIL emit wrote nothing: $1"; exit 1; }
     else
@@ -881,7 +883,7 @@ for f in examples/arrays.ache examples/enums.ache examples/fib.ache \
          examples/maps.ache \
          examples/match.ache examples/strings.ache examples/structs.ache \
          examples/types.ache examples/lambdas.ache examples/generics.ache \
-         examples/traits.ache examples/patterns.ache examples/interp.ache examples/defer.ache examples/async.ache examples/channels.ache \
+         examples/traits.ache examples/patterns.ache examples/interp.ache examples/defer.ache examples/async.ache \
          compiler/lex.ache compiler/parse.ache; do
     "$SEED" check "$f" > /dev/null
 done
@@ -1481,6 +1483,7 @@ emit_diff() {
     ee=0; $TO "$T/ache-emit" "$1" > "$T/ache-self.c" 2> "$T/ache-self.err" || ee=$?
     if [ $se -ne $ee ]; then echo "FAIL emit exit differs: $1"; exit 1; fi
     [ $se -le 1 ] || { echo "FAIL emit exit not clean: $1 (rc=$se)"; exit 1; }
+    diff "$T/ache-seed.err" "$T/ache-self.err"
     if [ $se -eq 0 ]; then
         [ -s "$T/ache-self.c" ] || { echo "FAIL emit wrote nothing: $1"; exit 1; }
     else
@@ -5530,7 +5533,7 @@ infer_cache_leg() {
     echo "infer cache $label: ${cpu}s user CPU (budget ${budget}s)"
 }
 infer_cache_leg 0.2 "seed check" "$T/ache-infer-cache-seed-check.out" "$SEED" check "$T/ache-infer-cache.ache"
-infer_cache_leg 0.5 "seed emit-c" "$T/ache-infer-cache-seed.c" "$SEED" check "$T/ache-infer-cache.ache"
+infer_cache_leg 0.5 "seed check (repeat)" "$T/ache-infer-cache-seed.c" "$SEED" check "$T/ache-infer-cache.ache"
 infer_cache_leg 0.5 "ache check" "$T/ache-infer-cache-self-check.out" "$T/ache-check" "$T/ache-infer-cache.ache"
 infer_cache_leg 1 "ache emit" "$T/ache-infer-cache-self.c" "$T/ache-emit" "$T/ache-infer-cache.ache"
 [ "$(cat "$T/ache-infer-cache-seed-check.out")" = "ok" ] || { echo "FAIL infer cache seed check output"; exit 1; }
@@ -5567,7 +5570,7 @@ match_chain_leg() {
     echo "match chain $label: ${cpu}s user CPU (budget ${budget}s)"
 }
 match_chain_leg 0.3 "seed check" "$T/ache-match-chain-seed-check.out" "$SEED" check "$T/ache-match-chain.ache"
-match_chain_leg 0.6 "seed emit-c" "$T/ache-match-chain-seed.c" "$SEED" check "$T/ache-match-chain.ache"
+match_chain_leg 0.6 "seed check (repeat)" "$T/ache-match-chain-seed.c" "$SEED" check "$T/ache-match-chain.ache"
 match_chain_leg 0.8 "ache check" "$T/ache-match-chain-self-check.out" "$T/ache-check" "$T/ache-match-chain.ache"
 match_chain_leg 1.5 "ache emit" "$T/ache-match-chain-self.c" "$T/ache-emit" "$T/ache-match-chain.ache"
 [ "$(cat "$T/ache-match-chain-seed-check.out")" = "ok" ] || { echo "FAIL match chain seed check output"; exit 1; }
@@ -5602,7 +5605,7 @@ field_key_leg() {
     echo "field key $label: ${cpu}s user CPU (budget ${budget}s)"
 }
 field_key_leg 0.3 "seed check" "$T/ache-field-key-seed-check.out" env ACHE_MAX_SOURCE_BYTES=16777216 "$SEED" check "$T/ache-field-key.ache"
-field_key_leg 0.4 "seed emit-c" "$T/ache-field-key-seed.c" env ACHE_MAX_SOURCE_BYTES=16777216 "$SEED" check "$T/ache-field-key.ache"
+field_key_leg 0.4 "seed check (repeat)" "$T/ache-field-key-seed.c" env ACHE_MAX_SOURCE_BYTES=16777216 "$SEED" check "$T/ache-field-key.ache"
 field_key_leg 0.9 "ache check" "$T/ache-field-key-self-check.out" env ACHE_MAX_SOURCE_BYTES=16777216 "$T/ache-check" "$T/ache-field-key.ache"
 field_key_leg 1.1 "ache emit" "$T/ache-field-key-self.c" env ACHE_MAX_SOURCE_BYTES=16777216 "$T/ache-emit" "$T/ache-field-key.ache"
 [ "$(cat "$T/ache-field-key-seed-check.out")" = "ok" ] || { echo "FAIL field key seed check output"; exit 1; }
@@ -5683,7 +5686,7 @@ typename_cache_leg() {
     echo "typename cache $label: ${cpu}s user CPU (budget ${budget}s)"
 }
 typename_cache_leg 0.4 "seed check" "$T/ache-typename-cache-seed-check.out" "$SEED" check "$T/ache-typename-cache.ache"
-typename_cache_leg 0.45 "seed emit-c" "$T/ache-typename-cache-seed.c" "$SEED" check "$T/ache-typename-cache.ache"
+typename_cache_leg 0.45 "seed check (repeat)" "$T/ache-typename-cache-seed.c" "$SEED" check "$T/ache-typename-cache.ache"
 typename_cache_leg 1.0 "ache check" "$T/ache-typename-cache-self-check.out" "$T/ache-check" "$T/ache-typename-cache.ache"
 typename_cache_leg 1.0 "ache emit" "$T/ache-typename-cache-self.c" "$T/ache-emit" "$T/ache-typename-cache.ache"
 [ "$(cat "$T/ache-typename-cache-seed-check.out")" = "ok" ] || { echo "FAIL typename cache seed check output"; exit 1; }
@@ -6498,6 +6501,24 @@ printf 'fn main() { let a = repeat("a", 200000); let b = repeat("b", 200000); le
 out=$($TO "$T/ache-lencache") || { echo "FAIL length cache alternation (rc=$?)"; exit 1; }
 [ "$out" = "80039200000" ] || { echo "FAIL length cache alternation"; exit 1; }
 emit_diff "$T/ache-lencache.ache"
+# emitted C: last_index_of/count/repeat measure through the
+# length cache too, so a long needle against a short text,
+# count with an empty needle and repeat(p, 1)/(p, 0) stay
+# no-scan in a loop. The single-call empty-needle program is
+# the -Werror shape: measuring "" through the cache kept the
+# KMP loop reachable and gcc rejected p[j] as out of bounds.
+printf 'fn main() { print(last_index_of("hello", "")) }\n' > "$T/ache-lio-empty.ache"
+"$T/ache-emit" "$T/ache-lio-empty.ache" > "$T/ache-lio-empty.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-lio-empty" "$T/ache-lio-empty.c"
+[ "$("$T/ache-lio-empty")" = "5" ] || { echo "FAIL last_index_of empty needle emitted C"; exit 1; }
+grep -qxF '  size_t n = (size_t)ache_str_len(s), m = (size_t)ache_str_len(p);' "$T/ache-lio-empty.c" || { echo "FAIL last_index_of length cache"; exit 1; }
+grep -qxF '  if (!*p) return ache_str_len(s) + 1;' "$T/ache-lio-empty.c" || { echo "FAIL count empty needle cache"; exit 1; }
+grep -qxF '  size_t sl = (size_t)ache_str_len(s);' "$T/ache-lio-empty.c" || { echo "FAIL repeat length cache"; exit 1; }
+printf 'fn main() { let p = repeat("a", 200000); let mut t = 0; let mut i = 0; while i < 20000 { t += last_index_of("", p) + count(p, "") + len(repeat(p, 1)) + len(repeat(p, 0)); i += 1 } print(t) }\n' > "$T/ache-lencache-search.ache"
+"$T/ache-emit" "$T/ache-lencache-search.ache" > "$T/ache-lencache-search.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-lencache-search" "$T/ache-lencache-search.c"
+[ "$($TO "$T/ache-lencache-search")" = "8000000000" ] || { echo "FAIL length cache search loop"; exit 1; }
+emit_diff "$T/ache-lencache-search.ache"
 # pad_left/pad_right: byte width, pad string cycles and truncates;
 # already-wide and negative widths pass through, an empty pad traps
 # only when padding is needed, huge widths trap instead of wrapping
@@ -13064,7 +13085,7 @@ while read -r docs_name; do
         || { echo "FAIL builtin $docs_name not documented in docs/language.md"; exit 1; }
 done < "$T/ache-names-check.txt"
 mkdir -p "$T/docs-sh/bootstrap" "$T/docs-sh/examples"
-cp bootstrap/ache-linux-x86_64 "$T/docs-sh/bootstrap/"
+cp "$stage0_file" "$T/docs-sh/bootstrap/"
 chmod 755 "$T/docs-sh/bootstrap/ache-linux-x86_64"
 cp examples/hello.ache "$T/docs-sh/examples/"
 while read -r docs_tag docs_src docs_exp; do
@@ -17232,7 +17253,7 @@ fi
 c_left=$(find . \( -name '*.c' -o -name '*.h' \) ! -path './.git/*' ! -path './tools/ache-mcp/samples/*' || true)
 [ -z "$c_left" ] || { echo "FAIL C sources remain:"; echo "$c_left"; exit 1; }
 [ ! -e seed/ache.c ] && [ ! -e seed/native_build.c ] || { echo "FAIL seed C remains"; exit 1; }
-echo "PASS no C sources remain"
+echo "PASS no C sources outside tools/ache-mcp/samples"
 {
     awk '/^fn main\(\)/{exit} {print}' compiler/check.ache
     awk '/^let mut bytes/{on=1} /^\/\/ ---- the demo program/{on=0} on' compiler/elf.ache

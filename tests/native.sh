@@ -64,9 +64,10 @@ cp examples/vision/hello.ache "$w/vision-hello.ache"
 # stage0 is the checked-in bootstrap compiler. Its hash is the
 # trust root: tests refuse a different binary, and stage0 must
 # rebuild the compiler sources to a byte-identical generation.
-stage0_hash=12ab35487508168813502d87b193e6a2c19584d5a12e9a5f37a39ff9c9d1d3a2
-[[ $(sha256sum bootstrap/ache-linux-x86_64 | awk '{print $1}') == "$stage0_hash" ]]
-cp bootstrap/ache-linux-x86_64 "$tmp/seed"
+stage0_file=$(sed -n 's/^stage0_file = "\([^"]*\)"$/\1/p' bootstrap/manifest.toml)
+stage0_hash=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' bootstrap/manifest.toml)
+[[ $(sha256sum "$stage0_file" | awk '{print $1}') == "$stage0_hash" ]]
+cp "$stage0_file" "$tmp/seed"
 chmod 755 "$tmp/seed"
 "$tmp/seed" build "$w/native.ache" -o "$tmp/N0"
 cd "$w"
@@ -848,7 +849,7 @@ for op in lex parse; do
     for f in lex.ache parse.ache check.ache emit.ache elf.ache native.ache \
              arrays.ache enums.ache fib.ache globals.ache hello.ache \
              io.ache lambdas.ache maps.ache match.ache strings.ache structs.ache types.ache generics.ache \
-             traits.ache patterns.ache interp.ache defer.ache async.ache channels.ache vision-hello.ache; do
+             traits.ache patterns.ache interp.ache defer.ache async.ache vision-hello.ache; do
         "$tmp/seed" "$op" "$f" >"$tmp/reference.out"
         timeout 30 env -i PATH=/none "./$op.bin" "$f" >"$tmp/actual.out"
         cmp "$tmp/reference.out" "$tmp/actual.out"
@@ -7644,17 +7645,44 @@ fn main() -> int {
     print(flen([1.5, 2.5]))
     print(bfirst([true, false]))
     print(fmake()[0])
-    let mut fs: [float] = [2.5, -1.5, 0.5]
+    let mut fs: [float] = [parse_float("nan"), 1.0, parse_float("-inf"), 0.0, -1.0, parse_float("inf"), -parse_float("nan"), 2.5]
     sort(fs)
-    print(fs[0])
-    print(fs[2])
+    let mut i = 0
+    while i < len(fs) { print(fs[i]); i += 1 }
     return 0
 }
 EOF
 timeout 30 env -i PATH=/none ./N3 build arrayfb.ache -o arrayfb.bin
 timeout 30 env -i PATH=/none ./arrayfb.bin >"$tmp/out"
-printf '2\n1\n1.5\n-1.5\n2.5\n' | cmp - "$tmp/out"
+printf '2\n1\n1.5\n-inf\n-1.0\n0.0\n1.0\n2.5\ninf\nnan\nnan\n' | cmp - "$tmp/out"
 echo "PASS native array parameters and returns"
+cat >qdefer.ache <<'EOF'
+fn fail() -> Option[int] {
+    defer print("outer defer")
+    if true {
+        defer print("inner defer")
+        let none: Option[int] = None
+        let v = none?
+        print(v)
+    }
+    return Some(1)
+}
+fn failr() -> Result[int,string] {
+    defer print("result defer")
+    let e: Result[int,string] = Err("boom")
+    let v = e?
+    return Ok(v)
+}
+fn main() -> int {
+    print(match fail() { Some(v) => v, None => -1 })
+    print(match failr() { Ok(v) => v, Err(e) => -2 })
+    return 0
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build qdefer.ache -o qdefer.bin
+timeout 30 env -i PATH=/none ./qdefer.bin >"$tmp/out"
+printf 'inner defer\nouter defer\n-1\nresult defer\n-2\n' | cmp - "$tmp/out"
+echo "PASS native ? unwinds defers"
 # Option and Result lower natively: constructors, match, ?,
 # and the checker's rejections stay rejections.
 cat >opt.ache <<'EOF'

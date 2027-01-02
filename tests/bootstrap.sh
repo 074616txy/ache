@@ -9,6 +9,7 @@
 # the chain from the frozen historical seed still reaches it.
 # Linux x86-64 only, and it needs the historical revisions in
 # the local git history (a full clone, not a shallow one).
+if [ -n "${ACHE_REQUIRE_SANITIZE:-}" ]; then echo "FAIL sanitizer required but C seed sources are gone"; exit 1; fi
 set -euo pipefail
 case ${TMPDIR:-} in
     ''|/*) ;;
@@ -49,7 +50,7 @@ echo "PASS bootstrap stage0 hash verified"
 # A missing historical revision is a failure, not a skip: the
 # whole point is that the chain stays rebuildable. Shallow
 # clones must fetch the pinned revisions first.
-for rev in "$frozen_rev" "$minimum_rev" "${bridges[@]}"; do
+for rev in "$frozen_rev" "$minimum_rev" "$stage0_source_rev" "${bridges[@]}"; do
     if ! git cat-file -e "$rev^{commit}" 2>/dev/null; then
         echo "FAIL bootstrap: revision $rev not in local history" >&2
         echo "fetch it (full clone) before running tests/bootstrap.sh" >&2
@@ -183,6 +184,12 @@ cmp daily.bin "gen-$gen.bin"
 sha256sum "gen-$gen.bin" daily.bin
 echo "PASS bootstrap historical rebuild: frozen seed chain" \
      "reaches the current compiler byte for byte"
+# Provenance: stage0 must be a fixed point of its claimed
+# source revision, not just a hash that matches the manifest.
+assemble_rev "$stage0_source_rev" "$tmp/native-stage0src.ache"
+timeout 60 env -i PATH=/none "$tmp/seed" build "$tmp/native-stage0src.ache" -o stage0-rebuilt.bin
+cmp stage0-rebuilt.bin "$root/$stage0_file"
+echo "PASS bootstrap stage0 provenance: source rev rebuilds stage0"
 # The rebuilt compiler actually works.
 cp "$root/examples/hello.ache" hello.ache
 timeout 60 env -i PATH=/none "./gen-$gen.bin" build hello.ache -o hello.bin

@@ -32,6 +32,7 @@
 # elsewhere, copy it over, and set ACHE_BUILD_BIN.
 # Run it as ./tests/platform-real.sh or with bash; it is
 # not sh-portable (pipefail, PIPESTATUS).
+if [ -n "${ACHE_REQUIRE_SANITIZE:-}" ]; then echo "FAIL sanitizer required but C seed sources are gone"; exit 1; fi
 set -eo pipefail
 
 # Pin a relative TMPDIR against the caller's cwd before
@@ -130,17 +131,18 @@ if [ -z "$ACHE" ]; then
         echo "FAIL python3 needed to assemble the compiler (or set ACHE_BUILD_BIN)"
         exit 1
     }
+    stage0_file=$(sed -n 's/^stage0_file = "\([^"]*\)"$/\1/p' bootstrap/manifest.toml)
     stage0_hash=$(sed -n 's/^stage0_sha256 = "\([0-9a-f]*\)"$/\1/p' bootstrap/manifest.toml)
-    if [ -n "$stage0_hash" ] && command -v sha256sum >/dev/null 2>&1; then
-        actual=$(sha256sum bootstrap/ache-linux-x86_64 | awk '{print $1}')
-        [ "$actual" = "$stage0_hash" ] || {
-            echo "FAIL stage0 hash mismatch"; exit 1; }
-    fi
-    [ -x bootstrap/ache-linux-x86_64 ] || {
-        echo "FAIL bootstrap/ache-linux-x86_64 needed to build the compiler (or set ACHE_BUILD_BIN)"
+    [ -n "$stage0_file" ] && [ -n "$stage0_hash" ] || {
+        echo "FAIL stage0 manifest entry missing"; exit 1; }
+    actual=$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$stage0_file")
+    [ "$actual" = "$stage0_hash" ] || {
+        echo "FAIL stage0 hash mismatch"; exit 1; }
+    [ -x "$stage0_file" ] || {
+        echo "FAIL $stage0_file needed to build the compiler (or set ACHE_BUILD_BIN)"
         exit 1
     }
-    cp bootstrap/ache-linux-x86_64 "$T/seed"
+    cp "$stage0_file" "$T/seed"
     chmod 755 "$T/seed"
     python3 tools/assemble-build.py > "$T/ache-build.ache"
     "$T/seed" check "$T/ache-build.ache" > /dev/null

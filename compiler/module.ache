@@ -20,7 +20,7 @@ let mut mod_nstr = 0
 let mut mod_text_ok = [0]
 // Canonical match-arm keys, cached by literal spelling so a
 // long string arm repeated across matches is decoded once.
-let mut mod_pat_spell = [""]
+let mut mod_pat_idx = map_new()
 let mut mod_pat_canon = [""]
 
 fn mod_clear() {
@@ -1045,19 +1045,6 @@ fn mod_ctx(msg: string) {
     mod_fail("corrupt .acheb: " + msg)
 }
 
-// Duplicate checks compare interned text with == and keep the
-// seen names in an array. Building one concatenated key string
-// would copy a long name once per reference, and the native
-// bump allocator retains every copy.
-fn mod_seen(seen: [string], name: string) -> bool {
-    let mut i = 0
-    while i < len(seen) {
-        if seen[i] == name { return true }
-        i += 1
-    }
-    return false
-}
-
 fn mod_pattern_key(pat: int) -> string {
     let mut lit = pat
     if nkind[lit] == "un" && ntext[lit] == "-" {
@@ -1065,29 +1052,15 @@ fn mod_pattern_key(pat: int) -> string {
     }
     if lit >= 0 && nkind[lit] == "string" {
         let spell = ntext[lit]
-        let mut i = 0
-        while i < len(mod_pat_spell) {
-            if mod_pat_spell[i] == spell { return mod_pat_canon[i] }
-            i += 1
+        if map_has(mod_pat_idx, spell) {
+            return mod_pat_canon[map_get(mod_pat_idx, spell)]
         }
         let key = pattern_key(pat)
-        push(mod_pat_spell, spell)
+        map_set(mod_pat_idx, spell, len(mod_pat_canon))
         push(mod_pat_canon, key)
         return key
     }
     return pattern_key(pat)
-}
-
-fn mod_seen_pair(kinds: [string], texts: [string], kind: string, text: string) -> bool {
-    let mut i = 0
-    while i < len(kinds) {
-        // Compare the arm text first: a match whose enum name is
-        // a long interned string would otherwise scan that name
-        // on every earlier arm, even when the variant names differ.
-        if texts[i] == text && kinds[i] == kind { return true }
-        i += 1
-    }
-    return false
 }
 
 fn mod_subpattern_full(bind: int) -> int {
@@ -1131,8 +1104,8 @@ fn mod_validate_match(idx: int) {
     // repeat what an unguarded arm covered. A nested literal
     // is partial cover, keyed by variant plus literal.
     let mut narms = 0
-    let mut seen_kinds = [""]
-    let mut seen_texts = [""]
+    let mut seen_lits = map_new()
+    let mut seen_pairs = map_new()
     let mut c = nnext[nchild[idx]]
     while c >= 0 {
         narms += 1
@@ -1158,25 +1131,24 @@ fn mod_validate_match(idx: int) {
                     }
                     let key = mod_pattern_key(alt)
                     if guarded == 1 {
-                        if mod_seen(seen_texts, key) {
+                        if map_has(seen_lits, key) {
                             mod_ctx("duplicate match arm")
                         }
                     } else {
-                        if mod_seen(seen_texts, key) {
+                        if map_has(seen_lits, key) {
                             mod_ctx("duplicate match arm")
                         }
-                        push(seen_texts, key)
+                        map_set(seen_lits, key, 1)
                     }
                 } else if nkind[alt] == "ident" && ntext[alt] == "None" {
                     if guarded == 1 {
-                        if mod_seen_pair(seen_kinds, seen_texts, "ctor", "None") {
+                        if map_has(seen_pairs, "ctor" + "#" + "None") {
                             mod_ctx("duplicate match arm")
                         }
-                    } else if mod_seen_pair(seen_kinds, seen_texts, "ctor", "None") {
+                    } else if map_has(seen_pairs, "ctor" + "#" + "None") {
                         mod_ctx("duplicate match arm")
                     } else {
-                        push(seen_kinds, "ctor")
-                        push(seen_texts, "None")
+                        map_set(seen_pairs, "ctor" + "#" + "None", 1)
                     }
                 } else if nkind[alt] == "call" && nchild[alt] >= 0 &&
                           nkind[nchild[alt]] == "ident" &&
@@ -1187,14 +1159,13 @@ fn mod_validate_match(idx: int) {
                     let full = mod_subpattern_full(nnext[nchild[alt]])
                     if full == 1 {
                         if guarded == 1 {
-                            if mod_seen_pair(seen_kinds, seen_texts, "ctor", cname) {
+                            if map_has(seen_pairs, "ctor" + "#" + cname) {
                                 mod_ctx("duplicate match arm")
                             }
-                        } else if mod_seen_pair(seen_kinds, seen_texts, "ctor", cname) {
+                        } else if map_has(seen_pairs, "ctor" + "#" + cname) {
                             mod_ctx("duplicate match arm")
                         } else {
-                            push(seen_kinds, "ctor")
-                            push(seen_texts, cname)
+                            map_set(seen_pairs, "ctor" + "#" + cname, 1)
                         }
                     }
                 } else {
@@ -1212,14 +1183,13 @@ fn mod_validate_match(idx: int) {
                         let base = ntext[nchild[pf]]
                         let variant = ntext[pf]
                         if guarded == 1 {
-                            if mod_seen_pair(seen_kinds, seen_texts, base, variant) {
+                            if map_has(seen_pairs, base + "#" + variant) {
                                 mod_ctx("duplicate match arm")
                             }
-                        } else if mod_seen_pair(seen_kinds, seen_texts, base, variant) {
+                        } else if map_has(seen_pairs, base + "#" + variant) {
                             mod_ctx("duplicate match arm")
                         } else {
-                            push(seen_kinds, base)
-                            push(seen_texts, variant)
+                            map_set(seen_pairs, base + "#" + variant, 1)
                         }
                     }
                 }
@@ -1242,30 +1212,30 @@ fn mod_validate_context(idx: int, loop_depth: int) {
     }
     if kind == "match" { mod_validate_match(idx) }
     if kind == "fn" || kind == "lambda" {
-        let mut seen = [""]
-        let mut tparams = [""]
+        let mut seen = map_new()
+        let mut tparams = map_new()
         let mut p = nchild[idx]
         while p >= 0 {
             if nkind[p] == "tparam" {
-                if mod_seen(tparams, ntext[p]) {
+                if map_has(tparams, ntext[p]) {
                     mod_ctx("duplicate type parameter")
                 }
-                push(tparams, ntext[p])
+                map_set(tparams, ntext[p], 1)
             } else if nkind[p] == "param" && ntext[p] != "->" {
                 if is_reserved(ntext[p]) { mod_ctx("reserved builtin name") }
-                if mod_seen(seen, ntext[p]) { mod_ctx("duplicate parameter") }
-                push(seen, ntext[p])
+                if map_has(seen, ntext[p]) { mod_ctx("duplicate parameter") }
+                map_set(seen, ntext[p], 1)
             }
             p = nnext[p]
         }
     }
     if kind == "trait" || kind == "impl" {
-        let mut methods = [""]
+        let mut methods = map_new()
         let mut p = nchild[idx]
         while p >= 0 {
             if nkind[p] == "fn" {
-                if mod_seen(methods, ntext[p]) { mod_ctx("duplicate method") }
-                push(methods, ntext[p])
+                if map_has(methods, ntext[p]) { mod_ctx("duplicate method") }
+                map_set(methods, ntext[p], 1)
             }
             p = nnext[p]
         }
@@ -1283,13 +1253,13 @@ fn mod_validate_context(idx: int, loop_depth: int) {
 }
 
 fn mod_validate_module(prog: int) {
-    mod_pat_spell = [""]
+    mod_pat_idx = map_new()
     mod_pat_canon = [""]
-    let mut types = [""]
-    let mut fns = [""]
-    let mut globals = [""]
-    let mut traits = [""]
-    let mut impls = [""]
+    let mut types = map_new()
+    let mut fns = map_new()
+    let mut globals = map_new()
+    let mut traits = map_new()
+    let mut impls = map_new()
     let mut c = nchild[prog]
     while c >= 0 {
         if nkind[c] == "struct" || nkind[c] == "enum" {
@@ -1299,16 +1269,16 @@ fn mod_validate_module(prog: int) {
             if nkind[c] == "struct" && is_reserved(ntext[c]) {
                 mod_ctx("reserved builtin name")
             }
-            if mod_seen(types, ntext[c]) { mod_ctx("duplicate type") }
-            push(types, ntext[c])
-            let mut members = [""]
+            if map_has(types, ntext[c]) { mod_ctx("duplicate type") }
+            map_set(types, ntext[c], 1)
+            let mut members = map_new()
             let mut p = nchild[c]
             while p >= 0 {
-                if mod_seen(members, ntext[p]) {
+                if map_has(members, ntext[p]) {
                     if nkind[c] == "struct" { mod_ctx("duplicate field") }
                     else { mod_ctx("duplicate variant") }
                 }
-                push(members, ntext[p])
+                map_set(members, ntext[p], 1)
                 p = nnext[p]
             }
         }
@@ -1318,8 +1288,8 @@ fn mod_validate_module(prog: int) {
     while c >= 0 {
         if nkind[c] == "fn" {
             if is_reserved(ntext[c]) { mod_ctx("reserved builtin name") }
-            if mod_seen(fns, ntext[c]) { mod_ctx("duplicate function") }
-            push(fns, ntext[c])
+            if map_has(fns, ntext[c]) { mod_ctx("duplicate function") }
+            map_set(fns, ntext[c], 1)
             if ntext[c] == "main" {
                 let mut p = nchild[c]
                 while p >= 0 {
@@ -1341,42 +1311,42 @@ fn mod_validate_module(prog: int) {
                 }
             }
         } else if nkind[c] == "let" {
-            if mod_seen(globals, ntext[c]) { mod_ctx("duplicate global") }
-            push(globals, ntext[c])
+            if map_has(globals, ntext[c]) { mod_ctx("duplicate global") }
+            map_set(globals, ntext[c], 1)
         } else if nkind[c] == "trait" {
-            if mod_seen(traits, ntext[c]) { mod_ctx("duplicate trait") }
-            push(traits, ntext[c])
+            if map_has(traits, ntext[c]) { mod_ctx("duplicate trait") }
+            map_set(traits, ntext[c], 1)
         } else if nkind[c] == "impl" {
             let target = nchild[c]
             if target >= 0 && nkind[target] == "ident" {
                 let key = ntext[c] + "#" + ntext[target]
-                if mod_seen(impls, key) {
+                if map_has(impls, key) {
                     mod_ctx("duplicate implementation")
                 }
-                push(impls, key)
+                map_set(impls, key, 1)
             }
         }
         c = nnext[c]
     }
     c = nchild[prog]
     while c >= 0 {
-        if nkind[c] == "fn" && mod_seen(types, ntext[c]) {
+        if nkind[c] == "fn" && map_has(types, ntext[c]) {
             mod_ctx("function name collides with type")
         }
-        if nkind[c] == "let" && mod_seen(types, ntext[c]) {
+        if nkind[c] == "let" && map_has(types, ntext[c]) {
             mod_ctx("global name collides with type")
         }
-        if nkind[c] == "let" && mod_seen(fns, ntext[c]) {
+        if nkind[c] == "let" && map_has(fns, ntext[c]) {
             mod_ctx("global name collides with function")
         }
-        if nkind[c] == "fn" && mod_seen(traits, ntext[c]) {
+        if nkind[c] == "fn" && map_has(traits, ntext[c]) {
             mod_ctx("function name collides with trait")
         }
-        if nkind[c] == "let" && mod_seen(traits, ntext[c]) {
+        if nkind[c] == "let" && map_has(traits, ntext[c]) {
             mod_ctx("global name collides with trait")
         }
         if (nkind[c] == "struct" || nkind[c] == "enum") &&
-           mod_seen(traits, ntext[c]) {
+           map_has(traits, ntext[c]) {
             mod_ctx("type name collides with trait")
         }
         c = nnext[c]
