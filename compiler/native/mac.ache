@@ -95,7 +95,7 @@
 // dies with SIGSEGV and no diagnostic, unlike the
 // x86-64 backend. Loader acceptance has been proven on real
 // Apple Silicon hardware (Darwin arm64); see
-// tests/platform-real.sh. Distribution signing and
+// tests/platform-real.ache. Distribution signing and
 // Gatekeeper acceptance of a quarantined copy are not
 // claimed.
 

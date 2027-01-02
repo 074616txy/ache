@@ -102,7 +102,7 @@ binaries yet, and loader acceptance is unproven.
 `windows-x86_64` output gets the same structural
 validation in the test suite (including the `.pdata`
 unwind tables and page probing of large stack frames),
-and the `tests/platform-real.sh windows-x86_64` probe
+and the platform-real `windows-x86_64` probe
 set -- recursion, arrays, maps, stderr, non-ASCII
 output, deep recursion, a trap, a closed pipe (producer
 exits 2 with the write-failure message), struct, enum
@@ -124,7 +124,7 @@ SmartScreen behaviour for a downloaded copy, installer
 packaging, and antivirus acceptance are untested. `macos-arm64` output gets the
 same structural validation in the test suite (including
 signature-hash recomputation), and the
-`tests/platform-real.sh macos-arm64` probe set --
+platform-real `macos-arm64` probe set --
 recursion, arrays, maps, stderr, non-ASCII output,
 deep recursion, a trap, a closed pipe, struct, enum,
 match, float, a six-argument call, a large stack
@@ -144,26 +144,52 @@ binary is a standalone PIE for shell-style contexts
 app-embeddable artifact.
 
 `tests/platform-real.ache` is the real-hardware
-harness for `macos-arm64` and `windows-x86_64`, and
-`tests/platform-real.sh` is only a thin launcher that
-builds and runs it: run the launcher on a machine
-that actually is the target and the Ache suite builds
-probe programs (recursion, arrays, maps, stderr,
-non-ASCII output, deep recursion, closed pipe, plus
-struct/enum/match/float and a large-stack-frame probe
-on Windows and macOS, a six-argument call, the
-`proc_run` corpora, the Windows arg round trip, and
-ad-hoc signature verification on macOS), runs them,
-and checks stdout, stderr, and exit codes exactly.
-Targets that do not match the host are reported as
-`SKIP`, never as `PASS`; naming a target explicitly
-makes a host mismatch a failure, so a real-machine CI
-leg cannot silently skip. The suite builds for
-`linux-arm64`, but running it on a Linux arm64 host
-still needs a unified compiler binary for that host
-(`ACHE_BUILD_BIN`), and the subset driver cannot yet
-compile the unified source, so real arm64 execution
-is uncovered rather than skipped.
+harness for `macos-arm64` and `windows-x86_64`; there
+is no shell launcher. On a machine that actually is
+the target, build it for that target with a unified
+compiler for the host (`$ACHE_BUILD_BIN`; the pinned
+stage0 is a Linux x86-64 binary, so build the
+compiler elsewhere and copy it over) and run it
+naming the target explicitly:
+
+```
+# macOS arm64
+"$ACHE_BUILD_BIN" build --target macos-arm64 \
+    tests/platform-real.ache \
+    -o /tmp/platform-real-runner --force
+/tmp/platform-real-runner "$ACHE_BUILD_BIN" "" macos-arm64
+
+# Windows x86_64, from MSYS2/Git Bash, POSIX paths
+"$ACHE_BUILD_BIN" build --target windows-x86_64 \
+    tests/platform-real.ache \
+    -o /tmp/platform-real-runner.exe --force
+/tmp/platform-real-runner.exe "$ACHE_BUILD_BIN" "" \
+    windows-x86_64
+```
+
+The empty scratch argument selects the default
+scratch directory under `$TMPDIR`, `$TEMP`, or
+`/tmp`. The suite builds probe programs (recursion,
+arrays, maps, stderr, non-ASCII output, deep
+recursion, closed pipe, plus struct/enum/match/float
+and a large-stack-frame probe on Windows and macOS,
+a six-argument call, the `proc_run` corpora, the
+Windows arg round trip, and ad-hoc signature
+verification on macOS), runs them, and checks stdout,
+stderr, and exit codes exactly; success is exit 0
+with the execution `PASS` lines. Targets that do not
+match the host are reported as `SKIP`, never as an
+execution `PASS`; naming a target explicitly makes a
+host mismatch a failure, so a real-machine CI leg
+cannot silently skip. On a Linux x86_64 host
+`tests/run.sh` builds and runs the suite the same
+way and execution reports `SKIP` while the probe
+cross-builds pass. On a Linux arm64 host the suite
+cannot build for `linux-arm64` yet (below): that
+build fails loudly with the subset diagnostic, and
+the suite itself fails on such a host rather than
+skipping, so real arm64 execution is uncovered
+rather than skipped.
 
 Every target except `linux-x86_64` compiles a subset
 of the language (see each driver header under
@@ -175,12 +201,11 @@ output is written.
 
 ## Test suites: shell originals and Ache shadows
 
-Three shell suites remain: `tests/run.sh`,
-`tests/native.sh`, and `tests/platform-real.sh`.
-Each of the first two also builds and runs an Ache
-shadow of part of itself. The third is only a thin
-launcher: `tests/platform-real.ache` is authoritative
-there and the shell original's checks are deleted.
+Two shell suites remain: `tests/run.sh` and
+`tests/native.sh`. Each also builds and runs an Ache
+shadow of part of itself. The platform-real suite
+has no shell form left: `tests/platform-real.ache`
+is authoritative and is built and run directly.
 (The
 bootstrap suite is the exception: it is already
 `tests/bootstrap.ache` only, with no shell version.
@@ -226,9 +251,9 @@ See the bootstrap contract below.)
   the platform-real suite: host detection (including
   the Rosetta check), target selection, compiler
   validation, probe generation, and probe execution
-  all live there, and `tests/platform-real.sh` only
-  builds and launches it (or reports `SKIP` on a host
-  matching no target, without needing a compiler).
+  all live there; it is built for the host target
+  with the unified compiler and run directly, as
+  shown above.
   Non-matching hosts report `SKIP`, naming a target
   explicitly makes a host mismatch fail, and every
   probe cross-builds for its target on any host with
