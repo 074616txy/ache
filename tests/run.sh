@@ -7436,9 +7436,7 @@ check_diff "$T/ache-reject.ache"
 # copy() of a struct or enum value, as docs/language.md
 # promises: a fresh aggregate like assignment, so field
 # writes on the copy leave the original alone while arrays
-# nested inside stay shared. This postdates the stage0 seed
-# (its checker still rejects), so no seed reference and no
-# check_diff/emit_diff here; the self-hosted checker, the
+# nested inside stay shared. The self-hosted checker, the
 # emitted C and the native build must agree on the output.
 printf 'struct Inner { v: int }\nstruct P { x: int, inner: Inner, xs: [int], s: string }\nenum E { A(int), V([int]), B }\nfn take(p: P) -> int { return p.x }\nfn main() {\n    let p = P(1, Inner(2), [10], "hi")\n    let mut q = copy(p)\n    q.x = 100\n    q.inner.v = 200\n    q.s = "yo"\n    push(q.xs, 11)\n    print(p.x)\n    print(p.inner.v)\n    print(p.s)\n    print(len(p.xs))\n    print(q.x)\n    print(q.inner.v)\n    print(copy(P(3, Inner(4), [], "z")).x)\n    print(take(copy(p)))\n    let e = copy(E.A(7))\n    print(match e { E.A(v) => v, E.V(xs) => len(xs), E.B => 0 })\n    let mut a = [1]\n    let ev = copy(E.V(a))\n    push(a, 2)\n    print(match ev { E.A(v) => v, E.V(xs) => len(xs), E.B => 0 })\n}\n' > "$T/ache-copy-aggregate.ache"
 "$T/ache-check" "$T/ache-copy-aggregate.ache" > /dev/null || { echo "FAIL copy struct/enum rejected by checker"; exit 1; }

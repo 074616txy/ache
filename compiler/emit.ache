@@ -6795,11 +6795,9 @@ fn check_call(idx: int) {
         let t = infer(nnext[f])
         // Struct and enum values copy like assignment: a fresh
         // aggregate whose nested arrays and maps stay shared.
-        // The diagnostic text keeps seed parity until the
-        // stage0 refresh.
         if !is_array_ty(t) && t != 8 && t != 3 && t != 7 &&
            t != 10 && t != 5 {
-            check_die("copy needs an array, map or string:", name)
+            check_die("copy needs an array, map, string, struct or enum:", name)
         }
     } else if name == "signum" {
         if nargs != 1 {
