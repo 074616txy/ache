@@ -1794,6 +1794,60 @@ def main():
          "    def __init__(self, v: int):\n"
          "        self.v = v\n"
          "x: C[int] = 1\n", "unsupported-type"),
+        # a user class shadowing a builtin generic alias is
+        # not subscriptable either
+        ("class list:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "x: list[int] = 1\n", "unsupported-type"),
+        # a tuple is not a union operand
+        ("class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "    def m(self: (int, str) | float) -> int:\n"
+         "        return self.v\n", "unsupported-type"),
+        # a name bound only in a dead branch is not bound for
+        # a later evaluated guard annotation
+        ("if __name__ == \"__main__\":\n"
+         "    if False:\n"
+         "        y = 1\n"
+         "    x: y = 2\n"
+         "    print(x)\n", "unsupported-type"),
+        # two methods generating one Ache function name
+        ("class A_B:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "    def c(self) -> int:\n"
+         "        return self.v\n"
+         "class A:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "    def B_c(self) -> int:\n"
+         "        return self.v + 1\n", "unsupported"),
+        # dropped __all__ must not drop a call or a read
+        ("def s() -> int:\n"
+         "    print(\"s\")\n"
+         "    return 1\n"
+         "__all__ = s()\n", "unsupported"),
+        ("__all__ = [\"a\"]\n"
+         "if __name__ == \"__main__\":\n"
+         "    print(__all__[0])\n", "unsupported"),
+        # receiver narrowing trusts the value, not a lying
+        # annotation: c holds a D, whose m runs g early
+        ("class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "    def m(self) -> int:\n"
+         "        return self.v\n"
+         "class D:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "    def m(self) -> int:\n"
+         "        return g()\n"
+         "c: C = D(1)\n"
+         "y = c.m()\n"
+         "def g() -> int:\n"
+         "    return 5\n", "unsupported-order"),
     ]
     for code, want_code in py_bad:
         r = tool("convert_library",

@@ -153,6 +153,15 @@ class Converter:
         self.scope_declared = set()
         self.module_declared = set()
         self.self_type = None
+        self.top_order = {}      # top-level name -> body index
+        self.top_idx = -1
+
+    def shadowed_before_current(self):
+        """Top-level names already bound when the definition
+        being converted runs; a name defined later still
+        resolves to the builtin at that point."""
+        return {name for name, idx in self.top_order.items()
+                if idx < self.top_idx}
 
     def diag(self, node, code, message):
         line = getattr(node, "lineno", 0) or 0
@@ -348,7 +357,7 @@ class Converter:
         ``known`` holds names bound before the annotation runs;
         ``shadowed`` holds known names bound to non-type values,
         which cannot be subscripted or unioned."""
-        def type_like(a, allow_string=False):
+        def type_like(a, allow_string=False, allow_tuple=True):
             if isinstance(a, ast.Constant):
                 return a.value is None or (allow_string and
                                            isinstance(a.value, str))
@@ -360,10 +369,14 @@ class Converter:
                 return subscript_ok(a)
             if isinstance(a, ast.BinOp) and \
                     isinstance(a.op, ast.BitOr):
-                return type_like(a.left) and type_like(a.right)
+                # A tuple is not a type: (int, str) | float
+                # raises TypeError in Python, unlike a tuple
+                # inside a generic alias slice.
+                return type_like(a.left, allow_tuple=False) and \
+                    type_like(a.right, allow_tuple=False)
             if isinstance(a, ast.Tuple):
-                return all(type_like(e, allow_string)
-                           for e in a.elts)
+                return allow_tuple and all(
+                    type_like(e, allow_string) for e in a.elts)
             return False
 
         def subscript_ok(a):
@@ -2325,13 +2338,10 @@ class Converter:
                     # The self annotation is evaluated when the
                     # class body runs but never emitted, so it
                     # must not hide a NameError or side effect.
-                    known = (set(self.classes) |
-                             set(self.functions) | set(self.globals))
+                    bound = self.shadowed_before_current()
                     self.check_evaluated_annotation(
-                        fn, params[0].annotation, known,
-                        shadowed=(set(self.functions) |
-                                  set(self.globals)) -
-                        set(self.classes))
+                        fn, params[0].annotation, bound,
+                        shadowed=bound)
                 env["self"] = self_type
                 self.param_structs.add("self")
                 sig.append("self: %s" % self_type)
@@ -2442,10 +2452,8 @@ class Converter:
                       "default parameter values; pass explicitly")
         if not iargs.args or iargs.args[0].arg != "self":
             self.diag(init, "unsupported", "__init__ without self")
-        known = (set(self.classes) | set(self.functions) |
-                 set(self.globals))
-        shadowed = (set(self.functions) | set(self.globals)) - \
-            set(self.classes)
+        known = self.shadowed_before_current()
+        shadowed = known
         if iargs.args[0].annotation is not None:
             self.check_evaluated_annotation(
                 init, iargs.args[0].annotation, known,
@@ -3935,6 +3943,13 @@ class Converter:
         parameter, alias); an unprovable receiver conservatively
         unions every method of that name, because refusing is
         safe and guessing is not."""
+        for sub in ast.walk(tree):
+            if isinstance(sub, ast.Name) and \
+                    sub.id == "__all__" and \
+                    isinstance(sub.ctx, ast.Load):
+                self.diag(sub, "unsupported",
+                          "reading __all__ is not converted; "
+                          "its assignments are dropped")
         top = set()
         top_fns = set()
         class_methods = {}   # class -> {method: [FunctionDef]}
@@ -4137,9 +4152,10 @@ class Converter:
                 target, value, ann = (node.target.id, node.value,
                                       node.annotation)
             if target is not None:
-                t = ann_type_name(ann) if ann is not None else None
-                if t is None:
-                    t = resolve_type(value, {}, frozenset())
+                # Never narrow a receiver on an annotation:
+                # Python does not check it against the value,
+                # so c: C = D(1) holds a D.
+                t = resolve_type(value, {}, frozenset())
                 note_type(global_types, target, t)
 
         def all_args(fn):
@@ -4178,10 +4194,9 @@ class Converter:
                                          bound))
                     elif isinstance(s, ast.AnnAssign) and \
                             isinstance(s.target, ast.Name):
-                        t = ann_type_name(s.annotation)
-                        if t is None and s.value is not None:
-                            t = resolve_type(s.value, local_types,
-                                             bound)
+                        t = resolve_type(s.value, local_types,
+                                         bound) \
+                            if s.value is not None else None
                         note_type(local_types, s.target.id, t)
                     elif isinstance(s, ast.For) and \
                             isinstance(s.target, ast.Name):
@@ -4319,27 +4334,62 @@ class Converter:
                             known.add(t.id)
                             shadowed.add(t.id)
                 elif isinstance(s, ast.For):
+                    # The body may run zero times, so bindings
+                    # made in it (target included) do not leak
+                    # past the loop; the else clause runs with
+                    # only the pre-loop bindings guaranteed.
+                    body_known, body_shadowed = set(known), \
+                        set(shadowed)
                     for sub in ast.walk(s.target):
                         if isinstance(sub, ast.Name):
-                            known.add(sub.id)
-                            shadowed.add(sub.id)
-                    check_guard_annotations(s.body, known, shadowed)
-                    check_guard_annotations(s.orelse, known,
-                                            shadowed)
-                elif isinstance(s, (ast.If, ast.While)):
-                    check_guard_annotations(s.body, known, shadowed)
-                    check_guard_annotations(s.orelse, known,
-                                            shadowed)
+                            body_known.add(sub.id)
+                            body_shadowed.add(sub.id)
+                    check_guard_annotations(s.body, body_known,
+                                            body_shadowed)
+                    check_guard_annotations(s.orelse, set(known),
+                                            set(shadowed))
+                elif isinstance(s, ast.While):
+                    check_guard_annotations(s.body, set(known),
+                                            set(shadowed))
+                    check_guard_annotations(s.orelse, set(known),
+                                            set(shadowed))
+                elif isinstance(s, ast.If):
+                    body_known, body_shadowed = set(known), \
+                        set(shadowed)
+                    check_guard_annotations(s.body, body_known,
+                                            body_shadowed)
+                    else_known, else_shadowed = set(known), \
+                        set(shadowed)
+                    check_guard_annotations(s.orelse, else_known,
+                                            else_shadowed)
+                    # Only names bound on both paths are bound
+                    # afterwards; a conditionally-bound name
+                    # must not satisfy a later annotation.
+                    joined = body_known & else_known
+                    known.clear()
+                    known.update(joined)
+                    joined = body_shadowed & else_shadowed
+                    shadowed.clear()
+                    shadowed.update(joined)
                 # Nested def/class bodies are refused by the
                 # converter, and their local annotations are
                 # not evaluated, so they are not scanned here.
 
         # Generated method functions share the Ache top-level
         # namespace with user names.
-        method_fn_names = {
-            "%s_%s" % (cls, method)
-            for cls, methods in class_methods.items()
-            for method in methods if method != "__init__"}
+        method_fn_names = set()
+        for cls, methods in class_methods.items():
+            for method in methods:
+                if method == "__init__":
+                    continue
+                generated = "%s_%s" % (cls, method)
+                if generated in method_fn_names:
+                    self.diag(
+                        tree, "unsupported",
+                        "methods of two classes generate the "
+                        "same Ache function name %r; rename a "
+                        "class or method" % generated)
+                method_fn_names.add(generated)
 
         def check_redefinition(node, name, allow_all=False):
             # Python rebinds a top-level name freely, but the
@@ -4388,9 +4438,30 @@ class Converter:
                         seen_targets.add(t.id)
                         check_redefinition(node, t.id,
                                            allow_all=True)
+                        if t.id == "__all__":
+                            # Dropped, so the right-hand side
+                            # must be a pure list of string
+                            # literals: anything else would
+                            # drop a call or a NameError.
+                            v = node.value
+                            if not isinstance(
+                                    v, (ast.List, ast.Tuple)) or \
+                                    not all(
+                                        isinstance(e, ast.Constant)
+                                        and isinstance(e.value, str)
+                                        for e in v.elts):
+                                self.diag(
+                                    node, "unsupported",
+                                    "__all__ must be a list of "
+                                    "string literals to convert")
             elif isinstance(node, ast.AnnAssign) and \
                     isinstance(node.target, ast.Name) and \
                     node.value is not None:
+                if node.target.id == "__all__":
+                    self.diag(node, "unsupported",
+                              "annotated __all__ is not "
+                              "converted; use a plain "
+                              "__all__ = [...] assignment")
                 check_redefinition(node, node.target.id)
             elif isinstance(node, ast.If) and \
                     self._is_main_guard(node):
@@ -4430,8 +4501,7 @@ class Converter:
                               "move it after them")
                 check_guard_annotations(
                     node.body, set(defined),
-                    {name for name, kind in defined_kinds.items()
-                     if kind != "class"})
+                    set(defined_kinds))
             for expr, is_annotation in immediate:
                 for load in immediate_loads(expr):
                     if load.id in top and load.id not in defined \
@@ -4484,9 +4554,7 @@ class Converter:
                 # not evaluated and stay accepted as-is.
                 self.check_evaluated_annotation(
                     node, node.annotation, defined,
-                    shadowed={name for name, kind in
-                              defined_kinds.items()
-                              if kind != "class"})
+                    shadowed=set(defined_kinds))
             if isinstance(node, ast.FunctionDef):
                 defined.add(node.name)
                 defined_kinds[node.name] = "fn"
@@ -4527,7 +4595,18 @@ class Converter:
         lines = []
         try:
             self.check_module_order(tree)
-            for node in tree.body:
+            for idx, node in enumerate(tree.body):
+                self.top_idx = idx
+                if isinstance(node, (ast.FunctionDef,
+                                     ast.ClassDef)):
+                    self.top_order.setdefault(node.name, idx)
+                elif isinstance(node, ast.Assign):
+                    for t in node.targets:
+                        if isinstance(t, ast.Name):
+                            self.top_order.setdefault(t.id, idx)
+                elif isinstance(node, ast.AnnAssign) and \
+                        isinstance(node.target, ast.Name):
+                    self.top_order.setdefault(node.target.id, idx)
                 if isinstance(node, ast.FunctionDef):
                     lines += self.convert_function(node)
                 elif isinstance(node, ast.ClassDef):
