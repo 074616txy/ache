@@ -684,8 +684,34 @@ fn regex_p_repeat() -> int {
     return regex_node(kind, atom, lazy, 0, 0)
 }
 
+// Combine a flat item list into a balanced binary tree of the
+// given node kind, pairing neighbours level by level. In-order
+// sequence is preserved, so alternation priority and concat
+// order are unchanged, but the tree is log-deep instead of a
+// left-deep spine: the emitter recurses over the tree, and a
+// flat pattern like a|a|a|... with tens of thousands of
+// branches (well inside the instruction cap) overflowed the
+// stack when the spine was as deep as the branch count.
+// items must be non-empty.
+fn regex_p_combine(kind: int, items: [int]) -> int {
+    let mut level = copy(items)
+    while len(level) > 1 {
+        let mut next = []
+        let mut i = 0
+        while i + 1 < len(level) {
+            push(next, regex_node(kind, level[i], level[i + 1], 0, 0))
+            i = i + 2
+        }
+        if i < len(level) {
+            push(next, level[i])
+        }
+        level = next
+    }
+    return level[0]
+}
+
 fn regex_p_concat() -> int {
-    let mut left = -1
+    let mut items = []
     while true {
         let c = regex_p_peek()
         if c < 0 || c == 124 || c == 41 {
@@ -695,32 +721,30 @@ fn regex_p_concat() -> int {
         if item < 0 {
             return -1
         }
-        if left < 0 {
-            left = item
-        } else {
-            left = regex_node(7, left, item, 0, 0)
-        }
+        push(items, item)
     }
-    if left < 0 {
+    if len(items) == 0 {
         return regex_node(6, 0, 0, 0, 0)
     }
-    return left
+    return regex_p_combine(7, items)
 }
 
 fn regex_p_alt() -> int {
-    let mut left = regex_p_concat()
-    if left < 0 {
+    let mut items = []
+    let first = regex_p_concat()
+    if first < 0 {
         return -1
     }
+    push(items, first)
     while regex_p_peek() == 124 {
         regex_p_pos = regex_p_pos + 1
         let right = regex_p_concat()
         if right < 0 {
             return -1
         }
-        left = regex_node(8, left, right, 0, 0)
+        push(items, right)
     }
-    return left
+    return regex_p_combine(8, items)
 }
 
 // ---- emitter ----

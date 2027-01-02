@@ -8235,6 +8235,32 @@ rc=0; "$T/ache-regex-biggroup" > "$T/ache-regex-biggroup.out" 2> "$T/ache-regex-
     || { echo "FAIL tests/regexoracle.ache build"; exit 1; }
 $TO "$T/ache-regexoracle" "$T/ache-regex-driver" "$T" \
     || { echo "FAIL regex differential"; exit 1; }
+# A flat alternation with tens of thousands of branches is well
+# inside the instruction cap and must compile, not overflow the
+# stack: the parser combines branches into a balanced tree so
+# the emitter recursion is log-deep. Priority must survive the
+# balancing (a|ab still matches "a" first).
+cat std/regex.ache > "$T/ache-regex-widealt.ache"
+cat >> "$T/ache-regex-widealt.ache" <<'WIDEALT'
+
+fn main() {
+    print(regex_compile(repeat("a|", 50000) + "a"))
+    print(regex_search("ba"))
+    print(regex_span_start(0))
+    print(regex_span_end(0))
+    print(regex_compile("a|ab"))
+    print(regex_search("ab"))
+    print(regex_span_end(0))
+}
+WIDEALT
+"$SEED" build "$T/ache-regex-widealt.ache" -o "$T/ache-regex-widealt"
+"$T/ache-regex-widealt" > "$T/ache-regex-widealt.out" \
+    2> "$T/ache-regex-widealt.err" \
+    || { echo "FAIL regex widealt run"; \
+        cat "$T/ache-regex-widealt.err"; exit 1; }
+printf '1\n1\n1\n2\n1\n1\n1\n' > "$T/ache-regex-widealt.want"
+diff "$T/ache-regex-widealt.want" "$T/ache-regex-widealt.out" \
+    || { echo "FAIL regex widealt output"; exit 1; }
 # std/collections.ache is pure Ache with no main of its own; use
 # is by concatenation, so the driver below is the library plus a
 # main interpreting an op script from stdin (arg(1) picks the
