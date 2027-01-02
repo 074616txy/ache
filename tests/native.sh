@@ -808,8 +808,9 @@ echo "PASS native recursion, arrays and hello"
 # Before selective emission recur's RX segment was about
 # 21.5 KB and hello's about 21.2 KB (the full 114-helper
 # runtime); the bounds below sit far under those and above
-# the selective sizes (recur about 3.7 KB, hello about
-# 3.3 KB, print carrying the finish check and the stdio
+# the selective sizes (recur about 4.0 KB, hello about
+# 3.7 KB after the word-at-a-time memory runtime, print
+# carrying the finish check and the stdio
 # buffer model) with margin on both sides.
 rx_size() {
     local phoff
@@ -824,13 +825,13 @@ timeout 30 env -i PATH=/none ./hello-small.bin >"$tmp/actual.out"
 printf 'hi\n' | cmp - "$tmp/actual.out"
 [[ $(rx_size recur.bin) -lt 4500 ]]
 [[ $(rx_size hello-small.bin) -lt 4000 ]]
-# File size only moves at page crossings: a 500-byte literal
+# File size only moves at page crossings: a 350-byte literal
 # plus the full runtime spills past one page; with only print
 # retained it fits one page again.
-awk 'BEGIN { printf "fn main() -> int { print(\""; for (i = 0; i < 500; i++) printf "a"; print "\"); return 0 }" }' >biglit.ache
+awk 'BEGIN { printf "fn main() -> int { print(\""; for (i = 0; i < 350; i++) printf "a"; print "\"); return 0 }" }' >biglit.ache
 timeout 30 env -i PATH=/none ./N3 build biglit.ache -o biglit.bin
 timeout 30 env -i PATH=/none ./biglit.bin >"$tmp/actual.out"
-[[ $(wc -c <"$tmp/actual.out") == 501 ]]
+[[ $(wc -c <"$tmp/actual.out") == 351 ]]
 [[ $(wc -c <biglit.bin) == 4104 ]]
 echo "PASS native selective runtime sizes"
 # Closure probes: each program reaches a helper only through
