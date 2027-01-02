@@ -2857,19 +2857,16 @@ rm -f "$pe_nul" "$pe_big"
 echo "PASS native path escaping"
 # Bounded deterministic differential fuzz over generated
 # native-subset programs: native-compiled output and exit code
-# must match the seed emit-c + cc reference, trap stderr aside
-# (one generic native line vs the C runtime's specific message).
+# must match the seed build reference, trap stderr aside
+# (one generic native line vs the reference's specific message).
 # The generator promises subset programs, so a subset rejection
-# here is a failure, not a skip.
-if command -v python3 > /dev/null 2>&1; then
-    python3 "$root/tests/diff_fuzz.py" --native "$PWD/N3" "$tmp/seed" "$tmp"
-    echo "PASS native differential fuzz"
-elif [[ -n ${ACHE_REQUIRE_PYTHON3:-} ]]; then
-    echo "FAIL native differential fuzz: python3 required but not found"
-    exit 1
-else
-    echo "SKIP native differential fuzz: python3 not found"
-fi
+# here is a failure, not a skip. The driver is Ache
+# (tests/diff-fuzz.ache, built with N3 like tests/native.ache).
+"$PWD/N3" build "$root/tests/diff-fuzz.ache" \
+    -o "$tmp/ache-diff-fuzz" \
+    || { echo "FAIL tests/diff-fuzz.ache build"; exit 1; }
+"$tmp/ache-diff-fuzz" --native "$PWD/N3" "$tmp/seed" "$tmp"
+echo "PASS native differential fuzz"
 # peak_rss_bytes/cpu_time_ms: postdate the stage0 seed, so no
 # seed reference; properties only, since both readings are
 # process state. The peak is a high-water mark in whole KiB

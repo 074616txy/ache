@@ -23,9 +23,9 @@
 #                       sub-check or unconditional skip,
 #                       pinned so deleting it fails too>
 conditional	tests/run.sh	PASS format constants	SKIP format constants
-conditional	tests/run.sh	PASS differential fuzz	SKIP differential fuzz
+pass	tests/run.sh	PASS differential fuzz
 pass	tests/run.sh	PASS read_line tty EOF cleared
-conditional	tests/run.sh	PASS acheb fuzz	SKIP acheb fuzz
+pass	tests/run.sh	PASS acheb fuzz
 pass	tests/run.sh	PASS lsp driver
 pass	tests/run.sh	PASS pkg driver
 conditional	tests/run.sh	PASS vscode grammar	SKIP vscode grammar
@@ -66,7 +66,7 @@ pass	tests/run.sh	PASS compiler size
 conditional	tests/run.sh	PASS cold self-compile	SKIP cold self-compile
 pass	tests/run.sh	ALL TESTS PASS
 conditional	tests/native.sh	PASS z3 proof	SKIP z3 proof: python3 not found|SKIP z3 proof (libz3 not found)
-conditional	tests/native.sh	PASS native differential fuzz	SKIP native differential fuzz
+pass	tests/native.sh	PASS native differential fuzz
 pass	tests/native.sh	PASS native fixed point: three identical generations
 pass	tests/native.ache	PASS native pad/replace/fields probes against stage0 reference (proc_run)
 pass	tests/native.ache	PASS native pad traps (proc_run)
@@ -342,3 +342,8 @@ count	tests/native.sh	11	^[[:space:]]*seed_reject[[:space:]]
 count	tests/native-reject.cases	271	^===[[:space:]]
 count	tests/platform-real.ache	11	^[[:space:]]*build_one\(target, "probe
 count	tests/platform-real.ache	11	^[[:space:]]*check_probe_run\(target, "probe
+pass	tests/diff-fuzz.ache	PASS differential fuzz (
+pass	tests/diff-fuzz.ache	PASS native differential fuzz (
+pass	tests/diff-fuzz.ache	PASS differential fuzz selftest (
+pass	tests/acheb-fuzz.ache	PASS acheb fuzz (
+pass	tests/acheb-fuzz.ache	PASS acheb fuzz selftest (

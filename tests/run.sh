@@ -1558,18 +1558,17 @@ diff "$T/ache-stage2.c" "$T/ache-stage3.c"
 # (valid, one-trap and invalid) must agree byte for byte between
 # the seed and the lex/parse/check/emit mirrors, exit 0 or 1
 # only, with valid cases accepted and invalid cases rejected.
-# Per-case timeouts live in the script, so no $TO wrapper here:
-# the whole block is many small cases, not one bounded command.
-if command -v python3 > /dev/null 2>&1; then
-    mkdir -p $T/ache-difffuzz
-    python3 tests/diff_fuzz.py --selftest
-    python3 tests/diff_fuzz.py "$SEED" $T/ache-lex $T/ache-parse $T/ache-check $T/ache-emit $T/ache-difffuzz
-    echo "PASS differential fuzz"
-elif [ -n "$ACHE_REQUIRE_PYTHON3" ]; then
-    echo "FAIL differential fuzz: python3 required but not found"; exit 1
-else
-    echo "SKIP differential fuzz: python3 not found"
-fi
+# Per-case timeouts live in the driver, so no $TO wrapper on
+# the frontend run: the whole block is many small cases, not
+# one bounded command. The driver is Ache (tests/diff-fuzz.ache,
+# built with the unified compiler like tests/run.ache).
+"$T/ache-unified" build --target linux-x86_64 tests/diff-fuzz.ache \
+    -o "$T/ache-diff-fuzz" \
+    || { echo "FAIL tests/diff-fuzz.ache build"; exit 1; }
+mkdir -p $T/ache-difffuzz
+$TO "$T/ache-diff-fuzz" --selftest
+"$T/ache-diff-fuzz" "$SEED" $T/ache-lex $T/ache-parse $T/ache-check $T/ache-emit $T/ache-difffuzz
+echo "PASS differential fuzz"
 printf 'struct A { b: B }\nstruct B { a: A }\nfn main() {}\n' > "$T/ache-diag-cyclic.ache"
 rc=0; "$SEED" check "$T/ache-diag-cyclic.ache" 2> "$T/ache-diag-cyclic.err" || rc=$?
 [ $rc -eq 1 ] && grep -qF "error: cyclic type definition" "$T/ache-diag-cyclic.err" || { echo "FAIL diag cyclic"; exit 1; }
@@ -12957,15 +12956,14 @@ echo "PASS echo escaping in diagnostics and traps"
 cmp "$T/ache-fib.acheb" "$T/ache-fib2.acheb" || { echo "FAIL pack determinism"; exit 1; }
 # bounded deterministic mutation fuzz over the loader: truncations,
 # flips, splices and checksum-repaired payload flips must exit 0
-# or 1 only, never crash or hang, with empty stdout on rejection
-if command -v python3 > /dev/null 2>&1; then
-    $TO python3 tests/acheb_fuzz.py "$SEED" "$T/ache-fib.acheb" "$T/ache-ctxok.acheb"
-    echo "PASS acheb fuzz"
-elif [ -n "${ACHE_REQUIRE_PYTHON3:-}" ]; then
-    echo "FAIL acheb fuzz: python3 required but not found"; exit 1
-else
-    echo "SKIP acheb fuzz: python3 not found"
-fi
+# or 1 only, never crash or hang, with empty stdout on rejection.
+# The driver is Ache (tests/acheb-fuzz.ache, built with the
+# unified compiler like tests/run.ache).
+"$T/ache-unified" build --target linux-x86_64 tests/acheb-fuzz.ache \
+    -o "$T/ache-acheb-fuzz" \
+    || { echo "FAIL tests/acheb-fuzz.ache build"; exit 1; }
+$TO "$T/ache-acheb-fuzz" "$SEED" "$T/ache-fib.acheb" "$T/ache-ctxok.acheb"
+echo "PASS acheb fuzz"
 # A standard-stream alias is the stream: /proc/self/fd/1 or
 # /dev/./stdout must not reopen (and truncate) the redirected
 # output file behind print's back. Identity is dev+inode.
