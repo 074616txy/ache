@@ -472,6 +472,13 @@ Files, paths, environment, time:
 - `path_join(a, b) -> string`, `path_dir(p) -> string`,
   `path_base(p) -> string`, `path_ext(p) -> string`,
   `path_stem(p) -> string`
+- `umask_set(mask: int) -> int` -- set the process
+  file-creation mask (0..511, i.e. 0777) and return the
+  previous one, so a program can pin the mode of files and
+  directories it creates instead of inheriting the caller's
+  mask; a mask outside that range traps with exit 1 and
+  leaves the mask unchanged. Linux x86-64 native only: the
+  other native targets reject it as outside their subset
 - `env_get(name) -> string`, `env_has(name) -> bool`,
   `env_set(name, value) -> bool`, `env_unset(name) -> bool`
 - `cwd() -> string`, `chdir(path) -> bool`, `pid() -> int`
