@@ -333,7 +333,7 @@ skip	tests/native.sh	1	SKIP native: Linux x86-64 required
 skip	tests/platform-real.ache	3	SKIP
 count	tests/run.ache	406	^[[:space:]]*add_reject\(
 count	tests/run.ache	70	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )?check_diff_source\(
-count	tests/run.ache	22	^[[:space:]]*expect_seed\(
+count	tests/run.ache	23	^[[:space:]]*expect_seed\(
 count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
 count	tests/run.ache	5	^[[:space:]]*check_emit_one\(
 count	tests/native.ache	352	^[[:space:]]*seed_reject\(
@@ -347,7 +347,7 @@ count	tests/run.ache	100	^[[:space:]]*diag_golden\(
 count	tests/native.sh	0	^run_probe[[:space:]]
 count	tests/native.sh	0	^[a-z_]+_(probe|reject|trap)[[:space:]]
 count	tests/native.sh	0	^[[:space:]]*seed_reject[[:space:]]
-count	tests/native-reject.cases	271	^===[[:space:]]
+count	tests/native-reject.cases	274	^===[[:space:]]
 count	tests/platform-real.ache	11	^[[:space:]]*build_one\(target, "probe
 count	tests/platform-real.ache	11	^[[:space:]]*check_probe_run\(target, "probe
 pass	tests/diff-fuzz.ache	PASS differential fuzz (
