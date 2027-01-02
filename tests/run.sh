@@ -1266,7 +1266,10 @@ out=$("$T/ache-chr") || { echo "FAIL chr bounds (rc=$?)"; exit 1; }
 # moderate recursion still runs (the guard is not a depth limit)
 printf 'fn f(n: int) -> int { if n == 0 { return 0 } return f(n - 1) + len(str(n)) }\nfn main() { print(f(500000)) }\n' > "$T/ache-deep.ache"
 "$SEED" build "$T/ache-deep.ache" -o "$T/ache-deep"
-rc=0; err=$($TO "$T/ache-deep" 2>&1 >/dev/null) || rc=$?
+# Pin the stack so a runner with a larger default still hits
+# the guard. 500000 frames overflow 8 MiB and finish when the
+# stack is unlimited.
+rc=0; err=$( (ulimit -s 8192; exec $TO "$T/ache-deep") 2>&1 >/dev/null ) || rc=$?
 [ $rc -eq 1 ] && [ "$err" = "stack overflow" ] || { echo "FAIL deep recursion rc=$rc err=$err"; exit 1; }
 printf 'fn f(n: int) -> int { if n == 0 { return 0 } return f(n - 1) + 1 }\nfn main() { print(f(10000)) }\n' > "$T/ache-deep.ache"
 "$SEED" build "$T/ache-deep.ache" -o "$T/ache-deep"
