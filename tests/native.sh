@@ -7169,6 +7169,63 @@ for src in 'fn main() { print(proc_run(["/bin/true"])) }' \
     [[ $status == 1 && ! -e proc-reject.bin ]]
 done
 echo "PASS native proc_run"
+# umask_set: N3-only (stage0 does not know the builtin), so no
+# seed reference; the probe pins the mask itself first, then
+# prints every previous mask and the resulting file and
+# directory modes, and the shell compares the transcript.
+mkdir umask-probe
+cat >umask-probe.ache <<'EOF'
+fn main() {
+    print(umask_set(18) >= 0)
+    print(umask_set(63))
+    print(write_file("a.txt", "x"))
+    print(file_mode("a.txt"))
+    print(umask_set(0))
+    print(write_file("b.txt", "x"))
+    print(file_mode("b.txt"))
+    print(umask_set(18))
+    print(mkdir("d"))
+    print(file_mode("d"))
+    print(umask_set(511))
+    print(umask_set(18))
+}
+EOF
+timeout 30 env -i PATH=/none ./N3 build umask-probe.ache -o umask-probe.bin
+cp umask-probe.bin umask-probe/prog
+status=0
+(cd umask-probe && timeout 30 env -i PATH=/none ./prog) \
+    >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+[[ $status == 0 && ! -s "$tmp/actual.err" ]]
+printf '1\n18\n1\n384\n63\n1\n438\n0\n1\n493\n18\n511\n' \
+    | cmp - "$tmp/actual.out"
+[[ $(stat -c %a umask-probe/a.txt) == 600 ]]
+[[ $(stat -c %a umask-probe/b.txt) == 666 ]]
+[[ $(stat -c %a umask-probe/d) == 755 ]]
+echo "PASS native umask_set file mode"
+# A mask outside 0..511 traps with exit 1 and the exact
+# message, before the syscall; arity, argument type and the
+# reserved name reject in the checker.
+for expr in 'umask_set(512)' 'umask_set(-1)'; do
+    printf 'fn main() { print(%s) }\n' "$expr" >umask-bad.ache
+    timeout 30 env -i PATH=/none ./N3 build umask-bad.ache -o umask-bad.bin
+    status=0
+    timeout 30 env -i PATH=/none ./umask-bad.bin \
+        >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
+    [[ $status == 1 && ! -s "$tmp/actual.out" ]]
+    printf 'umask_set: mask out of range\n' | cmp - "$tmp/actual.err"
+done
+for src in 'fn main() { print(umask_set()) }' \
+           'fn main() { print(umask_set(1, 2)) }' \
+           'fn main() { print(umask_set("x")) }' \
+           'fn umask_set(x: int) -> int { return x } fn main() { print(1) }'; do
+    printf '%s\n' "$src" >umask-reject.ache
+    status=0
+    timeout 30 env -i PATH=/none ./N3 build umask-reject.ache \
+        -o umask-reject.bin >"$tmp/out" 2>"$tmp/err" || status=$?
+    [[ $status == 1 && ! -e umask-reject.bin ]]
+    grep -qF "umask_set" "$tmp/err"
+done
+echo "PASS native umask_set trap and rejections"
 # Mutating builtins and index assignment through a field chain:
 # the checker accepts a mutable root with fields between it and
 # the array or map, and mutation goes through the stable header
