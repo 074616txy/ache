@@ -373,6 +373,8 @@ fn space_between(p: int, c: int) -> bool {
         space = false
     } else if pt == ":" || pt == "," || pt == ";" {
         space = true
+    } else if trole[c] == "lambda-open" {
+        space = pt != "(" && pt != "["
     } else if trole[c] == "lambda-close" {
         space = false
     } else if trole[p] == "lambda-open" {
@@ -380,7 +382,9 @@ fn space_between(p: int, c: int) -> bool {
     } else if trole[p] == "lambda-close" {
         space = true
     } else if ct == "(" || ct == "[" {
-        if value_ending(p) {
+        if pt == "fn" && ct == "(" {
+            space = false
+        } else if value_ending(p) {
             space = false
         } else if trole[p] == "unary" {
             space = false
