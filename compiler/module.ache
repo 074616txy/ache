@@ -9,14 +9,16 @@ let mut mod_r = [0]
 let mut mod_at = 0
 let mut mod_nseen = 0
 let mut mod_nstr = 0
-// Per interned string, ten validation slots. Name classes
+// Per interned string, twelve validation slots. Name classes
 // differ in strictness, so each class keeps its own slot: a
 // text validated as an ident must never vouch for the same
-// text as a declaration. Slots: 0 ident, 1 field, 2 qualified
+// text as a declaration, and a qualified name accepted for
+// impl or trait must never vouch for param or tparam, which
+// take plain names only. Slots: 0 ident, 1 field, 2 qualified
 // declaration (fn/let/struct/enum), 3 plain declaration
-// (param/for/impl), 4 typeapp, 5 tparam/trait, 6 string
-// literal, 7 float, 8 int, 9 wide int. A long literal
-// referenced thousands of times is checked once.
+// (param/for), 4 typeapp, 5 tparam, 6 impl, 7 trait, 8 string
+// literal, 9 float, 10 int, 11 wide int. A long name or
+// literal referenced thousands of times is checked once.
 let mut mod_text_ok = [0]
 // Canonical match-arm keys, cached by literal spelling so a
 // long string arm repeated across matches is decoded once.
@@ -511,9 +513,11 @@ fn mod_name_slot(kind: string) -> int {
     if kind == "field" { return 1 }
     if kind == "fn" || kind == "let" || kind == "struct" ||
        kind == "enum" { return 2 }
-    if kind == "param" || kind == "for" || kind == "impl" { return 3 }
+    if kind == "param" || kind == "for" { return 3 }
     if kind == "typeapp" { return 4 }
-    if kind == "tparam" || kind == "trait" { return 5 }
+    if kind == "tparam" { return 5 }
+    if kind == "impl" { return 6 }
+    if kind == "trait" { return 7 }
     return -1
 }
 
@@ -975,16 +979,16 @@ fn mod_read_ast(depth: int, wide: int, in_loop: int, generic_ctx: int) -> int {
         if !ok { mod_fail("corrupt .acheb: bad node text (bin)") }
     }
     if kind == "int" || kind == "float" || kind == "string" {
-        let mut slot = 6
-        if kind == "float" { slot = 7 }
+        let mut slot = 8
+        if kind == "float" { slot = 9 }
         else if kind == "int" {
-            if wide == 1 { slot = 9 } else { slot = 8 }
+            if wide == 1 { slot = 11 } else { slot = 10 }
         }
-        if tid == 0 || mod_text_ok[tid * 10 + slot] == 0 {
+        if tid == 0 || mod_text_ok[tid * 12 + slot] == 0 {
             if !mod_lit_ok(kind, text, wide) {
                 mod_fail("corrupt .acheb: bad node text (" + kind + ")")
             }
-            if tid != 0 { mod_text_ok[tid * 10 + slot] = 1 }
+            if tid != 0 { mod_text_ok[tid * 12 + slot] = 1 }
         }
     }
     if kind == "fn" || kind == "param" || kind == "let" || kind == "for" ||
@@ -994,12 +998,12 @@ fn mod_read_ast(depth: int, wide: int, in_loop: int, generic_ctx: int) -> int {
         let arrow = kind == "param" && text == "->"
         if !arrow {
             let slot = mod_name_slot(kind)
-            if tid == 0 || slot < 0 || mod_text_ok[tid * 10 + slot] == 0 {
+            if tid == 0 || slot < 0 || mod_text_ok[tid * 12 + slot] == 0 {
                 if !mod_name_ok(kind, text) {
                     mod_fail("corrupt .acheb: bad node text (" + kind + ")")
                 }
-                if tid != 0 && slot >= 0 && mod_ident_ok(text) {
-                    mod_text_ok[tid * 10 + slot] = 1
+                if tid != 0 && slot >= 0 {
+                    mod_text_ok[tid * 12 + slot] = 1
                 }
             }
             // Reserved-word rejection depends on the node kind, so
@@ -1570,7 +1574,7 @@ fn mod_load(path: string, dump_ast: bool) -> int {
     mod_nstr = nstr
     mod_text_ok = [0]
     i = 0
-    while i < (mod_nstr + 1) * 10 {
+    while i < (mod_nstr + 1) * 12 {
         push(mod_text_ok, 0)
         i += 1
     }

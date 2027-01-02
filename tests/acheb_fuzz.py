@@ -106,6 +106,18 @@ def crafted():
         + node(24, 0, 2000) + node(19, 4, 0) * 2000
     cases.append(("int-ref-amplification",
                   module([b"main", b"->", b"int", il], ast, 2007), 0))
+    # Caching must not cross strictness classes: a qualified
+    # name accepted as trait or impl still rejects as tparam
+    # or param, which take plain names only.
+    ast = node(0, 0, 2) + node(34, 2, 0) + node(2, 1, 2) \
+        + node(32, 2, 0) + node(4, 0, 0)
+    cases.append(("qual-trait-then-tparam",
+                  module([b"main", b"a.b"], ast, 5), 1))
+    ast = node(0, 0, 2) + node(35, 2, 1) + node(18, 3, 0) \
+        + node(2, 1, 2) + node(3, 2, 1) + node(18, 4, 0) \
+        + node(4, 0, 0)
+    cases.append(("qual-impl-then-param",
+                  module([b"main", b"a.b", b"S", b"int"], ast, 7), 1))
     # A top-level use node carries no text; context validation
     # must not read through its null text pointer.
     ast = node(0, 0, 1) + node(1, 0, 1) + node(18, 1, 0)

@@ -6100,8 +6100,15 @@ fn fn_arity(name: string) -> int {
 // declaration and call, and rebuilding the array each time is
 // garbage the native backend's arena never gets back.
 let mut reserved_idx = map_new()
+let mut reserved_max = 0
 
 fn is_reserved(name: string) -> bool {
+    // Length gate first: hashing a long name on every node is
+    // quadratic on crafted .acheb input, and no reserved name
+    // is long. len is the cached length, so this is O(1).
+    if reserved_max > 0 && len(name) > reserved_max {
+        return false
+    }
     if map_len(reserved_idx) > 0 { return map_has(reserved_idx, name) }
     let names = ["print", "len", "push", "pop", "remove_at", "insert", "clear", "truncate", "swap", "read_file", "write_file", "arg",
                  "arg_count", "byte_at", "slice", "eprint", "exit", "map_new",
@@ -6130,7 +6137,9 @@ fn is_reserved(name: string) -> bool {
                  "peak_rss_bytes", "cpu_time_ms"]
     for n in names {
         map_set(reserved_idx, n, 1)
+        if len(n) > reserved_max { reserved_max = len(n) }
     }
+    if len(name) > reserved_max { return false }
     return map_has(reserved_idx, name)
 }
 
