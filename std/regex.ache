@@ -1399,14 +1399,14 @@ fn regex_add_thread(list: int, pc: int, pos: int, caps: int) {
             if ok {
                 if (kind == 0 || kind == 2) &&
                         regex_as_glo[id] > 0 {
-                    let copied = regex_new_caps(cur_caps)
                     push(regex_hist_id, id)
                     push(regex_hist_pos, pos)
                     push(regex_hist_prev,
-                        regex_caps_pool[copied +
-                            regex_as_slot_base])
-                    regex_caps_pool[copied + regex_as_slot_base] =
-                        len(regex_hist_id) - 1
+                        regex_caps_get(cur_caps,
+                            regex_as_slot_base))
+                    let copied = regex_caps_write(cur_caps,
+                        regex_as_slot_base,
+                        len(regex_hist_id) - 1)
                     push(regex_stk_pc, cur_pc + 1)
                     push(regex_stk_caps, copied)
                 } else {
