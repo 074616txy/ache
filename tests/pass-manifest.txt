@@ -263,6 +263,19 @@ pass	tests/native.ache	PASS native copy and immutable alias rejections (proc_run
 pass	tests/native.ache	PASS native array slice (proc_run)
 pass	tests/native.ache	PASS native general split and join (proc_run)
 pass	tests/native.ache	PASS tests/native.ache shadow checks
+pass	tests/platform-real.ache	PASS platform-real probe builds
+conditional	tests/platform-real.ache	PASS platform-real execution (recursion, array, map, exit code)
+conditional	tests/platform-real.ache	PASS platform-real execution (stderr, non-ASCII stdout)
+conditional	tests/platform-real.ache	PASS platform-real execution (deep recursion)
+conditional	tests/platform-real.ache	PASS platform-real execution (trap keeps stdout, exits 1)
+conditional	tests/platform-real.ache	PASS platform-real execution (struct, enum, match, float, six args, global match, float loop)
+conditional	tests/platform-real.ache	PASS platform-real execution (arena exhaustion traps)
+conditional	tests/platform-real.ache	PASS platform-real execution (large stack frame)
+conditional	tests/platform-real.ache	PASS platform-real execution (struct, enum float payload, match, float print, six args, join)
+conditional	tests/platform-real.ache	PASS platform-real execution (large stack frame, probing)
+conditional	tests/platform-real.ache	PASS platform-real execution (deep recursion 100000, stack reserve)
+conditional	tests/platform-real.ache	PASS platform-real execution (arg trap keeps stdout, exits 1)
+pass	tests/platform-real.ache	PASS tests/platform-real.ache shadow checks
 count	tests/run.ache	395	add_reject\(
 count	tests/run.ache	92	check_diff_source\(
 count	tests/run.ache	21	expect_seed\(

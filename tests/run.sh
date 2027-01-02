@@ -106,11 +106,19 @@ pass_manifest_runtime . tests/run.ache "$T/ache-test-runner.out" \
 # Shadow platform-real suite: tests/platform-real.ache
 # reimplements host detection, target selection, probe
 # cross-builds and, on a matching host, probe execution
-# from tests/platform-real.sh. On this Linux host no
-# target matches, so execution reports SKIP; on macOS
+# from tests/platform-real.sh: the four generic probes
+# plus the macOS aggregate/arena/large-frame and
+# Windows aggregate/large-frame/deep/arg-trap probes.
+# On this Linux host no target matches, so execution
+# reports SKIP and only the cross-builds run; on macOS
 # arm64 the shadow builds for the Mac and executes the
-# macos-arm64 probes there. The shell script remains
-# authoritative for the wider probe set; delete
+# macos-arm64 probes there, and it now cross-builds
+# for windows-x86_64 too (env/file/arg builtins are
+# dispatched there; pid/mkdir_all/clear and array
+# parameters are not, and the shadow avoids them).
+# The shell script remains authoritative for the
+# closed-pipe, proc_run and arg round-trip corpora,
+# codesign, and Linux arm64 host execution; delete
 # nothing yet.
 "$T/ache-unified" build --target linux-x86_64 \
     tests/platform-real.ache -o "$T/platform-real-runner" \
@@ -123,6 +131,8 @@ cat "$T/platform-real.out"
 grep -Fxq 'PASS tests/platform-real.ache shadow checks' \
     "$T/platform-real.out" \
     || { echo "FAIL tests/platform-real.ache (no PASS line)"; exit 1; }
+pass_manifest_runtime . tests/platform-real.ache \
+    "$T/platform-real.out" || exit 1
 # Same drift guard for the .acheb format constants: FORMAT.md is
 # the specification independent readers are written from, so its
 # kind table, magic, version, CRC/FNV parameters and caps must
@@ -14472,6 +14482,18 @@ grep -aq '/dev/stdout' "$T/ache-mac-host" || {
 $TO "$T/ache-unified" build --target macos-arm64 \
     tests/platform-real.ache -o "$T/platform-real-mac" \
     || { echo "FAIL platform-real.ache macos build"; exit 1; }
+# And for windows-x86_64: env_get, arg/arg_count,
+# read_file/write_file, is_file/file_size and proc_run
+# are dispatched there now, and the shadow avoids the
+# host builtins that are not (pid, mkdir_all, clear,
+# array parameters). Structural only here; execution
+# on real Windows hardware is platform-real's job.
+$TO "$T/ache-unified" build --target windows-x86_64 \
+    tests/platform-real.ache -o "$T/platform-real-win" \
+    || { echo "FAIL platform-real.ache windows build"; exit 1; }
+grep -aq 'arg index out of bounds' \
+    "$T/platform-real-win" || {
+    echo "FAIL windows host runtime not emitted"; exit 1; }
 rc=0; "$T/ache-mac" "$T/ache-mac-fib.ache" \
     "$T/ache-mac-fib" > /dev/null 2> "$T/ache-cli.err" || rc=$?
 [ $rc -eq 2 ] || { echo "FAIL mac overwrite rc=$rc"; exit 1; }

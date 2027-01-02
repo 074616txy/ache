@@ -64,7 +64,8 @@ pass_manifest_static() {
     # require the manifest to list it. Dynamic lines are
     # compared by their static prefix, as stored.
     for _pm_file in tests/run.sh tests/native.sh \
-            tests/run.ache tests/native.ache; do
+            tests/run.ache tests/native.ache \
+            tests/platform-real.ache; do
         _pm_found=$(grep -hoE '(echo|print\(|pass\() ?"(PASS|ALL) [^"]*' \
             "$_pm_root/$_pm_file" \
             | sed -E 's/^(echo|print\(|pass\() ?"//; s/\$.*//; s/ +$//' \
