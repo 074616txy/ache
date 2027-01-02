@@ -2604,7 +2604,7 @@ fn main() -> int {
 EOF
 check_diff "$T/ache-async-drain.ache"
 emit_diff "$T/ache-async-drain.ache"
-"$SEED" emit-c "$T/ache-async-drain.ache" > "$T/ache-async-drain.c"
+"$T/ache-emit" "$T/ache-async-drain.ache" > "$T/ache-async-drain.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-async-drain" "$T/ache-async-drain.c"
 printf 'bg\n2\n1\n0\n' | diff - <("$T/ache-async-drain")
 # exit paths beyond the example: ? propagation, return value
@@ -2646,7 +2646,7 @@ fn main() {
 EOF
 check_diff "$T/ache-defer-order.ache"
 emit_diff "$T/ache-defer-order.ache"
-"$SEED" emit-c "$T/ache-defer-order.ache" > "$T/ache-defer-order.c"
+"$T/ache-emit" "$T/ache-defer-order.ache" > "$T/ache-defer-order.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-defer-order" "$T/ache-defer-order.c"
 [ "$("$T/ache-defer-order")" = "fail defer
 -1
