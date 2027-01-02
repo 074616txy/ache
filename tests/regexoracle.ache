@@ -11,10 +11,14 @@
 // Python re produced for these fixed patterns and
 // subjects, frozen at port time, including the leftmost
 // alternation and empty-loop cases and the catastrophic
-// patterns the NFA answers in linear time. Pattern errors
-// pin the full ERR line with its byte offset; backrefs,
-// named groups and inline flags are valid Python but
-// outside this subset and must say so. The oracle never
+// patterns the NFA answers in linear time, lookahead and
+// fixed-width lookbehind (including captures inside them),
+// and search/match/fullmatch from an offset, where the text
+// before the offset stays visible to ^, \b and lookbehind.
+// Pattern errors pin the full ERR line with its byte offset;
+// backrefs, named groups, inline flags and variable-width
+// lookbehind are valid Python but outside this subset and
+// must say so. The oracle never
 // calls std/regex itself, so it cannot agree with the
 // library by construction; a behavior change in the
 // library fails here until the pin is updated on purpose.
@@ -238,8 +242,8 @@ fn cases1() {
     run_case(["search", "a\\"], "x", "ERR 1 trailing backslash\n", 0)
     run_case(["search", "[z-a]"], "x", "ERR 0 bad character range: start past end\n", 0)
     run_case(["search", "[\\d-x]"], "x", "ERR 0 bad character range: class escape as endpoint\n", 0)
-    run_case(["search", "(?i)a"], "x", "ERR 0 unsupported group syntax: only (...) and (?:...)\n", 0)
-    run_case(["search", "(?P<n>a)"], "x", "ERR 0 unsupported group syntax: only (...) and (?:...)\n", 0)
+    run_case(["search", "(?i)a"], "x", "ERR 0 unsupported group syntax: only (...), (?:...), (?=...), (?!...), (?<=...) and (?<!...)\n", 0)
+    run_case(["search", "(?P<n>a)"], "x", "ERR 0 unsupported group syntax: only (...), (?:...), (?=...), (?!...), (?<=...) and (?<!...)\n", 0)
 }
 
 fn cases2() {
@@ -248,6 +252,70 @@ fn cases2() {
     run_case(["search", "a)"], "x", "ERR 1 unbalanced parenthesis\n", 0)
     run_case(["search", "^*"], "x", "ERR 0 nothing to repeat\n", 0)
     run_case(["search", "\\q"], "x", "ERR 0 bad escape\n", 0)
+}
+
+fn cases3() {
+    run_case(["search", "x(?=y)"], "xy", "1 0 1 [x]\n", 0)
+    run_case(["search", "x(?=y)"], "xz", "0\n", 0)
+    run_case(["search", "x(?!y)"], "xz", "1 0 1 [x]\n", 0)
+    run_case(["search", "x(?!y)"], "xy", "0\n", 0)
+    run_case(["search", "(?<=x)y"], "xy", "1 1 2 [y]\n", 0)
+    run_case(["search", "(?<=x)y"], "zy", "0\n", 0)
+    run_case(["search", "(?<!x)y"], "zy", "1 1 2 [y]\n", 0)
+    run_case(["search", "(?<!x)y"], "y", "1 0 1 [y]\n", 0)
+    run_case(["search", "(?<!x)y"], "xy", "0\n", 0)
+    run_case(["search", "(?=(a+))a"], "aaa", "1 0 1 [a] 0 3 [aaa]\n", 0)
+    run_case(["search", "(?!(a))b"], "b", "1 0 1 [b] -1 -1 []\n", 0)
+    run_case(["search", "(?<=(a))b"], "ab", "1 1 2 [b] 0 1 [a]\n", 0)
+    run_case(["search", "(?<!(a))b"], "cb", "1 1 2 [b] -1 -1 []\n", 0)
+    run_case(["search", "((?=(a)|b).)+"], "ab", "1 0 2 [ab] 1 2 [b] 0 1 [a]\n", 0)
+    run_case(["search", "(?=(a))*a"], "a", "1 0 1 [a] 0 1 [a]\n", 0)
+    run_case(["search", "(?=a)+a"], "a", "1 0 1 [a]\n", 0)
+    run_case(["search", "a(?=$)"], "a", "1 0 1 [a]\n", 0)
+    run_case(["search", "\"|(?=$)"], "ab", "1 2 2 []\n", 0)
+    run_case(["search", "(?<![A-Za-z0-9_])foo(?![A-Za-z0-9_])"], "x foo!", "1 2 5 [foo]\n", 0)
+    run_case(["search", "(?<![A-Za-z0-9_])foo(?![A-Za-z0-9_])"], "xfoo", "0\n", 0)
+    run_case(["search", "(?=\\()"], "a(b", "1 1 1 []\n", 0)
+    run_case(["search", "\\w+(?=:)"], "key: v", "1 0 3 [key]\n", 0)
+    run_case(["search", "(?=(?=a)a)a"], "a", "1 0 1 [a]\n", 0)
+    run_case(["search", "(?!(?=a))b"], "b", "1 0 1 [b]\n", 0)
+    run_case(["search", "(?<=(?=a).)b"], "ab", "1 1 2 [b]\n", 0)
+    run_case(["search", "(?=(a+?))a"], "aaa", "1 0 1 [a] 0 1 [a]\n", 0)
+    run_case(["search", "(?=(a|ab))ab"], "ab", "1 0 2 [ab] 0 1 [a]\n", 0)
+    run_case(["search", "(?<=ab|cd)e"], "cde", "1 2 3 [e]\n", 0)
+    run_case(["search", "(?<=^a)b"], "ab", "1 1 2 [b]\n", 0)
+    run_case(["search", "a(?=\\b)"], "a ", "1 0 1 [a]\n", 0)
+    run_case(["search", "(?=.*\\d)[a-z]+"], "abc1", "1 0 3 [abc]\n", 0)
+    run_case(["search", "(?=.*\\d)[a-z]+"], "abcd", "0\n", 0)
+    run_case(["search", "^(?=.*[A-Z])(?=.*\\d).+$"], "abcD1", "1 0 5 [abcD1]\n", 0)
+    run_case(["search", "(?<=foo)bar"], "foobar", "1 3 6 [bar]\n", 0)
+    run_case(["search", "(?<!foo)bar"], "foobar", "0\n", 0)
+    run_case(["search", "(?<=(a)(b))c"], "abc", "1 2 3 [c] 0 1 [a] 1 2 [b]\n", 0)
+    run_case(["search", "((?=(a))a)+"], "aa", "1 0 2 [aa] 1 2 [a] 1 2 [a]\n", 0)
+    run_case(["search", "(?<=a{2})b"], "aab", "1 2 3 [b]\n", 0)
+    run_case(["search", "(?<=a{2})b"], "ab", "0\n", 0)
+    run_case(["findall", "\\d+(?= dollars)"], "5 dollars and 10 dollars", "2 0 1 [5] 14 16 [10]\n", 0)
+    run_case(["findall", "(?<=a)b"], "abab", "2 1 2 [b] 3 4 [b]\n", 0)
+    run_case(["findall", "x(?!y)"], "xyxzxx", "3 2 3 [x] 4 5 [x] 5 6 [x]\n", 0)
+    run_case(["replace", "\\d+(?= dollars)", "#"], "5 dollars 10 euros", "[# dollars 10 euros] 1\n", 0)
+    run_case(["replace", "(?<=a)b", "B"], "abab", "[aBaB] 2\n", 0)
+    run_case(["searchfrom", "b", "1"], "abc", "1 1 2 [b]\n", 0)
+    run_case(["searchfrom", "^b", "1"], "abc", "0\n", 0)
+    run_case(["searchfrom", "(?<=a)b", "1"], "ab", "1 1 2 [b]\n", 0)
+    run_case(["searchfrom", "", "3"], "ab", "1 2 2 []\n", 0)
+    run_case(["searchfrom", "b", "-1"], "abc", "1 1 2 [b]\n", 0)
+    run_case(["searchfrom", "(?<![A-Za-z0-9_])foo", "2"], "x foo", "1 2 5 [foo]\n", 0)
+    run_case(["searchfrom", "(?<![A-Za-z0-9_])foo", "1"], "xfoo", "0\n", 0)
+    run_case(["matchfrom", "b", "1"], "abc", "1 1 2 [b]\n", 0)
+    run_case(["matchfrom", "^b", "1"], "abc", "0\n", 0)
+    run_case(["fullfrom", "bc", "1"], "abc", "1 1 3 [bc]\n", 0)
+    run_case(["fullfrom", "\\bb", "2"], "a b", "1 2 3 [b]\n", 0)
+    run_case(["search", "(?<=a*)b"], "aab", "ERR 0 look-behind requires fixed-width pattern\n", 0)
+    run_case(["search", "(?<=a|ab)c"], "abc", "ERR 0 look-behind requires fixed-width pattern\n", 0)
+    run_case(["search", "(?<=a{1,2})b"], "aab", "ERR 0 look-behind requires fixed-width pattern\n", 0)
+    run_case(["search", "(?<name>a)"], "x", "ERR 0 unsupported group syntax: only (...), (?:...), (?=...), (?!...), (?<=...) and (?<!...)\n", 0)
+    run_case(["search", "(?>a)"], "x", "ERR 0 unsupported group syntax: only (...), (?:...), (?=...), (?!...), (?<=...) and (?<!...)\n", 0)
+    run_case(["search", "(?=(a)\\1)"], "aa", "ERR 6 backreferences are not supported (not a regular language)\n", 0)
 }
 
 fn main() {
@@ -260,6 +328,7 @@ fn main() {
     cases0()
     cases1()
     cases2()
+    cases3()
     print("regex differential: " + str(total) +
         " cases, " + str(fails) + " failures")
     if fails != 0 {

@@ -35,6 +35,13 @@
 // - regex_match(s) -> int: match anchored at the start of s
 //   (Python re.match), 1/0.
 // - regex_fullmatch(s) -> int: the whole of s must match, 1/0.
+// - regex_search_from(s, offset), regex_match_from(s, offset)
+//   and regex_fullmatch_from(s, offset): as above, but the
+//   match may only start at or after the byte offset (Python's
+//   pos argument; clamped into 0..len(s)). The text before the
+//   offset is still visible to ^, \b and lookbehind, exactly
+//   as in Python: searching for ^b or (?<=a)b from offset 1
+//   in "ab" behaves as Python does, it does not slice s.
 // - regex_group_count() -> int: capturing groups in the pattern.
 // - regex_group(i) -> string: group i of the last match (0 is the
 //   whole match); "" when the group did not participate.
@@ -54,7 +61,8 @@
 //   all, as in Python). regex_replace_count() reports how many
 //   substitutions the last replace made.
 // - One-shot forms regex_search_in(pattern, s),
-//   regex_match_in(pattern, s) and regex_fullmatch_in(pattern, s)
+//   regex_match_in(pattern, s), regex_fullmatch_in(pattern, s)
+//   and regex_search_from_in(pattern, s, offset)
 //   compile and run in one call, returning 1, 0, or -1 when the
 //   pattern does not compile (regex_error() is then set).
 //
@@ -69,6 +77,12 @@
 //   \w is [A-Za-z0-9_], \s is [ \t\n\r\f\v]), \n \t \r \f \v \a,
 //   \xHH, and backslash before any punctuation for that literal.
 // - alternation |, capturing groups (...), non-capturing (?:...).
+// - lookahead (?=...) and (?!...), lookbehind (?<=...) and
+//   (?<!...). Lookbehind must be fixed-width, as in Python
+//   ((?<=a*) and (?<=a|ab) are compile errors); lookahead may
+//   be any width. Capturing groups inside a positive
+//   lookaround keep their captures, as in Python; groups
+//   inside a negative lookaround never participate.
 // - quantifiers * + ? {m} {m,} {m,n} {,n}, each with an optional
 //   lazy ? suffix. A { that does not start a valid counted
 //   repeat is a literal, as in Python.
@@ -79,12 +93,22 @@
 //   byte, not one character, classes and \w are ASCII, and spans
 //   are byte offsets. Python str patterns are Unicode-aware; this
 //   is the deliberate divergence, pinned in the tests.
-// - No backreferences (\1 in a pattern), lookahead, named groups,
-//   inline flags ((?i) and friends), or possessive quantifiers:
-//   the first three are not regular or not in this subset, and
-//   each is a compile error naming the construct, never a silent
-//   approximation. Case-insensitive matching can be written with
-//   explicit classes such as [aA].
+// - No backreferences (\1 in a pattern, including inside a
+//   lookaround), named groups, inline flags ((?i) and
+//   friends), or possessive quantifiers: each is a compile
+//   error naming the construct, never a silent approximation.
+//   Case-insensitive matching can be written with explicit
+//   classes such as [aA].
+// - Lookarounds do not reintroduce quadratic matching. Before
+//   a search, each lookahead body is evaluated for every text
+//   position in one reverse NFA pass, O(body x text), and the
+//   Pike VM then reads the answer in O(1) per thread; a
+//   pattern like (?=.*x) over a long string stays linear
+//   instead of rescanning the tail at every position.
+//   Fixed-width lookbehind is checked at the one start its
+//   width allows. Captures inside a positive lookaround are
+//   resolved once, for the winning thread only, after the
+//   match is known.
 // - Counted repeats are expanded at compile time, so a pattern
 //   like (a{100}){100} is a compile error past 200000 NFA
 //   instructions instead of a memory blow-up. Group nesting is
@@ -112,9 +136,10 @@ let mut regex_start_pc = -1
 // (a=preferred, b=other)  5 jmp (a=target)  6 save (a=slot)
 // 7 bol  8 eol  9 match  10 word boundary (a=1 negated)
 // 11 start-of-text  12 end-of-text  14/15 loop check (greedy/
-// lazy; a=progress slot, b=loop body). Epsilon instructions (save,
-// anchors, boundary) fall through to the next instruction, which
-// the emitter always writes as a jmp to the continuation.
+// lazy; a=progress slot, b=loop body)  16 lookaround assertion
+// (a=assertion id). Epsilon instructions (save, anchors,
+// boundary, assertion) fall through to the next instruction,
+// which the emitter always writes as a jmp to the continuation.
 let mut regex_op = [0]
 let mut regex_ia = [0]
 let mut regex_ib = [0]
@@ -128,11 +153,56 @@ let mut regex_cls = [0]
 // 12 repeat a=child b=min c=max(-1=open) d=lazy
 // 13 group a=index(0=non-capturing) b=child
 // 14 boundary a=negated  15 start-of-text  16 end-of-text
+// 17 assertion a=kind b=child c=first group inside (0=none)
+//    d=last group inside; kinds 0/1 positive/negative
+//    lookahead, 2/3 positive/negative lookbehind
 let mut regex_nd_kind = [0]
 let mut regex_nd_a = [0]
 let mut regex_nd_b = [0]
 let mut regex_nd_c = [0]
 let mut regex_nd_d = [0]
+
+// Compiled lookaround assertions, 1-indexed by assertion id.
+// Each body is emitted as its own fragment ending in a match
+// instruction; entry/lo/hi/match describe that fragment (hi
+// exclusive). Ids are assigned after the body is emitted, so a
+// nested assertion always has a smaller id than its enclosing
+// one and assertion tables can be built in id order. A counted
+// repeat re-emits the body, so one source assertion can own
+// several ids with the same group range. width is the fixed
+// lookbehind width (-1 for lookahead); glo/ghi are the
+// capturing groups inside the body (glo 0 when there are none).
+let mut regex_nassert = 0
+let mut regex_as_kind = [0]
+let mut regex_as_entry = [0]
+let mut regex_as_lo = [0]
+let mut regex_as_hi = [0]
+let mut regex_as_match = [0]
+let mut regex_as_width = [0]
+let mut regex_as_glo = [0]
+let mut regex_as_ghi = [0]
+// Hidden capture slot for assertion bookkeeping: past the
+// group slots and the loop progress slots, one slot holds the
+// head of the thread's lookaround execution history (below).
+let mut regex_as_slot_base = 0
+// Execution history of positive lookarounds with capturing
+// groups, as a linked list in parallel arrays: each node is
+// (assertion id, position where it succeeded, previous node).
+// A thread's hidden slot points at its latest node, so the
+// winning thread carries every execution in order -- needed
+// because a group captured by an early execution survives a
+// later execution that takes another branch, as in Python.
+// Reset per prepared text; nodes are O(1) per assertion
+// execution in epsilon closure, so this stays linear.
+let mut regex_hist_id = [0]
+let mut regex_hist_pos = [0]
+let mut regex_hist_prev = [0]
+// Per-text assertion answers: regex_as_tab holds, per assertion
+// id at regex_as_tab_off[id], one 0/1 per text position saying
+// whether the body matches there (lookahead: starting there;
+// lookbehind: ending there).
+let mut regex_as_tab = [0]
+let mut regex_as_tab_off = [0]
 
 let mut regex_p_src = ""
 let mut regex_p_pos = 0
@@ -503,22 +573,151 @@ fn regex_p_escape() -> int {
 }
 
 
+// Minimum and maximum match width of an AST node, for the
+// fixed-width lookbehind check. Max -1 means unbounded; both
+// saturate past any width a text could have.
+fn regex_node_minw(node: int) -> int {
+    let kind = regex_nd_kind[node]
+    let a = regex_nd_a[node]
+    let b = regex_nd_b[node]
+    if kind == 1 || kind == 2 || kind == 3 {
+        return 1
+    }
+    if kind == 7 {
+        let w = regex_node_minw(a) + regex_node_minw(b)
+        if w > 1000000 {
+            return 1000001
+        }
+        return w
+    }
+    if kind == 8 {
+        let wa = regex_node_minw(a)
+        let wb = regex_node_minw(b)
+        if wa < wb {
+            return wa
+        }
+        return wb
+    }
+    if kind == 9 || kind == 11 {
+        return 0
+    }
+    if kind == 10 {
+        return regex_node_minw(a)
+    }
+    if kind == 12 {
+        let w = b * regex_node_minw(a)
+        if w > 1000000 || w < 0 {
+            return 1000001
+        }
+        return w
+    }
+    if kind == 13 {
+        return regex_node_minw(b)
+    }
+    return 0
+}
+
+fn regex_node_maxw(node: int) -> int {
+    let kind = regex_nd_kind[node]
+    let a = regex_nd_a[node]
+    let b = regex_nd_b[node]
+    if kind == 1 || kind == 2 || kind == 3 {
+        return 1
+    }
+    if kind == 7 {
+        let wa = regex_node_maxw(a)
+        let wb = regex_node_maxw(b)
+        if wa < 0 || wb < 0 {
+            return -1
+        }
+        if wa + wb > 1000000 {
+            return 1000001
+        }
+        return wa + wb
+    }
+    if kind == 8 {
+        let wa = regex_node_maxw(a)
+        let wb = regex_node_maxw(b)
+        if wa < 0 || wb < 0 {
+            return -1
+        }
+        if wa > wb {
+            return wa
+        }
+        return wb
+    }
+    if kind == 9 || kind == 10 {
+        if regex_node_maxw(a) == 0 {
+            return 0
+        }
+        return -1
+    }
+    if kind == 11 {
+        return regex_node_maxw(a)
+    }
+    if kind == 12 {
+        let child = regex_node_maxw(a)
+        let rmax = regex_nd_c[node]
+        if child == 0 || rmax == 0 {
+            return 0
+        }
+        if child < 0 || rmax < 0 {
+            return -1
+        }
+        if rmax > 1000000 / child {
+            return 1000001
+        }
+        return rmax * child
+    }
+    if kind == 13 {
+        return regex_node_maxw(b)
+    }
+    return 0
+}
+
 fn regex_p_group() -> int {
     let start = regex_p_pos
     regex_p_pos = regex_p_pos + 1
     let mut index = 0
+    let mut assert_kind = -1
     if regex_p_peek() == 63 {
-        // (?...) constructs: only (?:...) is in the subset.
-        if regex_p_peek2() == 58 {
+        // (?...) constructs in the subset: (?:...) and the
+        // four lookarounds. Anything else names itself as
+        // unsupported, never a silent approximation.
+        let c2 = regex_p_peek2()
+        if c2 == 58 {
             regex_p_pos = regex_p_pos + 2
+        } else if c2 == 61 {
+            assert_kind = 0
+            regex_p_pos = regex_p_pos + 2
+        } else if c2 == 33 {
+            assert_kind = 1
+            regex_p_pos = regex_p_pos + 2
+        } else if c2 == 60 {
+            // (?<=...) and (?<!...): the third byte decides;
+            // (?<name>...) named groups stay unsupported.
+            let mut c3 = -1
+            if regex_p_pos + 2 < len(regex_p_src) {
+                c3 = byte_at(regex_p_src, regex_p_pos + 2)
+            }
+            if c3 == 61 {
+                assert_kind = 2
+            } else if c3 == 33 {
+                assert_kind = 3
+            } else {
+                return regex_p_fail(start,
+                    "unsupported group syntax: only (...), (?:...), (?=...), (?!...), (?<=...) and (?<!...)")
+            }
+            regex_p_pos = regex_p_pos + 3
         } else {
             return regex_p_fail(start,
-                "unsupported group syntax: only (...) and (?:...)")
+                "unsupported group syntax: only (...), (?:...), (?=...), (?!...), (?<=...) and (?<!...)")
         }
     } else {
         regex_ngroups = regex_ngroups + 1
         index = regex_ngroups
     }
+    let groups_before = regex_ngroups
     regex_p_depth = regex_p_depth + 1
     if regex_p_depth > 1000 {
         return regex_p_fail(start, "groups nested too deeply")
@@ -532,6 +731,24 @@ fn regex_p_group() -> int {
         return regex_p_fail(start, "unterminated group")
     }
     regex_p_pos = regex_p_pos + 1
+    if assert_kind >= 0 {
+        if assert_kind >= 2 {
+            // Python requires fixed width; a variable-width
+            // lookbehind is a clean compile error, not a
+            // truncated or approximate match.
+            let lo_w = regex_node_minw(body)
+            let hi_w = regex_node_maxw(body)
+            if lo_w != hi_w {
+                return regex_p_fail(start,
+                    "look-behind requires fixed-width pattern")
+            }
+        }
+        let mut glo = 0
+        if regex_ngroups > groups_before {
+            glo = groups_before + 1
+        }
+        return regex_node(17, assert_kind, body, glo, regex_ngroups)
+    }
     return regex_node(13, index, body, 0, 0)
 }
 
@@ -892,6 +1109,34 @@ fn regex_emit(node: int, cont: int) -> int {
         let body = regex_emit(b, close_pc)
         return regex_ins_eps(6, 2 * a, body)
     }
+    if kind == 17 {
+        // Emit the body as a fragment ending in its own match,
+        // then a single assertion instruction in the enclosing
+        // program. The VM never falls into the fragment; it
+        // consults the precomputed answer table (and, for a
+        // positive assertion with groups, records where it
+        // succeeded so captures can be resolved afterwards).
+        // The id is assigned after the body, so nested
+        // assertions keep smaller ids.
+        let frag_lo = len(regex_op)
+        let frag_match = regex_ins(9, 0, 0)
+        let entry = regex_emit(b, frag_match)
+        regex_nassert = regex_nassert + 1
+        let id = regex_nassert
+        push(regex_as_kind, a)
+        push(regex_as_entry, entry)
+        push(regex_as_lo, frag_lo)
+        push(regex_as_hi, len(regex_op))
+        push(regex_as_match, frag_match)
+        if a >= 2 {
+            push(regex_as_width, regex_node_minw(b))
+        } else {
+            push(regex_as_width, -1)
+        }
+        push(regex_as_glo, regex_nd_c[node])
+        push(regex_as_ghi, regex_nd_d[node])
+        return regex_ins_eps(16, id, cont)
+    }
     return cont
 }
 
@@ -909,6 +1154,17 @@ fn regex_compile(pattern: string) -> int {
     regex_nd_b = [0]
     regex_nd_c = [0]
     regex_nd_d = [0]
+    regex_nassert = 0
+    regex_as_kind = [0]
+    regex_as_entry = [0]
+    regex_as_lo = [0]
+    regex_as_hi = [0]
+    regex_as_match = [0]
+    regex_as_width = [0]
+    regex_as_glo = [0]
+    regex_as_ghi = [0]
+    regex_as_tab = [0]
+    regex_as_tab_off = [0]
     regex_m_found = 0
     regex_p_src = pattern
     regex_p_pos = 0
@@ -933,6 +1189,7 @@ fn regex_compile(pattern: string) -> int {
         regex_err_off = 0
         return 0
     }
+    regex_as_slot_base = 2 * (regex_ngroups + 1) + regex_nprog
     regex_compiled = 1
     return 1
 }
@@ -1124,6 +1381,39 @@ fn regex_add_thread(list: int, pc: int, pos: int, caps: int) {
                 push(regex_stk_pc, cur_pc + 1)
                 push(regex_stk_caps, cur_caps)
             }
+        } else if op == 16 {
+            // Lookaround: the answer was precomputed for this
+            // text and position (see regex_prepare_assertions),
+            // so this is O(1) however wide the body is. A
+            // positive assertion with capturing groups records
+            // where it succeeded, with an execution stamp, in
+            // hidden slots; the captures themselves are merged
+            // once the winning thread is known.
+            let id = regex_ia[cur_pc]
+            let body_ok = regex_as_tab[regex_as_tab_off[id] + pos]
+            let kind = regex_as_kind[id]
+            let mut ok = body_ok == 1
+            if kind == 1 || kind == 3 {
+                ok = !ok
+            }
+            if ok {
+                if (kind == 0 || kind == 2) &&
+                        regex_as_glo[id] > 0 {
+                    push(regex_hist_id, id)
+                    push(regex_hist_pos, pos)
+                    push(regex_hist_prev,
+                        regex_caps_get(cur_caps,
+                            regex_as_slot_base))
+                    let copied = regex_caps_write(cur_caps,
+                        regex_as_slot_base,
+                        len(regex_hist_id) - 1)
+                    push(regex_stk_pc, cur_pc + 1)
+                    push(regex_stk_caps, copied)
+                } else {
+                    push(regex_stk_pc, cur_pc + 1)
+                    push(regex_stk_caps, cur_caps)
+                }
+            }
         } else {
             // char, any, class, match: a real thread.
             if list == 0 {
@@ -1137,15 +1427,23 @@ fn regex_add_thread(list: int, pc: int, pos: int, caps: int) {
     }
 }
 
-// Run the compiled pattern over text from start. mode: 0 search,
+// Run a program fragment over text from start. mode: 0 search,
 // 1 anchored at start, 2 fullmatch. forbid_empty_at >= 0 rejects
 // an empty match exactly there (find_all/replace advancement).
-// On a match, fills regex_m_caps and returns 1.
-fn regex_run(text: string, start: int, mode: int,
-        forbid_empty_at: int) -> int {
+// entry is the fragment entry pc (the whole pattern, or one
+// lookaround body when resolving its captures); end_limit >= 0
+// accepts a match only ending exactly there (lookbehind
+// bodies). Assertion answer tables must already be prepared
+// for text. On a match, fills regex_m_caps and returns 1; the
+// caps are raw, with lookaround captures not yet merged.
+fn regex_run_raw(text: string, start: int, mode: int,
+        forbid_empty_at: int, entry: int, end_limit: int) -> int {
     regex_vm_text = text
     regex_vm_len = len(text)
-    regex_cap_slots = 2 * (regex_ngroups + 1) + regex_nprog
+    regex_cap_slots = regex_as_slot_base
+    if regex_nassert > 0 {
+        regex_cap_slots = regex_cap_slots + 1
+    }
     if regex_cap_slots <= 32 {
         regex_chunk_size = regex_cap_slots
     } else {
@@ -1179,6 +1477,9 @@ fn regex_run(text: string, start: int, mode: int,
     let mut matched_caps = -1
     let mut pos = start
     while pos <= regex_vm_len {
+        if end_limit >= 0 && pos > end_limit {
+            break
+        }
         // Inject a fresh start thread at the lowest priority,
         // until a match is recorded. Anchored modes inject once.
         if matched_caps < 0 && (mode == 0 || pos == start) {
@@ -1193,7 +1494,7 @@ fn regex_run(text: string, start: int, mode: int,
                 regex_seen_caps[regex_cur_pc[k]] = regex_cur_caps[k]
                 k = k + 1
             }
-            regex_add_thread(0, regex_start_pc, pos,
+            regex_add_thread(0, entry, pos,
                 regex_new_caps(-1))
         }
         regex_nxt_pc = [0]
@@ -1208,6 +1509,10 @@ fn regex_run(text: string, start: int, mode: int,
             if op == 9 {
                 let mstart = regex_caps_get(caps, 0)
                 if mode == 2 && pos != regex_vm_len {
+                    t = t + 1
+                    continue
+                }
+                if end_limit >= 0 && pos != end_limit {
                     t = t + 1
                     continue
                 }
@@ -1269,6 +1574,306 @@ fn regex_run(text: string, start: int, mode: int,
     return 1
 }
 
+// ---- lookaround answer tables ----
+// Matching never evaluates a lookaround body on demand: that
+// would rescan the tail at every position and turn (?=.*x)
+// quadratic. Instead each body is answered for every position
+// up front, in id order (nested assertions first), and the VM
+// reads the table in O(1).
+//
+// Lookahead runs the body fragment backwards over the text:
+// S(pos) is the set of fragment pcs that can still reach the
+// fragment match from pos. Stepping from pos+1 to pos seeds
+// the match pc and every consuming pc whose byte matches and
+// whose continuation is in S(pos+1), then closes over reverse
+// epsilon edges whose condition holds at pos. Each position
+// costs O(fragment), so the table is O(body x text) however
+// wide the body matches. Priority and captures do not matter
+// for the boolean answer; loop-check edges are taken both
+// ways, which cannot invent a match: an empty iteration that
+// only the progress guard would stop can be dropped from any
+// accepting path, since exiting was available at the same
+// position. Anchors, boundaries and nested assertions are
+// position conditions, evaluated exactly as the VM does.
+//
+// Lookbehind is fixed-width, so the body can only start at
+// pos-width; each position runs the fragment anchored there
+// with an exact end. That is O(width x body) per position,
+// linear in the text for a fixed pattern.
+
+let mut regex_rv_head = [0]
+let mut regex_rv_pred = [0]
+let mut regex_rv_next = [0]
+let mut regex_rv_cond = [0]
+let mut regex_rv_aux = [0]
+let mut regex_rv_stamp = [0]
+let mut regex_rv_gen = 0
+
+fn regex_rv_edge(succ: int, pred: int, cond: int, aux: int) {
+    push(regex_rv_pred, pred)
+    push(regex_rv_cond, cond)
+    push(regex_rv_aux, aux)
+    push(regex_rv_next, regex_rv_head[succ])
+    regex_rv_head[succ] = len(regex_rv_pred) - 1
+}
+
+// Epsilon-edge conditions at a position, mirroring the VM:
+// 0 always, 1 start of text, 2 end-or-before-final-newline,
+// 3 strict end, 4 word boundary, 5 non-boundary, 6 nested
+// assertion (aux is its id; its table is already built).
+fn regex_rv_cond_ok(cond: int, aux: int, pos: int,
+        text: string) -> bool {
+    let n = len(text)
+    if cond == 0 {
+        return true
+    }
+    if cond == 1 {
+        return pos == 0
+    }
+    if cond == 2 {
+        return pos == n || (pos == n - 1 &&
+            byte_at(text, pos) == 10)
+    }
+    if cond == 3 {
+        return pos == n
+    }
+    if cond == 4 || cond == 5 {
+        if n == 0 {
+            return false
+        }
+        let before = pos > 0 &&
+            regex_is_word(byte_at(text, pos - 1))
+        let after = pos < n && regex_is_word(byte_at(text, pos))
+        let boundary = before != after
+        if cond == 4 {
+            return boundary
+        }
+        return !boundary
+    }
+    let body_ok = regex_as_tab[regex_as_tab_off[aux] + pos]
+    let kind = regex_as_kind[aux]
+    if kind == 1 || kind == 3 {
+        return body_ok == 0
+    }
+    return body_ok == 1
+}
+
+fn regex_prepare_lookahead(id: int, text: string) {
+    let lo = regex_as_lo[id]
+    let hi = regex_as_hi[id]
+    let n = len(text)
+    regex_rv_head = [0]
+    regex_rv_stamp = [0]
+    let mut i = 0
+    while i < len(regex_op) {
+        push(regex_rv_head, -1)
+        push(regex_rv_stamp, 0)
+        i = i + 1
+    }
+    regex_rv_pred = [0]
+    regex_rv_next = [0]
+    regex_rv_cond = [0]
+    regex_rv_aux = [0]
+    let mut pc = lo
+    while pc < hi {
+        let op = regex_op[pc]
+        if op == 4 {
+            regex_rv_edge(regex_ia[pc], pc, 0, 0)
+            regex_rv_edge(regex_ib[pc], pc, 0, 0)
+        } else if op == 5 {
+            regex_rv_edge(regex_ia[pc], pc, 0, 0)
+        } else if op == 6 {
+            regex_rv_edge(pc + 1, pc, 0, 0)
+        } else if op == 7 || op == 11 {
+            regex_rv_edge(pc + 1, pc, 1, 0)
+        } else if op == 8 {
+            regex_rv_edge(pc + 1, pc, 2, 0)
+        } else if op == 12 {
+            regex_rv_edge(pc + 1, pc, 3, 0)
+        } else if op == 10 {
+            if regex_ia[pc] == 1 {
+                regex_rv_edge(pc + 1, pc, 5, 0)
+            } else {
+                regex_rv_edge(pc + 1, pc, 4, 0)
+            }
+        } else if op == 14 || op == 15 {
+            regex_rv_edge(pc + 1, pc, 0, 0)
+            regex_rv_edge(regex_ib[pc], pc, 0, 0)
+        } else if op == 16 {
+            regex_rv_edge(pc + 1, pc, 6, regex_ia[pc])
+        }
+        pc = pc + 1
+    }
+    let off = regex_as_tab_off[id]
+    regex_rv_gen = regex_rv_gen + 1
+    let mut next_gen = regex_rv_gen
+    let mut pos = n
+    while pos >= 0 {
+        regex_rv_gen = regex_rv_gen + 1
+        let gen = regex_rv_gen
+        let mut stack = [0]
+        regex_rv_stamp[regex_as_match[id]] = gen
+        push(stack, regex_as_match[id])
+        if pos < n {
+            let byte = byte_at(text, pos)
+            let mut cpc = lo
+            while cpc < hi {
+                let op = regex_op[cpc]
+                if op == 1 || op == 2 || op == 3 {
+                    let mut hit = false
+                    if op == 1 {
+                        hit = byte == regex_ia[cpc]
+                    } else if op == 2 {
+                        hit = byte != 10
+                    } else {
+                        hit = regex_cls[regex_ia[cpc] + byte] == 1
+                    }
+                    if hit && regex_rv_stamp[cpc + 1] == next_gen &&
+                            regex_rv_stamp[cpc] != gen {
+                        regex_rv_stamp[cpc] = gen
+                        push(stack, cpc)
+                    }
+                }
+                cpc = cpc + 1
+            }
+        }
+        while len(stack) > 1 {
+            let top = len(stack) - 1
+            let cur = stack[top]
+            pop(stack)
+            let mut edge = regex_rv_head[cur]
+            while edge > 0 {
+                let pred = regex_rv_pred[edge]
+                if regex_rv_stamp[pred] != gen &&
+                        regex_rv_cond_ok(regex_rv_cond[edge],
+                            regex_rv_aux[edge], pos, text) {
+                    regex_rv_stamp[pred] = gen
+                    push(stack, pred)
+                }
+                edge = regex_rv_next[edge]
+            }
+        }
+        if regex_rv_stamp[regex_as_entry[id]] == gen {
+            regex_as_tab[off + pos] = 1
+        }
+        next_gen = gen
+        pos = pos - 1
+    }
+}
+
+fn regex_prepare_assertions(text: string) {
+    regex_as_tab = [0]
+    regex_as_tab_off = [0]
+    regex_hist_id = [0]
+    regex_hist_pos = [0]
+    regex_hist_prev = [0]
+    if regex_nassert == 0 {
+        return
+    }
+    let n = len(text)
+    let mut id = 1
+    while id <= regex_nassert {
+        push(regex_as_tab_off, len(regex_as_tab))
+        let mut i = 0
+        while i <= n {
+            push(regex_as_tab, 0)
+            i = i + 1
+        }
+        id = id + 1
+    }
+    id = 1
+    while id <= regex_nassert {
+        let kind = regex_as_kind[id]
+        if kind == 0 || kind == 1 {
+            regex_prepare_lookahead(id, text)
+        } else {
+            let width = regex_as_width[id]
+            let off = regex_as_tab_off[id]
+            let mut pos = width
+            while pos <= n {
+                if regex_run_raw(text, pos - width, 1, -1,
+                        regex_as_entry[id], pos) == 1 {
+                    regex_as_tab[off + pos] = 1
+                }
+                pos = pos + 1
+            }
+        }
+        id = id + 1
+    }
+}
+
+// Merge captures from positive lookarounds into a raw match.
+// The winning thread recorded every such execution, in order,
+// in its history list; replaying those bodies anchored at the
+// recorded positions (exactly, for lookbehind) gives Python's
+// captures, including nested assertions, resolved recursively.
+// A group a replay did not participate in keeps its earlier
+// value, as in Python when a later iteration takes another
+// branch. Replay happens once per reported match, never per
+// thread or position; lookarounds without groups (the common
+// tokenizer case) record nothing and stay fully linear.
+fn regex_resolve_caps(text: string, caps_in: [int]) -> [int] {
+    let mut caps = copy(caps_in)
+    if regex_nassert == 0 {
+        return caps
+    }
+    let mut order = [0]
+    let mut node = caps[1 + regex_as_slot_base]
+    while node > 0 {
+        push(order, node)
+        node = regex_hist_prev[node]
+    }
+    let mut k = len(order) - 1
+    while k >= 1 {
+        let cur = order[k]
+        let aid = regex_hist_id[cur]
+        let at = regex_hist_pos[cur]
+        let mut start = at
+        let mut end_limit = -1
+        if regex_as_kind[aid] == 2 {
+            start = at - regex_as_width[aid]
+            end_limit = at
+        }
+        if regex_run_raw(text, start, 1, -1,
+                regex_as_entry[aid], end_limit) == 1 {
+            let sub = regex_resolve_caps(text, copy(regex_m_caps))
+            let mut g = regex_as_glo[aid]
+            while g <= regex_as_ghi[aid] {
+                if sub[1 + 2 * g] >= 0 && sub[1 + 2 * g + 1] >= 0 {
+                    caps[1 + 2 * g] = sub[1 + 2 * g]
+                    caps[1 + 2 * g + 1] = sub[1 + 2 * g + 1]
+                }
+                g = g + 1
+            }
+        }
+        k = k - 1
+    }
+    return caps
+}
+
+// Run the whole pattern with assertion tables already prepared
+// for text. resolve merges lookaround captures into the match;
+// find_all skips it because it keeps no groups.
+fn regex_run_prepared(text: string, start: int, mode: int,
+        forbid_empty_at: int, resolve: int) -> int {
+    let found = regex_run_raw(text, start, mode,
+        forbid_empty_at, regex_start_pc, -1)
+    if found == 1 && resolve == 1 {
+        let resolved = regex_resolve_caps(text, copy(regex_m_caps))
+        regex_m_caps = copy(resolved)
+        regex_m_text = text
+        regex_m_found = 1
+    }
+    return found
+}
+
+fn regex_run(text: string, start: int, mode: int,
+        forbid_empty_at: int) -> int {
+    regex_prepare_assertions(text)
+    return regex_run_prepared(text, start, mode,
+        forbid_empty_at, 1)
+}
+
 fn regex_need_compiled() -> int {
     if regex_compiled == 0 {
         return regex_trap(
@@ -1292,6 +1897,37 @@ fn regex_fullmatch(s: string) -> int {
     return regex_run(s, 0, 2, -1)
 }
 
+// Offset forms, Python's pos argument: the match may only
+// start at or after offset (clamped into 0..len(s), as Python
+// clamps), but the whole string stays visible to ^, \b and
+// lookbehind. This is what a tokenizer loop needs: search
+// again from where the last token ended without slicing, so
+// (?<![A-Za-z0-9_]) still sees the byte before the offset.
+fn regex_clamp_offset(s: string, offset: int) -> int {
+    if offset < 0 {
+        return 0
+    }
+    if offset > len(s) {
+        return len(s)
+    }
+    return offset
+}
+
+fn regex_search_from(s: string, offset: int) -> int {
+    regex_need_compiled()
+    return regex_run(s, regex_clamp_offset(s, offset), 0, -1)
+}
+
+fn regex_match_from(s: string, offset: int) -> int {
+    regex_need_compiled()
+    return regex_run(s, regex_clamp_offset(s, offset), 1, -1)
+}
+
+fn regex_fullmatch_from(s: string, offset: int) -> int {
+    regex_need_compiled()
+    return regex_run(s, regex_clamp_offset(s, offset), 2, -1)
+}
+
 fn regex_search_in(pattern: string, s: string) -> int {
     if regex_compile(pattern) == 0 {
         return -1
@@ -1311,6 +1947,14 @@ fn regex_fullmatch_in(pattern: string, s: string) -> int {
         return -1
     }
     return regex_run(s, 0, 2, -1)
+}
+
+fn regex_search_from_in(pattern: string, s: string,
+        offset: int) -> int {
+    if regex_compile(pattern) == 0 {
+        return -1
+    }
+    return regex_run(s, regex_clamp_offset(s, offset), 0, -1)
 }
 
 fn regex_check_group(i: int) -> int {
@@ -1351,13 +1995,14 @@ fn regex_group(i: int) -> string {
 
 fn regex_find_all(s: string) -> int {
     regex_need_compiled()
+    regex_prepare_assertions(s)
     regex_find_items = split("", ",")
     regex_find_starts = [0]
     regex_find_ends = [0]
     let mut pos = 0
     let mut forbid = -1
     while pos <= len(s) {
-        if regex_run(s, pos, 0, forbid) == 0 {
+        if regex_run_prepared(s, pos, 0, forbid, 0) == 0 {
             break
         }
         let lo = regex_m_caps[1]
@@ -1530,6 +2175,7 @@ fn regex_validate_repl(repl: string) {
 fn regex_replace_n(s: string, repl: string, limit: int) -> string {
     regex_need_compiled()
     regex_validate_repl(repl)
+    regex_prepare_assertions(s)
     regex_sub_count = 0
     let mut parts = split("", ",")
     let mut pos = 0
@@ -1539,7 +2185,7 @@ fn regex_replace_n(s: string, repl: string, limit: int) -> string {
         if limit > 0 && regex_sub_count >= limit {
             break
         }
-        if regex_run(s, pos, 0, forbid) == 0 {
+        if regex_run_prepared(s, pos, 0, forbid, 1) == 0 {
             break
         }
         let lo = regex_m_caps[1]
