@@ -437,6 +437,10 @@ fn lex_all(src: string) {
             line += 1
             col = 1
         } else if c == 13 {
+            if flen > 0 {
+                lex_error(fline[flen - 1], fcol[flen - 1],
+                          "unterminated f-string hole")
+            }
             // CR ends the line; a following LF is the second
             // half of one CRLF terminator, not another line
             i += 1
@@ -1634,6 +1638,9 @@ fn parse_program() -> int {
         if is_ctx("async") {
             async_flag = 1
             tp += 1
+            if !is_kw("fn") {
+                die("fn after 'async'")
+            }
         }
         if is_kw("use") {
             tp += 1
