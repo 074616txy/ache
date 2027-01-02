@@ -2216,6 +2216,58 @@ def main():
         r = tool("convert_library", {"language": lang, "code": code})
         assert not r["ok"] and r["diagnostics"], (lang, code, r)
     print("PASS host-import refusal and converter diagnostics")
+    # ... in every language, including ones whose tokenizer
+    # skips the comment and used to crash the byte count
+    # after a successful conversion.
+    for lang, code in [
+            ("javascript", "// \ud800\nconsole.log(1);\n"),
+            ("go", "package main\n// \ud800\n"
+                   "func main() { println(1) }\n"),
+            ("rust", "// \ud800\n"
+                     "fn main() { println!(\"{}\", 1); }\n"),
+            ("c", "// \ud800\n#include <stdio.h>\n"
+                  "int main(void) { return 0; }\n")]:
+        r = tool("convert_library",
+                 {"language": lang, "code": code})
+        assert not r["ok"], (lang, r)
+        assert r["diagnostics"][0]["code"] == \
+            "unconvertible-source", (lang, r)
+    r = tool("estimate_footprint", {"code": "# \ud800\n"})
+    assert not r["ok"], r
+    # Malformed JSON and invalid UTF-8 are answered with a
+    # parse error, not silently swallowed (the client is
+    # blocked waiting for a reply).
+    for raw in (b"{bad json}\n", b"\xff\xfe\n",
+                b'{"jsonrpc":"2.0","id":NaN,'
+                b'"method":"ping"}\n'):
+        proc.stdin.buffer.write(raw)
+        proc.stdin.buffer.flush()
+        resp = json.loads(proc.stdout.readline())
+        assert resp["error"]["code"] == -32700, resp
+        assert call("ping")["result"] == {}
+    # A non-string/integer id is an invalid request; in
+    # particular an overflowed float id must not be echoed
+    # back as the invalid JSON token Infinity.
+    for raw in (b'{"jsonrpc":"2.0","id":1e999,'
+                b'"method":"ping"}\n',
+                b'{"jsonrpc":"2.0","id":[1,2],'
+                b'"method":"ping"}\n',
+                b'{"jsonrpc":"2.0","id":null,'
+                b'"method":"ping"}\n',
+                b'{"jsonrpc":"2.0","id":true,'
+                b'"method":"ping"}\n'):
+        proc.stdin.buffer.write(raw)
+        proc.stdin.buffer.flush()
+        resp = json.loads(proc.stdout.readline())
+        assert resp["error"]["code"] == -32600, resp
+        assert call("ping")["result"] == {}
+    # A string id still works.
+    proc.stdin.write(json.dumps(
+        {"jsonrpc": "2.0", "id": "abc", "method": "ping"})
+        + "\n")
+    proc.stdin.flush()
+    resp = json.loads(proc.stdout.readline())
+    assert resp["id"] == "abc" and resp["result"] == {}, resp
     print("PASS malformed request handling")
     proc.stdin.close()
     proc.wait(timeout=10)
