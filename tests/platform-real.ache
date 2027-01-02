@@ -1,0 +1,194 @@
+// Shadow platform-real suite, written in Ache: host
+// detection, target selection and probe generation from
+// tests/platform-real.sh, reimplemented so the shell
+// script can eventually be deleted. For now run.sh
+// builds and runs this in addition to the shell
+// original, which remains authoritative for real
+// hardware execution; nothing here replaces it yet.
+//
+// Honest limit: this shadow runs on Linux x86-64, where
+// proc_run exists. It cannot yet run on the Mac,
+// Windows or arm64 hosts platform-real.sh targets,
+// because the subset drivers for those targets do not
+// dispatch proc_run, env_get or arg_count. Until they
+// do, this file proves the selection semantics (SKIP
+// never PASS, explicit mismatch fails) and that every
+// probe cross-builds for every target; executing the
+// probes on real hardware stays with the shell script.
+//
+// Usage: platform-real [compiler] [scratch] [target ...]
+//   compiler is a unified ache build --target binary;
+//   scratch defaults to a per-pid directory under /tmp.
+//   With no target every known target is considered and
+//   non-matching hosts report SKIP. Naming a target
+//   explicitly makes a host mismatch exit 1.
+
+let mut compiler = ""
+let mut scratch = ""
+let mut host_target = ""
+let mut host_desc = ""
+
+fn fail(msg: string) {
+    print(msg)
+    exit(1)
+}
+
+fn run_child(argv: [string], out_path: string,
+    err_path: string) -> int {
+    return proc_run(argv, "/dev/null", out_path, err_path,
+        "", [], 60000, 0)
+}
+
+fn uname_field(flag: string) -> string {
+    let out = scratch + "/uname.out"
+    let rc = run_child(["uname", flag], out,
+        out + ".err")
+    if rc != 0 {
+        return "unknown"
+    }
+    return trim(read_file(out))
+}
+
+fn detect_host() {
+    let os = uname_field("-s")
+    let arch = uname_field("-m")
+    host_desc = os + " " + arch
+    if os == "Darwin" && arch == "arm64" {
+        host_target = "macos-arm64"
+    } else if os == "Linux" && (arch == "aarch64" || arch == "arm64") {
+        host_target = "linux-arm64"
+    } else if arch == "x86_64" && (starts_with(os, "MINGW") || starts_with(os, "MSYS") || starts_with(os, "CYGWIN")) {
+        host_target = "windows-x86_64"
+    }
+    let mut shown = host_target
+    if shown == "" {
+        shown = "none"
+    }
+    print("host: " + host_desc + " (target: " + shown +
+        ")")
+}
+
+fn known_target(t: string) -> bool {
+    if t == "macos-arm64" { return true }
+    if t == "windows-x86_64" { return true }
+    return t == "linux-arm64"
+}
+
+// Probe sources mirror platform-real.sh probes 1-3:
+// recursion/arrays/maps with exit 7, stderr plus
+// non-ASCII bytes, and deep recursion.
+fn write_probes() {
+    write_file(scratch + "/probe.ache",
+        "fn fib(n: int) -> int {\n" +
+        "    if n < 2 { return n }\n" +
+        "    return fib(n - 1) + fib(n - 2)\n}\n" +
+        "fn main() -> int {\n" +
+        "    let mut a = [1, 2, 3]\n" +
+        "    push(a, 4)\n" +
+        "    let mut m = map_new()\n" +
+        "    map_set(m, \"k\", a[3])\n" +
+        "    print(fib(15))\n" +
+        "    print(\"hi\" + \" \"" +
+        " + str(map_get(m, \"k\")))\n" +
+        "    return 7\n}\n")
+    write_file(scratch + "/probe-io.ache",
+        "fn main() -> int {\n" +
+        "    print(\"héllo\")\n" +
+        "    eprint(\"to stderr\")\n" +
+        "    return 0\n}\n")
+    write_file(scratch + "/probe-deep.ache",
+        "fn depth(n: int) -> int {\n" +
+        "    if n == 0 { return 0 }\n" +
+        "    return depth(n - 1) + 1\n}\n" +
+        "fn main() -> int {\n" +
+        "    print(depth(5000))\n" +
+        "    return 0\n}\n")
+}
+
+fn check_probe_builds(target: string) {
+    let probes = ["probe", "probe-io", "probe-deep"]
+    for p in probes {
+        let bin = scratch + "/" + p + "-" + target
+        let rc = run_child([compiler, "build",
+            "--target", target,
+            scratch + "/" + p + ".ache", "-o", bin],
+            scratch + "/build.log",
+            scratch + "/build.log.err")
+        if rc != 0 {
+            print(read_file(scratch + "/build.log.err"))
+            fail("FAIL probe build " + p + " for " +
+                target + " rc=" + str(rc))
+        }
+        if!is_file(bin) || file_size(bin) == 0 {
+            fail("FAIL probe build " + p + " for " +
+                target + " produced no binary")
+        }
+    }
+    print("PASS platform-real probe builds " + target +
+        " (proc_run)")
+}
+
+fn main() {
+    let mut targets = ["macos-arm64", "windows-x86_64",
+        "linux-arm64"]
+    let mut explicit = false
+    if arg_count() >= 2 {
+        compiler = arg(1)
+    }
+    if arg_count() >= 3 {
+        scratch = arg(2)
+    }
+    if arg_count() > 3 {
+        explicit = true
+        clear(targets)
+        let mut i = 3
+        while i < arg_count() {
+            push(targets, arg(i))
+            i += 1
+        }
+    }
+    if compiler == "" {
+        compiler = env_get("ACHE_BUILD_BIN")
+    }
+    if scratch == "" {
+        scratch = "/tmp/ache-platform-real-proc-" +
+            str(pid())
+    }
+    if!mkdir_all(scratch) {
+        fail("FAIL cannot create scratch " + scratch)
+    }
+    detect_host()
+    let mut will_run = split("", ",")
+    for t in targets {
+        if!known_target(t) {
+            fail("FAIL unknown target " + t)
+        }
+        if t == host_target {
+            push(will_run, t)
+        } else if explicit {
+            fail("FAIL " + t + " execution: this host is " +
+                host_desc + ", not " + t)
+        } else {
+            print("SKIP " + t + " execution (host is " +
+                host_desc + ")")
+        }
+    }
+    // Probe cross-builds run for every known target on
+    // any host with a unified compiler; executing them
+    // is the shell script's job until subset proc_run
+    // lands. A missing compiler is a failure here, not
+    // a skip: run.sh always passes one.
+    if compiler == "" || !is_file(compiler) {
+        fail("FAIL set ACHE_BUILD_BIN to a unified ache" +
+            " binary for this host")
+    }
+    write_probes()
+    for t in targets {
+        check_probe_builds(t)
+    }
+    if len(will_run) == 0 {
+        print("SKIP platform-real: no requested target" +
+            " matches this host")
+    }
+    print("PASS tests/platform-real.ache shadow checks")
+}

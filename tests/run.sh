@@ -83,6 +83,22 @@ $TO "$T/ache-test-runner" . "$SEED" "$T/run-proc" \
 cat "$T/ache-test-runner.out"
 grep -Fxq 'PASS tests/run.ache shadow checks' "$T/ache-test-runner.out" \
     || { echo "FAIL tests/run.ache (no PASS line)"; exit 1; }
+# Shadow platform-real suite: tests/platform-real.ache
+# reimplements host detection, target selection and
+# probe cross-builds from tests/platform-real.sh. Real
+# hardware execution stays with the shell script until
+# subset drivers dispatch proc_run; delete nothing yet.
+"$T/ache-unified" build --target linux-x86_64 \
+    tests/platform-real.ache -o "$T/platform-real-runner" \
+    || { echo "FAIL tests/platform-real.ache build"; exit 1; }
+mkdir -p "$T/platform-real-proc"
+$TO "$T/platform-real-runner" "$T/ache-unified" \
+    "$T/platform-real-proc" > "$T/platform-real.out" \
+    || { cat "$T/platform-real.out"; echo "FAIL tests/platform-real.ache shadow checks"; exit 1; }
+cat "$T/platform-real.out"
+grep -Fxq 'PASS tests/platform-real.ache shadow checks' \
+    "$T/platform-real.out" \
+    || { echo "FAIL tests/platform-real.ache (no PASS line)"; exit 1; }
 # Sync guard: the builtin name set is written in is_reserved in
 # check.ache and emit.ache, plus each subset driver. The native
 # compiler runs the checker, so lower.ache keeps no copy. Adding
