@@ -9074,7 +9074,7 @@ fn gen_bin(idx: int, lt: string, rety: string) {
         } else {
             w(c_type(ty) + " _v = ")
         }
-        gen_operand(b, rt)
+        gen_operand(b, rety)
         w("; ")
         gen_operand(a, lt)
         w(" = _v; _v; })")
