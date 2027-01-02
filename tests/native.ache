@@ -2025,6 +2025,16 @@ fn check_string_path_env_groups() {
         "    print(index_of_from(\"aaaa\", \"aa\", 1))\n" +
         "    print(index_of_from(\"aaaa\", \"aa\", 3))\n" +
         "    print(index_of_from(\"abc\", \"abcd\", 0))\n" +
+        "    let big = repeat(\"ab\", 20000)\n" +
+        "    let mut pos = 0\n" +
+        "    let mut hits = 0\n" +
+        "    while true {\n" +
+        "        let hit = index_of_from(big, \"b\", pos)\n" +
+        "        if hit < 0 { break }\n" +
+        "        hits += 1\n" +
+        "        pos = hit + 1\n" +
+        "    }\n" +
+        "    print(hits)\n" +
         "    print(\"[\" + repeat(\"ab\", 3) + \"]\")\n" +
         "    print(\"[\" + repeat(\"ab\", 1) + \"]\")\n" +
         "    print(\"[\" + repeat(\"ab\", 0) + \"]\")\n" +

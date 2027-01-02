@@ -2023,7 +2023,11 @@ fn emit_trim(strlen_fn: int, alloc_fn: int, memcpy_fn: int) {
 // differ only in the empty-needle answer, what a full match
 // records, and the scan-end answer: mode 0 returns the first
 // hit (or -1), mode 1 keeps the last hit in r10 (or -1), mode 2
-// counts non-overlapping hits in r10. The mode branches run at
+// counts non-overlapping hits in r10, mode 3 is mode 0 with
+// the haystack length already in rdx, so index_of_from does
+// not re-measure the suffix it just bounds-checked (a fresh
+// s + start pointer misses every length cache, which made
+// advancing searches quadratic). The mode branches run at
 // code-generation time, so each mode emits exactly the bytes
 // its former standalone copy did.
 fn emit_kmp(strlen_fn: int, alloc_fn: int, mode: int) {
@@ -2049,12 +2053,15 @@ fn emit_kmp(strlen_fn: int, alloc_fn: int, mode: int) {
     emit_push(r15)
     emit_mov_rr(rbx, rdi)
     emit_mov_rr(r12, rsi)
+    if mode == 3 {
+        emit_mov_rr(r13, rdx)
+    }
     emit_mov_rr(rdi, r12)
     emit_call(strlen_fn)
     emit_mov_rr(r14, rax)
     emit_test_rr(r14, r14)
     emit_jcc(5, measure_n)
-    if mode == 0 {
+    if mode == 0 || mode == 3 {
         emit_mov_imm32(rax, 0)
         emit_jmp(done)
     } else {
@@ -2068,9 +2075,11 @@ fn emit_kmp(strlen_fn: int, alloc_fn: int, mode: int) {
         }
     }
     label_define(measure_n)
-    emit_mov_rr(rdi, rbx)
-    emit_call(strlen_fn)
-    emit_mov_rr(r13, rax)
+    if mode != 3 {
+        emit_mov_rr(rdi, rbx)
+        emit_call(strlen_fn)
+        emit_mov_rr(r13, rax)
+    }
     emit_cmp_rr(r14, r13)
     if mode == 2 {
         emit_jcc(15, zero)
@@ -2118,7 +2127,7 @@ fn emit_kmp(strlen_fn: int, alloc_fn: int, mode: int) {
     }
     label_define(scan)
     emit_cmp_rr(r8, r13)
-    if mode == 0 {
+    if mode == 0 || mode == 3 {
         emit_jcc(13, not_found)
     } else if mode == 1 {
         emit_jcc(13, scan_done)
@@ -2142,7 +2151,7 @@ fn emit_kmp(strlen_fn: int, alloc_fn: int, mode: int) {
     emit_inc_rr(r9)
     emit_cmp_rr(r9, r14)
     emit_jcc(5, scan_next)
-    if mode == 0 {
+    if mode == 0 || mode == 3 {
         emit_mov_rr(rax, r8)
         emit_inc_rr(rax)
         emit_sub_rr(rax, r14)
@@ -2222,12 +2231,17 @@ fn emit_contains(index_of_fn: int) {
 // at start. start must lie in 0..len(s), trapping with
 // the seed runtime's message outside it: the unsigned
 // compare against len catches a negative start as a huge
-// value, like slice. The search itself is index_of on
-// s + start, with start added back to a hit; -1 stays
-// -1. Three pushes preserve rbx/r12/r13 and keep rsp
-// 16-aligned at the inner calls.
-fn emit_index_of_from(strlen_fn: int, index_of_fn: int, trap_oob: int) {
+// value, like slice. The search is the KMP scan on
+// s + start with the already-measured len(s) - start
+// passed in rdx (mode 3), with start added back to a
+// hit; -1 stays -1. Calling index_of on s + start
+// instead re-measured the whole suffix on every call,
+// so an advancing search was quadratic. Three pushes
+// preserve rbx/r12/r13 and keep rsp 16-aligned at the
+// inner calls.
+fn emit_index_of_from(strlen_fn: int, alloc_fn: int, trap_oob: int) {
     let done = label_new()
+    let scan_fn = label_new()
     emit_push(rbx)
     emit_push(r12)
     emit_push(r13)
@@ -2237,10 +2251,12 @@ fn emit_index_of_from(strlen_fn: int, index_of_fn: int, trap_oob: int) {
     emit_call(strlen_fn)
     emit_cmp_rr(r13, rax)
     emit_jcc(7, trap_oob)
+    emit_mov_rr(rdx, rax)
+    emit_sub_rr(rdx, r13)
     emit_mov_rr(rdi, rbx)
     emit_add_rr(rdi, r13)
     emit_mov_rr(rsi, r12)
-    emit_call(index_of_fn)
+    emit_call(scan_fn)
     emit_test_rr(rax, rax)
     emit_jcc(12, done)
     emit_add_rr(rax, r13)
@@ -2249,6 +2265,8 @@ fn emit_index_of_from(strlen_fn: int, index_of_fn: int, trap_oob: int) {
     emit_pop(r12)
     emit_pop(rbx)
     emit_ret()
+    label_define(scan_fn)
+    emit_kmp(strlen_fn, alloc_fn, 3)
 }
 
 // last_index_of(s, p): the seed runtime's KMP scan
@@ -5433,7 +5451,7 @@ fn build_code() {
     label_define(index_of_fn)
     emit_index_of(strlen_fn, alloc_fn)
     label_define(index_of_from_fn)
-    emit_index_of_from(strlen_fn, index_of_fn, trap_index_from_oob)
+    emit_index_of_from(strlen_fn, alloc_fn, trap_index_from_oob)
     label_define(trap_index_from_oob)
     emit_trap_stub(msg_index_from_oob, 28, write_fn)
     label_define(contains_fn)

@@ -2332,7 +2332,7 @@ fn close_rt() {
         rt_dep(49, 2); rt_dep(49, 4)
         rt_dep(50, 2); rt_dep(50, 4)
         rt_dep(52, 2); rt_dep(52, 4)
-        rt_dep(53, 4); rt_dep(53, 26); rt_dep(53, 54)
+        rt_dep(53, 4); rt_dep(53, 2); rt_dep(53, 54)
         rt_dep(54, 5)
         rt_dep(55, 2); rt_dep(55, 4)
         rt_dep(56, 2); rt_dep(56, 3); rt_dep(56, 4); rt_dep(56, 57)
@@ -10526,7 +10526,7 @@ fn native_str2() {
     }
     if rt_used[53] == 1 {
     label_define(rt[53])
-    emit_index_of_from(rt[4], rt[26], rt[54])
+    emit_index_of_from(rt[4], rt[2], rt[54])
     }
     if rt_used[54] == 1 {
     label_define(rt[54])
