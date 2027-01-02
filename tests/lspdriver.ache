@@ -139,8 +139,37 @@ fn main() {
     input += frame("{\"jsonrpc\": \"2.0\", \"id\": 9, " +
         "\"method\": \"textDocument/hover\", " +
         "\"params\": \"x\"}")
+    // Malformed input must not kill or poison the server:
+    // deeply nested JSON (a RecursionError, not a parse
+    // ValueError), wrong-typed nested fields, a non-string
+    // method, and a request after shutdown.
+    input += frame(repeat("[", 100000) + repeat("]", 100000))
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 10, " +
+        "\"method\": \"initialize\", \"params\": " +
+        "{\"capabilities\": {\"textDocument\": \"x\"}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", " +
+        "\"method\": \"textDocument/didOpen\", " +
+        "\"params\": {\"textDocument\": {\"uri\": " +
+        "\"file:///tmp/lsp-bad.ache\", \"version\": 1, " +
+        "\"text\": [\"fn main() {}\"]}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 11, " +
+        "\"method\": \"textDocument/documentSymbol\", " +
+        "\"params\": {\"textDocument\": {\"uri\": " +
+        "\"file:///tmp/lsp-bad.ache\"}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 12, " +
+        "\"method\": \"textDocument/hover\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        uri + "\"}, \"position\": {\"line\": \"0\", " +
+        "\"character\": 1}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 13, " +
+        "\"method\": [\"hover\"], \"params\": {}}")
     input += frame("{\"jsonrpc\": \"2.0\", \"id\": 8, " +
         "\"method\": \"shutdown\", \"params\": null}")
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 14, " +
+        "\"method\": \"textDocument/hover\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        uri + "\"}, \"position\": {\"line\": 0, " +
+        "\"character\": 1}}}")
     input += frame("{\"jsonrpc\": \"2.0\", " +
         "\"method\": \"exit\"}")
     let in_path = scratch + "/lspdriver.in"
@@ -177,7 +206,7 @@ fn main() {
             body_start + n))
         pos = body_start + n
     }
-    check(len(frames) == 15, "reply frame count",
+    check(len(frames) == 21, "reply frame count",
         str(len(frames)))
 
     // initialize: capabilities pinned field by field.
@@ -285,9 +314,30 @@ fn main() {
         contains(r, "\"error\"")),
         "bad params answered", r)
 
-    // Shutdown replies null; exit already proved rc 0.
+    // Deep nesting gets a parse error and serving continues;
+    // wrong-typed nested fields get real replies, not
+    // internal errors, and the bad didOpen stored nothing.
     r = frames[14]
+    has(r, "\"error\": {\"code\": -32700", "deep json parse error")
+    r = frames[15]
+    has(r, "\"id\": 10", "bad caps initialize id")
+    has(r, "\"hoverProvider\": true", "bad caps capabilities")
+    r = frames[16]
+    check(r == "{\"jsonrpc\": \"2.0\", \"id\": 11, " +
+        "\"result\": []}", "bad text stored nothing", r)
+    r = frames[17]
+    check(r == "{\"jsonrpc\": \"2.0\", \"id\": 12, " +
+        "\"result\": null}", "bad position hover null", r)
+    r = frames[18]
+    has(r, "\"error\": {\"code\": -32600", "non-string method")
+
+    // Shutdown replies null; exit already proved rc 0. A
+    // request after shutdown is an error, not served.
+    r = frames[19]
     check(r == "{\"jsonrpc\": \"2.0\", \"id\": 8, " +
         "\"result\": null}", "shutdown null", r)
+    r = frames[20]
+    has(r, "\"id\": 14", "after shutdown id")
+    has(r, "\"error\": {\"code\": -32600", "after shutdown error")
     print("PASS lsp framing, diagnostics, hover, symbols, formatting")
 }
