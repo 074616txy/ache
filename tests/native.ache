@@ -5,8 +5,9 @@
 // were deleted (seed native backend, size and cold
 // self-compile, CLI contract, check, plain builds,
 // default naming, selective sizes, search/string,
-// string/path/env and arity/string-kind/sleep-void
-// rejection groups); the fixed-point and
+// string/path/env, arity/string-kind/sleep-void and
+// env/write, directory/byte, stdin-arity and
+// bool/void rejection groups); the fixed-point and
 // seed-output groups also remain in shell as
 // scaffolding, and the umask and cc-shim/strace groups
 // stay shell-only. Building this file needs a current
@@ -2053,9 +2054,10 @@ fn check_seed_reject_groups() {
     // the sleep_ms void case, then the map, struct,
     // enum/match, merged-kind, string, pad/replace/
     // fields, path, time/abs/min/max, array mutator,
-    // sort, env/write and directory/byte rejection
-    // groups in shell order. The shell seed_reject
-    // helper stays for the groups not yet moved.
+    // sort, env/write, directory/byte, stdin-arity
+    // and bool/void rejection groups in shell order.
+    // The shell seed_reject helper stays for the
+    // groups not yet moved.
     seed_reject("statbad-1", "statbad.ache", "fn main() -> int { print(file_exists()); return 0 }\n")
     seed_reject("statbad-2", "statbad.ache", "fn main() -> int { print(is_file(\"a\", \"b\")); return 0 }\n")
     seed_reject("statbad-3", "statbad.ache", "fn main() -> int { print(file_size(3)); return 0 }\n")
@@ -3059,6 +3061,18 @@ fn check_seed_reject_groups() {
         "    print(mkdir(\"d\"))\n" +
         "}\n")
     print("PASS native directory/byte rejections (proc_run)")
+seed_reject("stdin-read_stdin", "nb-stdin-reject.ache", "fn main() { print(read_stdin(\"x\")) }\n")
+    print("PASS native stdin arity rejections (proc_run)")
+    // Void builtins reject in value position and
+    // bool builtins are not ints.
+    seed_reject("boolvoid-01", "nb-boolvoid-reject.ache", "fn main() { let mut a = [1]; print(sort(a)) }\n")
+    seed_reject("boolvoid-02", "nb-boolvoid-reject.ache", "fn main() { let mut a = [1]; print(reverse(a)) }\n")
+    seed_reject("boolvoid-03", "nb-boolvoid-reject.ache", "fn main() { let mut a = [1]; print(truncate(a, 0)) }\n")
+    seed_reject("boolvoid-04", "nb-boolvoid-reject.ache", "fn main() { let mut a = [1]; print(swap(a, 0, 0)) }\n")
+    seed_reject("boolvoid-05", "nb-boolvoid-reject.ache", "fn main() { let mut a = [\"x\"]; print(sort_strings(a)) }\n")
+    seed_reject("boolvoid-06", "nb-boolvoid-reject.ache", "fn main() { print(starts_with(\"a\", \"a\") + 1) }\n")
+    seed_reject("boolvoid-07", "nb-boolvoid-reject.ache", "fn main() { if env_has(\"PATH\") + 1 { print(1) } }\n")
+    print("PASS native bool/void builtin rejections (proc_run)")
 }
 
 fn main() {

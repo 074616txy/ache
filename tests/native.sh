@@ -114,9 +114,10 @@ echo "PASS native fixed point: three identical generations"
 # the closure probes and the arity, string-kind,
 # sleep_ms void, map, struct, enum/match, merged-kind,
 # string, pad/replace/fields, path, time/abs/min/max,
-# array mutator, sort, env/write and directory/byte
-# rejection groups. It also re-proves the fixed
-# point and seed output contract, whose shell forms above
+# array mutator, sort, env/write, directory/byte,
+# stdin-arity and bool/void rejection groups. It also
+# re-proves the fixed point and seed output contract,
+# whose shell forms above
 # and below stay as scaffolding (the manifest hash gates
 # trusting the seed, the fixed point gates trusting N3 to
 # build this runner, and the umask variants have no Ache
@@ -3950,18 +3951,6 @@ nb10_closed() {
 nb10_closed nb10-line 'read_line: cannot read stdin'
 nb10_closed nb10-all 'read_stdin: cannot read stdin'
 echo "PASS native stdin probes against stage0 reference"
-# read_line/read_stdin arity rejects before lowering, with no
-# output file, like every other builtin.
-nb_stdin_reject() {
-    printf '%s
-' "$1" >nb-stdin-reject.ache
-    seed_reject nb-stdin-reject.ache
-}
-nb_stdin_reject 'fn main() { print(read_line(1)) }' \
-    'arity read_line'
-nb_stdin_reject 'fn main() { print(read_stdin("x")) }' \
-    'arity read_stdin'
-echo "PASS native stdin arity rejections"
 # Bool-returning builtins are kind bool, not int: usable as an
 # if condition and a bool return value, and the void builtins
 # reject in value position. Differential against the stage0 compiler
@@ -3998,16 +3987,8 @@ fn main() {
 }
 EOF
 nb_str1_probe nb-boolvoid
-for src in 'fn main() { let mut a = [1]; print(sort(a)) }' \
-           'fn main() { let mut a = [1]; print(reverse(a)) }' \
-           'fn main() { let mut a = [1]; print(truncate(a, 0)) }' \
-           'fn main() { let mut a = [1]; print(swap(a, 0, 0)) }' \
-           'fn main() { let mut a = ["x"]; print(sort_strings(a)) }' \
-           'fn main() { print(starts_with("a", "a") + 1) }' \
-           'fn main() { if env_has("PATH") + 1 { print(1) } }'; do
-    printf '%s\n' "$src" >nb-boolvoid-reject.ache
-    seed_reject nb-boolvoid-reject.ache
-done
+# The bool/void rejection cases live in
+# tests/native.ache (seed_reject batch).
 echo "PASS native bool/void builtin positions"
 # The last eleven reserved builtins: gcd/lcm, is_lower/is_upper,
 # to_int/to_float, parse_int_or/parse_float_or and map_get_or
