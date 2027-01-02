@@ -8069,6 +8069,34 @@ fn late_digits(s: string) -> bool {
     return true
 }
 
+// Probe-side VmHWM reader, prepended to the arena and
+// resource probes. peak_rss_bytes is ru_maxrss, which
+// Linux carries across fork+exec: a probe run by this
+// runner inherits the runner's own high-water mark
+// (hundreds of MiB by the late groups), so it cannot
+// measure the probe's own peak or growth here, the
+// way it could from the small shell parent. VmHWM in
+// /proc/self/status is the mm high-water mark, reset
+// by exec, and measures the same resident peak.
+fn late_hwm_src() -> string {
+    return "fn vm_hwm_kib() -> int {\n" +
+        "    let s = read_file(\"/proc/self/status\")\n" +
+        "    for line in split(s, \"\\n\") {\n" +
+        "        if starts_with(line, \"VmHWM:\") {\n" +
+        "            let mut v = 0\n" +
+        "            let mut i = 6\n" +
+        "            while i < len(line) {\n" +
+        "                let c = byte_at(line, i)\n" +
+        "                if c >= 48 && c <= 57 { v = v * 10 + c - 48 }\n" +
+        "                i += 1\n" +
+        "            }\n" +
+        "            return v\n" +
+        "        }\n" +
+        "    }\n" +
+        "    return -1\n" +
+        "}\n"
+}
+
 fn check_late_quadratic_groups() {
     // The checker reads number literals bytewise:
     // 200000 digits each, compiled under a 3s CPU
@@ -8153,11 +8181,13 @@ fn check_late_quadratic_groups() {
         + " (proc_run)")
     // Scoped-arena RSS: 20000 iterations each allocating
     // a 4 KiB repeat and resetting must stay near
-    // baseline; the probe reports its own peak_rss_bytes
-    // high-water mark in KiB. The 32 MiB bound sits
-    // several-fold above the reset peak and below the
-    // no-reset leak; a zero or unparsed reading fails.
-    native_probe("arenaloop",
+    // baseline; the probe reports its own VmHWM peak
+    // in KiB (see late_hwm_src for why not
+    // peak_rss_bytes under this runner). The 32 MiB
+    // bound sits several-fold above the reset peak and
+    // below the no-reset leak; a zero or unparsed
+    // reading fails.
+    native_probe("arenaloop", late_hwm_src() +
         "fn main() {\n"
         + "    let mut total = 0\n"
         + "    let mut i = 0\n"
@@ -8169,7 +8199,7 @@ fn check_late_quadratic_groups() {
         + "        i += 1\n"
         + "    }\n"
         + "    print(total)\n"
-        + "    print(peak_rss_bytes() / 1024)\n"
+        + "    print(vm_hwm_kib())\n"
         + "}\n", 0)
     let arena_lines = split(
         read_file(scratch + "/arenaloop.out"), "\n")
@@ -8366,10 +8396,14 @@ fn check_late_fuzz_resource_groups() {
     pass("PASS native differential fuzz (proc_run)")
     // peak_rss_bytes/cpu_time_ms postdate the seed, so
     // no seed reference; properties only, since both
-    // readings are process state.
-    native_probe("resource",
+    // readings are process state. The growth check is
+    // VmHWM, not peak_rss_bytes: ru_maxrss inherits
+    // the runner's high-water mark across fork+exec
+    // (see late_hwm_src), so it cannot grow here.
+    native_probe("resource", late_hwm_src() +
         "fn main() {\n"
         + "    let rss0 = peak_rss_bytes()\n"
+        + "    let hwm0 = vm_hwm_kib()\n"
         + "    let cpu0 = cpu_time_ms()\n"
         + "    print(rss0 > 0)\n"
         + "    print(rss0 % 1024 == 0)\n"
@@ -8381,7 +8415,7 @@ fn check_late_fuzz_resource_groups() {
         + "        i += 1\n"
         + "    }\n"
         + "    let rss1 = peak_rss_bytes()\n"
-        + "    print(rss1 >= rss0 + 16000000)\n"
+        + "    print(vm_hwm_kib() >= hwm0 + 16000)\n"
         + "    print(peak_rss_bytes() >= rss1)\n"
         + "    let mut total = 0\n"
         + "    let mut j = 0\n"
