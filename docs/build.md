@@ -19,7 +19,7 @@ wrong machine.
 | Target | Output | Subset |
 | --- | --- | --- |
 | `linux-x86_64` | ELF64 executable | full native subset |
-| `windows-x86_64` | PE32+ executable | int/float/string/array/map/struct/enum/match |
+| `windows-x86_64` | PE32+ executable | int/float/string/array/map/struct/enum/match/proc_run |
 | `macos-arm64` | Mach-O executable, ad-hoc signed | int/float/string/array/map/struct/enum/match/proc_run |
 | `linux-arm64` | ELF64 executable | int/string/array/map/proc_run |
 | `wasm32-wasi` | WebAssembly module (WASI preview1) | int/string/array/map |
@@ -99,7 +99,9 @@ set -- recursion, arrays, maps, stderr, non-ASCII
 output, deep recursion, a trap, a closed pipe (producer
 exits 2 with the write-failure message), struct, enum
 with float payload, match, float printing, join, a
-six-argument call, and a large stack frame -- passed on
+six-argument call, a large stack frame, and `proc_run`
+(PATH search, exit codes, environment, redirection,
+timeout) -- passed on
 real Windows x86_64 hardware (Windows 11, build
 26100, MSYS2/Git Bash host, 2027-01-02), proving loader
 acceptance for those probe binaries. That run does not

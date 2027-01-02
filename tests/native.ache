@@ -1,24 +1,34 @@
-// Shadow native suite, written in Ache: the first
-// incremental slice of tests/native.sh (CLI contract,
-// check against the seed, plain builds, default output
-// naming, no-C-toolchain builds), reimplemented so the
-// shell blocks can eventually be deleted. For now
-// native.sh builds and runs this in addition to the shell
-// originals, which remain authoritative; nothing here
-// replaces them yet. Building this file needs a current
-// compiler (proc_run postdates the stage0 seed):
-// native.sh builds it with the just-proven N3 binary.
+// Shadow native suite, written in Ache: incremental
+// slices of tests/native.sh, reimplemented so the shell
+// blocks can eventually be deleted. Covered so far, in
+// shell order: the fixed-point and bootstrap-adjacent
+// probes (assembly markers, the stage0 manifest hash,
+// three identical generations, the seed building the
+// same compiler with no C toolchain, seed output mode
+// and tmp-symlink contract, compiler size and cold
+// self-compile), then the CLI contract, check against
+// the seed, plain builds, default output naming and
+// no-C-toolchain builds. For now native.sh builds and
+// runs this in addition to the shell originals, which
+// remain authoritative; nothing here replaces them yet.
+// Building this file needs a current compiler (proc_run
+// postdates the stage0 seed): native.sh builds it with
+// the just-proven N3 binary.
 //
 // Usage: native [repo-root] [seed] [scratch-dir]
 //   repo-root defaults to "."; seed defaults to the
-//   stage0 compiler under the root; scratch defaults to
-//   a per-pid directory under /tmp. Prints one PASS line
-//   per check and a final PASS line. The first mismatch
-//   prints FAIL and exits 1. Usage errors exit 2.
+//   stage0 compiler under the root and must be that
+//   stage0 binary or a byte-identical copy of it (the
+//   manifest hash probe checks this); scratch defaults
+//   to a per-pid directory under /tmp. Prints one PASS
+//   line per check and a final PASS line. The first
+//   mismatch prints FAIL and exits 1. Usage errors
+//   exit 2.
 
 let mut root = "."
 let mut seed = ""
 let mut scratch = ""
+let mut fp = ""
 
 fn fail(msg: string) {
     print(msg)
@@ -66,6 +76,331 @@ fn expect_seed_cli(label: string, argv: [string],
     if read_file(scratch + "/cli.log.err") != want_err {
         fail("FAIL " + label + " stderr")
     }
+}
+
+// ---- fixed point and bootstrap-adjacent probes ----
+// Mirrors the head of tests/native.sh: assemble the
+// native compiler sources by their markers, verify the
+// stage0 trust root against bootstrap/manifest.toml,
+// then seed -> N0 -> N1 -> N2 -> N3 with the last three
+// generations byte-identical.
+
+fn count_occurrences(text: string, needle: string) -> int {
+    let mut n = 0
+    let mut pos = 0
+    while pos < len(text) {
+        let at = index_of_from(text, needle, pos)
+        if at < 0 {
+            break
+        }
+        n += 1
+        pos = at + len(needle)
+    }
+    return n
+}
+
+// Text from the start of the line holding marker, or "".
+fn from_marker(text: string, marker: string) -> string {
+    let at = index_of(text, marker)
+    if at < 0 {
+        return ""
+    }
+    return slice(text, at, len(text))
+}
+
+// Text before the line holding marker.
+fn before_marker(text: string, marker: string) -> string {
+    let at = index_of(text, "\n" + marker)
+    if at < 0 {
+        if starts_with(text, marker) {
+            return ""
+        }
+        return text
+    }
+    return slice(text, 0, at + 1)
+}
+
+fn manifest_value(manifest: string, key: string) -> string {
+    let needle = key + " = \""
+    let at = index_of(manifest, needle)
+    if at < 0 {
+        fail("FAIL native manifest missing " + key)
+    }
+    let start = at + len(needle)
+    let end = index_of_from(manifest, "\"", start)
+    if end < 0 {
+        fail("FAIL native manifest malformed " + key)
+    }
+    return slice(manifest, start, end)
+}
+
+fn is_hex(s: string, n: int) -> bool {
+    if len(s) != n {
+        return false
+    }
+    let mut i = 0
+    while i < len(s) {
+        if!is_hex_digit(byte_at(s, i)) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn bytes_equal(a: string, b: string) -> bool {
+    let xs = read_bytes(a)
+    let ys = read_bytes(b)
+    if len(xs) != len(ys) {
+        return false
+    }
+    let mut i = 0
+    while i < len(xs) {
+        if xs[i] != ys[i] {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn sha256_of(path: string) -> string {
+    let out = fp + "/sha.out"
+    let rc = run_child(["sha256sum", path], out,
+        fp + "/sha.err", scratch, [], 0)
+    expect_rc("native sha256sum", 0, rc)
+    let text = read_file(out)
+    let sp = index_of(text, " ")
+    if sp < 0 {
+        fail("FAIL native sha256sum output")
+    }
+    return slice(text, 0, sp)
+}
+
+// Assemble the compiler exactly as the shell head does:
+// checker before its main, the ELF byte buffer and
+// writer between their markers, the native lowerer
+// before its entry marker, then module and driver. The
+// entry marker must occur exactly once with main right
+// after it, and the assembled source must hold exactly
+// one line-anchored fn main().
+fn assemble_native(out: string) {
+    let check_src = read_file(join_path("compiler/check.ache"))
+    let elf_src = read_file(join_path("compiler/elf.ache"))
+    let lower_src = read_file(
+        join_path("compiler/native/lower.ache"))
+    if count_occurrences(lower_src,
+        "// ---- native compiler entry\n") != 1 {
+        fail("FAIL native lower entry marker count")
+    }
+    if count_occurrences(lower_src,
+        "// ---- native compiler entry\nfn main() {\n") != 1 {
+        fail("FAIL native lower entry marker main")
+    }
+    if count_occurrences(elf_src, "\nlet mut bytes") != 1 {
+        fail("FAIL native elf bytes marker")
+    }
+    if count_occurrences(elf_src,
+        "// ---- the demo program") != 1 {
+        fail("FAIL native elf demo marker")
+    }
+    if count_occurrences(elf_src, "// ---- ELF writer") != 1 {
+        fail("FAIL native elf writer marker")
+    }
+    let elf_bytes = before_marker(
+        from_marker(elf_src, "let mut bytes"),
+        "// ---- the demo program")
+    let elf_writer = before_marker(
+        from_marker(elf_src, "// ---- ELF writer"),
+        "fn main()")
+    let mut assembled = before_marker(check_src, "fn main()")
+    assembled = assembled + elf_bytes + elf_writer
+    assembled = assembled + before_marker(lower_src,
+        "// ---- native compiler entry")
+    assembled = assembled +
+        read_file(join_path("compiler/module.ache")) +
+        read_file(join_path("compiler/driver.ache"))
+    let mut mains = count_occurrences(assembled, "\nfn main()")
+    if starts_with(assembled, "fn main()") {
+        mains += 1
+    }
+    if mains != 1 {
+        fail("FAIL native assembled main count")
+    }
+    if!write_file(out, assembled) {
+        fail("FAIL native assembled write")
+    }
+}
+
+// One compiler build in the fixed-point scratch. A clean
+// build runs with an empty environment and PATH=/none,
+// so no C toolchain can leak in; the first two
+// generations inherit the environment, as in the shell.
+fn fp_build(label: string, compiler: string, src: string,
+    out: string, clean: bool) {
+    let log = fp + "/" + label + ".log"
+    let mut rc = 0
+    if clean {
+        rc = run_child([compiler, "build", src, "-o", out],
+            log, log + ".err", fp, ["PATH=/none"], 1)
+    } else {
+        rc = run_child([compiler, "build", src, "-o", out],
+            log, log + ".err", fp, [], 0)
+    }
+    expect_rc("native build " + label, 0, rc)
+    if read_file(log) != "" || read_file(log + ".err") != "" {
+        fail("FAIL native build " + label + " output")
+    }
+}
+
+fn check_fixed_point() {
+    fp = scratch + "/fixed"
+    if!mkdir_all(fp) {
+        fail("FAIL cannot create scratch " + fp)
+    }
+    // stage0 is the checked-in bootstrap compiler. Its
+    // hash is the trust root: a different binary is a
+    // failure, and the seed handed to this suite must be
+    // that binary or a byte-identical copy of it.
+    let manifest = read_file(
+        join_path("bootstrap/manifest.toml"))
+    let stage0_file = manifest_value(manifest, "stage0_file")
+    let stage0_hash = manifest_value(manifest,
+        "stage0_sha256")
+    if stage0_file == "" || !is_hex(stage0_hash, 64) {
+        fail("FAIL native manifest stage0 pins malformed")
+    }
+    if sha256_of(join_path(stage0_file)) != stage0_hash {
+        fail("FAIL native stage0 hash mismatch")
+    }
+    if!bytes_equal(seed, join_path(stage0_file)) {
+        fail("FAIL native seed is not the stage0 binary")
+    }
+    assemble_native(fp + "/native.ache")
+    fp_build("N0", seed, fp + "/native.ache", fp + "/N0",
+        false)
+    fp_build("N1", fp + "/N0", "native.ache", "N1", false)
+    fp_build("N2", fp + "/N1", "native.ache", "N2", true)
+    fp_build("N3", fp + "/N2", "native.ache", "N3", true)
+    if!bytes_equal(fp + "/N1", fp + "/N2") {
+        fail("FAIL native fixed point N1 != N2")
+    }
+    if!bytes_equal(fp + "/N2", fp + "/N3") {
+        fail("FAIL native fixed point N2 != N3")
+    }
+    print("PASS native fixed point: three identical generations (proc_run)")
+}
+
+fn check_seed_native_backend() {
+    // The seed's build command is the native backend: it
+    // needs no cc, never falls back to one, and emits
+    // the same compiler as the fixed point.
+    fp_build("seed-N1", seed, "native.ache", "seed-N1", true)
+    if!bytes_equal(fp + "/seed-N1", fp + "/N1") {
+        fail("FAIL native seed build differs from N1")
+    }
+    let shim = fp + "/seed-cc-shim"
+    if!mkdir_all(shim) {
+        fail("FAIL cannot create scratch " + shim)
+    }
+    for tool in ["cc", "gcc", "clang", "tcc", "as", "ld"] {
+        write_file(shim + "/" + tool,
+            "#!/bin/sh\necho \"cc shim invoked\" >&2\nexit 99\n")
+        make_executable(shim + "/" + tool)
+    }
+    write_file(fp + "/hello.ache",
+        read_file(join_path("examples/hello.ache")))
+    let rc = run_child([seed, "build", "hello.ache", "-o",
+        "seed-hello.bin"], fp + "/seed-hello.log",
+        fp + "/seed-hello.log.err", fp, ["PATH=" + shim], 1)
+    expect_rc("native seed build behind cc shim", 0, rc)
+    if!is_file(fp + "/seed-hello.bin") {
+        fail("FAIL native seed shim build output missing")
+    }
+    let out = fp + "/seed-hello.out"
+    let rrc = run_child([fp + "/seed-hello.bin"], out,
+        out + ".err", fp, ["PATH=/none"], 1)
+    expect_rc("native seed shim hello run", 0, rrc)
+    if read_file(out)
+        != read_file(join_path("tests/hello.expected")) {
+        fail("FAIL native seed shim hello output")
+    }
+    let mrc = run_child([seed, "build", "no-such.ache",
+        "-o", "seed-missing.bin"], fp + "/seed-missing.log",
+        fp + "/seed-missing.log.err", fp, ["PATH=" + shim], 1)
+    expect_rc("native seed build missing behind shim", 2, mrc)
+    if file_exists(fp + "/seed-missing.bin")
+    || read_file(fp + "/seed-missing.log") != "" {
+        fail("FAIL native seed missing build left output")
+    }
+    print("PASS seed build uses native backend with no C toolchain (proc_run)")
+}
+
+fn check_seed_output_contract() {
+    // The seed path gets the same output contract as the
+    // native binary: mode 711 (457 decimal) regardless
+    // of umask, and a broken symlink squatting on the
+    // tmp name is skipped, never followed. The umask
+    // variants themselves stay shell-only: there is no
+    // umask builtin, so this probes the resulting mode
+    // under the inherited umask.
+    fp_build("seed-mode", seed, "hello.ache",
+        "seed-mode.bin", true)
+    if file_mode(fp + "/seed-mode.bin") != 457 {
+        fail("FAIL native seed build output mode")
+    }
+    let lrc = run_child(["ln", "-s", "seed-no-such-target",
+        fp + "/seed-squat.bin.ache-tmp"], fp + "/ln.log",
+        fp + "/ln.log.err", fp, [], 0)
+    expect_rc("native seed squat symlink", 0, lrc)
+    fp_build("seed-squat", seed, "hello.ache",
+        "seed-squat.bin", true)
+    if!is_file(fp + "/seed-squat.bin")
+    || is_symlink(fp + "/seed-squat.bin")
+    || file_mode(fp + "/seed-squat.bin") != 457 {
+        fail("FAIL native seed squat output")
+    }
+    if!is_symlink(fp + "/seed-squat.bin.ache-tmp")
+    || file_exists(fp + "/seed-no-such-target")
+    || file_exists(fp + "/seed-squat.bin.ache-tmp1")
+    || is_symlink(fp + "/seed-squat.bin.ache-tmp1") {
+        fail("FAIL native seed squat tmp symlink harmed")
+    }
+    print("PASS seed build output mode and tmp symlink contract (proc_run)")
+}
+
+fn check_size_and_cold() {
+    // Compiler size and a cold self-compile of the
+    // native sources, pinned to two CPUs when taskset
+    // is available, as in the shell.
+    if file_size(fp + "/N1") > 5242880
+    || file_size(seed) > 5242880 {
+        fail("FAIL native compiler size over 5MiB")
+    }
+    let start = monotonic_ms()
+    let log = fp + "/cold.log"
+    let mut rc = 0
+    if is_file("/usr/bin/taskset") {
+        rc = run_child(["/usr/bin/taskset", "-c", "0,1",
+            fp + "/N1", "build", "native.ache", "-o",
+            "cold-N.bin"], log, log + ".err", fp,
+            ["PATH=/none"], 1)
+    } else {
+        rc = run_child([fp + "/N1", "build", "native.ache",
+            "-o", "cold-N.bin"], log, log + ".err", fp,
+            ["PATH=/none"], 1)
+    }
+    let elapsed = monotonic_ms() - start
+    expect_rc("native cold self-compile", 0, rc)
+    if elapsed >= 10000 {
+        fail("FAIL native cold self-compile " + str(elapsed)
+            + "ms")
+    }
+    if!bytes_equal(fp + "/cold-N.bin", fp + "/N1") {
+        fail("FAIL native cold self-compile differs from N1")
+    }
+    print("PASS native compiler size and cold self-compile under 10s ("
+        + str(elapsed) + "ms) (proc_run)")
 }
 
 fn check_cli_contract() {
@@ -219,6 +554,10 @@ fn main() {
     if!mkdir_all(scratch) {
         fail("FAIL cannot create scratch " + scratch)
     }
+    check_fixed_point()
+    check_seed_native_backend()
+    check_seed_output_contract()
+    check_size_and_cold()
     check_cli_contract()
     check_against_seed()
     check_builds()

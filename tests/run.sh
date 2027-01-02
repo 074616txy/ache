@@ -13642,7 +13642,12 @@ for src in \
     'fn main() { print(proc_run(["/bin/true"], "", "", "", "", [1], 0, 0)) }' \
     'fn main() { print(proc_run(["/bin/true"], "", "", "", "", [], "x", 0)) }' \
     'fn main() { let mut xs = [1]; print(proc_run(xs, "", "", "", "", [], 0, 0)) }' \
-    'fn f() -> int { print(1) } fn main() { print(f()) }'; do
+    'fn f() -> int { print(1) } fn main() { print(f()) }' \
+    'fn main() { print(proc_run(["x"])) }' \
+    'fn main() { print(proc_run("x", "", "", "", "", [], 0, 0)) }' \
+    'fn main() { print(proc_run(["x"], 1, "", "", "", [], 0, 0)) }' \
+    'fn main() { print(proc_run(["x"], "", "", "", "", [1], 0, 0)) }' \
+    'fn main() { print(proc_run(["x"], "", "", "", "", [], "0", 0)) }'; do
     printf '%s\n' "$src" > "$T/ache-win-bad.ache"
     rc=0; "$T/ache-win" build --target windows-x86_64 \
         "$T/ache-win-bad.ache" -o "$T/ache-win-keep.exe" \
@@ -14013,6 +14018,79 @@ if command -v objdump > /dev/null 2>&1; then
         "$T/ache-win.objdump-full" || { echo "FAIL win objdump cvtsi2sd"; exit 1; }
 else
     echo "SKIP win objdump (objdump not found)"
+fi
+# proc_run widens the subset: a program using it imports
+# the CreateProcessA set (17 kernel32 names, IAT 144
+# bytes); the fib program above proves a program without
+# it keeps exactly the original three imports.
+cat > "$T/ache-win-proc.ache" <<'EOF'
+fn main() -> int {
+    print(proc_run(["cmd.exe", "/c", "echo hi"],
+        "", "", "", "", [], 0, 0))
+    print(proc_run([], "", "", "", "", [], 0, 0))
+    return 0
+}
+EOF
+$TO "$T/ache-win" build --target windows-x86_64 \
+    "$T/ache-win-proc.ache" -o "$T/ache-win-proc.exe"
+$TO "$T/ache-win" build --target windows-x86_64 \
+    "$T/ache-win-proc.ache" -o "$T/ache-win-proc2.exe"
+cmp "$T/ache-win-proc.exe" "$T/ache-win-proc2.exe"
+if command -v python3 > /dev/null 2>&1; then
+$TO python3 - "$T/ache-win-proc.exe" <<'PYEOF' || { echo "FAIL win proc_run structure"; exit 1; }
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+def fail(m):
+    print("win proc:", m, file=sys.stderr); sys.exit(1)
+def u32(o): return struct.unpack_from("<I", d, o)[0]
+def u64(o): return struct.unpack_from("<Q", d, o)[0]
+pe = u32(0x3C); opt = pe + 24
+dirs = [(u32(opt + 112 + 8*i), u32(opt + 116 + 8*i))
+        for i in range(16)]
+secs = []
+for i in range(4):
+    so = opt + 240 + 40 * i
+    secs.append((u32(so + 8), u32(so + 12),
+                 u32(so + 16), u32(so + 20)))
+def rva_off(rva):
+    for vsize, va, raw, ptr in secs:
+        if va <= rva < va + max(vsize, raw):
+            return ptr + (rva - va)
+    fail(f"RVA {rva:#x} not in any section")
+def cstr(rva):
+    off = rva_off(rva)
+    end = d.find(b"\0", off, off + 256)
+    return d[off:end].decode("ascii", "strict")
+if dirs[12][1] != 144:
+    fail(f"IAT directory size {dirs[12][1]}, want 144")
+off = rva_off(dirs[1][0])
+oft, stamp, fwd, name_rva, ft = \
+    struct.unpack_from("<IIIII", d, off)
+if cstr(name_rva) != "kernel32.dll":
+    fail("DLL name")
+names = []
+ilt, iat = rva_off(oft), rva_off(ft)
+for j in range(32):
+    v, w = u64(ilt + 8*j), u64(iat + 8*j)
+    if w != v: fail("ILT/IAT disagree before load")
+    if v == 0: break
+    names.append(cstr((v & 0x7FFFFFFF) + 2))
+want = ["GetStdHandle", "WriteFile", "ExitProcess",
+        "CreateProcessA", "CreateFileA", "CloseHandle",
+        "GetLastError", "GetEnvironmentStringsA",
+        "FreeEnvironmentStringsA", "WaitForSingleObject",
+        "GetExitCodeProcess", "TerminateProcess",
+        "SetHandleInformation", "CreateJobObjectA",
+        "AssignProcessToJobObject", "TerminateJobObject",
+        "ResumeThread"]
+if names != want:
+    fail(f"imports {names}")
+for needle in [b"PATH", b"NUL", b"/dev/null", b"cmd.exe"]:
+    if needle not in d:
+        fail(f"{needle!r} not in image")
+PYEOF
+else
+    echo "SKIP win proc_run structural (python3 not found)"
 fi
 echo "PASS windows target driver"
 # Mach-O writer: compiler/native/macho.ache lays out an arm64
