@@ -1,0 +1,218 @@
+// Oracle for the std/text.ache differential, written in
+// Ache: run the text driver (std/text.ache plus the small
+// dispatch main in tests/run.sh) once per case, feeding the
+// pinned stdin, and compare exit code, stdout and stderr
+// exactly. This replaces the python3 heredoc that used to
+// compute the expectations live with str.center, str.title,
+// textwrap.fill and a dict.fromkeys dedupe.
+//
+// The expectations below are pinned vectors: the values
+// those Python functions produced for these fixed inputs,
+// frozen at port time, plus the hand-pinned divergences
+// (cycling multi-char pad, wrap whitespace collapse and
+// no hyphen break, dedupe trailing-newline rule, overlap
+// counting). Trap cases pin exit code 1 with a message on
+// stderr. The oracle never calls std/text itself, so it
+// cannot agree with the library by construction; a
+// behavior change in the library fails here until the pin
+// is updated on purpose.
+//
+// Usage: textoracle DRIVER SCRATCH-DIR
+// Prints "text differential: N cases, M failures" and
+// exits 1 when M is nonzero. Usage errors exit 2.
+// proc_run postdates the stage0 seed, so run.sh builds
+// this with the unified compiler, like tests/run.ache.
+
+let mut driver = ""
+let mut scratch = ""
+let mut total = 0
+let mut fails = 0
+
+fn vis(s: string) -> string {
+    let mut t = replace(s, "\n", "\\n")
+    t = replace(t, "\r", "\\r")
+    if len(t) > 120 {
+        t = slice(t, 0, 120) + "..."
+    }
+    return t
+}
+
+fn range_bytes(lo: int, hi: int) -> string {
+    let mut parts: [string] = []
+    let mut b = lo
+    while b <= hi {
+        push(parts, chr(b))
+        b += 1
+    }
+    return join(parts, "")
+}
+
+fn run_case(argv: [string], input: string, want: string,
+        want_rc: int) {
+    total += 1
+    write_file(scratch + "/textoracle.in", input)
+    let mut full = [driver]
+    for a in argv {
+        push(full, a)
+    }
+    let rc = proc_run(full, scratch + "/textoracle.in",
+        scratch + "/textoracle.out",
+        scratch + "/textoracle.err", "", [], 30000, 0)
+    let got = read_file(scratch + "/textoracle.out")
+    let err = read_file(scratch + "/textoracle.err")
+    let mut err_ok = len(err) == 0
+    if want_rc != 0 {
+        err_ok = len(err) != 0
+    }
+    if rc != want_rc || got != want || !err_ok {
+        fails += 1
+        print("FAIL text [" + join(argv, " ") + "] rc=" +
+            str(rc) + " want_rc=" + str(want_rc) +
+            " want [" + vis(want) + "] got [" + vis(got) +
+            "] err [" + vis(err) + "]")
+    }
+}
+
+
+fn cases0() {
+    run_case(["center", "5", "*"], "hi", "**hi*\n", 0)
+    run_case(["center", "6", "*"], "hi", "**hi**\n", 0)
+    run_case(["center", "7", "*"], "hi", "***hi**\n", 0)
+    run_case(["center", "4", "*"], "x", "*x**\n", 0)
+    run_case(["center", "4", "*"], "xxx", "xxx*\n", 0)
+    run_case(["center", "5", "*"], "xxxx", "*xxxx\n", 0)
+    run_case(["center", "3", "*"], "hello", "hello\n", 0)
+    run_case(["center", "5", "*"], "hello", "hello\n", 0)
+    run_case(["center", "5", "*"], "", "*****\n", 0)
+    run_case(["center", "0", "*"], "hi", "hi\n", 0)
+    run_case(["center", "-3", "*"], "hi", "hi\n", 0)
+    run_case(["center", "7", "*"], "a b", "**a b**\n", 0)
+    run_case(["center", "7", "ab"], "hi", "abahiab\n", 0)
+    run_case(["center", "2", ""], "hi", "hi\n", 0)
+    run_case(["title"], "they're bill's friends", "They'Re Bill'S Friends\n", 0)
+    run_case(["title"], "don't STOP", "Don'T Stop\n", 0)
+    run_case(["title"], "abc2def", "Abc2Def\n", 0)
+    run_case(["title"], "hello_world", "Hello_World\n", 0)
+    run_case(["title"], "McDonald", "Mcdonald\n", 0)
+    run_case(["title"], "'quoted'", "'Quoted'\n", 0)
+    run_case(["title"], "hello-world", "Hello-World\n", 0)
+    run_case(["title"], "2hello", "2Hello\n", 0)
+    run_case(["title"], "HELLO WORLD", "Hello World\n", 0)
+    run_case(["title"], "a/b c", "A/B C\n", 0)
+    run_case(["title"], "", "\n", 0)
+    run_case(["wrap", "5"], "hello world", "hello\nworld\n", 0)
+    run_case(["wrap", "11"], "hello world", "hello world\n", 0)
+    run_case(["wrap", "3"], "a b c d e", "a b\nc d\ne\n", 0)
+    run_case(["wrap", "3"], "one", "one\n", 0)
+    run_case(["wrap", "10"], "hello world again", "hello\nworld\nagain\n", 0)
+    run_case(["wrap", "10"], "the quick brown fox jumps", "the quick\nbrown fox\njumps\n", 0)
+    run_case(["wrap", "10"], "hello extraordinarilylongword bye", "hello extr\naordinaril\nylongword\nbye\n", 0)
+    run_case(["wrap", "10"], "short verylongwordindeed", "short very\nlongwordin\ndeed\n", 0)
+    run_case(["wrap", "4"], range_bytes(97, 106), "abcd\nefgh\nij\n", 0)
+    run_case(["wrap", "10"], repeat("x", 100), repeat("xxxxxxxxxx\n", 10), 0)
+    run_case(["wrap", "10"], repeat("x", 5000), repeat("xxxxxxxxxx\n", 500), 0)
+    run_case(["wrap", "10"], ("hi xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        repeat("x", 100) +
+        "xxx"), ("hi xxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nx" +
+        "xxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxx" +
+        "xxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxx" +
+        "xxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxx" +
+        "xxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxx" +
+        "xxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxx" +
+        "xxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxx" +
+        "xxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxx" +
+        "xx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxx" +
+        "x\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx" +
+        "\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\n" +
+        "xxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nx" +
+        "xxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxx" +
+        "xxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxx" +
+        "xxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxx" +
+        "xxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxx" +
+        "xxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxx" +
+        "xxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxx" +
+        "xxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxx" +
+        "xx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxx" +
+        "x\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx" +
+        "\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\n" +
+        "xxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nx" +
+        "xxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxx" +
+        "xxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxx" +
+        "xxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxx" +
+        "xxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxx" +
+        "xxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxx" +
+        "xxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxx" +
+        "xxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxx" +
+        "xx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxx" +
+        "x\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx" +
+        "\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\nxxxxxxxxxx\n" +
+        "xxx\n"), 0)
+    run_case(["wrap", "10"], "a\tb c d e f", "a b c d e\nf\n", 0)
+    run_case(["wrap", "10"], "a well-known fact here", "a\nwell-known\nfact here\n", 0)
+    run_case(["wrap", "10"], "", "\n", 0)
+    run_case(["wrap", "10"], "   ", "\n", 0)
+    run_case(["wrap", "6"], "para one here\n\npara two here", "para\none\nhere\npara\ntwo\nhere\n", 0)
+    run_case(["dedupe"], "a\nb\na\n", "a\nb\n\n", 0)
+    run_case(["dedupe"], "a\n\nb\n\na\n", "a\n\nb\n\n", 0)
+    run_case(["dedupe"], "a\na", "a\n", 0)
+    run_case(["dedupe"], "x\ny\nx\nz\ny\n", "x\ny\nz\n\n", 0)
+    run_case(["dedupe"], "a \na\na \n", "a \na\n\n", 0)
+    run_case(["dedupe"], "A\na\nA\n", "A\na\n\n", 0)
+    run_case(["dedupe"], "", "\n", 0)
+    run_case(["dedupe"], "\n", "\n\n", 0)
+    run_case(["dedupe"], "a\r\na\r\n", "a\n\n", 0)
+    run_case(["dedupe"], "a\rb\ra", "a\nb\n", 0)
+    run_case(["count", "aa"], "aaa", "2\n", 0)
+    run_case(["count", "aa"], "aaaa", "3\n", 0)
+    run_case(["count", "aba"], "ababab", "2\n", 0)
+    run_case(["count", ""], "abc", "4\n", 0)
+    run_case(["count", ""], "", "1\n", 0)
+    run_case(["count", "a"], "", "0\n", 0)
+    run_case(["count", "l"], "hello", "2\n", 0)
+    run_case(["wrap", "0"], "hello", "", 1)
+    run_case(["wrap", "-1"], "hello", "", 1)
+    run_case(["center", "5", ""], "hi", "", 1)
+}
+
+fn main() {
+    if arg_count() != 3 {
+        eprint("usage: textoracle DRIVER SCRATCH-DIR")
+        exit(2)
+    }
+    driver = arg(1)
+    scratch = arg(2)
+    cases0()
+    print("text differential: " + str(total) +
+        " cases, " + str(fails) + " failures")
+    if fails != 0 {
+        exit(1)
+    }
+}

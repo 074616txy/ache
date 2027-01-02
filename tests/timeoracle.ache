@@ -1,0 +1,234 @@
+// Oracle for the std/time.ache differential, written in
+// Ache: run the time driver (std/time.ache plus the small
+// dispatch main in tests/run.sh) once per case and compare
+// exit code, stdout and stderr exactly. This replaces the
+// python3 heredoc that used to compute the expectations
+// live with datetime, calendar and isocalendar.
+//
+// The expectations below are pinned vectors: the values
+// Python produced for these fixed inputs, frozen at port
+// time, plus the hand-pinned parts (strict parse profile
+// with pinned error offsets, sign-magnitude durations,
+// empty formatting outside years 1..9999). Parse rejects
+// pin the full error line, where the heredoc checked only
+// the "err <offset> " prefix. Trap cases pin exit code 1
+// with a message on stderr. The oracle never calls
+// std/time itself, so it cannot agree with the library by
+// construction; a behavior change in the library fails
+// here until the pin is updated on purpose.
+//
+// Usage: timeoracle DRIVER SCRATCH-DIR
+// Prints "time differential: N cases, M failures" and
+// exits 1 when M is nonzero. Usage errors exit 2.
+// proc_run postdates the stage0 seed, so run.sh builds
+// this with the unified compiler, like tests/run.ache.
+
+let mut driver = ""
+let mut scratch = ""
+let mut total = 0
+let mut fails = 0
+
+fn vis(s: string) -> string {
+    let mut t = replace(s, "\n", "\\n")
+    t = replace(t, "\r", "\\r")
+    if len(t) > 120 {
+        t = slice(t, 0, 120) + "..."
+    }
+    return t
+}
+
+fn range_bytes(lo: int, hi: int) -> string {
+    let mut parts: [string] = []
+    let mut b = lo
+    while b <= hi {
+        push(parts, chr(b))
+        b += 1
+    }
+    return join(parts, "")
+}
+
+fn run_case(argv: [string], input: string, want: string,
+        want_rc: int) {
+    total += 1
+    write_file(scratch + "/timeoracle.in", input)
+    let mut full = [driver]
+    for a in argv {
+        push(full, a)
+    }
+    let rc = proc_run(full, scratch + "/timeoracle.in",
+        scratch + "/timeoracle.out",
+        scratch + "/timeoracle.err", "", [], 30000, 0)
+    let got = read_file(scratch + "/timeoracle.out")
+    let err = read_file(scratch + "/timeoracle.err")
+    let mut err_ok = len(err) == 0
+    if want_rc != 0 {
+        err_ok = len(err) != 0
+    }
+    if rc != want_rc || got != want || !err_ok {
+        fails += 1
+        print("FAIL time [" + join(argv, " ") + "] rc=" +
+            str(rc) + " want_rc=" + str(want_rc) +
+            " want [" + vis(want) + "] got [" + vis(got) +
+            "] err [" + vis(err) + "]")
+    }
+}
+
+
+fn cases0() {
+    run_case(["civil", "1970", "1", "1"], "", "0 3 1 1970 1 0 31 1970-01-01\n", 0)
+    run_case(["days", "0"], "", "1970-01-01 3\n", 0)
+    run_case(["valid", "1970", "1", "1"], "", "1\n", 0)
+    run_case(["civil", "1969", "12", "31"], "", "-1 2 365 1970 1 0 31 1969-12-31\n", 0)
+    run_case(["days", "-1"], "", "1969-12-31 2\n", 0)
+    run_case(["valid", "1969", "12", "31"], "", "1\n", 0)
+    run_case(["civil", "2000", "2", "29"], "", "11016 1 60 2000 9 1 29 2000-02-29\n", 0)
+    run_case(["days", "11016"], "", "2000-02-29 1\n", 0)
+    run_case(["valid", "2000", "2", "29"], "", "1\n", 0)
+    run_case(["civil", "1900", "3", "1"], "", "-25508 3 60 1900 9 0 31 1900-03-01\n", 0)
+    run_case(["days", "-25508"], "", "1900-03-01 3\n", 0)
+    run_case(["valid", "1900", "3", "1"], "", "1\n", 0)
+    run_case(["civil", "2100", "3", "1"], "", "47541 0 60 2100 9 0 31 2100-03-01\n", 0)
+    run_case(["days", "47541"], "", "2100-03-01 0\n", 0)
+    run_case(["valid", "2100", "3", "1"], "", "1\n", 0)
+    run_case(["civil", "2400", "2", "29"], "", "157113 1 60 2400 9 1 29 2400-02-29\n", 0)
+    run_case(["days", "157113"], "", "2400-02-29 1\n", 0)
+    run_case(["valid", "2400", "2", "29"], "", "1\n", 0)
+    run_case(["civil", "2024", "2", "29"], "", "19782 3 60 2024 9 1 29 2024-02-29\n", 0)
+    run_case(["days", "19782"], "", "2024-02-29 3\n", 0)
+    run_case(["valid", "2024", "2", "29"], "", "1\n", 0)
+    run_case(["civil", "2027", "1", "1"], "", "20819 4 1 2026 53 0 31 2027-01-01\n", 0)
+    run_case(["days", "20819"], "", "2027-01-01 4\n", 0)
+    run_case(["valid", "2027", "1", "1"], "", "1\n", 0)
+    run_case(["civil", "2021", "1", "1"], "", "18628 4 1 2020 53 0 31 2021-01-01\n", 0)
+    run_case(["days", "18628"], "", "2021-01-01 4\n", 0)
+    run_case(["valid", "2021", "1", "1"], "", "1\n", 0)
+    run_case(["civil", "2019", "12", "30"], "", "18260 0 364 2020 1 0 31 2019-12-30\n", 0)
+    run_case(["days", "18260"], "", "2019-12-30 0\n", 0)
+    run_case(["valid", "2019", "12", "30"], "", "1\n", 0)
+    run_case(["civil", "2020", "12", "31"], "", "18627 3 366 2020 53 1 31 2020-12-31\n", 0)
+    run_case(["days", "18627"], "", "2020-12-31 3\n", 0)
+    run_case(["valid", "2020", "12", "31"], "", "1\n", 0)
+    run_case(["civil", "1", "1", "1"], "", "-719162 0 1 1 1 0 31 0001-01-01\n", 0)
+    run_case(["days", "-719162"], "", "0001-01-01 0\n", 0)
+    run_case(["valid", "1", "1", "1"], "", "1\n", 0)
+    run_case(["civil", "9999", "12", "31"], "", "2932896 4 365 9999 52 0 31 9999-12-31\n", 0)
+    run_case(["days", "2932896"], "", "9999-12-31 4\n", 0)
+    run_case(["valid", "9999", "12", "31"], "", "1\n", 0)
+    run_case(["civil", "1582", "10", "15"], "", "-141427 4 288 1582 41 0 31 1582-10-15\n", 0)
+    run_case(["days", "-141427"], "", "1582-10-15 4\n", 0)
+    run_case(["valid", "1582", "10", "15"], "", "1\n", 0)
+    run_case(["civil", "4", "2", "29"], "", "-718008 6 60 4 9 1 29 0004-02-29\n", 0)
+    run_case(["days", "-718008"], "", "0004-02-29 6\n", 0)
+    run_case(["valid", "4", "2", "29"], "", "1\n", 0)
+    run_case(["civil", "100", "3", "1"], "", "-682944 0 60 100 9 0 31 0100-03-01\n", 0)
+    run_case(["days", "-682944"], "", "0100-03-01 0\n", 0)
+    run_case(["valid", "100", "3", "1"], "", "1\n", 0)
+    run_case(["civil", "400", "2", "29"], "", "-573372 1 60 400 9 1 29 0400-02-29\n", 0)
+    run_case(["days", "-573372"], "", "0400-02-29 1\n", 0)
+    run_case(["valid", "400", "2", "29"], "", "1\n", 0)
+    run_case(["civil", "2023", "12", "31"], "", "19722 6 365 2023 52 0 31 2023-12-31\n", 0)
+    run_case(["days", "19722"], "", "2023-12-31 6\n", 0)
+    run_case(["valid", "2023", "12", "31"], "", "1\n", 0)
+    run_case(["civil", "2024", "12", "31"], "", "20088 1 366 2025 1 1 31 2024-12-31\n", 0)
+    run_case(["days", "20088"], "", "2024-12-31 1\n", 0)
+    run_case(["valid", "2024", "12", "31"], "", "1\n", 0)
+    run_case(["valid", "1900", "2", "29"], "", "0\n", 0)
+    run_case(["valid", "2100", "2", "29"], "", "0\n", 0)
+    run_case(["valid", "2023", "2", "29"], "", "0\n", 0)
+    run_case(["valid", "2027", "13", "1"], "", "0\n", 0)
+    run_case(["valid", "2027", "0", "10"], "", "0\n", 0)
+    run_case(["valid", "2027", "1", "0"], "", "0\n", 0)
+    run_case(["valid", "2027", "1", "32"], "", "0\n", 0)
+    run_case(["valid", "0", "1", "1"], "", "0\n", 0)
+    run_case(["valid", "10000", "1", "1"], "", "0\n", 0)
+    run_case(["valid", "2027", "4", "31"], "", "0\n", 0)
+    run_case(["epoch", "0"], "", "[1970-01-01T00:00:00Z]\n", 0)
+    run_case(["epoch", "-1"], "", "[1969-12-31T23:59:59.999999Z]\n", 0)
+    run_case(["epoch", "-1000000"], "", "[1969-12-31T23:59:59Z]\n", 0)
+    run_case(["epoch", "1"], "", "[1970-01-01T00:00:00.000001Z]\n", 0)
+    run_case(["epoch", "2147483648000000"], "", "[2038-01-19T03:14:08Z]\n", 0)
+    run_case(["epoch", "-62135596800000000"], "", "[0001-01-01T00:00:00Z]\n", 0)
+    run_case(["epoch", "253402300799999999"], "", "[9999-12-31T23:59:59.999999Z]\n", 0)
+    run_case(["epoch", "951825600000000"], "", "[2000-02-29T12:00:00Z]\n", 0)
+    run_case(["epoch", "-11644473600000000"], "", "[1601-01-01T00:00:00Z]\n", 0)
+    run_case(["epoch", "1709251199500000"], "", "[2024-02-29T23:59:59.500000Z]\n", 0)
+    run_case(["epoch", "-31539600000000"], "", "[1968-12-31T23:00:00Z]\n", 0)
+    run_case(["epoch", "-62135596800000001"], "", "[]\n", 0)
+    run_case(["epoch", "253402300800000000"], "", "[]\n", 0)
+}
+
+fn cases1() {
+    run_case(["parse", "1970-01-01"], "", "ok 0 0 0 [1970-01-01T00:00:00Z]\n", 0)
+    run_case(["parse", "1970-01-01T00:00:00Z"], "", "ok 0 0 1 [1970-01-01T00:00:00Z]\n", 0)
+    run_case(["parse", "1969-12-31T23:59:59.999999Z"], "", "ok -1 0 1 [1969-12-31T23:59:59.999999Z]\n", 0)
+    run_case(["parse", "2027-01-01T00:30:00+14:00"], "", "ok 1798713000000000 840 1 [2026-12-31T10:30:00Z]\n", 0)
+    run_case(["parse", "2026-12-31T23:30:00-12:00"], "", "ok 1798803000000000 -720 1 [2027-01-01T11:30:00Z]\n", 0)
+    run_case(["parse", "2026-06-15T12:00:00+05:30"], "", "ok 1781505000000000 330 1 [2026-06-15T06:30:00Z]\n", 0)
+    run_case(["parse", "2026-06-15t12:00z"], "", "ok 1781524800000000 0 1 [2026-06-15T12:00:00Z]\n", 0)
+    run_case(["parse", "2024-02-29T23:59:59.5Z"], "", "ok 1709251199500000 0 1 [2024-02-29T23:59:59.500000Z]\n", 0)
+    run_case(["parse", "2026-01-01T00:00:00-00:00"], "", "ok 1767225600000000 0 1 [2026-01-01T00:00:00Z]\n", 0)
+    run_case(["parse", "0001-01-01T00:00:00Z"], "", "ok -62135596800000000 0 1 [0001-01-01T00:00:00Z]\n", 0)
+    run_case(["parse", "9999-12-31T23:59:59.999999Z"], "", "ok 253402300799999999 0 1 [9999-12-31T23:59:59.999999Z]\n", 0)
+    run_case(["parse", ""], "", "err 0 expected YYYY-MM-DD\n", 0)
+    run_case(["parse", "garbage"], "", "err 7 expected YYYY-MM-DD\n", 0)
+    run_case(["parse", "2027-2-3"], "", "err 8 expected YYYY-MM-DD\n", 0)
+    run_case(["parse", "2027-02-30"], "", "err 8 invalid day\n", 0)
+    run_case(["parse", "1900-02-29"], "", "err 8 invalid day\n", 0)
+    run_case(["parse", "2027-13-01"], "", "err 5 invalid month\n", 0)
+    run_case(["parse", "2027-01-00"], "", "err 8 invalid day\n", 0)
+    run_case(["parse", "0000-01-01"], "", "err 0 invalid year\n", 0)
+    run_case(["parse", "2027/01/01"], "", "err 4 expected '-' after year\n", 0)
+    run_case(["parse", "2027-01-01 00:00:00"], "", "err 10 expected 'T' before time\n", 0)
+    run_case(["parse", "20270101"], "", "err 8 expected YYYY-MM-DD\n", 0)
+    run_case(["parse", "2027-01-01T24:00:00"], "", "err 11 invalid hour\n", 0)
+    run_case(["parse", "2027-01-01T00:60:00"], "", "err 14 invalid minute\n", 0)
+    run_case(["parse", "2016-12-31T23:59:60Z"], "", "err 17 invalid second\n", 0)
+    run_case(["parse", "2027-01-01T00:00:00."], "", "err 19 invalid fraction\n", 0)
+    run_case(["parse", "2027-01-01T00:00:00.1234567Z"], "", "err 19 invalid fraction\n", 0)
+    run_case(["parse", "2027-01-01T00:00:00+24:00"], "", "err 19 invalid offset\n", 0)
+    run_case(["parse", "2027-01-01T00:00:00+00:60"], "", "err 19 invalid offset\n", 0)
+    run_case(["parse", "2027-01-01T00:00:00+0500"], "", "err 24 expected +hh:mm offset\n", 0)
+    run_case(["parse", "2027-01-01T00:00:00Zjunk"], "", "err 20 trailing characters\n", 0)
+    run_case(["parse", " 2027-01-01"], "", "err 0 invalid year\n", 0)
+    run_case(["parse", "2027-01-01 "], "", "err 10 expected 'T' before time\n", 0)
+    run_case(["duration", "0"], "", "0s 00:00:00\n", 0)
+    run_case(["duration", "1"], "", "1s 00:00:01\n", 0)
+    run_case(["duration", "61"], "", "1m1s 00:01:01\n", 0)
+    run_case(["duration", "3661"], "", "1h1m1s 01:01:01\n", 0)
+    run_case(["duration", "90061"], "", "1d1h1m1s 25:01:01\n", 0)
+    run_case(["duration", "-61"], "", "-1m1s -00:01:01\n", 0)
+    run_case(["duration", "-90061"], "", "-1d1h1m1s -25:01:01\n", 0)
+    run_case(["duration", "86399"], "", "23h59m59s 23:59:59\n", 0)
+    run_case(["duration", "1000000000000"], "", "11574074d1h46m40s 277777777:46:40\n", 0)
+    run_case(["duration", "9223372036854775807"], "", "106751991167300d15h30m7s 2562047788015215:30:07\n", 0)
+    run_case(["duration", "-9223372036854775808"], "", "-106751991167300d15h30m8s -2562047788015215:30:08\n", 0)
+    run_case(["duration_ms", "0"], "", "0s\n", 0)
+    run_case(["duration_ms", "1"], "", "0.001s\n", 0)
+    run_case(["duration_ms", "1500"], "", "1.500s\n", 0)
+    run_case(["duration_ms", "-500"], "", "-0.500s\n", 0)
+    run_case(["duration_ms", "-1500"], "", "-1.500s\n", 0)
+    run_case(["duration_ms", "61001"], "", "1m1.001s\n", 0)
+    run_case(["duration_ms", "3600001"], "", "1h0.001s\n", 0)
+    run_case(["duration_ms", "9223372036854775807"], "", "106751991167d7h12m55.807s\n", 0)
+    run_case(["duration_ms", "-9223372036854775808"], "", "-106751991167d7h12m55.808s\n", 0)
+    run_case(["civil", "2023", "2", "29"], "", "", 1)
+    run_case(["civil", "0", "1", "1"], "", "", 1)
+    run_case(["days", "-719163"], "", "", 1)
+    run_case(["days", "2932897"], "", "", 1)
+}
+
+fn main() {
+    if arg_count() != 3 {
+        eprint("usage: timeoracle DRIVER SCRATCH-DIR")
+        exit(2)
+    }
+    driver = arg(1)
+    scratch = arg(2)
+    cases0()
+    cases1()
+    print("time differential: " + str(total) +
+        " cases, " + str(fails) + " failures")
+    if fails != 0 {
+        exit(1)
+    }
+}

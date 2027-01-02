@@ -18,6 +18,18 @@
 #                       runtime the PASS or one SKIP must
 #                       actually print>
 #   count       <file> <expected lines> <grep -E pattern>
+#   skip        <file> <expected occurrences> <SKIP line
+#                       prefix with no PASS counterpart: a
+#                       sub-check or unconditional skip,
+#                       pinned so deleting it fails too>
+conditional	tests/run.sh	PASS format constants	SKIP format constants
+conditional	tests/run.sh	PASS differential fuzz	SKIP differential fuzz
+conditional	tests/run.sh	PASS read_line tty EOF cleared	SKIP read_line tty
+conditional	tests/run.sh	PASS acheb fuzz	SKIP acheb fuzz
+pass	tests/run.sh	PASS lsp driver
+pass	tests/run.sh	PASS pkg driver
+conditional	tests/run.sh	PASS vscode grammar	SKIP vscode grammar
+conditional	tests/run.sh	PASS vscode extension.js syntax	SKIP vscode extension.js syntax
 pass	tests/run.sh	PASS loader context validation
 pass	tests/run.sh	PASS loader name classes
 pass	tests/run.sh	PASS loader declaration context
@@ -32,6 +44,7 @@ pass	tests/run.sh	PASS docs snippets
 pass	tests/run.sh	PASS windows target driver
 pass	tests/run.sh	PASS macos target driver
 conditional	tests/run.sh	PASS linux proc_run qemu execution	SKIP linux qemu execution
+conditional	tests/run.sh	PASS linux host builtins qemu execution	SKIP linux qemu execution
 conditional	tests/run.sh	PASS linux qemu execution	SKIP linux qemu execution
 pass	tests/run.sh	PASS linux-arm64 target driver
 conditional	tests/run.sh	PASS wasm node execution	SKIP wasm node execution
@@ -51,17 +64,9 @@ conditional	tests/run.sh	PASS mcp server	SKIP mcp server
 pass	tests/run.sh	PASS compiler size
 conditional	tests/run.sh	PASS cold self-compile	SKIP cold self-compile
 pass	tests/run.sh	ALL TESTS PASS
+conditional	tests/native.sh	PASS z3 proof	SKIP z3 proof: python3 not found|SKIP z3 proof (libz3 not found)
+conditional	tests/native.sh	PASS native differential fuzz	SKIP native differential fuzz
 pass	tests/native.sh	PASS native fixed point: three identical generations
-pass	tests/native.sh	PASS seed build output mode under umask
-pass	tests/native.sh	PASS native CLI output mode under umask
-pass	tests/native.sh	PASS native rlimit_get/rlimit_set
-pass	tests/native.sh	PASS native stack overflow guard against stage0 reference
-pass	tests/native.sh	PASS native trap-only runtime paths
-pass	tests/native.sh	PASS native maps example
-pass	tests/native.sh	PASS native map probes against stage0 reference
-pass	tests/native.sh	PASS native map_get miss
-pass	tests/native.sh	PASS native structs example
-pass	tests/native.sh	PASS native globals example
 pass	tests/native.sh	PASS native struct probes against stage0 reference
 pass	tests/native.sh	PASS native match example
 pass	tests/native.sh	PASS native enums and types examples
@@ -109,17 +114,6 @@ pass	tests/native.sh	PASS native checker-shape rejections
 pass	tests/native.sh	PASS native bool and void shapes
 pass	tests/native.sh	PASS native NUL byte rejections
 pass	tests/native.sh	PASS native float differential
-pass	tests/native.sh	PASS native lambda rejections
-pass	tests/native.sh	PASS native generics rejections
-pass	tests/native.sh	PASS native traits rejections
-pass	tests/native.sh	PASS native patterns rejections
-pass	tests/native.sh	PASS native interp rejection
-pass	tests/native.sh	PASS native defer rejection
-pass	tests/native.sh	PASS native async rejection
-pass	tests/native.sh	PASS native channel rejection
-pass	tests/native.sh	PASS native future rejection
-pass	tests/native.sh	PASS native float runtime name rejections
-pass	tests/native.sh	PASS native copy struct and enum
 pass	tests/native.sh	PASS native check/emit compile and match seed
 pass	tests/native.sh	PASS native rejections match seed:
 pass	tests/native.sh	PASS native reserved word rejections
@@ -144,14 +138,14 @@ pass	tests/native.sh	PASS native many-symbols compile is not quadratic
 pass	tests/native.sh	PASS native long-literal compile is not quadratic
 pass	tests/native.sh	PASS native long-number compile is not quadratic
 pass	tests/native.sh	PASS native split runtime is not quadratic (
-conditional	tests/native.sh	PASS native arena loop RSS	SKIP native arena loop RSS
+pass	tests/native.sh	PASS native arena loop RSS
 pass	tests/native.sh	PASS native read_file matches stage0 reference
 pass	tests/native.sh	PASS native source budget and env
 pass	tests/native.sh	PASS native path escaping
 pass	tests/native.sh	PASS native peak_rss_bytes and cpu_time_ms
 pass	tests/native.sh	PASS native arena reset keeps stdin state
 pass	tests/native.sh	PASS native finish semantics on /dev/full and closed fds
-pass	tests/native.sh	PASS native finish semantics on size limit
+conditional	tests/native.sh	PASS native finish semantics on size limit	SKIP native finish semantics on size limit
 pass	tests/native.sh	PASS native for-range past scan budget keeps slot limit
 pass	tests/native.sh	PASS native proc_run
 pass	tests/native.sh	PASS native umask_set file mode
@@ -180,6 +174,7 @@ pass	tests/run.ache	PASS check_diff diverging corpus (proc_run)
 pass	tests/run.ache	PASS check_diff minint/neg corpus (proc_run)
 pass	tests/run.ache	PASS check_diff map/eval corpus (proc_run)
 pass	tests/run.ache	PASS check_diff float/env corpus (proc_run)
+pass	tests/run.ache	PASS check_diff fs builtins corpus (proc_run)
 pass	tests/run.ache	PASS source modules (proc_run)
 pass	tests/run.ache	PASS deep nesting rejection (proc_run)
 pass	tests/run.ache	PASS check_diff named early corpus (proc_run)
@@ -200,6 +195,11 @@ pass	tests/run.ache	PASS emit_diff CR corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff sep corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff greedy corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff tail corpus (proc_run)
+pass	tests/run.ache	PASS emit_diff map/string corpus (proc_run)
+pass	tests/run.ache	PASS emit_diff fs/sort corpus (proc_run)
+pass	tests/run.ache	PASS emit_diff field/string corpus (proc_run)
+pass	tests/run.ache	PASS emit_diff arena/literal corpus (proc_run)
+pass	tests/run.ache	PASS emit_diff std driver corpus (proc_run)
 pass	tests/run.ache	PASS tests/run.ache shadow checks
 pass	tests/native.ache	PASS native fixed point: three identical generations (proc_run)
 pass	tests/native.ache	PASS seed build uses native backend with no C toolchain (proc_run)
@@ -268,6 +268,27 @@ pass	tests/native.ache	PASS native scoped arena (proc_run)
 pass	tests/native.ache	PASS native arena reuse after reset (proc_run)
 pass	tests/native.ache	PASS native simd dot short-array trap (proc_run)
 pass	tests/native.ache	PASS native simd dead function and huge start (proc_run)
+pass	tests/native.ache	PASS seed build output mode under umask (proc_run)
+pass	tests/native.ache	PASS native CLI output mode under umask (proc_run)
+pass	tests/native.ache	PASS native rlimit_get/rlimit_set (proc_run)
+pass	tests/native.ache	PASS native stack overflow guard against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native trap-only runtime paths (proc_run)
+pass	tests/native.ache	PASS native maps example (proc_run)
+pass	tests/native.ache	PASS native map probes against stage0 reference (proc_run)
+pass	tests/native.ache	PASS native map_get miss (proc_run)
+pass	tests/native.ache	PASS native structs example (proc_run)
+pass	tests/native.ache	PASS native globals example (proc_run)
+pass	tests/native.ache	PASS native lambda rejections (proc_run)
+pass	tests/native.ache	PASS native generics rejections (proc_run)
+pass	tests/native.ache	PASS native traits rejections (proc_run)
+pass	tests/native.ache	PASS native patterns rejections (proc_run)
+pass	tests/native.ache	PASS native interp rejection (proc_run)
+pass	tests/native.ache	PASS native defer rejection (proc_run)
+pass	tests/native.ache	PASS native async rejection (proc_run)
+pass	tests/native.ache	PASS native channel rejection (proc_run)
+pass	tests/native.ache	PASS native future rejection (proc_run)
+pass	tests/native.ache	PASS native float runtime name rejections (proc_run)
+pass	tests/native.ache	PASS native copy struct and enum (proc_run)
 pass	tests/native.ache	PASS tests/native.ache shadow checks
 pass	tests/platform-real.ache	PASS platform-real probe builds
 conditional	tests/platform-real.ache	PASS platform-real execution (recursion, array, map, exit code)	SKIP macos-arm64 execution|SKIP windows-x86_64 execution|SKIP linux-arm64 execution|SKIP platform-real: no requested target
@@ -287,20 +308,32 @@ conditional	tests/platform-real.ache	PASS macos-arm64 ad-hoc signature verifies	
 conditional	tests/platform-real.ache	PASS platform-real execution (proc_run PATH, exit, env, redirect, timeout)	SKIP windows-x86_64 execution|SKIP platform-real: no requested target
 conditional	tests/platform-real.ache	PASS platform-real execution (arg/arg_count via proc_run round trip)	SKIP windows-x86_64 execution|SKIP platform-real: no requested target
 pass	tests/platform-real.ache	PASS tests/platform-real.ache checks
+skip	tests/run.sh	1	SKIP win objdump
+skip	tests/run.sh	1	SKIP mac objdump
+skip	tests/run.sh	1	SKIP linux objdump
+skip	tests/run.sh	1	SKIP riscv objdump
+skip	tests/run.sh	1	SKIP freebsd objdump
+skip	tests/run.sh	1	SKIP android objdump
+skip	tests/run.sh	1	SKIP android execution
+skip	tests/run.sh	1	SKIP native suite
+skip	tests/run.sh	1	SKIP sanitizer
+skip	tests/native.sh	1	SKIP native: Linux x86-64 required
+skip	tests/platform-real.ache	3	SKIP
 count	tests/run.ache	396	^[[:space:]]*add_reject\(
-count	tests/run.ache	33	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )?check_diff_source\(
+count	tests/run.ache	34	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )?check_diff_source\(
 count	tests/run.ache	22	^[[:space:]]*expect_seed\(
 count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
 count	tests/run.ache	4	^[[:space:]]*check_emit_one\(
 count	tests/native.ache	295	^[[:space:]]*seed_reject\(
-count	tests/native.ache	59	^[[:space:]]*probe_out\(
-count	tests/native.ache	59	^[[:space:]]*probe_err\(
+count	tests/native.ache	25	^[[:space:]]*subset_reject\(
+count	tests/native.ache	72	^[[:space:]]*probe_out\(
+count	tests/native.ache	72	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
-count	tests/run.sh	406	^[[:space:]]*check_diff[[:space:]]
-count	tests/run.sh	208	^[[:space:]]*emit_diff[[:space:]]
+count	tests/run.sh	336	^[[:space:]]*check_diff[[:space:]]
+count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	79	^[[:space:]]*diag_golden\(
-count	tests/native.sh	39	^run_probe[[:space:]]
-count	tests/native.sh	86	^[a-z_]+_(probe|reject|trap)[[:space:]]
+count	tests/native.sh	34	^run_probe[[:space:]]
+count	tests/native.sh	77	^[a-z_]+_(probe|reject|trap)[[:space:]]
 count	tests/native.sh	11	^[[:space:]]*seed_reject[[:space:]]
 count	tests/native-reject.cases	271	^===[[:space:]]
 count	tests/platform-real.ache	11	^[[:space:]]*build_one\(target, "probe

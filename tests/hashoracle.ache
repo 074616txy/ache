@@ -1,0 +1,585 @@
+// Oracle for the std/hash.ache differential, written in
+// Ache: run the hash driver (std/hash.ache plus the small
+// dispatch main in tests/run.sh) once per case, feeding
+// the pinned stdin bytes, and compare exit code, stdout
+// and stderr exactly. This replaces the python3 heredoc
+// that used to compute the expectations live with hashlib,
+// binascii.crc32, a hand-rolled FNV and base64.
+//
+// The expectations below are pinned vectors: the values
+// Python produced for these fixed inputs (bytes 1..255,
+// UTF-8 text, padding-boundary lengths, RFC 4648 vectors),
+// frozen at port time. The strict-decoder divergences stay
+// pinned: nonzero trailing bits and the other alphabet's
+// characters trap here where Python accepts them, and a
+// decode that would produce a NUL byte traps. Trap cases
+// pin exit code 1, empty stdout and a message on stderr.
+// The oracle never calls std/hash itself, so it cannot
+// agree with the library by construction; a behavior
+// change in the library fails here until the pin is
+// updated on purpose.
+//
+// Usage: hashoracle DRIVER SCRATCH-DIR
+// Prints "hash differential: N cases, M failures" and
+// exits 1 when M is nonzero. Usage errors exit 2.
+// proc_run postdates the stage0 seed, so run.sh builds
+// this with the unified compiler, like tests/run.ache.
+
+let mut driver = ""
+let mut scratch = ""
+let mut total = 0
+let mut fails = 0
+
+fn vis(s: string) -> string {
+    let mut t = replace(s, "\n", "\\n")
+    t = replace(t, "\r", "\\r")
+    if len(t) > 120 {
+        t = slice(t, 0, 120) + "..."
+    }
+    return t
+}
+
+fn range_bytes(lo: int, hi: int) -> string {
+    let mut parts: [string] = []
+    let mut b = lo
+    while b <= hi {
+        push(parts, chr(b))
+        b += 1
+    }
+    return join(parts, "")
+}
+
+fn run_case(argv: [string], input: string, want: string,
+        want_rc: int) {
+    total += 1
+    write_file(scratch + "/hashoracle.in", input)
+    let mut full = [driver]
+    for a in argv {
+        push(full, a)
+    }
+    let rc = proc_run(full, scratch + "/hashoracle.in",
+        scratch + "/hashoracle.out",
+        scratch + "/hashoracle.err", "", [], 30000, 0)
+    let got = read_file(scratch + "/hashoracle.out")
+    let err = read_file(scratch + "/hashoracle.err")
+    let mut err_ok = len(err) == 0
+    if want_rc != 0 {
+        err_ok = len(err) != 0
+    }
+    if rc != want_rc || got != want || !err_ok {
+        fails += 1
+        print("FAIL hash [" + join(argv, " ") + "] rc=" +
+            str(rc) + " want_rc=" + str(want_rc) +
+            " want [" + vis(want) + "] got [" + vis(got) +
+            "] err [" + vis(err) + "]")
+    }
+}
+
+
+fn cases0() {
+    run_case(["sha256"], "", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n", 0)
+    run_case(["sha1"], "", "da39a3ee5e6b4b0d3255bfef95601890afd80709\n", 0)
+    run_case(["crc32"], "", "0\n", 0)
+    run_case(["fnv"], "", "2166136261 2166136261 -3750763034362895579 -3750763034362895579\n", 0)
+    run_case(["hexenc"], "", "[]\n", 0)
+    run_case(["b64enc"], "", "[]\n", 0)
+    run_case(["b64uenc"], "", "[]\n", 0)
+    run_case(["hexdec"], "", "[]\n", 0)
+    run_case(["hexdec"], "", "[]\n", 0)
+    run_case(["b64dec"], "", "[]\n", 0)
+    run_case(["b64udec"], "", "[]\n", 0)
+    run_case(["sha256"], "a", "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\n", 0)
+    run_case(["sha1"], "a", "86f7e437faa5a7fce15d1ddcb9eaeaea377667b8\n", 0)
+    run_case(["crc32"], "a", "3904355907\n", 0)
+    run_case(["fnv"], "a", "84696446 3826002220 -5808590958014384194 -5808556873153909620\n", 0)
+    run_case(["hexenc"], "a", "[61]\n", 0)
+    run_case(["b64enc"], "a", "[YQ==]\n", 0)
+    run_case(["b64uenc"], "a", "[YQ==]\n", 0)
+    run_case(["hexdec"], "61", "[a]\n", 0)
+    run_case(["hexdec"], "61", "[a]\n", 0)
+    run_case(["b64dec"], "YQ==", "[a]\n", 0)
+    run_case(["b64udec"], "YQ==", "[a]\n", 0)
+    run_case(["sha256"], "abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n", 0)
+    run_case(["sha1"], "abc", "a9993e364706816aba3e25717850c26c9cd0d89d\n", 0)
+    run_case(["crc32"], "abc", "891568578\n", 0)
+    run_case(["fnv"], "abc", "1134309195 440920331 -2820157060406071861 -1792535898324117685\n", 0)
+    run_case(["hexenc"], "abc", "[616263]\n", 0)
+    run_case(["b64enc"], "abc", "[YWJj]\n", 0)
+    run_case(["b64uenc"], "abc", "[YWJj]\n", 0)
+    run_case(["hexdec"], "616263", "[abc]\n", 0)
+    run_case(["hexdec"], "616263", "[abc]\n", 0)
+    run_case(["b64dec"], "YWJj", "[abc]\n", 0)
+    run_case(["b64udec"], "YWJj", "[abc]\n", 0)
+    run_case(["sha256"], "hello world", "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9\n", 0)
+    run_case(["sha1"], "hello world", "2aae6c35c94fcfb415dbe95f408b9ce91ee846ed\n", 0)
+    run_case(["crc32"], "hello world", "222957957\n", 0)
+    run_case(["fnv"], "hello world", "1418570095 3582672807 9065573210506989167 8618312879776256743\n", 0)
+    run_case(["hexenc"], "hello world", "[68656c6c6f20776f726c64]\n", 0)
+    run_case(["b64enc"], "hello world", "[aGVsbG8gd29ybGQ=]\n", 0)
+    run_case(["b64uenc"], "hello world", "[aGVsbG8gd29ybGQ=]\n", 0)
+    run_case(["hexdec"], "68656c6c6f20776f726c64", "[hello world]\n", 0)
+    run_case(["hexdec"], "68656C6C6F20776F726C64", "[hello world]\n", 0)
+    run_case(["b64dec"], "aGVsbG8gd29ybGQ=", "[hello world]\n", 0)
+    run_case(["b64udec"], "aGVsbG8gd29ybGQ=", "[hello world]\n", 0)
+    run_case(["sha256"], "The quick brown fox jumps over the lazy dog", "d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592\n", 0)
+    run_case(["sha1"], "The quick brown fox jumps over the lazy dog", "2fd4e1c67a2d28fced849ee1bb76e7391b93eb12\n", 0)
+    run_case(["crc32"], "The quick brown fox jumps over the lazy dog", "1095738169\n", 0)
+    run_case(["fnv"], "The quick brown fox jumps over the lazy dog", "3922226286 76545936 -6290698473031107890 -866459186506731248\n", 0)
+    run_case(["hexenc"], "The quick brown fox jumps over the lazy dog", "[54686520717569636b2062726f776e20666f78206a756d7073206f76657220746865206c617a7920646f67]\n", 0)
+    run_case(["b64enc"], "The quick brown fox jumps over the lazy dog", "[VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZw==]\n", 0)
+    run_case(["b64uenc"], "The quick brown fox jumps over the lazy dog", "[VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZw==]\n", 0)
+    run_case(["hexdec"], "54686520717569636b2062726f776e20666f78206a756d7073206f76657220746865206c617a7920646f67", "[The quick brown fox jumps over the lazy dog]\n", 0)
+    run_case(["hexdec"], "54686520717569636B2062726F776E20666F78206A756D7073206F76657220746865206C617A7920646F67", "[The quick brown fox jumps over the lazy dog]\n", 0)
+    run_case(["b64dec"], "VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZw==", "[The quick brown fox jumps over the lazy dog]\n", 0)
+    run_case(["b64udec"], "VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZw==", "[The quick brown fox jumps over the lazy dog]\n", 0)
+    run_case(["sha256"], "h" + chr(195) + chr(169) + "llo w" + chr(195) + chr(182) + "rld", "a1003f7d04a4115711d0b48a2eaf1359ce565d2d2a6fd65098dfcffadeeef59f\n", 0)
+    run_case(["sha1"], "h" + chr(195) + chr(169) + "llo w" + chr(195) + chr(182) + "rld", "24e9f5c07847ff8a2a9fa77456655792f5bc7f9f\n", 0)
+    run_case(["crc32"], "h" + chr(195) + chr(169) + "llo w" + chr(195) + chr(182) + "rld", "354246585\n", 0)
+    run_case(["fnv"], "h" + chr(195) + chr(169) + "llo w" + chr(195) + chr(182) + "rld", "1600490520 3558752674 -734044009628174472 1261653000850579490\n", 0)
+    run_case(["hexenc"], "h" + chr(195) + chr(169) + "llo w" + chr(195) + chr(182) + "rld", "[68c3a96c6c6f2077c3b6726c64]\n", 0)
+    run_case(["b64enc"], "h" + chr(195) + chr(169) + "llo w" + chr(195) + chr(182) + "rld", "[aMOpbGxvIHfDtnJsZA==]\n", 0)
+    run_case(["b64uenc"], "h" + chr(195) + chr(169) + "llo w" + chr(195) + chr(182) + "rld", "[aMOpbGxvIHfDtnJsZA==]\n", 0)
+    run_case(["hexdec"], "68c3a96c6c6f2077c3b6726c64", "[h" + chr(195) + chr(169) + "llo w" + chr(195) + chr(182) + "rld]\n", 0)
+    run_case(["hexdec"], "68C3A96C6C6F2077C3B6726C64", "[h" + chr(195) + chr(169) + "llo w" + chr(195) + chr(182) + "rld]\n", 0)
+    run_case(["b64dec"], "aMOpbGxvIHfDtnJsZA==", "[h" + chr(195) + chr(169) + "llo w" + chr(195) + chr(182) + "rld]\n", 0)
+    run_case(["b64udec"], "aMOpbGxvIHfDtnJsZA==", "[h" + chr(195) + chr(169) + "llo w" + chr(195) + chr(182) + "rld]\n", 0)
+    run_case(["sha256"], (range_bytes(1, 100) +
+        range_bytes(101, 200) +
+        range_bytes(201, 255)), "929351ec9c272028c6c70f92a33c69059639c1ef81d7baea0650552d39730266\n", 0)
+    run_case(["sha1"], (range_bytes(1, 100) +
+        range_bytes(101, 200) +
+        range_bytes(201, 255)), "8760d3807fb0c8ce8fd426f4cf72632edf8789f6\n", 0)
+    run_case(["crc32"], (range_bytes(1, 100) +
+        range_bytes(101, 200) +
+        range_bytes(201, 255)), "3491110791\n", 0)
+    run_case(["fnv"], (range_bytes(1, 100) +
+        range_bytes(101, 200) +
+        range_bytes(201, 255)), "471995207 1713560135 5317636961150471367 -8817185972442097721\n", 0)
+    run_case(["hexenc"], (range_bytes(1, 100) +
+        range_bytes(101, 200) +
+        range_bytes(201, 255)), ("[0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30313" +
+        "2333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636" +
+        "465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f9091929394959" +
+        "69798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c" +
+        "8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9f" +
+        "afbfcfdfeff]\n"), 0)
+    run_case(["b64enc"], (range_bytes(1, 100) +
+        range_bytes(101, 200) +
+        range_bytes(201, 255)), ("[AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QEFCQ0RFRkdISUp" +
+        "LTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+f4CBgoOEhYaHiImKi4yNjo+QkZKTlJW" +
+        "Wl5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr/AwcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3+D" +
+        "h4uPk5ebn6Onq6+zt7u/w8fLz9PX29/j5+vv8/f7/]\n"), 0)
+    run_case(["b64uenc"], (range_bytes(1, 100) +
+        range_bytes(101, 200) +
+        range_bytes(201, 255)), ("[AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRkdISUp" +
+        "LTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo-QkZKTlJW" +
+        "Wl5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr_AwcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-D" +
+        "h4uPk5ebn6Onq6-zt7u_w8fLz9PX29_j5-vv8_f7_]\n"), 0)
+    run_case(["hexdec"], ("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132" +
+        "333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f6061626364" +
+        "65666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f90919293949596" +
+        "9798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8" +
+        "c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa" +
+        "fbfcfdfeff"), ("[" + range_bytes(1, 99) +
+        range_bytes(100, 199) +
+        range_bytes(200, 255) + "]\n"), 0)
+    run_case(["hexdec"], ("0102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132" +
+        "333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F6061626364" +
+        "65666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F90919293949596" +
+        "9798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7C8" +
+        "C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDFE0E1E2E3E4E5E6E7E8E9EAEBECEDEEEFF0F1F2F3F4F5F6F7F8F9FA" +
+        "FBFCFDFEFF"), ("[" + range_bytes(1, 99) +
+        range_bytes(100, 199) +
+        range_bytes(200, 255) + "]\n"), 0)
+    run_case(["b64dec"], ("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QEFCQ0RFRkdISUpL" +
+        "TE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+f4CBgoOEhYaHiImKi4yNjo+QkZKTlJWW" +
+        "l5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr/AwcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3+Dh" +
+        "4uPk5ebn6Onq6+zt7u/w8fLz9PX29/j5+vv8/f7/"), ("[" + range_bytes(1, 99) +
+        range_bytes(100, 199) +
+        range_bytes(200, 255) + "]\n"), 0)
+    run_case(["b64udec"], ("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRkdISUpL" +
+        "TE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo-QkZKTlJWW" +
+        "l5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr_AwcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-Dh" +
+        "4uPk5ebn6Onq6-zt7u_w8fLz9PX29_j5-vv8_f7_"), ("[" + range_bytes(1, 99) +
+        range_bytes(100, 199) +
+        range_bytes(200, 255) + "]\n"), 0)
+    run_case(["sha256"], chr(255) + chr(128) + chr(1) + chr(127), "beb0a3e74ce3fa9f4b2a1589aa306992720276e17013490867d1e5712f74e9df\n", 0)
+    run_case(["sha1"], chr(255) + chr(128) + chr(1) + chr(127), "a97a3719d9642a6ea553c5a287939d2e7bd37ece\n", 0)
+    run_case(["crc32"], chr(255) + chr(128) + chr(1) + chr(127), "3352665985\n", 0)
+}
+
+fn cases1() {
+    run_case(["fnv"], chr(255) + chr(128) + chr(1) + chr(127), "3074813388 3119278378 -2853678543388759828 -4746271296746265686\n", 0)
+    run_case(["hexenc"], chr(255) + chr(128) + chr(1) + chr(127), "[ff80017f]\n", 0)
+    run_case(["b64enc"], chr(255) + chr(128) + chr(1) + chr(127), "[/4ABfw==]\n", 0)
+    run_case(["b64uenc"], chr(255) + chr(128) + chr(1) + chr(127), "[_4ABfw==]\n", 0)
+    run_case(["hexdec"], "ff80017f", "[" + chr(255) + chr(128) + chr(1) + chr(127) + "]\n", 0)
+    run_case(["hexdec"], "FF80017F", "[" + chr(255) + chr(128) + chr(1) + chr(127) + "]\n", 0)
+    run_case(["b64dec"], "/4ABfw==", "[" + chr(255) + chr(128) + chr(1) + chr(127) + "]\n", 0)
+    run_case(["b64udec"], "_4ABfw==", "[" + chr(255) + chr(128) + chr(1) + chr(127) + "]\n", 0)
+    run_case(["sha256"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "a3f01b6939256127582ac8ae9fb47a382a244680806a3f613a118851c1ca1d47\n", 0)
+    run_case(["sha1"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "b05d71c64979cb95fa74a33cdb31a40d258ae02e\n", 0)
+    run_case(["crc32"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "3670368553\n", 0)
+    run_case(["fnv"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "1909780551 2944762043 -3329681837010897657 -1213499614421233029\n", 0)
+    run_case(["hexenc"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ("[616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616" +
+        "161616161]\n"), 0)
+    run_case(["b64enc"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh]\n", 0)
+    run_case(["b64uenc"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh]\n", 0)
+    run_case(["hexdec"], repeat("61", 54), "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["hexdec"], repeat("61", 54), "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["b64dec"], repeat("YWFh", 18), "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["b64udec"], repeat("YWFh", 18), "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["sha256"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318\n", 0)
+    run_case(["sha1"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "c1c8bbdc22796e28c0e15163d20899b65621d65a\n", 0)
+    run_case(["crc32"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "2866799438\n", 0)
+    run_case(["fnv"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "2033598372 690607918 6950553554637101700 -4927262804600782290\n", 0)
+    run_case(["hexenc"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ("[616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616" +
+        "16161616161]\n"), 0)
+    run_case(["b64enc"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ==]\n", 0)
+    run_case(["b64uenc"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ==]\n", 0)
+    run_case(["hexdec"], repeat("61", 55), "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["hexdec"], repeat("61", 55), "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["b64dec"], "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ==", "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["b64udec"], "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ==", "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["sha256"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a\n", 0)
+    run_case(["sha1"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "c2db330f6083854c99d4b5bfb6e8f29f201be699\n", 0)
+    run_case(["crc32"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "2037976375\n", 0)
+    run_case(["fnv"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "1952853837 467530077 6951200542291398189 -7679669296841135043\n", 0)
+    run_case(["hexenc"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ("[616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616" +
+        "1616161616161]\n"), 0)
+    run_case(["b64enc"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=]\n", 0)
+    run_case(["b64uenc"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=]\n", 0)
+    run_case(["hexdec"], repeat("61", 56), "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["hexdec"], repeat("61", 56), "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["b64dec"], "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=", "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["b64udec"], "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=", "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["sha256"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "f13b2d724659eb3bf47f2dd6af1accc87b81f09f59f2b75e5c0bed6589dfe8c6\n", 0)
+    run_case(["sha1"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "f08f24908d682555111be7ff6f004e78283d989a\n", 0)
+    run_case(["crc32"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "1349739073\n", 0)
+    run_case(["fnv"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "2312926806 442679668 -5525027330035018218 3927583597085925460\n", 0)
+    run_case(["hexenc"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ("[616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616" +
+        "161616161616161]\n"), 0)
+    run_case(["b64enc"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh]\n", 0)
+    run_case(["b64uenc"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh]\n", 0)
+    run_case(["hexdec"], repeat("61", 57), "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["hexdec"], repeat("61", 57), "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["b64dec"], repeat("YWFh", 19), "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["b64udec"], repeat("YWFh", 19), "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["sha256"], repeat("a", 63), "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34\n", 0)
+    run_case(["sha1"], repeat("a", 63), "03f09f5b158a7a8cdad920bddc29b81c18a551f5\n", 0)
+    run_case(["crc32"], repeat("a", 63), "1747240414\n", 0)
+    run_case(["fnv"], repeat("a", 63), "2374686092 610908646 2074502204152180716 5891236607183196262\n", 0)
+    run_case(["hexenc"], repeat("a", 63), ("[616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616" +
+        "161616161616161616161616161]\n"), 0)
+    run_case(["b64enc"], repeat("a", 63), "[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh]\n", 0)
+    run_case(["b64uenc"], repeat("a", 63), "[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh]\n", 0)
+    run_case(["hexdec"], repeat("61", 63), "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["hexdec"], repeat("61", 63), "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["b64dec"], repeat("YWFh", 21), "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["b64udec"], repeat("YWFh", 21), "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["sha256"], repeat("a", 64), "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb\n", 0)
+    run_case(["sha1"], repeat("a", 64), "0098ba824b5c16427bd7a1122a5a442a25ec644d\n", 0)
+    run_case(["crc32"], repeat("a", 64), "2310301013\n", 0)
+    run_case(["fnv"], repeat("a", 64), "1569598213 3647934341 3233246014054936165 -2665998720392315931\n", 0)
+    run_case(["hexenc"], repeat("a", 64), ("[616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616" +
+        "16161616161616161616161616161]\n"), 0)
+    run_case(["b64enc"], repeat("a", 64), "[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ==]\n", 0)
+    run_case(["b64uenc"], repeat("a", 64), "[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ==]\n", 0)
+    run_case(["hexdec"], repeat("61", 64), "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["hexdec"], repeat("61", 64), "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["b64dec"], "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ==", "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["b64udec"], "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ==", "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["sha256"], repeat("a", 65), "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0\n", 0)
+    run_case(["sha1"], repeat("a", 65), "11655326c708d70319be2610e8a57d9a5b959d3b\n", 0)
+    run_case(["crc32"], repeat("a", 65), "4081037149\n", 0)
+    run_case(["fnv"], repeat("a", 65), "1271773374 769000428 8053347519432873470 -9185116004920286900\n", 0)
+    run_case(["hexenc"], repeat("a", 65), ("[616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616" +
+        "1616161616161616161616161616161]\n"), 0)
+    run_case(["b64enc"], repeat("a", 65), "[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=]\n", 0)
+}
+
+fn cases2() {
+    run_case(["b64uenc"], repeat("a", 65), "[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=]\n", 0)
+    run_case(["hexdec"], repeat("61", 65), "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["hexdec"], repeat("61", 65), "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["b64dec"], "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=", "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["b64udec"], "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=", "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n", 0)
+    run_case(["sha256"], repeat("a", 119), "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb\n", 0)
+    run_case(["sha1"], repeat("a", 119), "ee971065aaa017e0632a8ca6c77bb3bf8b1dfc56\n", 0)
+    run_case(["crc32"], repeat("a", 119), "1095035822\n", 0)
+    run_case(["fnv"], repeat("a", 119), "217756132 3052600814 -4877314614717457212 8335883794080133870\n", 0)
+    run_case(["hexenc"], repeat("a", 119), ("[616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616" +
+        repeat("16", 50) +
+        "161616161616161616161616161616161616161]\n"), 0)
+    run_case(["b64enc"], repeat("a", 119), ("[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF" +
+        "hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=]\n"), 0)
+    run_case(["b64uenc"], repeat("a", 119), ("[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF" +
+        "hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=]\n"), 0)
+    run_case(["hexdec"], repeat("61", 119), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "aaaaaaaaaaaaaaaaaaaa]\n"), 0)
+    run_case(["hexdec"], repeat("61", 119), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "aaaaaaaaaaaaaaaaaaaa]\n"), 0)
+    run_case(["b64dec"], (repeat("YWFh", 25) +
+        "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE="), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "aaaaaaaaaaaaaaaaaaaa]\n"), 0)
+    run_case(["b64udec"], (repeat("YWFh", 25) +
+        "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE="), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "aaaaaaaaaaaaaaaaaaaa]\n"), 0)
+    run_case(["sha256"], repeat("a", 120), "2f3d335432c70b580af0e8e1b3674a7c020d683aa5f73aaaedfdc55af904c21c\n", 0)
+    run_case(["sha1"], repeat("a", 120), "f34c1488385346a55709ba056ddd08280dd4c6d6\n", 0)
+    run_case(["crc32"], repeat("a", 120), "3650647111\n", 0)
+    run_case(["fnv"], repeat("a", 120), "1386613133 4236584989 -1275012836908981907 -6389706040638166787\n", 0)
+    run_case(["hexenc"], repeat("a", 120), ("[616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616" +
+        repeat("16", 50) +
+        "16161616161616161616161616161616161616161]\n"), 0)
+    run_case(["b64enc"], repeat("a", 120), ("[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF" +
+        "hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh]\n"), 0)
+    run_case(["b64uenc"], repeat("a", 120), ("[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF" +
+        "hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh]\n"), 0)
+    run_case(["hexdec"], repeat("61", 120), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "aaaaaaaaaaaaaaaaaaaaa]\n"), 0)
+    run_case(["hexdec"], repeat("61", 120), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "aaaaaaaaaaaaaaaaaaaaa]\n"), 0)
+    run_case(["b64dec"], repeat("YWFh", 40), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "aaaaaaaaaaaaaaaaaaaaa]\n"), 0)
+    run_case(["b64udec"], repeat("YWFh", 40), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "aaaaaaaaaaaaaaaaaaaaa]\n"), 0)
+    run_case(["sha256"], repeat("a", 127), "c57e9278af78fa3cab38667bef4ce29d783787a2f731d4e12200270f0c32320a\n", 0)
+    run_case(["sha1"], repeat("a", 127), "89d95fa32ed44a7c610b7ee38517ddf57e0bb975\n", 0)
+    run_case(["crc32"], repeat("a", 127), "4039032470\n", 0)
+    run_case(["fnv"], repeat("a", 127), "4191436 2811444646 6903174223088201772 3499279425366877990\n", 0)
+    run_case(["hexenc"], repeat("a", 127), ("[616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616" +
+        repeat("16", 50) +
+        "1616161616161616161616161616161616161616161616161616161]\n"), 0)
+    run_case(["b64enc"], repeat("a", 127), ("[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF" +
+        "hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ==]\n"), 0)
+    run_case(["b64uenc"], repeat("a", 127), ("[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF" +
+        "hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ==]\n"), 0)
+    run_case(["hexdec"], repeat("61", 127), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n"), 0)
+    run_case(["hexdec"], repeat("61", 127), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n"), 0)
+    run_case(["b64dec"], (repeat("YWFh", 25) +
+        "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ=="), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n"), 0)
+    run_case(["b64udec"], (repeat("YWFh", 25) +
+        "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ=="), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n"), 0)
+    run_case(["sha256"], repeat("a", 128), "6836cf13bac400e9105071cd6af47084dfacad4e5e302c94bfed24e013afb73e\n", 0)
+    run_case(["sha1"], repeat("a", 128), "ad5b3fdbcb526778c2839d2f151ea753995e26a0\n", 0)
+    run_case(["crc32"], repeat("a", 128), "4046141068\n", 0)
+    run_case(["fnv"], repeat("a", 128), "816733509 2479505477 -7527817495791805787 6340014246628720037\n", 0)
+    run_case(["hexenc"], repeat("a", 128), ("[616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616" +
+        repeat("16", 50) +
+        "161616161616161616161616161616161616161616161616161616161]\n"), 0)
+    run_case(["b64enc"], repeat("a", 128), ("[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF" +
+        "hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=]\n"), 0)
+    run_case(["b64uenc"], repeat("a", 128), ("[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF" +
+        "hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=]\n"), 0)
+    run_case(["hexdec"], repeat("61", 128), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n"), 0)
+    run_case(["hexdec"], repeat("61", 128), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n"), 0)
+    run_case(["b64dec"], (repeat("YWFh", 25) +
+        "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE="), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n"), 0)
+    run_case(["b64udec"], (repeat("YWFh", 25) +
+        "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE="), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n"), 0)
+    run_case(["sha256"], repeat("a", 129), "c12cb024a2e5551cca0e08fce8f1c5e314555cc3fef6329ee994a3db752166ae\n", 0)
+    run_case(["sha1"], repeat("a", 129), "d96debf1bdcbc896e6c134ea76e8141f40d78536\n", 0)
+    run_case(["crc32"], repeat("a", 129), "206068350\n", 0)
+    run_case(["fnv"], repeat("a", 129), "3883717630 3412261036 -2908125601051933122 -5034788630447672308\n", 0)
+    run_case(["hexenc"], repeat("a", 129), ("[616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616" +
+        repeat("16", 50) +
+        "16161616161616161616161616161616161616161616161616161616161]\n"), 0)
+    run_case(["b64enc"], repeat("a", 129), ("[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF" +
+        "hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh]\n"), 0)
+    run_case(["b64uenc"], repeat("a", 129), ("[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF" +
+        "hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh]\n"), 0)
+    run_case(["hexdec"], repeat("61", 129), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n"), 0)
+    run_case(["hexdec"], repeat("61", 129), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n"), 0)
+    run_case(["b64dec"], repeat("YWFh", 43), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n"), 0)
+    run_case(["b64udec"], repeat("YWFh", 43), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n"), 0)
+    run_case(["sha256"], repeat("a", 1000), "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3\n", 0)
+    run_case(["sha1"], repeat("a", 1000), "291e9a6c66994949b57ba5e650361e98fc36b1ba\n", 0)
+    run_case(["crc32"], repeat("a", 1000), "2587417091\n", 0)
+    run_case(["fnv"], repeat("a", 1000), "3500850333 500786573 -2330012019438384771 4360425977657714541\n", 0)
+    run_case(["hexenc"], repeat("a", 1000), ("[616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616" +
+        repeat("16", 50) +
+        repeat("16", 50) +
+        repeat("16", 50) +
+        repeat("16", 50) +
+        repeat("16", 50) +
+        repeat("16", 50) +
+        repeat("16", 50) +
+        repeat("16", 50) +
+        repeat("16", 50) +
+        repeat("16", 50) +
+        repeat("16", 50) +
+        repeat("16", 50) +
+        repeat("16", 50) +
+        repeat("16", 50) +
+        repeat("16", 50) +
+        repeat("16", 50) +
+        repeat("16", 50) +
+        repeat("16", 50) +
+        repeat("16", 50) +
+        "1]\n"), 0)
+    run_case(["b64enc"], repeat("a", 1000), ("[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF" +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        "hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ==]\n"), 0)
+    run_case(["b64uenc"], repeat("a", 1000), ("[YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF" +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        repeat("hYWF", 25) +
+        "hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ==]\n"), 0)
+    run_case(["hexdec"], repeat("61", 1000), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        "a]\n"), 0)
+    run_case(["hexdec"], repeat("61", 1000), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        "a]\n"), 0)
+    run_case(["b64dec"], (repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ=="), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        "a]\n"), 0)
+    run_case(["b64udec"], (repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        repeat("YWFh", 25) +
+        "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ=="), ("[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        repeat("a", 100) +
+        "a]\n"), 0)
+    run_case(["b64enc"], "", "[]\n", 0)
+    run_case(["b64dec"], "", "[]\n", 0)
+    run_case(["b64enc"], "f", "[Zg==]\n", 0)
+    run_case(["b64dec"], "Zg==", "[f]\n", 0)
+    run_case(["b64enc"], "fo", "[Zm8=]\n", 0)
+    run_case(["b64dec"], "Zm8=", "[fo]\n", 0)
+    run_case(["b64enc"], "foo", "[Zm9v]\n", 0)
+    run_case(["b64dec"], "Zm9v", "[foo]\n", 0)
+    run_case(["b64enc"], "foob", "[Zm9vYg==]\n", 0)
+}
+
+fn cases3() {
+    run_case(["b64dec"], "Zm9vYg==", "[foob]\n", 0)
+    run_case(["b64enc"], "fooba", "[Zm9vYmE=]\n", 0)
+    run_case(["b64dec"], "Zm9vYmE=", "[fooba]\n", 0)
+    run_case(["b64enc"], "foobar", "[Zm9vYmFy]\n", 0)
+    run_case(["b64dec"], "Zm9vYmFy", "[foobar]\n", 0)
+    run_case(["hexdec"], "0", "", 1)
+    run_case(["hexdec"], "zz", "", 1)
+    run_case(["hexdec"], "0x41", "", 1)
+    run_case(["hexdec"], "41 ", "", 1)
+    run_case(["hexdec"], "00", "", 1)
+    run_case(["hexdec"], "4100", "", 1)
+    run_case(["b64dec"], "Zg", "", 1)
+    run_case(["b64dec"], "Zg===", "", 1)
+    run_case(["b64dec"], "====", "", 1)
+    run_case(["b64dec"], "Zg==Zg==", "", 1)
+    run_case(["b64dec"], "Zh==", "", 1)
+    run_case(["b64dec"], "Zm9=", "", 1)
+    run_case(["b64dec"], "Zm 9v", "", 1)
+    run_case(["b64dec"], "Zm9-", "", 1)
+    run_case(["b64dec"], "AA==", "", 1)
+    run_case(["b64dec"], "AAA=", "", 1)
+    run_case(["b64udec"], "+/8=", "", 1)
+    run_case(["b64udec"], "Zg", "", 1)
+    run_case(["b64udec"], "Zh==", "", 1)
+}
+
+fn main() {
+    if arg_count() != 3 {
+        eprint("usage: hashoracle DRIVER SCRATCH-DIR")
+        exit(2)
+    }
+    driver = arg(1)
+    scratch = arg(2)
+    cases0()
+    cases1()
+    cases2()
+    cases3()
+    print("hash differential: " + str(total) +
+        " cases, " + str(fails) + " failures")
+    if fails != 0 {
+        exit(1)
+    }
+}

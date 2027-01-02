@@ -1,16 +1,18 @@
 // Platform-real suite, written in Ache and
 // authoritative: host detection, target selection,
-// probe generation and probe execution.
-// tests/platform-real.sh is only a thin launcher that
-// builds this file for the host and runs it; every
-// check lives here. Structural validation in run.sh
+// probe generation and probe execution. There is no
+// shell launcher: build this file for the host with
+// the unified compiler and run the result (exact
+// commands in docs/build.md); every check lives here.
+// Structural validation in run.sh
 // cannot prove loader acceptance: a PE the Windows
 // loader rejects, a Mach-O dyld refuses, or an ELF
 // whose syscalls differ on real arm64 hardware all
 // pass format parsing. This suite closes that gap on
 // a machine that actually is the target: run it on a
-// Mac (Darwin arm64) or on Windows (MSYS2/Git Bash,
-// x86_64) and it builds probe programs with the
+// Mac (Darwin arm64), on Windows (MSYS2/Git Bash,
+// x86_64) or on Linux arm64 and it builds probe
+// programs with the
 // unified compiler, runs the produced binaries, and
 // checks stdout, stderr and exit codes exactly.
 //
@@ -30,14 +32,19 @@
 // silently skip the check it was asked to run. When
 // no requested target matches and no usable compiler
 // is present the suite reports SKIP and exits 0
-// without a PASS line, as the shell original did.
+// without a PASS line; when cross-builds run but no
+// target matches, the execution lines stay SKIP and
+// only the probe-build and checks lines pass.
 //
-// Residuals, stated plainly: this file cannot build
-// for linux-arm64, whose driver dispatches none of
-// the host builtins (read_file is the first failure),
-// so real Linux arm64 execution is not covered until
-// that dispatch lands; the launcher fails loudly on
-// such a host instead of skipping. The Windows driver
+// Residuals, stated plainly: this file builds for
+// linux-arm64 (the driver dispatches arg/arg_count,
+// env_get/env_has, read_file/write_file,
+// is_file/file_size and proc_run), but running it on
+// a Linux arm64 host still needs a unified compiler
+// binary for that host, and the subset driver cannot
+// yet compile the unified source, so real Linux
+// arm64 execution is not covered; qemu-aarch64 user
+// mode is not real hardware. The Windows driver
 // dispatches env_get, arg/arg_count,
 // read_file/write_file, is_file/file_size and
 // proc_run, and this file avoids the host builtins it
@@ -51,13 +58,16 @@
 //
 // Usage: platform-real [compiler] [scratch] [target ...]
 //   compiler is a unified ache build --target binary
-//   (or $ACHE_BUILD_BIN); scratch defaults to a fixed
-//   directory under $TMPDIR, $TEMP or /tmp, created
-//   with mkdir -p through proc_run, and must be a
-//   POSIX path on Windows. The pinned stage0 is a
-//   Linux x86-64 binary and cannot run on the hosts
+//   (or $ACHE_BUILD_BIN; a relative path is pinned
+//   against the caller's cwd); scratch defaults to a
+//   fixed directory under $TMPDIR, $TEMP or /tmp,
+//   created with mkdir -p through proc_run, and must
+//   be a POSIX path on Windows. The pinned stage0 is
+//   a Linux x86-64 binary and cannot run on the hosts
 //   this suite targets, so build the compiler
-//   elsewhere, copy it over, and set ACHE_BUILD_BIN.
+//   elsewhere, copy it over, and set ACHE_BUILD_BIN,
+//   then build and run this file for the host target
+//   (docs/build.md has the exact commands).
 
 let mut compiler = ""
 let mut scratch = ""
@@ -133,7 +143,7 @@ fn known_target(t: string) -> bool {
     return t == "linux-arm64"
 }
 
-// Probe sources mirror platform-real.sh: the generic
+// Probe sources: the generic
 // probes stay inside the smallest target subset, the
 // aggregate and large-frame probes are per-target.
 fn write_probes() {
@@ -371,10 +381,22 @@ fn write_probes() {
 fn write_wide_probe(name: string, before: bool) {
     let mut src = "fn wide(n: int) -> int {\n" +
         "    if n == 999999 {\n"
+    // Build in blocks: appending line by line to the
+    // full source leaks every intermediate string into
+    // the subset targets' fixed 16 MiB arena (about
+    // 40 MiB of intermediates for 2048 lines) and the
+    // runner itself traps out of memory before any
+    // probe runs. A 64-line block keeps the leaked
+    // intermediates near a megabyte per probe.
+    let mut block = ""
     let mut i = 0
     while i < 2048 {
-        src += "        let a" + str(i) + " = 0\n"
+        block += "        let a" + str(i) + " = 0\n"
         i += 1
+        if i % 64 == 0 {
+            src += block
+            block = ""
+        }
     }
     src += "    }\n    let marker = 12345\n" +
         "    print(marker)\n    return 7\n}\n" +
@@ -435,8 +457,8 @@ fn check_probe_builds(target: string) {
 
 // Execute one built probe on this host through
 // proc_run, checking the exit code and both streams
-// byte-exactly against the platform-real.sh
-// expectations. The binary path contains a slash, so
+// byte-exactly against the expectations below. The
+// binary path contains a slash, so
 // proc_run execs it directly with no PATH search.
 fn check_probe_run(target: string, probe: string,
     want_rc: int, want_out: string, want_err: string) {
@@ -569,8 +591,7 @@ fn check_mac_proc(target: string) {
 // signature must verify on the real machine.
 // Gatekeeper acceptance of a downloaded, quarantined
 // copy is a distribution property and is deliberately
-// not claimed here. A missing codesign (127) fails,
-// exactly as in the shell original.
+// not claimed here. A missing codesign (127) fails.
 fn check_codesign(target: string) {
     let bin = scratch + "/probe-" + target
     let rc = proc_run(["codesign", "--verify",
@@ -609,7 +630,7 @@ fn check_win_proc(target: string) {
 
 // The Windows arg round trip: the parent reads its
 // own argv, then launches the child (named relative
-// to the scratch cwd, as in the shell original) with
+// to the scratch cwd) with
 // arguments that must come back byte-identical -- a
 // space, an empty argument, an embedded quote,
 // backslashes before a quote and trailing, and a tab.
@@ -680,6 +701,12 @@ fn check_probe_runs(target: string) {
 }
 
 fn main() {
+    // There is no sanitizer leg without the C seed;
+    // requiring one is a failure, never a silent skip.
+    if env_get("ACHE_REQUIRE_SANITIZE") != "" {
+        fail("FAIL sanitizer required but C seed " +
+            "sources are gone")
+    }
     let mut targets = ["macos-arm64", "windows-x86_64",
         "linux-arm64"]
     let mut explicit = false
@@ -701,12 +728,30 @@ fn main() {
     if compiler == "" {
         compiler = env_get("ACHE_BUILD_BIN")
     }
+    // Pin a relative compiler against the caller's
+    // cwd, so probe builds resolve it the same way
+    // regardless of the cwd they run in. A bare name
+    // that is not a file here stays bare and fails the
+    // compiler check below, never a silent skip.
+    if compiler != "" && !starts_with(compiler, "/") {
+        let colon = split(compiler, ":")
+        let drive = len(colon) > 1 && len(colon[0]) == 1
+        if !drive && (len(split(compiler, "/")) > 1 ||
+            is_file(compiler)) {
+            let pwd = env_get("PWD")
+            if pwd != "" {
+                compiler = pwd + "/" + compiler
+            }
+        }
+    }
     if scratch == "" {
         let mut base = env_get("TMPDIR")
         if base == "" {
             base = env_get("TEMP")
         }
-        if len(split(base, "\\")) > 1 {
+        let colon = split(base, ":")
+        if len(split(base, "\\")) > 1 ||
+            (len(colon) > 1 && len(colon[0]) == 1) {
             fail("FAIL TMPDIR is not a POSIX path: " +
                 base)
         }
@@ -766,8 +811,8 @@ fn main() {
     // the compiler is a unified build --target binary,
     // not the seed. When nothing will execute and no
     // usable compiler is present, report SKIP and exit
-    // 0 with no PASS line, as the shell original did;
-    // a matching target with no compiler is a failure,
+    // 0 with no PASS line; a matching target with no
+    // compiler is a failure,
     // never a skip.
     let mut compiler_ok = compiler != "" &&
         is_file(compiler)

@@ -1,0 +1,222 @@
+// Oracle for the std/csv.ache differential, written in
+// Ache: run the csv driver (std/csv.ache plus the small
+// stdin main in tests/run.sh) once per case and compare
+// exit code, stdout and stderr exactly. This replaces the
+// python3 heredoc that used to diff the driver against the
+// csv module live.
+//
+// The expectations below are pinned vectors frozen at
+// port time from that Python oracle: valid inputs pin the
+// exact bytes Python's csv.writer (QUOTE_MINIMAL, CRLF)
+// produced for the parsed rows, and the documented
+// divergences (inputs Python's reader accepts and Ache
+// rejects) and the invalid-input byte offsets stay pinned
+// as the heredoc had them. The oracle never calls std/csv
+// itself, so it cannot agree with the library by
+// construction; a behavior change in the library fails
+// here until the pin is updated on purpose.
+//
+// Usage: csvoracle DRIVER SCRATCH-DIR
+// Prints "csv differential: N cases, M failures" and
+// exits 1 when M is nonzero. Usage errors exit 2.
+// proc_run postdates the stage0 seed, so run.sh builds
+// this with the unified compiler, like tests/run.ache.
+
+let mut driver = ""
+let mut scratch = ""
+let mut total = 0
+let mut fails = 0
+let mut last_rc = 0
+let mut last_err = ""
+
+fn vis(s: string) -> string {
+    let mut out = replace(s, "\n", "\\n")
+    out = replace(out, "\r", "\\r")
+    out = replace(out, "\t", "\\t")
+    if len(out) > 160 {
+        out = slice(out, 0, 160) + "...(" + str(len(s)) +
+            " bytes)"
+    }
+    return out
+}
+
+fn run_driver(input: string) -> string {
+    let in_path = scratch + "/csvoracle.in"
+    remove_file(in_path)
+    if !write_file(in_path, input) {
+        print("FAIL csv cannot write " + in_path)
+        exit(1)
+    }
+    last_rc = proc_run([driver], in_path,
+        scratch + "/csvoracle.out",
+        scratch + "/csvoracle.err", "", [], 30000, 0)
+    last_err = read_file(scratch + "/csvoracle.err")
+    return read_file(scratch + "/csvoracle.out")
+}
+
+fn fail(kind: string, input: string, want: string,
+    got: string) {
+    fails += 1
+    print("FAIL csv " + kind + " [" + vis(input) +
+        "] rc=" + str(last_rc) + " want [" + vis(want) +
+        "] got [" + vis(got) + "] err [" + vis(last_err) +
+        "]")
+}
+
+// Valid input: the driver prints stringify(parse(input))
+// plus print's newline, and feeding that output back in
+// must reproduce it exactly (idempotence), as the old
+// heredoc checked. want is the pinned Python value,
+// without the trailing newline.
+fn valid(input: string, want: string) {
+    total += 1
+    let got = run_driver(input)
+    if last_rc != 0 || len(last_err) != 0 ||
+        got != want + "\n" {
+        fail("valid", input, want + "\n", got)
+        return
+    }
+    let again = run_driver(want)
+    if last_rc != 0 || len(last_err) != 0 ||
+        again != want + "\n" {
+        fail("not idempotent", want, want + "\n", again)
+    }
+}
+
+// Rejected input: only the "ERR <offset> " prefix is
+// pinned, exactly as the heredoc pinned it; the message
+// text after it is the library's own wording.
+fn reject(input: string, offset: int) {
+    total += 1
+    let got = run_driver(input)
+    let want = "ERR " + str(offset) + " "
+    if last_rc != 0 || len(last_err) != 0 ||
+        !starts_with(got, want) {
+        fail("reject", input, want, got)
+    }
+}
+
+// Generated corpus shapes, built the same way the
+// heredoc built them in Python.
+fn range_row(n: int) -> string {
+    let mut out = ""
+    let mut i = 0
+    while i < n {
+        if i > 0 {
+            out += ","
+        }
+        out += str(i)
+        i += 1
+    }
+    return out
+}
+
+fn row_lines(n: int, term: string) -> string {
+    let mut out = ""
+    let mut i = 0
+    while i < n {
+        if i > 0 {
+            out += term
+        }
+        out += "r" + str(i) + ",v" + str(i)
+        i += 1
+    }
+    return out
+}
+
+fn main() {
+    if arg_count() != 3 {
+        eprint("usage: csvoracle DRIVER SCRATCH-DIR")
+        exit(2)
+    }
+    driver = arg(1)
+    scratch = arg(2)
+    // Valid inputs: want is Python csv.writer
+    // (QUOTE_MINIMAL, CRLF) over csv.reader(input),
+    // frozen at port time, byte for byte.
+    valid("", "")
+    valid("a", "a\r\n")
+    valid("a,b,c", "a,b,c\r\n")
+    valid("a,b\nc,d\n", "a,b\r\nc,d\r\n")
+    valid("a,b\r\nc,d\r\n", "a,b\r\nc,d\r\n")
+    valid("a\rb\rc", "a\r\nb\r\nc\r\n")
+    valid("\n", "\r\n")
+    valid("\r\n", "\r\n")
+    valid("\r", "\r\n")
+    valid("\n\n", "\r\n\r\n")
+    valid("\na\n", "\r\na\r\n")
+    valid("a\n\nb\n", "a\r\n\r\nb\r\n")
+    valid("a\n\n", "a\r\n\r\n")
+    valid(",", ",\r\n")
+    valid(",,", ",,\r\n")
+    valid("a,", "a,\r\n")
+    valid(",a", ",a\r\n")
+    valid("a,,c", "a,,c\r\n")
+    valid(",\n,,\n\n,", ",\r\n,,\r\n\r\n,\r\n")
+    valid("\"\"", "\"\"\r\n")
+    valid("\"\"\"\"", "\"\"\"\"\r\n")
+    valid("\"\"\n", "\"\"\r\n")
+    valid("\n\"\"\n", "\r\n\"\"\r\n")
+    valid("\"\",\"\"", ",\r\n")
+    valid("\"a\",\"b\"", "a,b\r\n")
+    valid("\"a,b\",c", "\"a,b\",c\r\n")
+    valid("\"a\"\"b\",c", "\"a\"\"b\",c\r\n")
+    valid("\"a\nb\",c", "\"a\nb\",c\r\n")
+    valid("\"a\r\nb\"", "\"a\r\nb\"\r\n")
+    valid("\"a\rb\"", "\"a\rb\"\r\n")
+    valid("\" a \",\"  \"", " a ,  \r\n")
+    valid("a,\"\",c", "a,,c\r\n")
+    valid("\"1\",\"2\",\"3\"", "1,2,3\r\n")
+    valid("\"x\ny\",\"q\"\"z\",\n\n\"\"\nlast,",
+        "\"x\ny\",\"q\"\"z\",\r\n\r\n\"\"\r\nlast,\r\n")
+    valid(" a , b ", " a , b \r\n")
+    valid("\ta\t,b", "\ta\t,b\r\n")
+    valid(" ", " \r\n")
+    valid("  \n ", "  \r\n \r\n")
+    valid("a;b|c", "a;b|c\r\n")
+    valid("a\\b,c\\,d", "a\\b,c\\,d\r\n")
+    valid("001,002", "001,002\r\n")
+    valid("é,中文,😀", "é,中文,😀\r\n")
+    valid("\"é\",\"ß\"", "é,ß\r\n")
+    valid(repeat("x", 5000),
+        repeat("x", 5000) + "\r\n")
+    valid(range_row(200),
+        range_row(200) + "\r\n")
+    valid(row_lines(100, "\n"),
+        row_lines(100, "\r\n") + "\r\n")
+    valid("\"" + repeat("q\"\"", 199) + "q\"",
+        "\"q" + repeat("\"\"q", 199) + "\"\r\n")
+    valid("a,b\r\n\"x\ny\",\"q\"\"z\",\n\n\"\"\nlast,",
+        "a,b\r\n\"x\ny\",\"q\"\"z\",\r\n\r\n\"\"\r\nlast,\r\n")
+    // Python's reader accepts these (even
+    // strict=True for the bare quotes); Ache
+    // rejects by documented design: pinned offset.
+    reject("a\"b,c", 1)
+    reject("a\"b\"c,d", 1)
+    reject(" \"a\",b", 1)
+    reject("\t\"a\",b", 1)
+    reject("a\"\"b,c", 1)
+    reject("a\\\"b,c", 2)
+    reject("\"a\"x,b", 3)
+    reject("\"a\" ,b", 3)
+    reject("\"a\"\t,b", 3)
+    reject("\"\"a", 2)
+    reject("\"a\" \"b\"", 3)
+    reject("\"a\"\"b\"x", 6)
+    // Invalid inputs, which Python strict=True
+    // also rejects: pinned byte offset.
+    reject("\"a", 2)
+    reject("a,\"b\nc", 6)
+    reject("\"a\"\"", 4)
+    reject("\"\"\"", 3)
+    reject("\"", 1)
+    reject("\",", 2)
+    reject("\"\"\"\"\"", 5)
+    reject("ok,row\n\"bad", 11)
+    reject("\"a\r\nb", 5)
+    print("csv differential: " + str(total) +
+        " cases, " + str(fails) + " failures")
+    if fails != 0 {
+        exit(1)
+    }
+}

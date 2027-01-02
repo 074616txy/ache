@@ -44,7 +44,7 @@
 // The product cannot run on the Linux build host, so this
 // slice is validated structurally here (see tests/run.sh)
 // and executed on real Apple Silicon hardware through
-// tests/platform-real.sh.
+// tests/platform-real.ache.
 
 let mut bytes = []
 let mut code = []
