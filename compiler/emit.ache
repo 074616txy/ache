@@ -8211,6 +8211,11 @@ fn check_expr_inner(idx: int) {
         if in_defer > 0 && ntext[idx] == "?" {
             check_die("? inside defer:", "?")
         }
+        if arena_depth > 0 && ntext[idx] == "?" {
+            // ? returns None/Err from the enclosing function,
+            // skipping the arena_reset like a return would.
+            check_die("? while an arena mark is live in", "?")
+        }
         if ntext[idx] != "?" {
             check_die("operator not supported yet:", ntext[idx])
         }
@@ -9335,7 +9340,21 @@ fn sum_walk(idx: int) -> int {
         }
         sum_scope_truncate(saved)
     } else if kind == "lambda" {
-        // not walked, exactly as in init_walk
+        // Walked exactly as in init_walk: parameters in scope,
+        // body collected (a call inside it adds its edge).
+        let saved = sum_nscope
+        let mut p = nchild[idx]
+        while p >= 0 {
+            if nkind[p] == "param" && ntext[p] != "->" {
+                sum_scope_push(ntext[p])
+            }
+            p = nnext[p]
+        }
+        let ch = 1 + sum_walk(lambda_body_node(idx))
+        if ch > h {
+            h = ch
+        }
+        sum_scope_truncate(saved)
     } else if kind == "param" || kind == "int" || kind == "float" ||
               kind == "string" || kind == "bool" || kind == "nil" ||
               kind == "break" || kind == "continue" {
@@ -9807,12 +9826,23 @@ fn init_walk(idx: int) {
         init_walk(child_at(idx, 1))
         init_scope_truncate(saved)
     } else if kind == "lambda" {
-        // A lambda body runs when called, not at creation, so them
-        // without checking the body (its parameters are untyped
-        // binders); walking it here would report a parameter
-        // shadowing a later global as used-before-initialization
-        // and hide the real diagnostic. Revisit when function
-        // values land: the body then needs its parameters in scope.
+        // A lambda reachable from an initializer may be called
+        // before later globals are initialized (the function
+        // that creates it can call it at once), so walk the
+        // body like any other reachable code. Its parameters
+        // are binders in scope for the body, and enclosing
+        // locals stay in scope as captures, so a parameter or
+        // capture shadowing a later global is not a use of it.
+        let saved = init_nscope
+        let mut p = nchild[idx]
+        while p >= 0 {
+            if nkind[p] == "param" && ntext[p] != "->" {
+                init_scope_push(ntext[p])
+            }
+            p = nnext[p]
+        }
+        init_walk(lambda_body_node(idx))
+        init_scope_truncate(saved)
     } else if kind == "param" || kind == "int" || kind == "float" ||
               kind == "string" || kind == "bool" || kind == "nil" ||
               kind == "break" || kind == "continue" {
