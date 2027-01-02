@@ -2143,7 +2143,8 @@ fn check_die(msg: string, name: string) {
 
 // A bare container head in type position is not an unknown
 // type: it is a known type missing its arguments, so name
-// the spelling that works. Anything else keeps the plain
+// the spelling that works. A bare generic struct or enum
+// name is the same shape. Anything else keeps the plain
 // unknown-type report, spelled as written. The caller has
 // already set check_node to the type node.
 fn die_unknown_type(tnode: int) {
@@ -2167,6 +2168,18 @@ fn die_unknown_type(tnode: int) {
         if ntext[tnode] == "Future" {
             check_die("Future needs a result type, write",
                       "Future[int]")
+        }
+        let decl = gen_find(ntext[tnode], "")
+        if decl > 0 && gen_tp_count[decl] > 0 &&
+           (gen_kind[decl] == "struct" || gen_kind[decl] == "enum") {
+            let mut spelling = ntext[tnode] + "[int"
+            let mut i = 1
+            while i < gen_tp_count[decl] {
+                spelling = spelling + ",int"
+                i += 1
+            }
+            check_die(ntext[tnode] + " needs type arguments, write",
+                      spelling + "]")
         }
     }
     check_die("unknown type", type_node_name(tnode))
