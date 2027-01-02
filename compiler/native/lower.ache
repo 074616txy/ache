@@ -11524,32 +11524,60 @@ fn lower_fn_body(i: int) {
     let id = native_fn(ntext[i])
     label_define(fn_labels[id])
     prepare_regs(i)
-    let patch = reserve_frame()
-    emit_spill_args(fn_counts[id])
-    // Parameters past the sixth arrived on the stack; move
-    // each into the home slot its local binding below takes
-    // (slots are handed out in parameter order).
-    let mut argi = 6
-    while argi < fn_counts[id] {
-        emit_mov_load_rbp(rax, stack_arg_disp(argi))
-        emit_mov_store_rbp(slot_disp(argi), rax)
-        argi += 1
-    }
+    // Decide parameter homes before emitting anything: a
+    // register parameter moves straight from its argument
+    // register and takes no frame slot and no spill store;
+    // only slot parameters are stored, in parameter order, so
+    // the frame shrinks by every register parameter. A
+    // parameter past the sixth never takes a register (its
+    // value arrives on the stack), so it cannot waste a
+    // reservation or a callee-saved push.
+    let mut p_kinds = []
+    let mut p_regs = []
     let mut p = nchild[i]
     let mut argi = 0
     while p >= 0 && nkind[p] == "param" {
         if ntext[p] != "->" {
             if nchild[p] < 0 { fail_native("untyped parameter") }
             let pk = native_type_node(nchild[p])
-            let slot = storage()
-            let reg = alloc_reg(ntext[p], pk)
-            if reg != 0 && argi < 6 {
-                emit_mov_rr(reg, arg_reg(argi))
-                native_local(ntext[p], pk, 0, 0)
-                local_regs[live] = reg
-            } else {
-                native_local(ntext[p], pk, slot, 0)
+            let mut reg = 0
+            if argi < 6 { reg = alloc_reg(ntext[p], pk) }
+            let mut j = 0
+            while j < len(p_regs) {
+                if reg != 0 && p_regs[j] == reg { reg = 0 }
+                j += 1
             }
+            push(p_kinds, pk)
+            push(p_regs, reg)
+            argi += 1
+        }
+        p = nnext[p]
+    }
+    let patch = reserve_frame()
+    let mut p_slots = []
+    argi = 0
+    while argi < len(p_regs) {
+        if p_regs[argi] != 0 {
+            emit_mov_rr(p_regs[argi], arg_reg(argi))
+            push(p_slots, 0)
+        } else {
+            let slot = storage()
+            push(p_slots, slot)
+            if argi < 6 {
+                emit_mov_store_rbp(slot, arg_reg(argi))
+            } else {
+                emit_mov_load_rbp(rax, stack_arg_disp(argi))
+                emit_mov_store_rbp(slot, rax)
+            }
+        }
+        argi += 1
+    }
+    p = nchild[i]
+    argi = 0
+    while p >= 0 && nkind[p] == "param" {
+        if ntext[p] != "->" {
+            native_local(ntext[p], p_kinds[argi], p_slots[argi], 0)
+            if p_regs[argi] != 0 { local_regs[live] = p_regs[argi] }
             argi += 1
         }
         p = nnext[p]
