@@ -6404,6 +6404,152 @@ fn main() {
 EOF
 run_probe locals
 echo "PASS native identifier load/store shortcuts"
+# Compare-and-branch conditions and constant right operands:
+# short-circuit order and side effects, string, enum and float
+# comparisons in conditions (NaN included), compound shifts,
+# and strength-reduced constants wrapping exactly as the
+# register forms do.
+cat >condprobe.ache <<'EOF'
+enum E { A(int), B(string), C }
+let mut calls = 0
+fn t(v: int) -> bool { calls += 1 return v != 0 }
+fn main() {
+    let mut i = 0
+    let mut sum = 0
+    while i < 100 && !(i == 57) { sum += i * 2 i += 1 }
+    print(sum)
+    print(i)
+    if t(0) && t(1) { print(1) }
+    if t(1) || t(1) { print(2) }
+    if !(t(0) || t(1)) { print(3) }
+    print(calls)
+    let s = "mid"
+    if s == "mid" && s != "a" { print(4) }
+    if E.A(1) == E.A(1) && E.B("x") != E.C { print(5) }
+    let x = 9223372036854775807
+    print(x + 1)
+    print(x * 8)
+    print(x << 63)
+    print((0 - 8) >> 2)
+    print(x < 0)
+    print(x >= 0)
+    let mut y = 5
+    y *= 0
+    print(y)
+    y += 100000
+    print(y)
+    y <<= 3
+    print(y)
+    y >>= 2
+    print(y)
+    y &= 12
+    y |= 3
+    y ^= 5
+    print(y)
+    let f = 1.5
+    if f < 2 { print(6) }
+    if f > 2.0 { print(7) } else { print(8) }
+    if 1 < f { print(9) }
+    let nan = parse_float("nan")
+    if nan == nan { print(10) } else { print(11) }
+    if nan != nan { print(12) }
+    if nan < 1.0 { print(13) } else { print(14) }
+    if nan >= 1.0 { print(15) } else { print(16) }
+    if !(nan <= 1.0) { print(17) }
+    if f == 1.5 && !(f != 1.5) { print(18) }
+    let mut j = 0
+    while j != 3 { j += 1 }
+    print(j)
+    if true && !false { print(19) }
+    print(f + 1)
+    print(1 + f)
+    print(f * 2)
+}
+EOF
+run_probe condprobe
+echo "PASS native branch conditions and constant operands"
+# Constant folding: literal trees fold at compile time, wrapping
+# exactly as the runtime arithmetic wraps, and a trapping
+# operation is never folded -- it still fires at runtime, in
+# evaluation order, after whatever the left side printed.
+cat >foldvals.ache <<'EOF'
+fn main() {
+    print(9223372036854775807 + 1)
+    print(-9223372036854775808 - 1)
+    print(9223372036854775807 * 2)
+    print(-9223372036854775808 * -1)
+    print(3037000500 * 3037000500)
+    print(1 << 63)
+    print(-1 << 63)
+    print(255 >> 4)
+    print(-255 >> 4)
+    print(100 / 7)
+    print(-100 / 7)
+    print(-100 % 7)
+    print(100 % -7)
+    print(-9223372036854775808 % -1)
+    print(~0)
+    print(!true)
+    print(!false)
+    print(true && false)
+    print(false && true)
+    print(true || false)
+    print(false || true)
+    print(6 & 3)
+    print(6 | 3)
+    print(6 ^ 3)
+    print(1 + 2 * 3 << 2)
+    print("ab" + "cd" + "ef")
+    print(len("hello") + len("a" + "bc"))
+    print("abc" != "abd")
+    print("b" == "aa")
+    print("x" == "x")
+    print(false && (1 / 0 == 0))
+    print(true || (1 / 0 == 0))
+    print(-9223372036854775808)
+    print(-(-9223372036854775808))
+    print(0x7fffffffffffffff + 1)
+    print(-0x8000000000000000)
+    print(1 == 1 && 2 < 3)
+    print(len(""))
+    if 1 + 1 == 2 { print(20) }
+    if "a" + "b" == "ab" { print(21) }
+}
+EOF
+run_probe foldvals
+echo "PASS native constant folding values"
+for spec in \
+    'fn side() -> int { print(111) return 5 } fn main() { print(side() + 1 / 0) }' \
+    'fn side() -> int { print(111) return 5 } fn main() { print(side() + 5 % 0) }' \
+    'fn side() -> int { print(111) return 5 } fn main() { print(side() + (1 << 64)) }' \
+    'fn side() -> int { print(111) return 5 } fn main() { print(side() + (8 >> -1)) }' \
+    'fn side() -> int { print(111) return 5 } fn main() { print(side() + (-9223372036854775808 / -1)) }' \
+    'fn main() { print(111) print(0 * (1 / 0)) }' \
+    'fn main() { print(111) print(true && (1 / 0 == 0)) }' \
+    'fn main() { print(111) let mut x = 5 x /= 0 print(x) }' \
+    'fn main() { print(111) let mut x = 5 x <<= 64 print(x) }' \
+    'fn main() { print(111) let mut x = -9223372036854775808 x /= -1 print(x) }'; do
+    printf '%s\n' "$spec" >foldtrap.ache
+    run_probe foldtrap 1
+done
+echo "PASS native constant folding keeps trap order"
+# A refused fold lowers as before, rejection included: folding
+# never turns a rejection into a program, and a bool/int or
+# float/int constant comparison keeps rejecting.
+for src in 'fn main() { print("a" - "b") }' \
+           'fn main() { print(1 + "a") }' \
+           'fn main() { print(len(5)) }' \
+           'fn main() { print(false && unknown_var) }' \
+           'fn main() { let x = 1 print(x == true) }' \
+           'fn main() { let f = true print(f == 1) }' \
+           'fn main() { let f = 1.5 print(f == 1) }' \
+           'fn main() { if 1 { print(1) } }' \
+           'fn main() { while 1 { print(1) } }' \
+           'fn main() { if true < false { print(1) } }'; do
+    printf '%s\n' "$src" >fold-reject.ache
+    seed_reject fold-reject.ache
+done
+echo "PASS native constant folding keeps rejections"
 # Float compound assignment promotes an int right side, as the
 # checker rules it, on locals and struct fields alike.
 cat >floatcompound.ache <<'EOF'
