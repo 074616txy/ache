@@ -9,12 +9,16 @@ linked by concatenation when you build.
 
 - `init` scaffolds a package
 - `fetch` resolves, vendors, and writes the lockfile
+- `update` re-resolves and rewrites the lockfile
 - `build` concatenates deps + entry, checks, emits C, compiles
 - `verify` re-hashes vendored deps against the lockfile
 - `tree` prints the locked dependency graph
 
-Only `fetch` can touch the network, and only for git
-dependencies. Path and `file://` dependencies work offline.
+Only `fetch` and `update` can touch the network or rewrite
+`ache.lock`, and only for git dependencies. `build` and
+`verify` are fully offline and read-only with respect to the
+lock: they consume `ache.toml`, `ache.lock`, and the vendored
+tree exactly as fetched.
 
 ## Quickstart
 
@@ -81,8 +85,14 @@ libi = { git = "file:///srv/libi", rev = "9f2c1ab..." }
 - `ache-pkg fetch [--locked]` — resolve the graph, vendor
   every dependency into `.ache-deps/<name>/`, write
   `ache.lock`. `--locked` fails instead of updating the lock.
-- `ache-pkg build [-o OUT] [--locked]` — fetch (unless
-  `--locked`), concatenate dependency entries in topological
+- `ache-pkg update` — re-resolve the graph, re-vendor, and
+  rewrite `ache.lock`. With `fetch`, the only command allowed
+  to touch the network or mutate the lock.
+- `ache-pkg build [-o OUT] [--locked]` — offline; never
+  fetches and never rewrites the lock (`--locked` is accepted
+  for compatibility and changes nothing). Verifies the vendored
+  tree against the lock, then concatenates dependency entries
+  in topological
   order with the root entry last into `target/<name>.ache`,
   run the checker, then `ache build` to `target/<name>` or `OUT`.
 - `ache-pkg verify` — offline; re-hash every vendored
@@ -100,16 +110,19 @@ then `ache` on `PATH`).
 ## Lockfile
 
 `ache.lock` is generated JSON; do not edit it by hand. Each
-package entry pins name, version, source, the resolved git
-commit (for git deps), a SHA-256 content hash over the
+package entry pins name, version, source, the full resolved
+git commit (for git deps; never a branch, tag, or abbreviated
+rev), a SHA-256 content hash over the
 vendored payload (`ache.toml` plus `**/*.ache` outside
 `tests/` and `examples/`, CRLF normalized), and its dependency
 names. Same manifest and resolutions produce a byte-identical
 lock on any machine: sorted entries, no timestamps, no
 absolute paths.
 
-`fetch` rewrites the lock; `fetch --locked` and
-`build --locked` fail if it would change, which is the CI
+`fetch` and `update` rewrite the lock; `fetch --locked`
+fails if it would change. `build` (with or without
+`--locked`) and `verify` never rewrite it and fail if the
+manifest, lock, and vendored tree disagree — that is the CI
 mode. A checksum mismatch is never auto-repaired by
 `verify`; re-run `fetch` to re-vendor, and review the lock
 diff — the lock is the trust boundary, so a tampered lock
@@ -128,12 +141,12 @@ directory is yours and is never deleted (verify flags it).
 
 ## Offline
 
-Path and `file://` dependencies never touch the network.
-For git dependencies, `fetch` once while online; afterwards
-`build --locked` and `verify` run fully offline from
-`.ache-deps/` + `ache.lock`. Builds never download anything
-silently: without `--locked`, `build` fetches exactly like
-`fetch` does, and says so by writing the lock.
+`fetch` once while online; afterwards `build`, `build
+--locked`, and `verify` run fully offline from `.ache-deps/` +
+`ache.lock` — the original path or git sources may be gone
+entirely. Builds never download anything and never mutate the
+lock; if the locked tree is missing or disagrees with the
+manifest, build fails and tells you to run `fetch`.
 
 ## Limits
 

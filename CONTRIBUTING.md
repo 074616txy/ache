@@ -65,6 +65,18 @@ skips (exit 0) off Linux x86-64, so check for its
 alone. If your change touches native code, this suite must pass;
 otherwise say so in the pull request.
 
+### Z3 proof tests (optional)
+
+`tests/z3_proof.py` checks decoded native integer codegen
+templates (branch condition codes, constant folding, shifts,
+checked division and modulo) against Z3 bit-vector obligations,
+each paired with a negative control. It runs as part of
+`tests/native.sh` when python3 and libz3 are present and skips
+otherwise; `ACHE_Z3=1` makes a skip a failure. The claim covers
+only those templates under their stated register assumptions, not
+the whole compiler. A changed byte pattern fails the check: update
+the template and the model together, or remove the obligation.
+
 ### Bootstrap tests
 
 `./tests/bootstrap.sh` rebuilds the current compiler from the

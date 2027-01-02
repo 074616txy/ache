@@ -70,6 +70,18 @@ timeout 30 env -i PATH=/none ./N2 build native.ache -o N3
 cmp N1 N2
 cmp N2 N3
 echo "PASS native fixed point: three identical generations"
+# Optional translation validation: Z3 obligations over decoded
+# integer codegen templates (branches, constant folding, shifts,
+# checked division/modulo), each with a negative control. Skips
+# without python3 or libz3; ACHE_Z3=1 makes a skip a failure.
+if command -v python3 >/dev/null; then
+    timeout 300 python3 -I "$root/tests/z3_proof.py" "$w/N3"
+elif [[ ${ACHE_Z3:-} == 1 ]]; then
+    echo "FAIL z3 proof: python3 not found (ACHE_Z3=1)"
+    exit 1
+else
+    echo "SKIP z3 proof: python3 not found"
+fi
 # The seed's build command is the native backend: it needs no
 # cc, never falls back to one, and emits the same compiler.
 timeout 30 env -i PATH=/none "$tmp/seed" build native.ache -o seed-N1
