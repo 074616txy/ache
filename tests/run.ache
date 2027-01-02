@@ -43,6 +43,13 @@
 //     run.sh follows with check_diff also hold the
 //     self-hosted checker to the seed on stdout, stderr and
 //     exit code, byte for byte.
+//   - check_diff differential, first portion: seed check vs
+//     the self-hosted checker (compiler/check.ache built by
+//     the seed) on examples/*.ache, the vision fixture and
+//     compiler/*.ache, plus the type-name, diagnostic
+//     position and diverging-body corpora that follow them
+//     in run.sh. Exit code, stdout and stderr must match
+//     exactly, and the exit code must be 0 or 1.
 //
 // Extraction follows the shell originals: the function body
 // runs from the line holding the marker to the first line
@@ -1558,6 +1565,273 @@ fn check_cli_contract() {
     print("PASS cli contract (proc_run)")
 }
 
+// check_diff differential, first portion of run.sh: the
+// checker written in Ache must match the seed check command
+// exactly -- exit code, stdout and stderr -- on every
+// examples/compiler source and on the type-name, position
+// and diverging corpora. Equal is not enough: both sides
+// crashing, hanging or missing identically must not pass,
+// so only 0 (accept) and 1 (reject) are clean exits.
+let mut ache_check = ""
+
+fn build_ache_check() {
+    ache_check = scratch + "/ache-check"
+    let rc = seed_run("build ache-check",
+        ["build", "compiler/check.ache", "-o", ache_check],
+        "build-ache-check.log")
+    expect_rc("build compiler/check.ache", 0, rc)
+}
+
+// Returns the shared exit code so callers can also pin the
+// expected accept/reject verdict where run.sh does.
+fn check_diff(label: string, path: string) -> int {
+    let se = seed_run("check " + label, ["check", path],
+        "check-seed.log")
+    let ee = run_child([ache_check, path],
+        scratch + "/check-self.log",
+        scratch + "/check-self.log.err", root)
+    if se != ee {
+        fail("FAIL check exit differs: " + label
+            + " seed=" + str(se) + " self=" + str(ee))
+    }
+    if se < 0 || se > 1 {
+        fail("FAIL check exit not clean: " + label
+            + " (rc=" + str(se) + ")")
+    }
+    if read_file(scratch + "/check-seed.log")
+        != read_file(scratch + "/check-self.log") {
+        print("FAIL check stdout differs: " + label)
+        print("--- seed")
+        print(read_file(scratch + "/check-seed.log"))
+        print("--- self")
+        print(read_file(scratch + "/check-self.log"))
+        exit(1)
+    }
+    if read_file(scratch + "/check-seed.log.err")
+        != read_file(scratch + "/check-self.log.err") {
+        print("FAIL check stderr differs: " + label)
+        print("--- seed")
+        print(read_file(scratch + "/check-seed.log.err"))
+        print("--- self")
+        print(read_file(scratch + "/check-self.log.err"))
+        exit(1)
+    }
+    return se
+}
+
+fn check_diff_source(label: string, source: string) -> int {
+    let path = scratch + "/checkdiff.ache"
+    write_file(path, source)
+    return check_diff(label, path)
+}
+
+// A diagnostic corpus row: exact stderr (run.sh compares
+// the command-substituted text, so one trailing newline),
+// empty stdout, rc 1, and check_diff parity on top.
+fn expect_check_diag(label: string, source: string,
+    want_err: string) {
+    let rc = check_diff_source(label, source)
+    expect_rc(label, 1, rc)
+    if read_file(scratch + "/check-seed.log") != "" {
+        fail("FAIL " + label + " stdout not empty")
+    }
+    if read_file(scratch + "/check-seed.log.err")
+        != want_err + "\n" {
+        print("FAIL " + label + " stderr")
+        print("--- want")
+        print(want_err)
+        print("--- got")
+        print(read_file(scratch + "/check-seed.log.err"))
+        exit(1)
+    }
+}
+
+fn ache_files_in(dir_rel: string) -> [string] {
+    let names = list_dir(join_path(dir_rel))
+    let mut out = split("", ",")
+    for name in names {
+        if ends_with(name, ".ache")
+        && is_file(join_path(dir_rel + "/" + name)) {
+            push(out, name)
+        }
+    }
+    sort_strings(out)
+    if len(out) == 0 {
+        fail("FAIL no .ache files in " + dir_rel)
+    }
+    return out
+}
+
+fn check_diff_tree_files() {
+    for name in ache_files_in("examples") {
+        check_diff("examples/" + name, "examples/" + name)
+    }
+    check_diff("examples/vision/hello.ache",
+        "examples/vision/hello.ache")
+    for name in ache_files_in("compiler") {
+        check_diff("compiler/" + name, "compiler/" + name)
+    }
+    print("PASS check_diff examples/compiler (proc_run)")
+}
+
+// A struct/enum type-name mismatch quotes the context, like
+// the scalar mismatch beside it: the function called, the
+// struct constructed, "return", the operator, "match".
+fn check_diff_type_names() {
+    let pre = ("struct A { x: int }\n"
+        + "struct B { x: int }\n"
+        + "struct Holder { a: A }\n"
+        + "enum E { P, Q }\n"
+        + "enum F { P, Q }\n"
+        + "fn take(a: A) -> int { return a.x }\n")
+    let tails = [
+        "fn main() { print(take(B(1))) }\n",
+        ("fn main() { let h = Holder(B(1))\n"
+            + "    print(h.a.x) }\n"),
+        ("fn give() -> A { return B(1) }\n"
+            + "fn main() { print(give().x) }\n"),
+        ("fn main() { let mut a = A(0)\n"
+            + "    a = B(1)\n    print(a.x) }\n"),
+        "fn main() { print(E.P == F.P) }\n",
+        ("fn main() { let s = match 1 { 1 => A(1),"
+            + " _ => B(2) }\n    print(s.x) }\n")]
+    let wants = [
+        "error 7:19: argument type mismatch in call to 'take'",
+        "error 7:21: field type mismatch in construction of 'Holder'",
+        "error 7:18: return type mismatch in 'return'",
+        "error 8:7: assignment type mismatch with '='",
+        "error 7:28: comparing different enum types with '=='",
+        "error 7:21: match arms have different types in 'B'"]
+    let mut i = 0
+    while i < len(tails) {
+        expect_check_diag("type-name diagnostic "
+            + str(i + 1), pre + tails[i], wants[i])
+        i += 1
+    }
+    print("PASS check_diff type-name corpus (proc_run)")
+}
+
+// Diagnostic positions name the offending token, not the
+// one after it, including errors raised after checking
+// children. Exact stderr, held to both checkers.
+fn check_diff_positions() {
+    let sources = [
+        "fn main() {\n    print(nope + 1)\n}\n",
+        "let a = -nope\nfn main() { print(a) }\n",
+        ("fn f() -> int {\n    return nope\n}\n"
+            + "fn main() { print(f()) }\n"),
+        "fn main() {\n    for print in 0..2 { print(1) }\n}\n",
+        "fn main() {\n    let v = print(1)\n}\n",
+        "fn main() {\n    if 1 { print(1) }\n}\n",
+        ("struct P { x: int }\nfn main() {\n  let p = P(1)\n"
+            + "  print(p\n.\nnosuch\n)\n}\n"),
+        "fn main() {\n  nosuchfn\n(\n1\n)\n}\n",
+        ("fn f(a: int) -> int { return a }\nfn main() {\n"
+            + "  print(f(\n1,\n2\n))\n}\n"),
+        "fn main() {\n  for\ni\nin\n5\n  { print(i) }\n}\n",
+        "fn main() {\n  let mut x = 1\n  (x + 1)\n=\n3\n}\n",
+        "fn main() { print(\"s\"\n+\n1) }\n",
+        ("fn main() {\n  let mut xs = [1]\n  push(\n"
+            + "    xs,\n    \"s\")\n}\n"),
+        ("fn main() {\n  let mut x = 1\n  x\n  =\n"
+            + "  \"a\"\n  +\n  \"b\"\n}\n"),
+        ("fn take(a: int, b: string) -> int { return a }\n"
+            + "fn main() {\n  print(take(\n    \"bad\",\n"
+            + "    \"ok\"))\n}\n"),
+        ("fn f() -> int {\n  return\n    \"s\"\n}\n"
+            + "fn main() { print(f()) }\n"),
+        ("let g =\n  print(\n    1\n  )\n"
+            + "fn main() { print(0) }\n"),
+        ("enum Shape { Circle(float), Point }\nfn main() {\n"
+            + "  let s = Shape\n    .\n    Nope\n    (\n"
+            + "    1.0)\n  print(1)\n}\n"),
+        ("enum Shape { Circle(float), Point }\nfn main() {\n"
+            + "  let s = Shape(1)\n  print(1)\n}\n"),
+        "fn f() {}\nfn f() {}\nfn main() {}\n",
+        ("fn g() { print(1 + 2) }\nfn f(print: int) {}\n"
+            + "fn main() {}\n"),
+        ("fn f() -> int {\n  print(1 + 2)\n}\n"
+            + "fn main() {}\n"),
+        ("struct S { x: int, y: int,\n  x: int }\n"
+            + "fn main() {}\n"),
+        ("fn main() {\n  let mut m = map_new()\n  print(\n"
+            + "    map_set(\n      m,\n      \"k\", 1))\n}\n")]
+    let wants = [
+        "error 2:11: undefined name 'nope'",
+        "error 1:10: undefined name 'nope'",
+        "error 2:12: undefined name 'nope'",
+        "error 2:9: reserved builtin name 'print'",
+        "error 2:9: cannot bind a void value to 'v'",
+        "error 2:5: if condition must be bool in 'if'",
+        "error 6:1: struct has no field 'nosuch'",
+        "error 2:3: undefined name 'nosuchfn'",
+        "error 3:9: wrong argument count for 'f'",
+        "error 5:1: for needs a range or array in 'for'",
+        "error 4:1 expected expression, got '='",
+        "error 2:1: cannot add these types with '+'",
+        "error 3:3: push value type mismatch: 'push'",
+        "error 4:3 expected expression, got '='",
+        "error 3:9: argument type mismatch in call to 'take'",
+        "error 2:3: missing return value in 'return'",
+        "error 1:5: cannot bind a void value to 'g'",
+        "error 4:5 expected expression, got '.'",
+        "error 3:11: cannot call enum type, construct a variant of 'Shape'",
+        "error 2:4: duplicate function 'f'",
+        "error 2:6: reserved builtin name 'print'",
+        "error 1:4: function may finish without returning a value: 'f'",
+        "error 2:3: duplicate field 'x' in 'S'",
+        "error 3:3: cannot print this type with 'print'"]
+    let mut i = 0
+    while i < len(sources) {
+        expect_check_diag("diagnostic position "
+            + str(i + 1), sources[i], wants[i])
+        i += 1
+    }
+    print("PASS check_diff position corpus (proc_run)")
+}
+
+// Diverging bodies satisfy definite return: while-true
+// with no escaping break, exit(...), and an if whose taken
+// branch returns. A break that cannot execute does not
+// defeat divergence; a reachable conditional break does.
+// run.sh runs div1-7 through check_diff, then div1-14;
+// each fixture runs once here, with its verdict pinned.
+fn check_diff_diverging() {
+    let sources = [
+        "fn f() -> int { while true { return 1 } } fn main() { print(f()) }\n",
+        "fn f() -> int { exit(1) } fn main() { print(f()) }\n",
+        "fn f() -> int { if true { return 1 } } fn main() { print(f()) }\n",
+        "fn f() -> int { if false { print(1) } else { return 2 } } fn main() { print(f()) }\n",
+        "fn f() -> int { while true { for i in 0..3 { break } return 1 } } fn main() { print(f()) }\n",
+        "fn f() -> int { while true { break } } fn main() { print(f()) }\n",
+        "fn f() -> int { if false { return 1 } } fn main() { print(f()) }\n",
+        "fn f() -> int { while true { } } fn main() { print(f()) }\n",
+        "fn f() -> int { while true { if false { break } } } fn main() { print(f()) }\n",
+        "fn f() -> int { while true { return 1; break } } fn main() { print(f()) }\n",
+        "fn f() -> int { while true { exit(1); break } } fn main() { print(f()) }\n",
+        "fn f() -> int { while true { while true { } break } } fn main() { print(f()) }\n",
+        "fn f(x: bool) -> int { while true { if x { break } } } fn main() { print(f(true)) }\n",
+        "fn f(x: bool) -> int { while true { if x { break } else { return 1 } } } fn main() { print(f(true)) }\n"]
+    let wants = [0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 1]
+    let mut i = 0
+    while i < len(sources) {
+        let rc = check_diff_source("diverging body "
+            + str(i + 1), sources[i])
+        expect_rc("diverging body " + str(i + 1),
+            wants[i], rc)
+        i += 1
+    }
+    print("PASS check_diff diverging corpus (proc_run)")
+}
+
+fn check_check_diff_corpus() {
+    build_ache_check()
+    check_diff_tree_files()
+    check_diff_type_names()
+    check_diff_positions()
+    check_diff_diverging()
+}
+
 fn check_proc_corpus() {
     if seed == "" {
         seed = join_path("bootstrap/ache-linux-x86_64")
@@ -1583,6 +1857,7 @@ fn check_proc_corpus() {
     check_reject_corpus()
     check_accept_corpus()
     check_cli_contract()
+    check_check_diff_corpus()
 }
 
 
