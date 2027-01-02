@@ -188,6 +188,28 @@ class Converter:
             return all(self.is_pure(e) for e in node.elts)
         return False
 
+    def literal_non_ascii(self, node):
+        """True when a string expression provably contains a
+        non-ASCII character in one of its literal parts."""
+        if isinstance(node, ast.Constant) and \
+                isinstance(node.value, str):
+            return any(ord(c) > 127 for c in node.value)
+        if isinstance(node, ast.JoinedStr):
+            return any(isinstance(v, ast.Constant) and
+                       isinstance(v.value, str) and
+                       any(ord(c) > 127 for c in v.value)
+                       for v in node.values)
+        if isinstance(node, ast.BinOp):
+            return self.literal_non_ascii(node.left) or \
+                self.literal_non_ascii(node.right)
+        if isinstance(node, ast.IfExp):
+            return self.literal_non_ascii(node.body) or \
+                self.literal_non_ascii(node.orelse)
+        if isinstance(node, ast.BoolOp):
+            return any(self.literal_non_ascii(v)
+                       for v in node.values)
+        return False
+
     def need(self, node, args, lo, hi, what):
         if not lo <= len(args) <= hi:
             self.diag(node, "arity",
@@ -1200,7 +1222,20 @@ class Converter:
             return "join(%s, %s)" % (self.expr(args[0], env), obj)
         if m in ("upper", "lower"):
             self.need(node, args, 0, 0, "." + m)
-            return "%s(%s)" % (m, obj)
+            # Python case mapping is Unicode ('é'.upper() is
+            # 'É', 'ß'.upper() is 'SS'); Ache upper/lower are
+            # ASCII-only and would silently leave non-ASCII
+            # unchanged. Refuse a provably non-ASCII literal
+            # here; a receiver that cannot be proven ASCII
+            # goes through a helper that traps on non-ASCII
+            # instead of mistranslating it.
+            if self.literal_non_ascii(node.func.value):
+                self.diag(node, "unsupported",
+                          ".%s() on a non-ASCII string is not "
+                          "converted (Python case mapping is "
+                          "Unicode; Ache %s is ASCII-only)"
+                          % (m, m))
+            return "%s(%s)" % (self.helper(m), obj)
         self.diag(node, "unsupported-method",
                   "string method .%s() is not supported" % m)
 
@@ -2217,6 +2252,36 @@ class Converter:
             "}",
             "",
         ],
+        "upper": [
+            "fn __py_upper(s: string) -> string {",
+            "    let mut i = 0",
+            "    while i < len(s) {",
+            "        if byte_at(s, i) >= 128 {",
+            "            __py_trap(\"str.upper() on a non-ASCII "
+            "string is not converted (Python case mapping "
+            "is Unicode; Ache upper is ASCII-only)\")",
+            "        }",
+            "        i += 1",
+            "    }",
+            "    return upper(s)",
+            "}",
+            "",
+        ],
+        "lower": [
+            "fn __py_lower(s: string) -> string {",
+            "    let mut i = 0",
+            "    while i < len(s) {",
+            "        if byte_at(s, i) >= 128 {",
+            "            __py_trap(\"str.lower() on a non-ASCII "
+            "string is not converted (Python case mapping "
+            "is Unicode; Ache lower is ASCII-only)\")",
+            "        }",
+            "        i += 1",
+            "    }",
+            "    return lower(s)",
+            "}",
+            "",
+        ],
         "one_int": [
             "fn __py_one_int(x: int) -> int {",
             "    return 1",
@@ -3062,6 +3127,8 @@ class Converter:
 
     # Helper dependencies: emitting a helper pulls in what it calls.
     HELPER_DEPS = {
+        "upper": ["trap"],
+        "lower": ["trap"],
         "pow_int": ["trap"],
         "div": ["trap"],
         "ord": ["trap", "char_len"],

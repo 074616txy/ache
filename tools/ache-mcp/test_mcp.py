@@ -1054,6 +1054,12 @@ def main():
         "    print(xs[2])\n"
         "    print(\"hello\"[-2:])\n"
         "    print(\"hello\"[:-1])\n",
+        # ASCII upper/lower on a variable receiver
+        "def shout(s: str) -> str:\n"
+        "    return s.upper()\n"
+        "if __name__ == \"__main__\":\n"
+        "    print(shout(\"hello\"))\n"
+        "    print(\"HELLO\".lower())\n",
         # side effects evaluated once, in Python order
         "def idx() -> int:\n"
         "    print(\"idx\")\n"
@@ -1107,6 +1113,14 @@ def main():
          "    print(d.get(\"b\"))\n", "unsupported"),
         ("if __name__ == \"__main__\":\n"
          "    print(len(\"hi\", \"extra\"))\n", "arity"),
+        # Unicode case mapping has no ASCII-only bridge:
+        # 'é'.upper() is 'É' and 'ß'.upper() is 'SS' in Python
+        ("if __name__ == \"__main__\":\n"
+         "    print(\"\\u00e9\".upper())\n", "unsupported"),
+        ("if __name__ == \"__main__\":\n"
+         "    print(\"\\u00df\".upper())\n", "unsupported"),
+        ("if __name__ == \"__main__\":\n"
+         "    print(\"\\u0130\".lower())\n", "unsupported"),
         ("if __name__ == \"__main__\":\n"
          "    print(\"hi\".split(\"\"))\n", "empty-separator"),
         ("if __name__ == \"__main__\":\n"
@@ -1137,6 +1151,18 @@ def main():
         codes = [d["code"] for d in r["diagnostics"]]
         assert want_code in codes, (want_code, r)
     print("PASS python refusal diagnostics")
+
+    # A variable receiver cannot be proven ASCII, so upper()
+    # must trap on non-ASCII input instead of silently leaving
+    # it unchanged the way the ASCII-only builtin would.
+    conv = tool("convert_library", {"language": "python", "code":
+                "if __name__ == \"__main__\":\n"
+                "    s = \"caf\\u00e9\"\n"
+                "    print(s.upper())\n"})
+    assert conv["ok"], conv
+    ran = tool("run_ache", {"code": conv["ache_code"]})
+    assert ran["rc"] != 0 and "non-ASCII" in ran["stderr"], ran
+    print("PASS python non-ASCII upper traps")
 
     hello = 'fn main() {\nprint("hi")\n}\n'
     assert tool("check_ache", {"code": hello})["ok"]
