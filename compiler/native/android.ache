@@ -2809,6 +2809,9 @@ fn stmt_android(i: int) {
         return
     }
     if k == "let" {
+        if is_reserved(ntext[i]) {
+            fail_android("reserved name " + ntext[i])
+        }
         if nnext[a] >= 0 { fail_android("let annotation") }
         if nflag[i] == 1 {
             check_alias_android(a)

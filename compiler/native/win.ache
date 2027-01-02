@@ -4058,6 +4058,9 @@ fn stmt_win(i: int) {
         return
     }
     if k == "let" {
+        if is_reserved(ntext[i]) {
+            fail_win("reserved name " + ntext[i])
+        }
         if nnext[a] >= 0 { fail_win("let annotation") }
         if nflag[i] == 1 {
             check_alias_win(a)

@@ -2906,6 +2906,9 @@ fn stmt_freebsd(i: int) {
         return
     }
     if k == "let" {
+        if is_reserved(ntext[i]) {
+            fail_freebsd("reserved name " + ntext[i])
+        }
         if nnext[a] >= 0 { fail_freebsd("let annotation") }
         if nflag[i] == 1 {
             check_alias_freebsd(a)
