@@ -1920,9 +1920,20 @@ class Converter:
                     and not mut:
                 return "string"
             if inner[0] == "slice":
-                self.diag(ln, "container-boundary",
-                          "slice parameters are not converted; "
-                          "keep containers inside one function")
+                if mut:
+                    self.diag(ln, "container-boundary",
+                              "&mut slice parameters are not "
+                              "converted; use &[i64] read-only")
+                if boundary != "param":
+                    self.diag(ln, "container-boundary",
+                              "slice types only convert as "
+                              "read-only parameters")
+                elem = self.resolve_type(inner[1], boundary=False)
+                if elem not in ("int", "string"):
+                    self.diag(ln, "unsupported-type",
+                              "slices of %s are not converted"
+                              % elem)
+                return "slice[%s]" % elem
             self.diag(ln, "unsupported-type",
                       "reference types other than &str are not "
                       "converted; pass by value")
@@ -2040,7 +2051,9 @@ class Converter:
                   "no default value for type %s" % ty)
 
     def ache_type_name(self, ty):
-        return ty  # already Ache spelling for scalars/struct/enum
+        if ty.startswith("slice["):
+            return "[%s]" % ty[6:-1]
+        return ty
 
     # ---------- top level ----------
     def run(self):
@@ -2526,7 +2539,7 @@ class Converter:
                 pname = p.expect_id().val
                 p.expect(":")
                 pty = p.parse_type()
-                resolved = self.resolve_type(pty, boundary=True)
+                resolved = self.resolve_type(pty, boundary="param")
                 params.append((pname, resolved, None))
             if not p.accept(","):
                 break
@@ -2656,7 +2669,7 @@ class Converter:
         for pname, pty, sk in d["params"]:
             an = self.ache_name(pname)
             env[pname] = (pty, an)
-            param_strs.append("%s: %s" % (an, pty))
+            param_strs.append("%s: %s" % (an, self.ache_type_name(pty)))
         # return type mapping
         ache_ret = ret
         wrapper = None
@@ -2687,6 +2700,10 @@ class Converter:
         assigned = set()
         self._collect_assigned(d["body"], assigned)
         for pname, pty, sk in d["params"]:
+            if pty.startswith("slice[") and pname in assigned:
+                self.diag(d["line"], "container-boundary",
+                          "read-only slice parameter %r cannot "
+                          "be mutated or rebound" % pname)
             if pname in assigned or sk in ("mut", "owned_mut"):
                 an = env[pname][1]
                 lines.append("    let mut %s = %s" % (an, an))
@@ -2819,6 +2836,8 @@ class Converter:
     def coerce(self, code, ty, want, line):
         if ty == want:
             return code
+        if want.startswith("slice[") and ty == "vec[%s]" % want[6:-1]:
+            return code
         if ty == "unit" and want == "unit":
             return code
         self.diag(line, "type-mismatch",
@@ -2878,7 +2897,7 @@ class Converter:
             dest = self.fresh() if name in env else an
             lines = [pad + "let mut %s = %s"
                      % (dest, self.zero_code(want, s["line"]))]
-            if want.startswith("vec[") and want == "vec[int]":
+            if (want.startswith("vec[") or want.startswith("slice[")) and want == "vec[int]":
                 lines.append(pad + "truncate(%s, 0)" % dest)
             lines += self.emit_to_dest(init, dest, env, indent)
             if dest != an:
@@ -3194,7 +3213,7 @@ class Converter:
             cond = "map_has(%s, %s)" % (obj_code, arg_code)
             val = "map_get(%s, %s)" % (obj_code, arg_code)
             val_ty = "int"
-        elif obj_ty.startswith("vec["):
+        elif (obj_ty.startswith("vec[") or obj_ty.startswith("slice[")):
             cond = "(%s >= 0 && %s < len(%s))" % (arg_code,
                                                   arg_code,
                                                   obj_code)
@@ -3325,7 +3344,7 @@ class Converter:
                       "iterating a HashMap is not converted "
                       "(Rust order is randomized); collect keys, "
                       "sort them, then iterate")
-        if not ty.startswith("vec["):
+        if not (ty.startswith("vec[") or ty.startswith("slice[")):
             self.diag(e["line"], "unsupported",
                       "for over %s is not converted; use a range "
                       "or a Vec" % ty)
@@ -3847,7 +3866,7 @@ class Converter:
         params = []
         for nm in sorted(free):
             ty, an = free[nm]
-            if ty.startswith("vec[") or ty == "map[string]int":
+            if (ty.startswith("vec[") or ty.startswith("slice[")) or ty == "map[string]int":
                 self.diag(arm["line"], "unsupported",
                           "match arm capturing a container is "
                           "not converted")
@@ -3959,7 +3978,7 @@ class Converter:
         if lhs["kind"] == "index":
             code, ty, root = self.place_code(lhs["obj"], env)
             idx_code, _ = self.emit_expr(lhs["idx"], env)
-            if ty.startswith("vec["):
+            if (ty.startswith("vec[") or ty.startswith("slice[")):
                 idx_code = self.temp_if_needed(idx_code)
                 self.panic_guard(
                     "%s >= 0 && %s < len(%s)"
@@ -3993,7 +4012,7 @@ class Converter:
             return None
         if lhs["kind"] == "index":
             ty = self.place_type(lhs["obj"], env)
-            if ty and ty.startswith("vec["):
+            if ty and (ty.startswith("vec[") or ty.startswith("slice[")):
                 return ty[4:-1]
             if ty == "map[string]int":
                 return "int"
@@ -4266,7 +4285,7 @@ class Converter:
             code = self.temp_if_needed(code, mut=True)
             idx, _ = self.emit_expr(e["idx"], env)
             idx = self.temp_if_needed(idx)
-            if ty.startswith("vec["):
+            if (ty.startswith("vec[") or ty.startswith("slice[")):
                 self.panic_guard(
                     "%s >= 0 && %s < len(%s)" % (idx, idx, code),
                     "index out of bounds")
@@ -4469,7 +4488,7 @@ class Converter:
             if lt != rt:
                 self.diag(e["line"], "type-mismatch",
                           "comparing %s with %s" % (lt, rt))
-            if lt.startswith("vec[") or lt == "map[string]int":
+            if (lt.startswith("vec[") or lt.startswith("slice[")) or lt == "map[string]int":
                 self.diag(e["line"], "unsupported",
                           "container equality is not converted")
             if lt in self.structs:
@@ -4587,7 +4606,7 @@ class Converter:
 
     def emit_arraylit(self, elems, env, want, line):
         if not elems:
-            if want is not None and want.startswith("vec["):
+            if want is not None and (want.startswith("vec[") or want.startswith("slice[")):
                 if want == "vec[string]":
                     return 'split("", ",")', want
                 tmp = self.fresh()
@@ -4789,14 +4808,14 @@ class Converter:
                     return code, "string"
                 if type_name == "Vec" and member == "new":
                     if want is not None \
-                            and want.startswith("vec["):
+                            and (want.startswith("vec[") or want.startswith("slice[")):
                         return self.emit_arraylit([], env, want,
                                                   e["line"])
                     self.diag(e["line"], "ambiguous-type",
                               "Vec::new needs a type annotation")
                 if type_name == "Vec" and member == "with_capacity":
                     if want is not None \
-                            and want.startswith("vec["):
+                            and (want.startswith("vec[") or want.startswith("slice[")):
                         self.capacity_arg(e, env)
                         return self.emit_arraylit([], env, want,
                                                   e["line"])
@@ -4910,7 +4929,7 @@ class Converter:
                 "".join(", " + c for c in arg_codes)), ret
         if ty == "string":
             return self.string_method(e, code, env)
-        if ty.startswith("vec["):
+        if (ty.startswith("vec[") or ty.startswith("slice[")):
             return self.vec_method(e, code, ty, env)
         if ty == "map[string]int":
             return self.map_method(e, code, env)
@@ -5081,7 +5100,7 @@ class Converter:
                                               env)
             obj_code = self.temp_if_needed(obj_code, mut=True)
         if get_node["name"] == "pop":
-            if not obj_ty.startswith("vec["):
+            if not (obj_ty.startswith("vec[") or obj_ty.startswith("slice[")):
                 self.diag(e["line"], "unsupported",
                           "pop().%s only converts for Vec" % name)
             elem = obj_ty[4:-1]
@@ -5140,7 +5159,7 @@ class Converter:
             cond = "map_has(%s, %s)" % (obj_code, arg_code)
             val = "map_get(%s, %s)" % (obj_code, arg_code)
             val_ty = "int"
-        elif obj_ty.startswith("vec["):
+        elif (obj_ty.startswith("vec[") or obj_ty.startswith("slice[")):
             if get_node["name"] == "first":
                 cond = "len(%s) > 0" % obj_code
                 val = "%s[0]" % obj_code
@@ -5274,7 +5293,13 @@ class Converter:
     def vec_method(self, e, code, ty, env):
         name = e["name"]
         args = e["args"]
-        elem = ty[4:-1]
+        elem = ty[6:-1] if ty.startswith("slice[") else ty[4:-1]
+        if ty.startswith("slice[") and name in (
+                "push", "insert", "remove", "clear", "truncate",
+                "sort", "sort_unstable", "reverse", "swap", "pop"):
+            self.diag(e["line"], "container-boundary",
+                      "slice parameter is read-only; .%s() "
+                      "mutation is not converted" % name)
         if name == "len":
             return "len(%s)" % code, "int"
         if name == "is_empty":
@@ -5379,7 +5404,9 @@ class Converter:
             self.hoist_line(self.indent + 1, "push(%s, %s)"
                             % (tmp, idx))
             self.hoist_line(self.indent, "}")
-            return tmp, ty
+            return tmp, "vec[%s]" % elem
+        if name == "to_vec":
+            return "copy(%s)" % code, "vec[%s]" % elem
         if name == "join":
             if elem != "string":
                 self.diag(e["line"], "type-mismatch",
