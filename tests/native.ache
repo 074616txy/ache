@@ -835,8 +835,7 @@ fn check_closure_probes() {
     write_file(scratch + "/stdin-line.ache",
         "fn main() -> int { print(read_line());"
         + " return 0 }\n")
-    let rc = seed_run("native build stdin-line",
-        ["build", "stdin-line.ache", "-o",
+    let rc = bin_run(["build", "stdin-line.ache", "-o",
         scratch + "/stdin-line.bin"], "stdin-line.log")
     expect_rc("native build stdin-line", 0, rc)
     write_file(scratch + "/stdin-line.txt", "only line\n")
@@ -846,8 +845,7 @@ fn check_closure_probes() {
     write_file(scratch + "/stdin-all.ache",
         "fn main() -> int { print(read_stdin());"
         + " return 0 }\n")
-    let rc2 = seed_run("native build stdin-all",
-        ["build", "stdin-all.ache", "-o",
+    let rc2 = bin_run(["build", "stdin-all.ache", "-o",
         scratch + "/stdin-all.bin"], "stdin-all.log")
     expect_rc("native build stdin-all", 0, rc2)
     write_file(scratch + "/stdin-all.txt", "only stdin\n")
