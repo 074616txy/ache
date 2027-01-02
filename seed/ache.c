@@ -3680,11 +3680,21 @@ static int expr_holds_array(int idx) {
    fits any array type at a typed boundary (argument, return,
    field, payload, assignment), the same way an annotation binds
    it. Every other value must match exactly. */
+static int expr_empty_array(int expr) {
+    if (nodes[expr].kind == N_ARRAY) return nodes[expr].child < 0;
+    if (nodes[expr].kind != N_MATCH) return 0;
+    int arm = nodes[nodes[expr].child].next;
+    if (arm < 0) return 0;
+    for (; arm >= 0; arm = nodes[arm].next) {
+        int body = nodes[nodes[arm].child].next;
+        if (!expr_empty_array(body)) return 0;
+    }
+    return 1;
+}
 static int type_accepts(int want, int expr) {
     int t = infer(expr);
     if (t == TY_UNKNOWN || want == TY_UNKNOWN || t == want) return 1;
-    return is_array_ty(want) && nodes[expr].kind == N_ARRAY &&
-           nodes[expr].child < 0;
+    return is_array_ty(want) && expr_empty_array(expr);
 }
 /* Does this expression's value alias an array or map owned by an
    immutable binding? Arrays flow through parameters, returns,
@@ -3952,7 +3962,7 @@ static int check_annotation_match(int let_node, int annot_ty, int init_ty) {
     if (annot_ty < 0) return init_ty;
     int init = nodes[let_node].child;
     int empty_array = is_array_ty(annot_ty) &&
-        nodes[init].kind == N_ARRAY && nodes[init].child < 0;
+        expr_empty_array(init);
     if (!empty_array && init_ty != TY_UNKNOWN && init_ty != annot_ty) {
         int annot = nodes[init].next;
         const char *sp; size_t sn;
