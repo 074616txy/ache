@@ -1,8 +1,9 @@
 // Shadow test runner, written in Ache: the pure (file-reading
 // only) checks from tests/run.sh plus a proc_run helper corpus
 // (examples build/run against goldens, lex/parse fixtures,
-// pack/dump round trip), reimplemented so the shell blocks can
-// eventually be deleted. For now run.sh builds and runs this
+// pack/dump round trip), reimplemented on shared runtime
+// helpers (run_child / expect_seed / reject_one and friends)
+// so the shell blocks can eventually be deleted. For now run.sh builds and runs this
 // in addition to the shell originals, which remain
 // authoritative; nothing here replaces them yet. Building
 // this file needs a current compiler (proc_run postdates the
@@ -47,6 +48,10 @@ let mut root = "."
 let mut seed = ""
 let mut scratch = ""
 let mut c_left = split("", ",")
+let mut self_check = ""
+let mut reject_labels = split("", ",")
+let mut reject_sources = split("", ",")
+let mut reject_diffs = [true]
 
 fn fail(msg: string) {
     print(msg)
@@ -405,10 +410,22 @@ fn check_no_c_sources() {
     print("PASS no C sources")
 }
 
-// ---- proc_run helper corpus ----
-// Helpers mirroring the shell idioms they replace: run a
-// child with output to files (never a shell), compare a
-// file against a golden, and expect an exact failure code.
+// ---- shared runtime helpers ----
+// The proc_run corpus below is built on these: run a child
+// with output to files (never a shell), expect an exact exit
+// code, compare output text, and the reject / accept idioms
+// mirroring run.sh. Every corpus shares them; no corpus
+// open-codes its own child plumbing.
+
+fn scratch_path(name: string) -> string {
+    return scratch + "/" + name
+}
+
+fn write_scratch(name: string, content: string) -> string {
+    let path = scratch_path(name)
+    write_file(path, content)
+    return path
+}
 
 fn run_child(argv: [string], out_path: string,
     err_path: string, workdir: string) -> int {
@@ -420,6 +437,18 @@ fn expect_rc(label: string, want: int, got: int) {
     if got != want {
         fail("FAIL " + label + " rc=" + str(got)
             + " want=" + str(want))
+    }
+}
+
+fn expect_text_eq(label: string, got: string,
+    want: string) {
+    if got != want {
+        print("FAIL " + label)
+        print("--- want")
+        print(want)
+        print("--- got")
+        print(got)
+        exit(1)
     }
 }
 
@@ -443,8 +472,99 @@ fn seed_run(label: string, argv: [string],
     for a in argv {
         push(full, a)
     }
-    return run_child(full, scratch + "/" + out_name,
-        scratch + "/" + out_name + ".err", root)
+    return run_child(full, scratch_path(out_name),
+        scratch_path(out_name + ".err"), root)
+}
+
+// Seed invocation with an exact expected exit code.
+fn expect_seed(label: string, argv: [string],
+    out_name: string, want: int) {
+    expect_rc(label, want, seed_run(label, argv, out_name))
+}
+
+// Child invocation with an exact expected exit code.
+fn expect_child(label: string, argv: [string],
+    out_path: string, workdir: string, want: int) {
+    expect_rc(label, want, run_child(argv, out_path,
+        out_path + ".err", workdir))
+}
+
+// Build examples/<name>.ache with the seed, run it in
+// workdir, and compare stdout against its golden.
+fn check_example(name: string, workdir: string) {
+    let bin = scratch_path("ex-" + name)
+    expect_seed("build examples/" + name,
+        ["build", "examples/" + name + ".ache", "-o", bin],
+        "build-" + name + ".log", 0)
+    let out = scratch_path("ex-" + name + ".out")
+    expect_child("run examples/" + name, [bin], out,
+        workdir, 0)
+    expect_file_eq("examples/" + name + " output", out,
+        "tests/" + name + ".expected")
+}
+
+// The self-hosted checker, built once for check_diff parity:
+// run.sh builds compiler/check.ache with the seed and holds
+// it to the seed check command exactly.
+fn build_self_check() {
+    self_check = scratch_path("ache-check")
+    expect_seed("build compiler/check.ache",
+        ["build", "compiler/check.ache", "-o", self_check],
+        "build-check.log", 0)
+}
+
+// Mirror of run.sh check_diff for a reject fixture: seed and
+// self-hosted checker agree on exit code (exactly 1 here),
+// stdout and stderr, byte for byte.
+fn check_diff_reject(label: string, path: string) {
+    let seed_rc = seed_run("check_diff seed " + label,
+        ["check", path], "reject-seed.out")
+    expect_rc("reject " + label + " check_diff seed", 1,
+        seed_rc)
+    let self_rc = run_child([self_check, path],
+        scratch_path("reject-self.out"),
+        scratch_path("reject-self.out.err"), root)
+    expect_rc("reject " + label + " check_diff self", 1,
+        self_rc)
+    expect_text_eq("reject " + label + " check_diff stdout",
+        read_file(scratch_path("reject-self.out")),
+        read_file(scratch_path("reject-seed.out")))
+    expect_text_eq("reject " + label + " check_diff stderr",
+        read_file(scratch_path("reject-self.out.err")),
+        read_file(scratch_path("reject-seed.out.err")))
+}
+
+// One reject case, mirroring run.sh reject(): the source
+// plus a trailing newline, exactly rc 1 from seed check; a
+// crash or hang is not a rejection. Cases run.sh follows
+// with check_diff carry diff=true and get that parity too.
+fn reject_one(label: string, src: string, diff: bool) {
+    let path = write_scratch("reject.ache", src + "\n")
+    expect_seed("reject " + label, ["check", path],
+        "reject.log", 1)
+    if diff {
+        check_diff_reject(label, path)
+    }
+}
+
+// Reject cases register here in run.sh order; the corpus
+// runner executes them all and reports the count.
+fn add_reject(label: string, src: string, diff: bool) {
+    push(reject_labels, label)
+    push(reject_sources, src)
+    push(reject_diffs, diff)
+}
+
+// One accept case: seed build, run, exact stdout.
+fn accept_one(label: string, src: string, want: string) {
+    let path = write_scratch("accept.ache", src + "\n")
+    let bin = scratch_path("accept.bin")
+    expect_seed("accept build " + label,
+        ["build", path, "-o", bin], "accept.log", 0)
+    let out = scratch_path("accept.out")
+    expect_child("accept run " + label, [bin], out, root, 0)
+    expect_text_eq("accept output " + label,
+        read_file(out), want)
 }
 
 fn check_examples() {
@@ -452,29 +572,11 @@ fn check_examples() {
         "maps", "globals", "strings", "enums", "match",
         "types"]
     for name in names {
-        let bin = scratch + "/ex-" + name
-        let rc = seed_run("build " + name,
-            ["build", "examples/" + name + ".ache",
-             "-o", bin], "build-" + name + ".log")
-        expect_rc("build examples/" + name, 0, rc)
-        let out = scratch + "/ex-" + name + ".out"
-        let rrc = run_child([bin], out, out + ".err", root)
-        expect_rc("run examples/" + name, 0, rrc)
-        expect_file_eq("examples/" + name + " output", out,
-            "tests/" + name + ".expected")
+        check_example(name, root)
     }
     // The io example writes a scratch file in its cwd.
-    let rc = seed_run("build io",
-        ["build", "examples/io.ache", "-o",
-         scratch + "/ex-io"], "build-io.log")
-    expect_rc("build examples/io", 0, rc)
-    let out = scratch + "/ex-io.out"
-    let rrc = run_child([scratch + "/ex-io"], out,
-        out + ".err", scratch)
-    expect_rc("run examples/io", 0, rrc)
-    expect_file_eq("examples/io output", out,
-        "tests/io.expected")
-    if read_file(scratch + "/ache-io-test.txt")
+    check_example("io", scratch)
+    if read_file(scratch_path("ache-io-test.txt"))
         != "ache io works" {
         fail("FAIL io example scratch file")
     }
@@ -491,162 +593,150 @@ fn check_fixtures() {
     for row in cases {
         let parts = split(row, "|")
         let out_name = "fixture-" + str(i) + ".out"
-        let rc = seed_run(parts[0] + " " + parts[1],
-            [parts[0], parts[1]], out_name)
-        expect_rc(parts[0] + " " + parts[1], 0, rc)
+        expect_seed(parts[0] + " " + parts[1],
+            [parts[0], parts[1]], out_name, 0)
         expect_file_eq(parts[0] + " " + parts[1],
-            scratch + "/" + out_name, parts[2])
+            scratch_path(out_name), parts[2])
         i += 1
     }
     // Negative fixtures: exact exit codes, not just failure.
-    let rc = seed_run("check vision",
-        ["check", "examples/vision/hello.ache"], "neg.out")
-    expect_rc("fixture hello accepted as runnable", 1, rc)
-    write_file(scratch + "/bad.ache",
+    expect_seed("fixture hello accepted as runnable",
+        ["check", "examples/vision/hello.ache"], "neg.out", 1)
+    let bad = write_scratch("bad.ache",
         "let x = \"unterminated\n")
-    let rc2 = seed_run("lex bad",
-        ["lex", scratch + "/bad.ache"], "neg2.out")
-    expect_rc("bad string", 1, rc2)
-    write_file(scratch + "/bad3.ache", "fn main( { }\n")
-    let rc3 = seed_run("parse bad",
-        ["parse", scratch + "/bad3.ache"], "neg3.out")
-    expect_rc("bad syntax", 1, rc3)
-    let rc4 = seed_run("lex dir", ["lex", "examples"],
-        "neg4.out")
-    expect_rc("lex directory", 2, rc4)
+    expect_seed("bad string", ["lex", bad], "neg2.out", 1)
+    let bad3 = write_scratch("bad3.ache", "fn main( { }\n")
+    expect_seed("bad syntax", ["parse", bad3], "neg3.out", 1)
+    expect_seed("lex directory", ["lex", "examples"],
+        "neg4.out", 2)
     print("PASS lex/parse fixtures (proc_run)")
 }
 
 fn check_pack_roundtrip() {
-    let pack = scratch + "/fib.acheb"
-    let rc = seed_run("pack fib",
-        ["pack", "examples/fib.ache", pack], "pack.log")
-    expect_rc("pack examples/fib", 0, rc)
-    let rc2 = seed_run("info fib", ["info", pack],
-        "info.log")
-    expect_rc("info fib.acheb", 0, rc2)
-    let rc3 = seed_run("dump fib", ["dump", pack],
-        "dump.txt")
-    expect_rc("dump fib.acheb", 0, rc3)
-    let rc4 = seed_run("parse fib",
-        ["parse", "examples/fib.ache"], "parse-fib.txt")
-    expect_rc("parse examples/fib", 0, rc4)
-    if read_file(scratch + "/dump.txt")
-        != read_file(scratch + "/parse-fib.txt") {
-        fail("FAIL pack/dump round trip differs from parse")
-    }
+    let pack = scratch_path("fib.acheb")
+    expect_seed("pack examples/fib",
+        ["pack", "examples/fib.ache", pack], "pack.log", 0)
+    expect_seed("info fib.acheb", ["info", pack],
+        "info.log", 0)
+    expect_seed("dump fib.acheb", ["dump", pack],
+        "dump.txt", 0)
+    expect_seed("parse examples/fib",
+        ["parse", "examples/fib.ache"], "parse-fib.txt", 0)
+    expect_text_eq("pack/dump round trip differs from parse",
+        read_file(scratch_path("dump.txt")),
+        read_file(scratch_path("parse-fib.txt")))
     // A text file renamed .acheb is not a module.
-    write_file(scratch + "/fake.acheb",
+    let fake = write_scratch("fake.acheb",
         read_rel("examples/fib.ache"))
-    let rc5 = seed_run("info fake",
-        ["info", scratch + "/fake.acheb"], "fake.log")
-    expect_rc("text accepted as module", 1, rc5)
+    expect_seed("text accepted as module",
+        ["info", fake], "fake.log", 1)
     print("PASS pack/dump round trip (proc_run)")
 }
 
-// Reject corpus: the first reject() block of run.sh,
-// ported verbatim. Exactly rc 1 from seed check; a
-// crash or hang is not a rejection.
+// Reject corpus: every reject() case in run.sh, in shell
+// order, registered by the reject_cases_* groups below.
+// diff=true marks the cases run.sh follows with check_diff.
 fn check_reject_corpus() {
-    let labels = [
-        "variant without payload",
-        "bare payload variant",
-        "variant of other enum",
-        "duplicate type",
-        "builtin argument type",
-        "join int array",
-        "map_set immutable",
-        "unknown field",
-        "struct field type",
-        "enum identity",
-        "match not exhaustive",
-        "match arm types",
-        "wildcard not last",
-        "string ordering",
-        "float bitand",
-        "float compound modulo",
-        "string compound modulo",
-        "bool compound modulo",
-        "compound modulo float rhs",
-        "if condition",
-        "missing return",
-        "reserved builtin",
-        "duplicate global",
-        "global forward reference",
-        "void match arm",
-        "print match arm",
-        "nil argument",
-        "nil binding",
-        "int literal range",
-        "different enum comparison",
-        "struct comparison",
-        "bool match one arm",
-        "call of literal",
-        "call of call result",
-        "lambda",
-        "bare payload pattern",
-        "map_get_or map type",
-        "map_get_or key type",
-        "map_get_or default type",
-        "map_get_or arity",
-        "map_get_or redefinition",
-        "let shadows map_get_or"
-    ]
-    let sources = [
-        "enum E { A(int), B } fn main() { let e = E.A() }",
-        "enum E { A(int), B } fn main() { let e = E.A }",
-        "enum A { X(int) } enum B { Y } fn main() { let b = B.X(1) }",
-        "struct P { x: int } struct P { y: int } fn main() { print(1) }",
-        "fn main() { print(read_file(123)) }",
-        "fn main() { print(join([1, 2], \",\")) }",
-        "fn main() { let m = map_new(); map_set(m, \"k\", 1) }",
-        "struct P { x: int } fn main() { let p = P(1); print(p.zzz) }",
-        "struct P { x: int } fn main() { let p = P(\"s\") }",
-        "enum S { A } enum C { R } fn f(s: S) -> int { return 1 } fn main() { print(f(C.R)) }",
-        "enum E { A(int), B } fn main() { let e = E.B; print(match e { E.A(v) => v }) }",
-        "fn main() { print(match 1 { 1 => 10, _ => \"s\" }) }",
-        "fn main() { print(match 1 { _ => 1, 1 => 2 }) }",
-        "fn main() { print(\"a\" <= \"b\") }",
-        "fn main() { print(1.5 & 2.5) }",
-        "fn main() { let mut f = 5.5; f %= 2.0 }",
-        "fn main() { let mut s = \"a\"; s %= \"b\" }",
-        "fn main() { let mut b = true; b %= true }",
-        "fn main() { let mut x = 5; x %= 2.0 }",
-        "fn main() { if 1 { print(1) } }",
-        "fn f() -> int { let x = 1 } fn main() { print(f()) }",
-        "fn map_new() -> int { return 1 } fn main() { print(1) }",
-        "let x = 1; let x = 2; fn main() { print(x) }",
-        "let a = b; let b = 1; fn main() { print(a) }",
-        "fn main() { let mut xs = [1]; match 1 { 1 => push(xs, 42), _ => push(xs, 0) } print(xs[0]) }",
-        "fn main() { match 1 { 1 => print(42), _ => print(0) } }",
-        "fn f(s: string) -> string { return s } fn main() { print(f(nil)) }",
-        "fn main() { let x = nil; print(x) }",
-        "fn main() { print(99999999999999999999999) }",
-        "enum S { A } enum C { A } fn main() { print(S.A == C.A) }",
-        "struct P { x: int } fn main() { print(P(1) == P(1)) }",
-        "fn main() { print(match true { true => 1 }) }",
-        "fn main() { print((1)(2)) }",
-        "fn f() -> int { return 1 } fn main() { print(f()(2)) }",
-        "fn main() { let f = |x| x + 1; print(f(1)) }",
-        "enum E { A(int), B } fn main() { let e = E.A(7); print(match e { E.A => 1, E.B => 2 }) }",
-        "fn main() { print(map_get_or(1, \"k\", 0)) }",
-        "fn main() { let m = map_new(); print(map_get_or(m, 1, 0)) }",
-        "fn main() { let m = map_new(); print(map_get_or(m, \"k\", \"x\")) }",
-        "fn main() { let m = map_new(); print(map_get_or(m, \"k\")) }",
-        "fn map_get_or(m: int) -> int { return m } fn main() { }",
-        "fn main() { let map_get_or = 1; print(map_get_or) }"
-    ]
+    build_self_check()
+    clear(reject_labels)
+    clear(reject_sources)
+    clear(reject_diffs)
+    reject_cases_1()
     let mut i = 0
-    while i < len(labels) {
-        write_file(scratch + "/reject.ache",
-            sources[i] + "\n")
-        let rc = seed_run("reject " + labels[i],
-            ["check", scratch + "/reject.ache"],
-            "reject.log")
-        expect_rc("reject " + labels[i], 1, rc)
+    while i < len(reject_labels) {
+        reject_one(reject_labels[i], reject_sources[i],
+            reject_diffs[i])
         i += 1
     }
-    print("PASS reject corpus (proc_run)")
+    print("PASS reject corpus (" + str(len(reject_labels))
+        + " cases, proc_run)")
+}
+
+fn reject_cases_1() {
+    add_reject("variant without payload",
+        "enum E { A(int), B } fn main() { let e = E.A() }", false)
+    add_reject("bare payload variant",
+        "enum E { A(int), B } fn main() { let e = E.A }", false)
+    add_reject("variant of other enum",
+        "enum A { X(int) } enum B { Y } fn main() { let b = B.X(1) }", false)
+    add_reject("duplicate type",
+        "struct P { x: int } struct P { y: int } fn main() { print(1) }", false)
+    add_reject("builtin argument type",
+        "fn main() { print(read_file(123)) }", false)
+    add_reject("join int array",
+        "fn main() { print(join([1, 2], \",\")) }", false)
+    add_reject("map_set immutable",
+        "fn main() { let m = map_new(); map_set(m, \"k\", 1) }", false)
+    add_reject("unknown field",
+        "struct P { x: int } fn main() { let p = P(1); print(p.zzz) }", false)
+    add_reject("struct field type",
+        "struct P { x: int } fn main() { let p = P(\"s\") }", false)
+    add_reject("enum identity",
+        "enum S { A } enum C { R } fn f(s: S) -> int { return 1 } fn main() { print(f(C.R)) }", false)
+    add_reject("match not exhaustive",
+        "enum E { A(int), B } fn main() { let e = E.B; print(match e { E.A(v) => v }) }", false)
+    add_reject("match arm types",
+        "fn main() { print(match 1 { 1 => 10, _ => \"s\" }) }", false)
+    add_reject("wildcard not last",
+        "fn main() { print(match 1 { _ => 1, 1 => 2 }) }", false)
+    add_reject("string ordering",
+        "fn main() { print(\"a\" <= \"b\") }", false)
+    add_reject("float bitand",
+        "fn main() { print(1.5 & 2.5) }", false)
+    add_reject("float compound modulo",
+        "fn main() { let mut f = 5.5; f %= 2.0 }", false)
+    add_reject("string compound modulo",
+        "fn main() { let mut s = \"a\"; s %= \"b\" }", false)
+    add_reject("bool compound modulo",
+        "fn main() { let mut b = true; b %= true }", false)
+    add_reject("compound modulo float rhs",
+        "fn main() { let mut x = 5; x %= 2.0 }", false)
+    add_reject("if condition",
+        "fn main() { if 1 { print(1) } }", false)
+    add_reject("missing return",
+        "fn f() -> int { let x = 1 } fn main() { print(f()) }", false)
+    add_reject("reserved builtin",
+        "fn map_new() -> int { return 1 } fn main() { print(1) }", false)
+    add_reject("duplicate global",
+        "let x = 1; let x = 2; fn main() { print(x) }", false)
+    add_reject("global forward reference",
+        "let a = b; let b = 1; fn main() { print(a) }", false)
+    add_reject("void match arm",
+        "fn main() { let mut xs = [1]; match 1 { 1 => push(xs, 42), _ => push(xs, 0) } print(xs[0]) }", false)
+    add_reject("print match arm",
+        "fn main() { match 1 { 1 => print(42), _ => print(0) } }", false)
+    add_reject("nil argument",
+        "fn f(s: string) -> string { return s } fn main() { print(f(nil)) }", false)
+    add_reject("nil binding",
+        "fn main() { let x = nil; print(x) }", false)
+    add_reject("int literal range",
+        "fn main() { print(99999999999999999999999) }", false)
+    add_reject("different enum comparison",
+        "enum S { A } enum C { A } fn main() { print(S.A == C.A) }", false)
+    add_reject("struct comparison",
+        "struct P { x: int } fn main() { print(P(1) == P(1)) }", false)
+    add_reject("bool match one arm",
+        "fn main() { print(match true { true => 1 }) }", false)
+    add_reject("call of literal",
+        "fn main() { print((1)(2)) }", false)
+    add_reject("call of call result",
+        "fn f() -> int { return 1 } fn main() { print(f()(2)) }", false)
+    add_reject("lambda",
+        "fn main() { let f = |x| x + 1; print(f(1)) }", false)
+    add_reject("bare payload pattern",
+        "enum E { A(int), B } fn main() { let e = E.A(7); print(match e { E.A => 1, E.B => 2 }) }", false)
+    add_reject("map_get_or map type",
+        "fn main() { print(map_get_or(1, \"k\", 0)) }", true)
+    add_reject("map_get_or key type",
+        "fn main() { let m = map_new(); print(map_get_or(m, 1, 0)) }", true)
+    add_reject("map_get_or default type",
+        "fn main() { let m = map_new(); print(map_get_or(m, \"k\", \"x\")) }", true)
+    add_reject("map_get_or arity",
+        "fn main() { let m = map_new(); print(map_get_or(m, \"k\")) }", true)
+    add_reject("map_get_or redefinition",
+        "fn map_get_or(m: int) -> int { return m } fn main() { }", true)
+    add_reject("let shadows map_get_or",
+        "fn main() { let map_get_or = 1; print(map_get_or) }", true)
 }
 
 
@@ -672,18 +762,7 @@ fn check_accept_corpus() {
         "ab3\n", "3\n3\n", "42\n", "610\n"]
     let mut i = 0
     while i < len(labels) {
-        let path = scratch + "/accept.ache"
-        write_file(path, sources[i] + "\n")
-        let bin = scratch + "/accept.bin"
-        let rc = seed_run("accept build " + labels[i],
-            ["build", path, "-o", bin], "accept.log")
-        expect_rc("accept build " + labels[i], 0, rc)
-        let out = scratch + "/accept.out"
-        let rrc = run_child([bin], out, out + ".err", root)
-        expect_rc("accept run " + labels[i], 0, rrc)
-        if read_file(out) != wants[i] {
-            fail("FAIL accept output " + labels[i])
-        }
+        accept_one(labels[i], sources[i], wants[i])
         i += 1
     }
     print("PASS accept corpus (proc_run)")
@@ -696,10 +775,10 @@ fn expect_seed_cli(label: string, argv: [string],
     want_rc: int, want_out: string, want_err: string) {
     let rc = seed_run(label, argv, "cli.log")
     expect_rc(label, want_rc, rc)
-    if read_file(scratch + "/cli.log") != want_out {
+    if read_file(scratch_path("cli.log")) != want_out {
         fail("FAIL " + label + " stdout")
     }
-    if read_file(scratch + "/cli.log.err") != want_err {
+    if read_file(scratch_path("cli.log.err")) != want_err {
         fail("FAIL " + label + " stderr")
     }
 }
