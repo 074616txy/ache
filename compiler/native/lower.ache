@@ -52,7 +52,17 @@ let mut local_names = [""]
 let mut local_k = [0]
 let mut local_mut = [0]
 let mut local_slots = [0]
+let mut local_regs = [0]
+let mut hot_names = [""]
+let mut hot_scores = [0]
+let mut hot_regs = [0]
+let mut cur_hot = 0
+let mut used_mask = 0
+let mut ra_calls = 0
+let mut ra_visits = 0
 let mut void_ok = 0
+let mut tail_ok = 0
+let mut tail_done = 0
 let mut init_global = -1
 let mut local_next = [0]
 let mut local_buckets = []
@@ -77,6 +87,22 @@ let mut loop_end = -1
 let mut loop_next = -1
 let mut runtime_needed = false
 let mut cc_decl_count = 0
+let mut lo_nodes = [0]
+let mut lo_slots = [0]
+let mut lo_count = 0
+let mut bc_nodes = [0]
+let mut bc_count = 0
+let mut sr_slots = [0]
+let mut sr_consts = [0]
+let mut sr_count = 0
+let mut lo_names = [""]
+let mut lo_has_call = 0
+let mut lo_visits = 0
+let mut lo_pending = [0]
+let mut lo_pending_n = 0
+let mut lo_sr_nodes = [0]
+let mut lo_sr_consts = [0]
+let mut lo_sr_n = 0
 let mut struct_names = [""]
 let mut struct_field_at = [0]
 let mut struct_field_count = [0]
@@ -108,6 +134,8 @@ let mut variant_idx = map_new()
 // One stub per distinct trap message; trap() hands out its label.
 let mut trap_texts = [""]
 let mut trap_labels = [0]
+let mut simd_needed = 0
+let mut simd_cache_off = 0
 // Snapshot of every piece of emission state a user function
 // body can move, taken before lowering it so a dead body can
 // be rolled back whole: code, labels, fixups, the string
@@ -132,7 +160,8 @@ fn fail_native(msg: string) {
 fn trap(msg: string) -> int {
     let mut i = 1
     while i < len(trap_texts) {
-        if trap_texts[i] == msg { return trap_labels[i] }
+        if trap_texts[i] == msg {
+        return trap_labels[i] }
         i += 1
     }
     push(trap_texts, msg)
@@ -217,7 +246,37 @@ fn emit_return_epilogue() {
     if ret_count == len(ret_sites) { push(ret_sites, len(code)) }
     else { ret_sites[ret_count] = len(code) }
     ret_count += 1
+    if cur_hot == 1 {
+        let mut i = 0
+        while i < 10 { emit_u8(0x90)
+        i += 1 }
+    }
     emit_epilogue()
+}
+
+// A tail-call epilogue: the same teardown a return performs
+// (callee-saved pops patched into the placeholder, leave --
+// or pop rbp in a frameless function -- patched by
+// close_frame through the same ret_sites record), then a
+// jump to the callee instead of a ret. The argument
+// registers survive the teardown, which touches only
+// rbx/r12-r15, rsp and rbp, and the callee sees the exact
+// entry state a direct call from this function's caller
+// would have produced: the original return address on top,
+// rsp 8 mod 16. Self and mutual tail calls are therefore
+// one mechanism, and the caller's frame size and hot
+// register set need not match the callee's.
+fn emit_tail_epilogue(label: int) {
+    if ret_count == len(ret_sites) { push(ret_sites, len(code)) }
+    else { ret_sites[ret_count] = len(code) }
+    ret_count += 1
+    if cur_hot == 1 {
+        let mut i = 0
+        while i < 10 { emit_u8(0x90)
+        i += 1 }
+    }
+    emit_leave()
+    emit_jmp(label)
 }
 
 fn save_result() -> int {
@@ -325,15 +384,180 @@ fn native_local(name: string, k: int, slot: int, mut_flag: int) {
         push(local_mut, mut_flag)
         push(local_slots, slot)
         push(local_next, 0)
+        push(local_regs, 0)
     } else {
         local_names[live] = name
         local_k[live] = k
         local_mut[live] = mut_flag
         local_slots[live] = slot
+        local_regs[live] = 0
     }
     let b = bucket_of(name, len(local_buckets))
     local_next[live] = local_buckets[b]
     local_buckets[b] = live
+}
+
+
+// Register allocation, first slice: the hottest int/bool locals
+// of a function live in callee-saved registers (rbx, r12-r15)
+// instead of frame slots, so they survive calls without a spill
+// and reload. A pre-scan scores identifier references by loop
+// depth and reserves registers for the top five names; the
+// reservation is only a profitability hint. Safety comes from
+// the binding-time check in alloc_reg: kind 1 only, and no other
+// live binding may already hold the register, so shadowing a
+// hot name spills the inner binding instead of aliasing the
+// outer one, and sibling scopes reuse the register once the
+// first binding leaves scope. Everything else keeps its slot.
+// Only functions with a reservation emit save/restore code:
+// reserve_frame leaves a ten-byte placeholder after the frame
+// subtraction and each return leaves one before its leave, and
+// close_frame patches in pushes/pops for exactly the registers
+// that were allocated, padding with NOPs. Cold functions emit
+// byte-identical code to the pre-regalloc compiler. The frame
+// size absorbs push parity so rsp stays 16-byte aligned at
+// call sites. Inline codegen never writes rbx/r12-r15 and every
+// runtime helper preserves the ones it uses, so a register
+// local survives every call; traps never resume.
+fn reg_of_idx(i: int) -> int {
+    if i == 0 {
+        return rbx }
+    if i == 1 {
+        return r12 }
+    if i == 2 {
+        return r13 }
+    if i == 3 {
+        return r14 }
+    return r15
+}
+
+fn scan_add(name: string, w: int) {
+    let mut i = 1
+    while i < len(hot_names) {
+        if hot_names[i] == name {
+            hot_scores[i] += w
+            if hot_scores[i] > 1000000 { hot_scores[i] = 1000000 }
+            return
+        }
+        i += 1
+    }
+    if len(hot_names) < 513 {
+        push(hot_names, name)
+        push(hot_scores, w)
+        push(hot_regs, 0)
+    }
+}
+
+fn scan_hot(i: int, depth: int) {
+    if i < 0 || ra_visits > 20000 {
+        return }
+    ra_visits += 1
+    let k = nkind[i]
+    let mut w = 1
+    if depth == 1 { w = 10 }
+    else if depth == 2 { w = 100 }
+    else if depth >= 3 { w = 1000 }
+    if k == "ident" { scan_add(ntext[i], w)
+        return }
+    if k == "call" {
+        ra_calls += 1
+        let mut a = nnext[nchild[i]]
+        while a >= 0 { scan_hot(a, depth)
+        a = nnext[a] }
+        return
+    }
+    if k == "bin" && (ntext[i] == "+=" || ntext[i] == "-=" ||
+       ntext[i] == "*=" || ntext[i] == "/=" || ntext[i] == "%=") &&
+       nkind[nchild[i]] == "ident" {
+        scan_add(ntext[nchild[i]], w)
+    }
+    let mut d = depth
+    if k == "while" || k == "for" { d = depth + 1 }
+    let mut c = nchild[i]
+    while c >= 0 { scan_hot(c, d)
+        c = nnext[c] }
+}
+
+// Score one function and reserve registers for its hottest
+// names. Deterministic: arrays in first-seen order, ties by
+// that order, budgets charged in visited nodes, never time.
+fn prepare_regs(fnode: int) {
+    hot_names = [""]
+    hot_scores = [0]
+    hot_regs = [0]
+    cur_hot = 0
+    used_mask = 0
+    ra_calls = 0
+    ra_visits = 0
+    let mut p = nchild[fnode]
+    while p >= 0 && nkind[p] == "param" {
+        if ntext[p] != "->" { scan_add(ntext[p], 4) }
+        p = nnext[p]
+    }
+    if p >= 0 { scan_hot(p, 0) }
+    if ra_calls > 0 {
+        let mut i = 1
+        while i < len(hot_names) {
+            if hot_scores[i] >= 2 { hot_scores[i] += 8 }
+            i += 1
+        }
+    }
+    let mut picked = 0
+    while picked < 5 {
+        let mut best = 0
+        let mut i = 1
+        while i < len(hot_names) {
+            if hot_regs[i] == 0 && hot_scores[i] >= 8 &&
+               (best == 0 || hot_scores[i] > hot_scores[best]) {
+                best = i
+            }
+            i += 1
+        }
+        if best == 0 { break }
+        hot_regs[best] = reg_of_idx(picked)
+        picked += 1
+    }
+    if picked > 0 { cur_hot = 1 }
+}
+
+fn alloc_reg(name: string, k: int) -> int {
+    if cur_hot == 0 || k != 1 {
+        return 0 }
+    let mut i = 1
+    let mut reg = 0
+    while i < len(hot_names) {
+        if hot_names[i] == name { reg = hot_regs[i] }
+        i += 1
+    }
+    if reg == 0 {
+        return 0 }
+    i = 1
+    while i <= live {
+        if local_regs[i] == reg {
+        return 0 }
+        i += 1
+    }
+    let mut bit = 1
+    i = 0
+    while i < 5 {
+        if reg_of_idx(i) == reg { used_mask = used_mask | bit }
+        bit = bit * 2
+        i += 1
+    }
+    return reg
+}
+
+// Bind a local whose value is in rax: register if allocated,
+// frame slot otherwise.
+fn bind_local(name: string, k: int, mut_flag: int) {
+    let reg = alloc_reg(name, k)
+    if reg != 0 {
+        emit_mov_rr(reg, rax)
+        native_local(name, k, 0, mut_flag)
+        local_regs[live] = reg
+    } else {
+        native_local(name, k, save_result(), mut_flag)
+    }
 }
 
 fn native_find(s: string) -> int {
@@ -341,14 +565,16 @@ fn native_find(s: string) -> int {
     if len(local_buckets) > 0 {
         i = local_buckets[bucket_of(s, len(local_buckets))]
         while i > 0 {
-            if local_names[i] == s { return i }
+            if local_names[i] == s {
+        return i }
             i = local_next[i]
         }
     }
     if len(glob_buckets) > 0 {
         i = glob_buckets[bucket_of(s, len(glob_buckets))]
         while i > 0 {
-            if globals_native[i] == s { return -i }
+            if globals_native[i] == s {
+        return -i }
             i = glob_next[i]
         }
     }
@@ -374,13 +600,15 @@ fn is_cc_name(name: string) -> bool {
                  "ache_native_cc_parse_core", "ache_native_cc_is_space",
                  "ache_native_cc_parse_float"]
     for n in names {
-        if n == name { return true }
+        if n == name {
+        return true }
     }
     return false
 }
 
 fn has_rt_prefix(name: string) -> bool {
-    if len(name) < 15 { return false }
+    if len(name) < 15 {
+        return false }
     let head = slice(name, 0, 15)
     return head == "ache_native_rt_" || head == "ache_native_cc_"
 }
@@ -398,10 +626,12 @@ fn check_decl_name(name: string) {
 // name is a checker error, not a call to the function. Without
 // this, let main = 5 followed by main() recursed into main itself.
 fn local_shadows(name: string) -> bool {
-    if len(local_buckets) == 0 { return false }
+    if len(local_buckets) == 0 {
+        return false }
     let mut i = local_buckets[bucket_of(name, len(local_buckets))]
     while i > 0 {
-        if local_names[i] == name { return true }
+        if local_names[i] == name {
+        return true }
         i = local_next[i]
     }
     return false
@@ -420,7 +650,8 @@ fn native_fn(s: string) -> int {
     if len(fn_buckets) > 0 {
         let mut i = fn_buckets[bucket_of(s, len(fn_buckets))]
         while i > 0 {
-            if functions_native[i] == s { return i }
+            if functions_native[i] == s {
+        return i }
             i = fn_next[i]
         }
     }
@@ -519,7 +750,8 @@ fn parse_int_literal(text: string, neg: bool) -> int {
         i = end
     }
     if neg {
-        if v < 0 { return v }
+        if v < 0 {
+        return v }
         return 0 - v
     }
     return v
@@ -545,8 +777,10 @@ fn as_int(s: string) -> int {
 // and the next chunk starts after it.
 fn literal_bytes(s: string) -> string {
     let n = len(s)
-    if n <= 2 { return "" }
-    if !contains(s, "\\") { return slice(s, 1, n - 1) }
+    if n <= 2 {
+        return "" }
+    if !contains(s, "\\") {
+        return slice(s, 1, n - 1) }
     let mut parts = split("", ",")
     let mut chunk = 256
     while chunk * chunk < n { chunk = chunk * 2 }
@@ -597,7 +831,8 @@ fn literal_bytes(s: string) -> string {
         if r < nparts { parts[w] = parts[r]; w += 1 }
         nparts = w
     }
-    if nparts == 1 { return parts[0] }
+    if nparts == 1 {
+        return parts[0] }
     return ""
 }
 
@@ -1223,24 +1458,32 @@ let mut float_runtime_chunks = [
 // print(void_call()) and if map_len(m) all compiled; bool fields,
 // payloads and patterns keep kind 6 here for the same reason.
 fn find_struct(s: string) -> int {
-    if map_has(struct_idx, s) { return map_get(struct_idx, s) }
+    if map_has(struct_idx, s) {
+        return map_get(struct_idx, s) }
     return 0
 }
 
 fn find_enum(s: string) -> int {
-    if map_has(enum_idx, s) { return map_get(enum_idx, s) }
+    if map_has(enum_idx, s) {
+        return map_get(enum_idx, s) }
     return 0
 }
 
 fn native_type(s: string) -> int {
-    if s == "string" { return 2 }
-    if s == "bool" { return 6 }
-    if s == "float" { return 8 }
-    if s == "int" { return 1 }
+    if s == "string" {
+        return 2 }
+    if s == "bool" {
+        return 6 }
+    if s == "float" {
+        return 8 }
+    if s == "int" {
+        return 1 }
     let sid = find_struct(s)
-    if sid > 0 { return 100 + sid }
+    if sid > 0 {
+        return 100 + sid }
     let eid = find_enum(s)
-    if eid > 0 { return 100000 + eid }
+    if eid > 0 {
+        return 100000 + eid }
     fail_native("type " + s)
     return 0
 }
@@ -1275,7 +1518,8 @@ fn is_array_kind(k: int) -> bool {
 
 fn field_index(sid: int, name: string) -> int {
     let key = struct_names[sid] + "." + name
-    if map_has(field_idx, key) { return map_get(field_idx, key) - 1 }
+    if map_has(field_idx, key) {
+        return map_get(field_idx, key) - 1 }
     fail_native("struct " + struct_names[sid] + " has no field " + name)
     return 0
 }
@@ -1300,7 +1544,8 @@ fn variant_index(eid: int, name: string) -> int {
 // much copy code; a shared copy helper is the known fix and is
 // deliberately not part of this port.
 fn emit_copy_value(k: int) {
-    if k < 100 { return }
+    if k < 100 {
+        return }
     let mut i = 0
     while i < copy_depth {
         if copy_stack[i] == k { fail_native("recursive type copy") }
@@ -1430,19 +1675,26 @@ fn load_float_operand(xmm: int, gp: int, k: int) {
 }
 
 fn compare_code(s: string) -> int {
-    if s == "==" { return 4 }
-    if s == "!=" { return 5 }
-    if s == "<" { return 12 }
-    if s == ">=" { return 13 }
-    if s == "<=" { return 14 }
-    if s == ">" { return 15 }
+    if s == "==" {
+        return 4 }
+    if s == "!=" {
+        return 5 }
+    if s == "<" {
+        return 12 }
+    if s == ">=" {
+        return 13 }
+    if s == "<=" {
+        return 14 }
+    if s == ">" {
+        return 15 }
     fail_native("operator " + s)
     return 0
 }
 
 fn is_compare_op(s: string) -> int {
     if s == "==" || s == "!=" || s == "<" || s == ">=" ||
-       s == "<=" || s == ">" { return 1 }
+       s == "<=" || s == ">" {
+        return 1 }
     return 0
 }
 
@@ -1451,7 +1703,8 @@ fn is_compare_op(s: string) -> int {
 // xor 1: ==/!=, </>= and <=/> are adjacent pairs.
 fn branch_cc(op: string, sense: int) -> int {
     let cc = compare_code(op)
-    if sense == 0 { return cc ^ 1 }
+    if sense == 0 {
+        return cc ^ 1 }
     return cc
 }
 
@@ -1465,16 +1718,20 @@ fn branch_cc(op: string, sense: int) -> int {
 // spells exactly as expr_native materializes it and an
 // out-of-range magnitude rejects with the same message.
 fn const_kind(i: int) -> int {
-    if nkind[i] == "int" { return 1 }
-    if nkind[i] == "bool" { return 6 }
+    if nkind[i] == "int" {
+        return 1 }
+    if nkind[i] == "bool" {
+        return 6 }
     if nkind[i] == "un" && ntext[i] == "-" &&
-       nkind[nchild[i]] == "int" { return 1 }
+       nkind[nchild[i]] == "int" {
+        return 1 }
     return 0
 }
 
 fn const_value(i: int) -> int {
     if nkind[i] == "bool" {
-        if ntext[i] == "true" { return 1 }
+        if ntext[i] == "true" {
+        return 1 }
         return 0
     }
     if nkind[i] == "un" {
@@ -1484,7 +1741,8 @@ fn const_value(i: int) -> int {
 }
 
 fn fits_imm32(v: int) -> int {
-    if v >= -2147483648 && v <= 2147483647 { return 1 }
+    if v >= -2147483648 && v <= 2147483647 {
+        return 1 }
     return 0
 }
 
@@ -1496,15 +1754,18 @@ fn emit_cmp_const(v: int) {
 // The kind a const_binop result carries: comparisons produce
 // bool, everything else keeps the left kind.
 fn const_result_kind(op: string, lk: int) -> int {
-    if is_compare_op(op) == 1 { return 6 }
+    if is_compare_op(op) == 1 {
+        return 6 }
     return lk
 }
 
 // The binary operator a compound assignment applies, spelled
 // out because slice(op, 0, 1) would turn <<= into <.
 fn compound_base(op: string) -> string {
-    if op == "<<=" { return "<<" }
-    if op == ">>=" { return ">>" }
+    if op == "<<=" {
+        return "<<" }
+    if op == ">>=" {
+        return ">>" }
     return slice(op, 0, 1)
 }
 
@@ -1521,7 +1782,8 @@ fn compound_base(op: string) -> string {
 // the low 64 bits, so overflow wraps identically.
 fn const_binop(op: string, v: int) -> int {
     if is_compare_op(op) == 1 {
-        if fits_imm32(v) == 0 { return 0 }
+        if fits_imm32(v) == 0 {
+        return 0 }
         emit_cmp_const(v)
         // mov, not xor: the zeroing must preserve the cmp flags
         emit_mov_imm32(rax, 0)
@@ -1529,22 +1791,29 @@ fn const_binop(op: string, v: int) -> int {
         return 1
     }
     if op == "+" {
-        if v == 0 { return 1 }
-        if fits_imm32(v) == 0 { return 0 }
+        if v == 0 {
+        return 1 }
+        if fits_imm32(v) == 0 {
+        return 0 }
         if v >= -128 && v <= 127 { emit_add_imm8(rax, v) }
         else { emit_alu_imm32(0, rax, v) }
         return 1
     }
     if op == "-" {
-        if v == 0 { return 1 }
-        if fits_imm32(v) == 0 { return 0 }
+        if v == 0 {
+        return 1 }
+        if fits_imm32(v) == 0 {
+        return 0 }
         emit_alu_imm32(5, rax, v)
         return 1
     }
     if op == "*" {
-        if v == 0 { emit_xor_rr(rax, rax); return 1 }
-        if v == 1 { return 1 }
-        if v == -1 { emit_neg_rr(rax); return 1 }
+        if v == 0 { emit_xor_rr(rax, rax);
+        return 1 }
+        if v == 1 {
+        return 1 }
+        if v == -1 { emit_neg_rr(rax);
+        return 1 }
         if v > 0 && (v & (v - 1)) == 0 {
             let mut n = 0
             let mut p = v
@@ -1563,7 +1832,8 @@ fn const_binop(op: string, v: int) -> int {
         return 0
     }
     if op == "&" || op == "|" || op == "^" {
-        if fits_imm32(v) == 0 { return 0 }
+        if fits_imm32(v) == 0 {
+        return 0 }
         let mut kind = 6
         if op == "&" { kind = 4 }
         if op == "|" { kind = 1 }
@@ -1571,11 +1841,55 @@ fn const_binop(op: string, v: int) -> int {
         return 1
     }
     if op == "<<" || op == ">>" {
-        if v < 0 || v > 63 { return 0 }
-        if v == 0 { return 1 }
+        if v < 0 || v > 63 {
+        return 0 }
+        if v == 0 {
+        return 1 }
         if op == "<<" { emit_shift_imm8(4, rax, v) }
         else { emit_shift_imm8(7, rax, v) }
         return 1
+    }
+    return 0
+}
+
+// reg = reg op v for +, -, * and a constant v, the compound
+// assignment fast path for a register-resident local: no round
+// trip through rax. Returns 0 without emitting when it does
+// not apply. Division and modulo keep the runtime trap path.
+fn const_binop_reg(op: string, v: int, reg: int) -> int {
+    if op == "+" {
+        if v == 0 {
+        return 1 }
+        if fits_imm32(v) == 0 {
+        return 0 }
+        if v >= -128 && v <= 127 { emit_add_imm8(reg, v) }
+        else { emit_alu_imm32(0, reg, v) }
+        return 1
+    }
+    if op == "-" {
+        if v == 0 {
+        return 1 }
+        if fits_imm32(v) == 0 {
+        return 0 }
+        emit_alu_imm32(5, reg, v)
+        return 1
+    }
+    if op == "*" {
+        if v == 0 { emit_xor_rr(reg, reg)
+        return 1 }
+        if v == 1 {
+        return 1 }
+        if v == -1 { emit_neg_rr(reg)
+        return 1 }
+        if v >= -128 && v <= 127 {
+            emit_imul_imm8(reg, reg, v)
+            return 1
+        }
+        if fits_imm32(v) == 1 {
+            emit_imul_imm32(reg, reg, v)
+            return 1
+        }
+        return 0
     }
     return 0
 }
@@ -1884,7 +2198,8 @@ fn combine(s: string, lk: int, rk: int) -> int {
     if k == 6 && s != "==" && s != "!=" {
         fail_native("operator " + s + " on bool")
     }
-    if s == "+" && k == 2 { call_rt(6); return 2 }
+    if s == "+" && k == 2 { call_rt(6);
+        return 2 }
     if k == 2 && s != "==" && s != "!=" && s != "<" && s != ">=" &&
        s != "<=" && s != ">" {
         fail_native("operator " + s + " on string")
@@ -1933,9 +2248,9 @@ fn array_address(i: int) -> int {
     if k != 3 && k != 4 { fail_native("index on non-array") }
     let slot = save_result()
     if expr_native(nnext[a]) != 1 { fail_native("index type") }
-    emit_mov_load_rbp(rdi, slot)
-    emit_mov_rr(rsi, rax)
-    emit_index_addr()
+    emit_mov_load_rbp(rcx, slot)
+    emit_mov_rr(rdi, rax)
+    emit_index_addr_maybe(i, rt[127])
     return k - 2
 }
 
@@ -1943,7 +2258,8 @@ fn array_address(i: int) -> int {
 fn field_chain_kind(a: int) -> int {
     if nkind[a] == "ident" {
         let id = native_find(ntext[a])
-        if id > 0 { return local_k[id] }
+        if id > 0 {
+        return local_k[id] }
         return global_k[-id]
     }
     if nkind[a] != "field" { fail_native("assignment target") }
@@ -1963,9 +2279,7 @@ fn field_offset(a: int) -> int {
 // rax = the value of an ident or field chain node.
 fn emit_chain_value(a: int) {
     if nkind[a] == "ident" {
-        let id = native_find(ntext[a])
-        if id > 0 { emit_mov_load_rbp(rax, local_slots[id]) }
-        else { emit_mov_load_rip_add(rax, rt[0], 64 - 8 * id) }
+        load_ident(rax, native_find(ntext[a]))
         return
     }
     emit_chain_value(nchild[a])
@@ -1997,16 +2311,20 @@ fn emit_field_address(a: int) {
 fn pure_expr(i: int) -> int {
     let k = nkind[i]
     if k == "int" || k == "float" || k == "bool" ||
-       k == "string" || k == "ident" { return 1 }
-    if k == "un" { return pure_expr(nchild[i]) }
+       k == "string" || k == "ident" {
+        return 1 }
+    if k == "un" {
+        return pure_expr(nchild[i]) }
     if k == "bin" {
         let op = ntext[i]
         if op != "+" && op != "-" && op != "*" && op != "/" &&
            op != "%" && op != "<<" && op != ">>" && op != "&" &&
            op != "|" && op != "^" && op != "==" && op != "!=" &&
            op != "<" && op != "<=" && op != ">" && op != ">=" &&
-           op != "&&" && op != "||" { return 0 }
-        if pure_expr(nchild[i]) == 0 { return 0 }
+           op != "&&" && op != "||" {
+        return 0 }
+        if pure_expr(nchild[i]) == 0 {
+        return 0 }
         return pure_expr(nnext[nchild[i]])
     }
     return 0
@@ -2021,12 +2339,14 @@ fn scalar_kind(k: int) -> bool {
 
 // native_find ids: positive is a local index, negative a global.
 fn ident_kind(id: int) -> int {
-    if id > 0 { return local_k[id] }
+    if id > 0 {
+        return local_k[id] }
     return global_k[-id]
 }
 
 fn load_ident(reg: int, id: int) {
-    if id > 0 { emit_mov_load_rbp(reg, local_slots[id]) }
+    if id > 0 && local_regs[id] != 0 { emit_mov_rr(reg, local_regs[id]) }
+    else if id > 0 { emit_mov_load_rbp(reg, local_slots[id]) }
     else { emit_mov_load_rip_add(reg, rt[0], 64 - 8 * id) }
 }
 
@@ -2036,7 +2356,8 @@ fn load_ident(reg: int, id: int) {
 // after the right side and after any deep copy, exactly as the
 // through-pointer store did, and rax keeps the assigned value.
 fn store_ident(id: int) {
-    if id > 0 { emit_mov_store_rbp(local_slots[id], rax) }
+    if id > 0 && local_regs[id] != 0 { emit_mov_rr(local_regs[id], rax) }
+    else if id > 0 { emit_mov_store_rbp(local_slots[id], rax) }
     else { emit_mov_store_rip_add(rax, rt[0], 64 - 8 * id) }
 }
 
@@ -2069,9 +2390,9 @@ fn bin_native(i: int) -> int {
             if expr_native(nnext[base]) != 1 { fail_native("index type") }
             idx = save_result()
             if op != "=" {
-                emit_mov_load_rbp(rdi, arr)
-                emit_mov_load_rbp(rsi, idx)
-                emit_index_addr()
+                emit_mov_load_rbp(rcx, arr)
+                emit_mov_load_rbp(rdi, idx)
+                emit_index_addr_maybe(a, rt[127])
                 emit_mov_load_mem(rax, rax, 0)
                 old = save_result()
             }
@@ -2082,8 +2403,6 @@ fn bin_native(i: int) -> int {
             check_mutable(ntext[root], "assignment through")
             k = field_chain_kind(a)
             if op != "=" {
-                // Old value first, as in C; the address itself is
-                // resolved again after the right side below.
                 emit_field_address(a)
                 emit_mov_load_mem(rax, rax, 0)
                 old = save_result()
@@ -2122,6 +2441,13 @@ fn bin_native(i: int) -> int {
         // literal as before, traps included. A deferred old
         // value (identifier target, pure right side) loads
         // straight into rax; other targets read their snapshot.
+        if op != "=" && k == 1 && dest_id > 0 &&
+           local_regs[dest_id] != 0 && const_kind(b) == 1 &&
+           const_binop_reg(slice(op, 0, 1), const_value(b),
+                           local_regs[dest_id]) == 1 {
+            emit_mov_rr(rax, local_regs[dest_id])
+            return k
+        }
         let mut done_op = 0
         if op != "=" && k == 1 && const_kind(b) == 1 {
             if defer_old == 1 { load_ident(rax, dest_id) }
@@ -2160,9 +2486,9 @@ fn bin_native(i: int) -> int {
             emit_mov_rr(rax, rcx)
         } else if nkind[a] == "index" {
             let val = save_result()
-            emit_mov_load_rbp(rdi, arr)
-            emit_mov_load_rbp(rsi, idx)
-            call_rt(127)
+            emit_mov_load_rbp(rcx, arr)
+            emit_mov_load_rbp(rdi, idx)
+            emit_index_addr_maybe(a, rt[127])
             emit_mov_load_rbp(rcx, val)
             emit_mov_store_mem(rax, 0, rcx)
             emit_mov_rr(rax, rcx)
@@ -2291,7 +2617,8 @@ fn native_aliases_immutable(idx: int, shadow: string) -> bool {
     if kind == "ident" {
         let yes = last_index_of(shadow, " " + ntext[idx] + "=1 ")
         let no = last_index_of(shadow, " " + ntext[idx] + "=0 ")
-        if yes >= 0 || no >= 0 { return yes > no }
+        if yes >= 0 || no >= 0 {
+        return yes > no }
         let id = native_find(ntext[idx])
         if id > 0 {
             return (local_k[id] == 3 || local_k[id] == 4 ||
@@ -2328,8 +2655,7 @@ fn native_aliases_immutable(idx: int, shadow: string) -> bool {
     if kind == "field" {
         // The checker tracks array-field provenance; lower has
         // no field kind here, and a scalar field extraction is
-        // a fresh value, so do not over-reject.
-        return false
+        // a fresh value, so do not over-reject. return false
     }
     if kind == "call" {
         let f = nchild[idx]
@@ -2437,7 +2763,8 @@ fn native_arity(name: string) -> int {
     if name == "arg_count" || name == "map_new" ||
        name == "now_ms" || name == "monotonic_ms" ||
        name == "read_line" || name == "read_stdin" ||
-       name == "cwd" || name == "pid" { return 0 }
+       name == "cwd" || name == "pid" {
+        return 0 }
     if name == "len" || name == "str" || name == "chr" ||
        name == "is_digit" || name == "is_hex_digit" || name == "arg" || name == "read_file" ||
        name == "make_executable" || name == "exit" || name == "print" ||
@@ -2469,7 +2796,8 @@ fn native_arity(name: string) -> int {
        name == "random_bytes" ||
        name == "remove_dir" || name == "round" ||
        name == "trunc" || name == "capitalize" ||
-       name == "is_alnum" || name == "signum" { return 1 }
+       name == "is_alnum" || name == "signum" {
+        return 1 }
     if name == "push" || name == "byte_at" || name == "contains" ||
        name == "index_of" || name == "write_bytes" || name == "split" ||
        name == "join" || name == "map_get" || name == "min" ||
@@ -2485,12 +2813,14 @@ fn native_arity(name: string) -> int {
        name == "parse_float_or" || name == "strip_prefix" ||
        name == "strip_suffix" || name == "split_once" ||
        name == "rsplit_once" || name == "env_set" ||
-       name == "map_remove" || name == "pow_int" { return 2 }
+       name == "map_remove" || name == "pow_int" {
+        return 2 }
     if name == "slice" || name == "replace" ||
        name == "insert" || name == "swap" || name == "pad_left" ||
        name == "pad_right" || name == "index_of_from" ||
        name == "map_set" || name == "map_get_or" ||
-       name == "clamp" { return 3 }
+       name == "clamp" {
+        return 3 }
     return -1
 }
 
@@ -2517,11 +2847,13 @@ fn check_target(name: string, f: int) {
 }
 
 fn name_is_var(name: string) -> bool {
-    if local_shadows(name) { return true }
+    if local_shadows(name) {
+        return true }
     if len(glob_buckets) > 0 {
         let mut i = glob_buckets[bucket_of(name, len(glob_buckets))]
         while i > 0 {
-            if globals_native[i] == name { return true }
+            if globals_native[i] == name {
+        return true }
             i = glob_next[i]
         }
     }
@@ -2632,9 +2964,10 @@ fn emit_gcd_loop() {
     label_define(done)
 }
 
-fn call_native(i: int, stmt_pos: int) -> int {
+fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     let f = nchild[i]
-    if nkind[f] == "field" { return enum_ctor_native(i) }
+    if nkind[f] == "field" {
+        return enum_ctor_native(i) }
     if nkind[f] != "ident" { fail_native("indirect call") }
     let name = ntext[f]
     if name == "Some" || name == "Ok" || name == "Err" {
@@ -2717,7 +3050,8 @@ fn call_native(i: int, stmt_pos: int) -> int {
         check_arity(name, nargs, 2)
         if k != 5 || kinds[1] != 2 { fail_native(name + " type") }
         if name == "map_get" { call_rt(30) }
-        else { call_rt(31); return 6 }
+        else { call_rt(31);
+        return 6 }
     } else if name == "map_len" {
         check_arity(name, nargs, 1)
         if k != 5 { fail_native("map_len type") }
@@ -2939,19 +3273,22 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else if name == "str" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("str type") }
-        call_rt(8); return 2
+        call_rt(8);
+        return 2
     } else if name == "slice" {
         check_arity(name, nargs, 3)
         if kinds[1] != 1 || kinds[2] != 1 {
             fail_native("slice type")
         }
         if k == 3 || k == 4 {
-            call_rt(142); return k
+            call_rt(142);
+        return k
         }
         if k != 2 {
             fail_native("slice type")
         }
-        call_rt(9); return 2
+        call_rt(9);
+        return 2
     } else if name == "byte_at" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 1 { fail_native("byte_at type") }
@@ -2959,7 +3296,8 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else if name == "chr" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("chr type") }
-        call_rt(11); return 2
+        call_rt(11);
+        return 2
     } else if name == "is_digit" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("is_digit type") }
@@ -2972,7 +3310,8 @@ fn call_native(i: int, stmt_pos: int) -> int {
         return 6
     } else if name == "contains" {
         check_arity(name, nargs, 2)
-        if k == 2 && kinds[1] == 2 { call_rt(17); return 6 }
+        if k == 2 && kinds[1] == 2 { call_rt(17);
+        return 6 }
         if (k == 3 || k == 4) && kinds[1] == k - 2 {
             emit_mov_imm32(rdx, k - 3)
             emit_mov_imm32(rcx, 0)
@@ -3014,7 +3353,8 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else if name == "read_file" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("read_file type") }
-        call_rt(21); return 2
+        call_rt(21);
+        return 2
     } else if name == "write_bytes" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 3 { fail_native("write_bytes type") }
@@ -3082,7 +3422,8 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else if name == "upper" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("upper type") }
-        call_rt(49); return 2
+        call_rt(49);
+        return 2
     } else if name == "last_index_of" {
         check_arity(name, nargs, 2)
         if k == 2 && kinds[1] == 2 { call_rt(52) }
@@ -3108,51 +3449,62 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else if name == "repeat" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 1 { fail_native("repeat type") }
-        call_rt(56); return 2
+        call_rt(56);
+        return 2
     } else if name == "trim" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("trim type") }
-        call_rt(58); return 2
+        call_rt(58);
+        return 2
     } else if name == "trim_chars" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 2 { fail_native("trim_chars type") }
-        call_rt(59); return 2
+        call_rt(59);
+        return 2
     } else if name == "pad_left" {
         check_arity(name, nargs, 3)
         if k != 2 || kinds[1] != 1 || kinds[2] != 2 {
             fail_native("pad_left type")
         }
-        call_rt(62); return 2
+        call_rt(62);
+        return 2
     } else if name == "pad_right" {
         check_arity(name, nargs, 3)
         if k != 2 || kinds[1] != 1 || kinds[2] != 2 {
             fail_native("pad_right type")
         }
-        call_rt(65); return 2
+        call_rt(65);
+        return 2
     } else if name == "fields" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("fields type") }
-        call_rt(70); return 4
+        call_rt(70);
+        return 4
     } else if name == "path_join" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 2 { fail_native("path_join type") }
-        call_rt(72); return 2
+        call_rt(72);
+        return 2
     } else if name == "path_dir" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("path_dir type") }
-        call_rt(73); return 2
+        call_rt(73);
+        return 2
     } else if name == "path_base" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("path_base type") }
-        call_rt(74); return 2
+        call_rt(74);
+        return 2
     } else if name == "path_ext" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("path_ext type") }
-        call_rt(75); return 2
+        call_rt(75);
+        return 2
     } else if name == "path_stem" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("path_stem type") }
-        call_rt(76); return 2
+        call_rt(76);
+        return 2
     } else if name == "now_ms" || name == "monotonic_ms" {
         check_arity(name, nargs, 0)
         if name == "now_ms" { call_rt(78) }
@@ -3187,7 +3539,8 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else if name == "env_get" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("env_get type") }
-        call_rt(102); return 2
+        call_rt(102);
+        return 2
     } else if name == "env_has" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("env_has type") }
@@ -3205,7 +3558,8 @@ fn call_native(i: int, stmt_pos: int) -> int {
         return 6
     } else if name == "cwd" {
         check_arity(name, nargs, 0)
-        call_rt(146); return 2
+        call_rt(146);
+        return 2
     } else if name == "chdir" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("chdir type") }
@@ -3213,7 +3567,8 @@ fn call_native(i: int, stmt_pos: int) -> int {
         return 6
     } else if name == "pid" {
         check_arity(name, nargs, 0)
-        call_rt(148); return 1
+        call_rt(148);
+        return 1
     } else if name == "write_file" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 2 { fail_native("write_file type") }
@@ -3227,7 +3582,8 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else if name == "list_dir" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("list_dir type") }
-        call_rt(110); return 4
+        call_rt(110);
+        return 4
     } else if name == "is_dir" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("is_dir type") }
@@ -3241,17 +3597,21 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else if name == "to_bytes" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("to_bytes type") }
-        call_rt(113); return 3
+        call_rt(113);
+        return 3
     } else if name == "from_bytes" {
         check_arity(name, nargs, 1)
         if k != 3 { fail_native("from_bytes type") }
-        call_rt(114); return 2
+        call_rt(114);
+        return 2
     } else if name == "read_line" {
         check_arity(name, nargs, 0)
-        call_rt(120); return 2
+        call_rt(120);
+        return 2
     } else if name == "read_stdin" {
         check_arity(name, nargs, 0)
-        call_rt(121); return 2
+        call_rt(121);
+        return 2
     } else if name == "exit" {
         check_arity(name, nargs, 1)
         check_stmt_call(name, stmt_pos)
@@ -3548,53 +3908,64 @@ fn call_native(i: int, stmt_pos: int) -> int {
     } else if name == "trim_start" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("trim_start type") }
-        call_rt(132); return 2
+        call_rt(132);
+        return 2
     } else if name == "trim_end" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("trim_end type") }
-        call_rt(133); return 2
+        call_rt(133);
+        return 2
     } else if name == "strip_prefix" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 2 {
             fail_native("strip_prefix type")
         }
-        call_rt(134); return 2
+        call_rt(134);
+        return 2
     } else if name == "strip_suffix" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 2 {
             fail_native("strip_suffix type")
         }
-        call_rt(135); return 2
+        call_rt(135);
+        return 2
     } else if name == "split_once" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 2 { fail_native("split_once type") }
-        call_rt(136); return 4
+        call_rt(136);
+        return 4
     } else if name == "rsplit_once" {
         check_arity(name, nargs, 2)
         if k != 2 || kinds[1] != 2 {
             fail_native("rsplit_once type")
         }
-        call_rt(137); return 4
+        call_rt(137);
+        return 4
     } else if name == "lines" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("lines type") }
-        call_rt(138); return 4
+        call_rt(138);
+        return 4
     } else if name == "map_values" {
         check_arity(name, nargs, 1)
         if k != 5 { fail_native("map_values type") }
-        call_rt(139); return 3
+        call_rt(139);
+        return 3
     } else if name == "read_bytes" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("read_bytes type") }
-        call_rt(140); return 3
+        call_rt(140);
+        return 3
     } else if name == "random_bytes" {
         check_arity(name, nargs, 1)
         if k != 1 { fail_native("random_bytes type") }
-        call_rt(152); return 3
+        call_rt(152);
+        return 3
     } else if name == "remove_dir" {
         check_arity(name, nargs, 1)
         if k != 2 { fail_native("remove_dir type") }
-        call_rt(141); return 6
+        call_rt(141);
+        return 6
     } else if name == "trunc" || name == "round" {
         check_arity(name, nargs, 1)
         if k != 8 { fail_native(name + " type") }
@@ -3632,7 +4003,20 @@ fn call_native(i: int, stmt_pos: int) -> int {
             j += 1
             argn = nnext[argn]
         }
-        if nargs > 6 {
+        // The argument registers were loaded above, before
+        // dispatch; nothing since has emitted code. In tail
+        // position (the whole returned expression, flagged by
+        // stmt_native) with a matching return kind, tear this
+        // frame down and jump: the callee returns straight to
+        // this function's caller, so the recursion depth
+        // costs no stack. The callee's own return already
+        // deep-copied a struct/enum result and zeroed rax for
+        // void, so the copy and zeroing stmt_native would do
+        // after an ordinary call are skipped with it.
+        if tail == 1 && nargs <= 6 && fn_types[id] == cur_ret {
+            emit_tail_epilogue(fn_labels[id])
+            tail_done = 1
+        } else if nargs > 6 {
             // Arguments past the sixth travel on the stack,
             // pushed right to left so the seventh sits at
             // [rbp + 16] in the callee. A pad keeps the stack
@@ -3765,7 +4149,7 @@ fn match_native(i: int) -> int {
                     emit_mov_load_rbp(rax, slot)
                     emit_mov_load_mem(rax, rax, 8)
                     emit_copy_value(pk)
-                    native_local(ntext[bind], pk, save_result(), 0)
+                    bind_local(ntext[bind], pk, 0)
                 }
             } else if pk != 0 {
                 fail_native("variant needs a payload binding " + ntext[f])
@@ -3899,8 +4283,10 @@ fn match_native(i: int) -> int {
 // the fixed point to hold. Halves keep every intermediate
 // inside the signed range while producing the wrapped result
 // the runtime add/sub/imul would have produced.
-fn fold_lo(v: int) -> int { return v & 4294967295 }
-fn fold_hi(v: int) -> int { return (v >> 32) & 4294967295 }
+fn fold_lo(v: int) -> int {
+        return v & 4294967295 }
+fn fold_hi(v: int) -> int {
+        return (v >> 32) & 4294967295 }
 
 fn fold_join(lo: int, hi: int) -> int {
     let mut h = hi
@@ -3945,7 +4331,8 @@ fn fold_mul(a: int, b: int) -> int {
 // The caller has checked the count is in 0..63. Masking before
 // the shift keeps the shifted half inside 32 bits.
 fn fold_shl(a: int, b: int) -> int {
-    if b == 0 { return a }
+    if b == 0 {
+        return a }
     let alo = fold_lo(a)
     if b < 32 {
         let keep = (1 << (32 - b)) - 1
@@ -3953,7 +4340,8 @@ fn fold_shl(a: int, b: int) -> int {
         let hi = ((fold_hi(a) & keep) << b) | (alo >> (32 - b))
         return fold_join(lo, hi)
     }
-    if b == 32 { return fold_join(0, alo) }
+    if b == 32 {
+        return fold_join(0, alo) }
     let c = b - 32
     let keep = (1 << (32 - c)) - 1
     return fold_join(0, (alo & keep) << c)
@@ -3966,7 +4354,8 @@ fn fold_shl(a: int, b: int) -> int {
 fn fold_has_nul(s: string) -> int {
     let mut i = 0
     while i < len(s) {
-        if byte_at(s, i) == 0 { return 1 }
+        if byte_at(s, i) == 0 {
+        return 1 }
         i += 1
     }
     return 0
@@ -3979,13 +4368,16 @@ fn fold_str_cmp(a: string, b: string) -> int {
     while i < len(a) && i < len(b) {
         let d = byte_at(a, i) - byte_at(b, i)
         if d != 0 {
-            if d < 0 { return -1 }
+            if d < 0 {
+        return -1 }
             return 1
         }
         i += 1
     }
-    if len(a) == len(b) { return 0 }
-    if len(a) < len(b) { return -1 }
+    if len(a) == len(b) {
+        return 0 }
+    if len(a) < len(b) {
+        return -1 }
     return 1
 }
 
@@ -4145,9 +4537,24 @@ fn expr_native(i: int) -> int {
     // position a value position.
     let ok = void_ok
     void_ok = 0
+    // Likewise only the outermost returned expression may be
+    // a tail call; consuming the flag here keeps calls nested
+    // in its arguments ordinary calls.
+    let tail = tail_ok
+    tail_ok = 0
     let k = nkind[i]
     let s = ntext[i]
     let a = nchild[i]
+    if k == "bin" && lo_count > 0 {
+        // A loop-invariant or strength-reduced product the
+        // enclosing loop already computed into a slot (see
+        // lo_setup_while and lo_setup_for).
+        let slot = lo_lookup(i)
+        if slot != 0 {
+            emit_mov_load_rbp(rax, slot)
+            return 1
+        }
+    }
     if k == "bin" || k == "un" || k == "call" {
         let fk = fold_expr(i)
         if fk == 1 || fk == 6 {
@@ -4164,7 +4571,8 @@ fn expr_native(i: int) -> int {
         emit_mov_imm(rax, float_literal_bits(s, false))
         return 8
     }
-    else if k == "string" { emit_lea_rip(rax, pool(literal_bytes(s))); return 2 }
+    else if k == "string" { emit_lea_rip(rax, pool(literal_bytes(s)));
+        return 2 }
     else if k == "bool" {
         if s == "true" { emit_mov_imm32(rax, 1) } else { emit_mov_imm32(rax, 0) }
         return 6
@@ -4174,7 +4582,7 @@ fn expr_native(i: int) -> int {
         }
         let id = native_find(s)
         if id > 0 {
-            emit_mov_load_rbp(rax, local_slots[id])
+            load_ident(rax, id)
             return local_k[id]
         }
         emit_mov_load_rip_add(rax, rt[0], 64 - 8 * id)
@@ -4211,7 +4619,7 @@ fn expr_native(i: int) -> int {
         let saved_slot = next_slot
         let mut r = 0
         if k == "bin" { r = bin_native(i) }
-        else if k == "call" { r = call_native(i, ok) }
+        else if k == "call" { r = call_native(i, ok, tail) }
         else { r = match_native(i) }
         next_slot = saved_slot
         return r
@@ -4395,6 +4803,19 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
                 else { emit_jcc(4, label) }
                 return
             }
+            if nkind[a] == "ident" && name_is_var(ntext[a]) &&
+               const_kind(b) == 1 &&
+               fits_imm32(const_value(b)) == 1 {
+                let cid = native_find(ntext[a])
+                if cid > 0 && local_regs[cid] != 0 {
+                    let v = const_value(b)
+                    if v >= -128 && v <= 127 {
+                        emit_cmp_imm8(local_regs[cid], v)
+                    } else { emit_alu_imm32(7, local_regs[cid], v) }
+                    emit_jcc(branch_cc(op, sense), label)
+                    return
+                }
+            }
             let left = expr_native(a)
             if left >= 100000 && (op == "==" || op == "!=") {
                 // Snapshot the left enum before the right side
@@ -4477,16 +4898,617 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
     if sense == 1 { emit_jcc(5, label) } else { emit_jcc(4, label) }
 }
 
+// Loop optimizations, three provable slices over the AST
+// lowering. There is no IR, so each transform is a node table
+// the expression lowering consults: lo_nodes maps a bin node
+// to the frame slot holding its value, bc_nodes marks index
+// nodes whose bounds check the enclosing loop already proved.
+// Tables are a stack: loop_native saves the counts on entry
+// and restores them on exit, so nested loops and inlined
+// bodies (whose node ids are distinct) compose, and a dead
+// function's discarded code leaves no table state behind.
+// Every scan is budgeted in visited nodes, charged in source
+// order, so the transform is deterministic and a huge loop
+// body simply keeps the ordinary lowering.
+//
+// 1. Invariant motion: a pure int bin subtree (arithmetic,
+//    bitwise, comparison; never division, modulo or shifts,
+//    which trap) whose identifier leaves are int locals or
+//    globals that the loop neither assigns nor rebinds is
+//    evaluated once before the loop into a slot. Non-trapping
+//    and side-effect free, so evaluating it on a zero-trip
+//    loop is unobservable. A global leaf additionally needs
+//    no call anywhere in the loop (a callee may write it);
+//    a scalar local cannot be written by a callee. The while
+//    condition is scanned for assignments and calls too: it
+//    runs every iteration, so it can invalidate a leaf even
+//    though candidates are only collected from the body.
+// 2. Strength reduction: in a for-range loop, i * C for a
+//    constant C becomes an accumulator seeded with lo * C
+//    before the loop and stepped by C at loop_next, where
+//    continue also lands, so it updates exactly once per
+//    iteration. Wrapping arithmetic makes the accumulator
+//    equal i * C at every iteration, overflow included.
+//    Powers of two already lower to a shift and stay.
+// 3. Bounds-check elimination: in for i in lo..len(xs) with
+//    a constant lo >= 0, an xs[i] access needs no check when
+//    the body contains no call at all and neither xs nor i
+//    is assigned or rebound in it: the length the limit
+//    snapshot took cannot change, and i stays inside it.
+//    Element writes are fine; they change neither length
+//    nor buffer. Any call disqualifies, since a callee
+//    handed the array could resize it.
+fn lo_lookup(node: int) -> int {
+    let mut i = lo_count - 1
+    while i >= 0 {
+        if lo_nodes[i] == node {
+        return lo_slots[i] }
+        i -= 1
+    }
+    return 0
+}
+
+fn bc_lookup(node: int) -> int {
+    let mut i = bc_count - 1
+    while i >= 0 {
+        if bc_nodes[i] == node {
+        return 1 }
+        i -= 1
+    }
+    return 0
+}
+
+// rcx = array header, rdi = index, as emit_index_addr takes
+// them; a proven node skips the length load and compare.
+fn emit_index_addr_maybe(node: int, trap_label: int) {
+    if bc_lookup(node) == 1 {
+        emit_mov_load_mem(rdx, rcx, 16)
+        emit_lea_indexed(rax, rdx, rdi, 3, 0)
+    } else {
+        emit_mov_rr(rsi, rdi)
+        emit_mov_rr(rdi, rcx)
+        emit_index_addr()
+    }
+}
+
+fn lo_table_add(node: int, slot: int) {
+    if lo_count == len(lo_nodes) {
+        push(lo_nodes, node)
+        push(lo_slots, slot)
+    } else {
+        lo_nodes[lo_count] = node
+        lo_slots[lo_count] = slot
+    }
+    lo_count += 1
+}
+
+fn bc_table_add(node: int) {
+    if bc_count == len(bc_nodes) { push(bc_nodes, node) }
+    else { bc_nodes[bc_count] = node }
+    bc_count += 1
+}
+
+fn lo_name_seen(name: string) -> int {
+    let mut i = 0
+    while i < len(lo_names) {
+        if lo_names[i] == name {
+        return 1 }
+        i += 1
+    }
+    return 0
+}
+
+fn lo_name_add(name: string) {
+    if lo_name_seen(name) == 0 && len(lo_names) < 513 {
+        push(lo_names, name)
+    }
+}
+
+// Collect every name the subtree assigns or binds, and
+// whether it calls anything. Match pattern binders are the
+// identifier inside a variant call pattern; every identifier
+// in a pattern is collected, which is conservative and
+// simple. Over budget, lo_visits stays past the cap and the
+// caller abandons the transform for this loop.
+fn lo_scan_pattern(i: int) {
+    if i < 0 {
+        return }
+    if nkind[i] == "ident" { lo_name_add(ntext[i]) }
+    let mut c = nchild[i]
+    while c >= 0 { lo_scan_pattern(c)
+        c = nnext[c] }
+}
+
+fn lo_scan(i: int) {
+    if i < 0 || lo_visits > 4000 {
+        return }
+    lo_visits += 1
+    let k = nkind[i]
+    if k == "let" || k == "for" || k == "param" {
+        lo_name_add(ntext[i])
+    } else if k == "call" {
+        lo_has_call = 1
+    } else if k == "arm" {
+        lo_scan_pattern(nchild[i])
+    } else if k == "bin" {
+        let op = ntext[i]
+        if (op == "=" || op == "+=" || op == "-=" ||
+            op == "*=" || op == "/=" || op == "%=") &&
+           nkind[nchild[i]] == "ident" {
+            lo_name_add(ntext[nchild[i]])
+        }
+    }
+    let mut c = nchild[i]
+    while c >= 0 { lo_scan(c)
+        c = nnext[c] }
+}
+
+// native_find without the failure: an unknown or not yet
+// initialized name is simply not a candidate, and the
+// diagnostic stays where the body lowering raises it.
+fn lo_safe_id(name: string) -> int {
+    let mut i = live
+    while i > 0 {
+        if local_names[i] == name {
+        return i }
+        i -= 1
+    }
+    i = len(globals_native) - 1
+    while i > 0 {
+        if globals_native[i] == name {
+            if init_global >= 0 && i >= init_global {
+        return 0 }
+            return -i
+        }
+        i -= 1
+    }
+    return 0
+}
+
+fn lo_invariant(i: int) -> int {
+    let k = nkind[i]
+    if k == "int" || k == "bool" {
+        return 1 }
+    if k == "ident" {
+        if lo_name_seen(ntext[i]) == 1 {
+        return 0 }
+        let id = lo_safe_id(ntext[i])
+        if id == 0 || ident_kind(id) != 1 {
+        return 0 }
+        if id < 0 && lo_has_call == 1 {
+        return 0 }
+        return 1
+    }
+    if k == "un" {
+        if ntext[i] == "-" || ntext[i] == "~" {
+            return lo_invariant(nchild[i])
+        }
+        return 0
+    }
+    if k == "bin" {
+        let op = ntext[i]
+        if op == "+" || op == "-" || op == "*" ||
+           op == "&" || op == "|" || op == "^" {
+            if lo_invariant(nchild[i]) == 0 {
+        return 0 }
+            return lo_invariant(nnext[nchild[i]])
+        }
+    }
+    return 0
+}
+
+fn lo_has_ident(i: int) -> int {
+    if nkind[i] == "ident" {
+        return 1 }
+    let mut c = nchild[i]
+    while c >= 0 {
+        if lo_has_ident(c) == 1 {
+        return 1 }
+        c = nnext[c]
+    }
+    return 0
+}
+
+// Outermost candidates first: a collected node is not
+// descended into, so its inner subtrees are not hoisted
+// separately. At most eight per loop.
+fn lo_collect(i: int) {
+    if i < 0 || lo_pending_n >= 8 || lo_visits > 4000 {
+        return
+    }
+    lo_visits += 1
+    if nkind[i] == "bin" && lo_lookup(i) == 0 &&
+       lo_invariant(i) == 1 && lo_has_ident(i) == 1 {
+        if lo_pending_n == len(lo_pending) {
+            push(lo_pending, i)
+        } else { lo_pending[lo_pending_n] = i }
+        lo_pending_n += 1
+        return
+    }
+    let mut c = nchild[i]
+    while c >= 0 { lo_collect(c)
+        c = nnext[c] }
+}
+
+fn lo_emit_hoists() {
+    let mut i = 0
+    while i < lo_pending_n {
+        let node = lo_pending[i]
+        if expr_native(node) != 1 {
+            fail_native("loop invariant type")
+        }
+        lo_table_add(node, save_result())
+        i += 1
+    }
+    lo_pending_n = 0
+}
+
+// i * C and C * i occurrences for the range variable.
+fn lo_collect_sr(i: int, var: string) {
+    if i < 0 || lo_sr_n >= 64 || lo_visits > 4000 {
+        return }
+    lo_visits += 1
+    if nkind[i] == "bin" && ntext[i] == "*" &&
+       lo_lookup(i) == 0 {
+        let a = nchild[i]
+        let b = nnext[a]
+        let mut c = 0
+        let mut hit = 0
+        if nkind[a] == "ident" && ntext[a] == var &&
+           const_kind(b) == 1 {
+            c = const_value(b)
+            hit = 1
+        } else if nkind[b] == "ident" && ntext[b] == var &&
+                  const_kind(a) == 1 {
+            c = const_value(a)
+            hit = 1
+        }
+        if hit == 1 && c != 0 && c != 1 &&
+           !(c > 0 && (c & (c - 1)) == 0) {
+            if lo_sr_n == len(lo_sr_nodes) {
+                push(lo_sr_nodes, i)
+                push(lo_sr_consts, c)
+            } else {
+                lo_sr_nodes[lo_sr_n] = i
+                lo_sr_consts[lo_sr_n] = c
+            }
+            lo_sr_n += 1
+            return
+        }
+    }
+    let mut ch = nchild[i]
+    while ch >= 0 { lo_collect_sr(ch, var)
+        ch = nnext[ch] }
+}
+
+// Seed one accumulator per distinct constant (at most four;
+// further constants keep the ordinary multiply) and point
+// every collected node at its accumulator slot.
+fn lo_emit_sr(index_reg: int, index_slot: int) {
+    let mut done = 0
+    let mut i = 0
+    while i < lo_sr_n && done < 4 {
+        let c = lo_sr_consts[i]
+        let mut seen = 0
+        let mut j = 0
+        while j < i {
+            if lo_sr_consts[j] == c { seen = 1 }
+            j += 1
+        }
+        if seen == 0 {
+            if index_reg != 0 { emit_mov_rr(rax, index_reg) }
+            else { emit_mov_load_rbp(rax, index_slot) }
+            if fits_imm32(c) == 1 {
+                emit_imul_imm32(rax, rax, c)
+            } else {
+                emit_mov_imm(rcx, c)
+                emit_imul_rr(rax, rcx)
+            }
+            let slot = save_result()
+            if sr_count == len(sr_slots) {
+                push(sr_slots, slot)
+                push(sr_consts, c)
+            } else {
+                sr_slots[sr_count] = slot
+                sr_consts[sr_count] = c
+            }
+            sr_count += 1
+            j = 0
+            while j < lo_sr_n {
+                if lo_sr_consts[j] == c {
+                    lo_table_add(lo_sr_nodes[j], slot)
+                }
+                j += 1
+            }
+            done += 1
+        }
+        i += 1
+    }
+    lo_sr_n = 0
+}
+
+// Step this loop's accumulators, at loop_next.
+fn lo_step_sr(from: int) {
+    let mut i = from
+    while i < sr_count {
+        emit_mov_load_rbp(rax, sr_slots[i])
+        let c = sr_consts[i]
+        if fits_imm32(c) == 1 {
+            emit_alu_imm32(0, rax, c)
+        } else {
+            emit_mov_imm(rcx, c)
+            emit_add_rr(rax, rcx)
+        }
+        emit_mov_store_rbp(sr_slots[i], rax)
+        i += 1
+    }
+}
+
+fn lo_collect_bc(i: int, xs: string, var: string) {
+    if i < 0 || bc_count >= 64 || lo_visits > 4000 {
+        return }
+    lo_visits += 1
+    if nkind[i] == "index" {
+        let a = nchild[i]
+        if nkind[a] == "ident" && ntext[a] == xs &&
+           nkind[nnext[a]] == "ident" &&
+           ntext[nnext[a]] == var {
+            bc_table_add(i)
+        }
+    }
+    let mut c = nchild[i]
+    while c >= 0 { lo_collect_bc(c, xs, var)
+        c = nnext[c] }
+}
+
+fn lo_scan_reset() {
+    lo_names = [""]
+    lo_has_call = 0
+    lo_visits = 0
+    lo_pending_n = 0
+    lo_sr_n = 0
+}
+
+fn lo_setup_while(cond: int, body: int) {
+    lo_scan_reset()
+    lo_scan(cond)
+    lo_scan(body)
+    if lo_visits > 4000 {
+        return }
+    lo_visits = 0
+    lo_collect(body)
+    lo_emit_hoists()
+}
+
+fn lo_setup_for(i: int, a: int, range: int,
+                index_reg: int, index_slot: int) {
+    let body = nnext[a]
+    lo_scan_reset()
+    lo_scan(body)
+    if lo_visits > 4000 {
+        return }
+    let var = ntext[i]
+    let var_bound = lo_name_seen(var)
+    if range == 1 && var_bound == 0 {
+        lo_visits = 0
+        lo_collect_sr(body, var)
+        lo_emit_sr(index_reg, index_slot)
+        // Bounds-check elimination for lo..len(xs).
+        let lo = nchild[a]
+        let hi = nnext[lo]
+        if const_kind(lo) == 1 && const_value(lo) >= 0 &&
+           nkind[hi] == "call" && lo_has_call == 0 {
+            let callee = nchild[hi]
+            let argn = nnext[callee]
+            if nkind[callee] == "ident" &&
+               ntext[callee] == "len" && argn >= 0 &&
+               nnext[argn] < 0 && nkind[argn] == "ident" &&
+               lo_name_seen(ntext[argn]) == 0 {
+                let id = lo_safe_id(ntext[argn])
+                if id != 0 &&
+                   (ident_kind(id) == 3 ||
+                    ident_kind(id) == 4) {
+                    lo_visits = 0
+                    lo_collect_bc(body, ntext[argn], var)
+                }
+            }
+        }
+    }
+    lo_name_add(var)
+    lo_visits = 0
+    lo_collect(body)
+    lo_emit_hoists()
+}
+
+// SIMD reduction recognition. A for loop whose whole body is
+// one accumulation statement -- s += xs[j] over 0..len(xs) or
+// c..len(xs), s += x over xs, or s += xs[j] * ys[j] over
+// 0..len(xs) -- lowers to one call to a runtime helper
+// (rt[125] sum, rt[126] dot) that walks the element buffer
+// with AVX2 or SSE2 lanes when the CPU allows and a scalar
+// loop otherwise, chosen at runtime by rt[127]. Wrapping
+// int64 addition is associative modulo 2^64, so lane partial
+// sums are exact; the dot product decomposes each factor into
+// low and high 32-bit halves and keeps the low 64 bits,
+// which the unsigned PMULUDQ products give exactly because
+// the sign corrections land above bit 63. Anything outside
+// the exact shape falls through to the ordinary loop, so no
+// diagnostic or trap changes: a dot whose second array is
+// short traps in the helper with the same index and length
+// the scalar loop would report, and the accumulator, arrays
+// and loop variable must resolve to mutable int and [int]
+// bindings the body cannot otherwise touch (the body is the
+// one statement, so nothing can mutate them mid-walk, and
+// the for-in snapshot is unobservable). Helpers and the
+// dispatch cache global are emitted only when a loop fires,
+// so programs without one keep their old bytes exactly.
+
+fn simd_index_array(node: int, var: string) -> int {
+    if nkind[node] != "index" {
+        return -1 }
+    let base = nchild[node]
+    let idx = nnext[base]
+    if nkind[base] != "ident" || nkind[idx] != "ident" ||
+       ntext[idx] != var || nnext[idx] >= 0 {
+        return -1
+    }
+    return base
+}
+
+fn simd_array_id(node: int) -> int {
+    let id = lo_safe_id(ntext[node])
+    if id == 0 || ident_kind(id) != 3 {
+        return 0 }
+    return id
+}
+
+fn simd_try(i: int) -> int {
+    let var = ntext[i]
+    let a = nchild[i]
+    let body = nnext[a]
+    if nkind[body] != "block" {
+        return 0 }
+    let stmt = nchild[body]
+    if stmt < 0 || nnext[stmt] >= 0 || nkind[stmt] != "expr" {
+        return 0
+    }
+    let e = nchild[stmt]
+    if nkind[e] != "bin" {
+        return 0 }
+    let lhs = nchild[e]
+    if nkind[lhs] != "ident" || ntext[lhs] == var {
+        return 0 }
+    let s_id = lo_safe_id(ntext[lhs])
+    if s_id == 0 || ident_kind(s_id) != 1 {
+        return 0 }
+    if s_id > 0 && local_mut[s_id] == 0 {
+        return 0 }
+    if s_id < 0 && global_mut[-s_id] == 0 {
+        return 0 }
+    let mut rhs = nnext[lhs]
+    if ntext[e] == "=" {
+        if nkind[rhs] != "bin" || ntext[rhs] != "+" {
+        return 0 }
+        let first = nchild[rhs]
+        if nkind[first] != "ident" ||
+           ntext[first] != ntext[lhs] {
+            return 0
+        }
+        rhs = nnext[first]
+    } else if ntext[e] != "+=" {
+        return 0 }
+    let range = nkind[a] == "bin" && ntext[a] == ".."
+    if range {
+        let lo = nchild[a]
+        let hi = nnext[lo]
+        if nkind[hi] != "call" {
+        return 0 }
+        let callee = nchild[hi]
+        let argn = nnext[callee]
+        if nkind[callee] != "ident" || ntext[callee] != "len" ||
+           argn < 0 || nnext[argn] >= 0 ||
+           nkind[argn] != "ident" || ntext[argn] == var ||
+           ntext[argn] == ntext[lhs] {
+            return 0
+        }
+        let xs_id = simd_array_id(argn)
+        if xs_id == 0 {
+        return 0 }
+        let one = simd_index_array(rhs, var)
+        if one >= 0 && ntext[one] == ntext[argn] {
+            if const_kind(lo) != 1 || const_value(lo) < 0 {
+                return 0
+            }
+            let start = const_value(lo)
+            check_decl_name(var)
+            load_ident(rax, xs_id)
+            emit_mov_load_mem(rdi, rax, 16)
+            emit_mov_load_mem(rsi, rax, 0)
+            if start > 0 {
+                emit_lea_mem(rdi, rdi, start * 8)
+                emit_alu_imm32(5, rsi, start)
+            }
+            load_ident(rdx, s_id)
+            emit_call(rt[133])
+            store_ident(s_id)
+            simd_needed = 1
+            rt_used[106] = 1
+            rt_used[20] = 1
+            return 1
+        }
+        if nkind[rhs] == "bin" && ntext[rhs] == "*" &&
+           const_kind(lo) == 1 && const_value(lo) == 0 {
+            let p = simd_index_array(nchild[rhs], var)
+            let q = simd_index_array(nnext[nchild[rhs]], var)
+            if p < 0 || q < 0 {
+        return 0 }
+            let mut ys = q
+            if ntext[p] != ntext[argn] {
+                if ntext[q] != ntext[argn] {
+        return 0 }
+                ys = p
+            }
+            if ntext[ys] == ntext[lhs] {
+        return 0 }
+            let ys_id = simd_array_id(ys)
+            if ys_id == 0 {
+        return 0 }
+            check_decl_name(var)
+            load_ident(rax, xs_id)
+            emit_mov_load_mem(rdi, rax, 16)
+            emit_mov_load_mem(rdx, rax, 0)
+            load_ident(rax, ys_id)
+            emit_mov_load_mem(rsi, rax, 16)
+            emit_mov_load_mem(rcx, rax, 0)
+            load_ident(r8, s_id)
+            emit_call(rt[134])
+            store_ident(s_id)
+            simd_needed = 1
+            rt_used[106] = 1
+            rt_used[20] = 1
+            return 1
+        }
+        return 0
+    }
+    if nkind[a] == "ident" && ntext[a] != var &&
+       ntext[a] != ntext[lhs] && nkind[rhs] == "ident" &&
+       ntext[rhs] == var {
+        let xs_id = simd_array_id(a)
+        if xs_id == 0 {
+        return 0 }
+        check_decl_name(var)
+        load_ident(rax, xs_id)
+        emit_mov_load_mem(rdi, rax, 16)
+        emit_mov_load_mem(rsi, rax, 0)
+        load_ident(rdx, s_id)
+        emit_call(rt[133])
+        store_ident(s_id)
+        simd_needed = 1
+        rt_used[106] = 1
+            rt_used[20] = 1
+        return 1
+    }
+    return 0
+}
+
 fn loop_native(i: int) {
+    if nkind[i] == "for" && simd_try(i) == 1 {
+        return }
     let saved = live
     let end_saved = loop_end
     let next_saved = loop_next
+    let lo_saved = lo_count
+    let bc_saved = bc_count
+    let sr_saved = sr_count
+    loop_depth += 1
     let top = label_new()
     loop_end = label_new()
     loop_next = label_new()
     let a = nchild[i]
     let mut index_slot = 0
+    let mut index_reg = 0
     if nkind[i] == "while" {
+        lo_setup_while(a, nnext[a])
         label_define(top)
         cond_native(a, loop_end, 0, "while condition type")
     } else {
@@ -4497,11 +5519,22 @@ fn loop_native(i: int) {
         let mut arr = 0
         let mut snap = 0
         if range {
+            index_reg = alloc_reg(ntext[i], 1)
+            if index_reg != 0 {
+                // Hold the register with a nameless binding
+                // while the bounds run, so a binding inside
+                // them cannot take it; the loop variable
+                // itself is not in scope there.
+                native_local("", 1, 0, 0)
+                local_regs[live] = index_reg
+            }
             if expr_native(nchild[a]) != 1 { fail_native("range bound type") }
-            index_slot = save_result()
+            if index_reg != 0 { emit_mov_rr(index_reg, rax) }
+            else { index_slot = save_result() }
             if expr_native(nnext[nchild[a]]) != 1 {
                 fail_native("range bound type")
             }
+            if index_reg != 0 { live -= 1 }
         } else {
             let t = expr_native(a)
             if t != 3 && t != 4 { fail_native("for iterable") }
@@ -4528,33 +5561,46 @@ fn loop_native(i: int) {
             emit_imul_imm8(rdx, rdx, 8)
             call_rt(3)
         }
+        let mut range_flag = 0
+        if range { range_flag = 1 }
+        lo_setup_for(i, a, range_flag, index_reg, index_slot)
         label_define(top)
-        emit_mov_load_rbp(rsi, index_slot)
+        if index_reg != 0 { emit_mov_rr(rsi, index_reg) }
+        else { emit_mov_load_rbp(rsi, index_slot) }
         emit_mov_load_rbp(rcx, limit)
         emit_cmp_rr(rsi, rcx)
         emit_jcc(13, loop_end)
         if range {
             native_local(ntext[i], 1, index_slot, 0)
+            if index_reg != 0 { local_regs[live] = index_reg }
         } else {
             emit_mov_load_rbp(rdi, snap)
             emit_mov_load_rbp(rsi, index_slot)
             emit_lea_indexed(rax, rdi, rsi, 3, 0)
             emit_mov_load_mem(rax, rax, 0)
-            native_local(ntext[i], kind, save_result(), 0)
+            bind_local(ntext[i], kind, 0)
         }
     }
     stmt_native(nnext[a])
     label_define(loop_next)
     if nkind[i] == "for" {
-        emit_mov_load_rbp(rax, index_slot)
-        emit_inc_rr(rax)
-        emit_mov_store_rbp(index_slot, rax)
+        lo_step_sr(sr_saved)
+        if index_reg != 0 { emit_inc_rr(index_reg) }
+        else {
+            emit_mov_load_rbp(rax, index_slot)
+            emit_inc_rr(rax)
+            emit_mov_store_rbp(index_slot, rax)
+        }
     }
     emit_jmp(top)
     label_define(loop_end)
     loop_end = end_saved
     loop_next = next_saved
+    loop_depth -= 1
     locals_truncate_native(saved)
+    lo_count = lo_saved
+    bc_count = bc_saved
+    sr_count = sr_saved
 }
 
 // Let annotation validation. Native kinds: 1 int, 2 string,
@@ -4647,7 +5693,7 @@ fn stmt_native(i: int) {
         let t = check_annotation_native(i, expr_native(a))
         if t == 7 { fail_native("void value") }
         emit_copy_value(t)
-        native_local(ntext[i], t, save_result(), nflag[i])
+        bind_local(ntext[i], t, nflag[i])
     } else if k == "expr" {
         void_ok = 1
         expr_native(a)
@@ -4655,15 +5701,19 @@ fn stmt_native(i: int) {
     }
     else if k == "return" {
         if a >= 0 {
-            // A void function may return a void expression:
-            // return print(1) is a statement-position call there.
             if cur_ret == 7 { void_ok = 1 }
+            tail_ok = 1
             let t = expr_native(a)
             void_ok = 0
+            tail_ok = 0
             if t != cur_ret &&
                !(is_array_kind(cur_ret) && nkind[a] == "array" &&
                  nchild[a] < 0) {
                 fail_native("return type")
+            }
+            if tail_done == 1 {
+                tail_done = 0
+                return
             }
             emit_copy_value(cur_ret)
         } else {
@@ -9003,6 +10053,446 @@ fn native_finish() {
     emit_epilogue()
 }
 
+// SIMD runtime helpers, emitted only when a recognized
+// reduction loop fired (see simd_try). rt[127] resolves the
+// dispatch level once and caches it in a BSS word registered
+// after the user and float globals: 1 scalar, 2 SSE2 (the
+// x86-64 baseline), 3 AVX2. AVX2 needs CPUID leaf 7 EBX.5
+// plus OSXSAVE and XCR0 ymm state, or the ymm instructions
+// would fault on an OS that does not save them. The
+// environment can pin the level for testing and as a kill
+// switch: ACHE_NO_SIMD set to anything but "0" forces
+// scalar, ACHE_SIMD=0/1/2 forces scalar/SSE2/AVX2. Only
+// caller-saved registers and xmm0-7/ymm0-7 are touched, and
+// every AVX2 path ends in vzeroupper before returning to
+// scalar or SSE code. Vector loads never read past the
+// element count: full vectors only while that many elements
+// remain, then a scalar tail.
+
+fn emit_vex2(op: int, dst: int, src1: int, src2: int,
+             wide: int, pp: int) {
+    emit_u8(0xC5)
+    emit_u8(128 + (15 - src1) * 8 + wide * 4 + pp)
+    emit_u8(op)
+    emit_modrm(3, dst, src2)
+}
+
+fn emit_vex2_mem(op: int, dst: int, ptr: int, disp: int,
+                 wide: int, pp: int) {
+    emit_u8(0xC5)
+    emit_u8(128 + 15 * 8 + wide * 4 + pp)
+    emit_u8(op)
+    emit_modrm(disp_mod(ptr, disp), dst, ptr)
+    if (ptr & 7) == 4 { emit_u8(0x24) }
+    emit_disp(ptr, disp)
+}
+
+fn emit_sse2_rr(op: int, dst: int, src: int) {
+    emit_u8(0x66)
+    emit_u8(0x0F)
+    emit_u8(op)
+    emit_modrm(3, dst, src)
+}
+
+fn emit_movdqu_mem(dst: int, ptr: int, disp: int) {
+    emit_u8(0xF3)
+    emit_u8(0x0F)
+    emit_u8(0x6F)
+    emit_modrm(disp_mod(ptr, disp), dst, ptr)
+    if (ptr & 7) == 4 { emit_u8(0x24) }
+    emit_disp(ptr, disp)
+}
+
+fn emit_pshufd(dst: int, src: int, imm: int) {
+    emit_sse2_rr(0x70, dst, src)
+    emit_u8(imm)
+}
+
+fn emit_vpshufd(dst: int, src: int, imm: int) {
+    emit_vex2(0x70, dst, 0, src, 1, 1)
+    emit_u8(imm)
+}
+
+fn emit_psllq_imm(dst: int, imm: int) {
+    emit_u8(0x66)
+    emit_u8(0x0F)
+    emit_u8(0x73)
+    emit_modrm(3, 6, dst)
+    emit_u8(imm)
+}
+
+fn emit_add_mem(reg: int, ptr: int, disp: int) {
+    emit_rex(true, reg >= 8, false, ptr >= 8)
+    emit_u8(0x03)
+    emit_modrm(disp_mod(ptr, disp), reg, ptr)
+    if (ptr & 7) == 4 { emit_u8(0x24) }
+    emit_disp(ptr, disp)
+}
+
+fn emit_imul_mem(reg: int, ptr: int, disp: int) {
+    emit_rex(true, reg >= 8, false, ptr >= 8)
+    emit_u8(0x0F)
+    emit_u8(0xAF)
+    emit_modrm(disp_mod(ptr, disp), reg, ptr)
+    if (ptr & 7) == 4 { emit_u8(0x24) }
+    emit_disp(ptr, disp)
+}
+
+// cmp byte [rax + disp], imm8.
+fn emit_cmp_byte_rax(disp: int, imm: int) {
+    emit_u8(0x80)
+    emit_modrm(disp_mod(rax, disp), 7, rax)
+    emit_disp(rax, disp)
+    emit_u8(imm)
+}
+
+// test reg32, imm32 (no REX: the flags are the point).
+fn emit_test_imm32(reg: int, imm: int) {
+    emit_u8(0xF7)
+    emit_modrm(3, 0, reg)
+    emit_u32(imm)
+}
+
+fn native_simd_detect() {
+    label_define(rt[132])
+    emit_mov_load_rip_add(rax, rt[0], simd_cache_off)
+    emit_test_rr(rax, rax)
+    let cached = label_new()
+    emit_jcc(5, cached)
+    emit_push(rbx)
+    emit_push(rdi)
+    emit_push(rsi)
+    emit_push(rdx)
+    emit_push(rcx)
+    emit_push(r8)
+    emit_push(r9)
+    emit_push(r10)
+    emit_push(r11)
+    let scalar = label_new()
+    let sse2 = label_new()
+    let avx2 = label_new()
+    let store = label_new()
+    let env_simd = label_new()
+    let cpuid_path = label_new()
+    emit_lea_rip(rdi, pool("ACHE_NO_SIMD"))
+    emit_call(rt[106])
+    emit_test_rr(rax, rax)
+    emit_jcc(4, env_simd)
+    emit_cmp_byte_rax(0, 0)
+    emit_jcc(4, env_simd)
+    emit_cmp_byte_rax(0, 48)
+    emit_jcc(5, scalar)
+    emit_cmp_byte_rax(1, 0)
+    emit_jcc(5, scalar)
+    label_define(env_simd)
+    emit_lea_rip(rdi, pool("ACHE_SIMD"))
+    emit_call(rt[106])
+    emit_test_rr(rax, rax)
+    emit_jcc(4, cpuid_path)
+    emit_cmp_byte_rax(0, 48)
+    emit_jcc(4, scalar)
+    emit_cmp_byte_rax(0, 49)
+    emit_jcc(4, sse2)
+    emit_cmp_byte_rax(0, 50)
+    emit_jcc(4, avx2)
+    label_define(cpuid_path)
+    emit_xor_rr(rax, rax)
+    emit_u8(0x0F)
+    emit_u8(0xA2)
+    emit_alu_imm32(7, rax, 7)
+    emit_jcc(12, sse2)
+    emit_mov_imm32(rax, 1)
+    emit_u8(0x0F)
+    emit_u8(0xA2)
+    emit_test_imm32(rdx, 67108864)
+    emit_jcc(4, sse2)
+    emit_alu_imm32(4, rcx, 402653184)
+    emit_alu_imm32(7, rcx, 402653184)
+    emit_jcc(5, sse2)
+    emit_xor_rr(rcx, rcx)
+    emit_u8(0x0F)
+    emit_u8(0x01)
+    emit_u8(0xD0)
+    emit_alu_imm32(4, rax, 6)
+    emit_alu_imm32(7, rax, 6)
+    emit_jcc(5, sse2)
+    emit_mov_imm32(rax, 7)
+    emit_xor_rr(rcx, rcx)
+    emit_u8(0x0F)
+    emit_u8(0xA2)
+    emit_test_imm32(rbx, 32)
+    emit_jcc(4, sse2)
+    label_define(avx2)
+    emit_mov_imm32(rax, 3)
+    emit_jmp(store)
+    label_define(sse2)
+    emit_mov_imm32(rax, 2)
+    emit_jmp(store)
+    label_define(scalar)
+    emit_mov_imm32(rax, 1)
+    label_define(store)
+    emit_mov_store_rip_add(rax, rt[0], simd_cache_off)
+    emit_pop(r11)
+    emit_pop(r10)
+    emit_pop(r9)
+    emit_pop(r8)
+    emit_pop(rcx)
+    emit_pop(rdx)
+    emit_pop(rsi)
+    emit_pop(rdi)
+    emit_pop(rbx)
+    label_define(cached)
+    emit_ret()
+}
+
+// Horizontal sum of the two ymm accumulators into rcx,
+// then vzeroupper. Clobbers ymm0, ymm1, xmm1.
+fn emit_hsum_ymm() {
+    emit_vex2(0xD4, 0, 0, 1, 1, 1)
+    emit_u8(0xC4)
+    emit_u8(0xE3)
+    emit_u8(0x7D)
+    emit_u8(0x39)
+    emit_modrm(3, 0, 1)
+    emit_u8(1)
+    emit_vex2(0xD4, 0, 0, 1, 0, 1)
+    emit_vex2(0x70, 1, 0, 0, 0, 1)
+    emit_u8(0x4E)
+    emit_vex2(0xD4, 0, 0, 1, 0, 1)
+    emit_u8(0xC4)
+    emit_u8(0xE1)
+    emit_u8(0xF9)
+    emit_u8(0x7E)
+    emit_modrm(3, 0, rcx)
+    emit_u8(0xC5)
+    emit_u8(0xF8)
+    emit_u8(0x77)
+}
+
+fn emit_hsum_xmm() {
+    emit_sse2_rr(0xD4, 0, 1)
+    emit_pshufd(1, 0, 0x4E)
+    emit_sse2_rr(0xD4, 0, 1)
+    emit_movq_gp_xmm(rcx, 0)
+}
+
+// One AVX2 dot group: ymm2 and ymm3 hold four factors each,
+// the exact low-64 products accumulate into ymm acc.
+fn emit_dot4_ymm(acc: int) {
+    emit_vpshufd(4, 2, 0xB1)
+    emit_vpshufd(5, 3, 0xB1)
+    emit_vex2(0xF4, 6, 2, 3, 1, 1)
+    emit_vex2(0xF4, 7, 4, 3, 1, 1)
+    emit_vex2(0xF4, 4, 2, 5, 1, 1)
+    emit_vex2(0xD4, 7, 7, 4, 1, 1)
+    emit_vex2(0x73, 6, 7, 7, 1, 1)
+    emit_u8(32)
+    emit_vex2(0xD4, 6, 6, 7, 1, 1)
+    emit_vex2(0xD4, acc, acc, 6, 1, 1)
+}
+
+fn emit_dot2_xmm(acc: int) {
+    emit_pshufd(4, 2, 0xB1)
+    emit_pshufd(5, 3, 0xB1)
+    emit_sse2_rr(0x6F, 6, 2)
+    emit_sse2_rr(0xF4, 6, 3)
+    emit_sse2_rr(0x6F, 7, 4)
+    emit_sse2_rr(0xF4, 7, 3)
+    emit_sse2_rr(0xF4, 2, 5)
+    emit_sse2_rr(0xD4, 7, 2)
+    emit_psllq_imm(7, 32)
+    emit_sse2_rr(0xD4, 6, 7)
+    emit_sse2_rr(0xD4, acc, 6)
+}
+
+fn native_simd_sum() {
+    label_define(rt[133])
+    emit_mov_rr(rax, rdx)
+    let scalar = label_new()
+    let done = label_new()
+    let avx2 = label_new()
+    let sse2 = label_new()
+    emit_alu_imm32(7, rsi, 8)
+    emit_jcc(12, scalar)
+    emit_push(rax)
+    emit_call(rt[132])
+    emit_mov_rr(rcx, rax)
+    emit_pop(rax)
+    emit_alu_imm32(7, rcx, 3)
+    emit_jcc(4, avx2)
+    emit_alu_imm32(7, rcx, 2)
+    emit_jcc(4, sse2)
+    label_define(scalar)
+    emit_test_rr(rsi, rsi)
+    emit_jcc(14, done)
+    let step = label_new()
+    label_define(step)
+    emit_add_mem(rax, rdi, 0)
+    emit_add_imm8(rdi, 8)
+    emit_dec_rr(rsi)
+    emit_jcc(5, step)
+    label_define(done)
+    emit_ret()
+    label_define(avx2)
+    emit_vex2(0xEF, 0, 0, 0, 1, 1)
+    emit_vex2(0xEF, 1, 1, 1, 1, 1)
+    let loop8 = label_new()
+    let rem4 = label_new()
+    let hsum_a = label_new()
+    label_define(loop8)
+    emit_alu_imm32(7, rsi, 8)
+    emit_jcc(12, rem4)
+    emit_vex2_mem(0x6F, 2, rdi, 0, 1, 2)
+    emit_vex2(0xD4, 0, 0, 2, 1, 1)
+    emit_vex2_mem(0x6F, 3, rdi, 32, 1, 2)
+    emit_vex2(0xD4, 1, 1, 3, 1, 1)
+    emit_add_imm8(rdi, 64)
+    emit_alu_imm32(5, rsi, 8)
+    emit_jmp(loop8)
+    label_define(rem4)
+    emit_alu_imm32(7, rsi, 4)
+    emit_jcc(12, hsum_a)
+    emit_vex2_mem(0x6F, 2, rdi, 0, 1, 2)
+    emit_vex2(0xD4, 0, 0, 2, 1, 1)
+    emit_add_imm8(rdi, 32)
+    emit_alu_imm32(5, rsi, 4)
+    label_define(hsum_a)
+    emit_hsum_ymm()
+    emit_add_rr(rax, rcx)
+    emit_jmp(scalar)
+    label_define(sse2)
+    emit_sse2_rr(0xEF, 0, 0)
+    emit_sse2_rr(0xEF, 1, 1)
+    let loop4 = label_new()
+    let rem2 = label_new()
+    label_define(loop4)
+    emit_alu_imm32(7, rsi, 4)
+    emit_jcc(12, rem2)
+    emit_movdqu_mem(2, rdi, 0)
+    emit_sse2_rr(0xD4, 0, 2)
+    emit_movdqu_mem(3, rdi, 16)
+    emit_sse2_rr(0xD4, 1, 3)
+    emit_add_imm8(rdi, 32)
+    emit_alu_imm32(5, rsi, 4)
+    emit_jmp(loop4)
+    label_define(rem2)
+    emit_alu_imm32(7, rsi, 2)
+    let hsum_s = label_new()
+    emit_jcc(12, hsum_s)
+    emit_movdqu_mem(2, rdi, 0)
+    emit_sse2_rr(0xD4, 0, 2)
+    emit_add_imm8(rdi, 16)
+    emit_alu_imm32(5, rsi, 2)
+    label_define(hsum_s)
+    emit_hsum_xmm()
+    emit_add_rr(rax, rcx)
+    emit_jmp(scalar)
+}
+
+fn native_simd_dot() {
+    label_define(rt[134])
+    emit_cmp_rr(rcx, rdx)
+    let ok = label_new()
+    emit_jcc(13, ok)
+    emit_mov_rr(rdi, rcx)
+    emit_mov_rr(rsi, rcx)
+    emit_jmp(rt[127])
+    label_define(ok)
+    emit_mov_rr(rax, r8)
+    let scalar = label_new()
+    let done = label_new()
+    let avx2 = label_new()
+    let sse2 = label_new()
+    emit_alu_imm32(7, rdx, 4)
+    emit_jcc(12, scalar)
+    emit_push(rax)
+    emit_call(rt[132])
+    emit_mov_rr(rcx, rax)
+    emit_pop(rax)
+    emit_alu_imm32(7, rcx, 3)
+    emit_jcc(4, avx2)
+    emit_alu_imm32(7, rcx, 2)
+    emit_jcc(4, sse2)
+    label_define(scalar)
+    emit_test_rr(rdx, rdx)
+    emit_jcc(14, done)
+    let step = label_new()
+    label_define(step)
+    emit_mov_load_mem(rcx, rdi, 0)
+    emit_imul_mem(rcx, rsi, 0)
+    emit_add_rr(rax, rcx)
+    emit_add_imm8(rdi, 8)
+    emit_add_imm8(rsi, 8)
+    emit_dec_rr(rdx)
+    emit_jcc(5, step)
+    label_define(done)
+    emit_ret()
+    label_define(avx2)
+    emit_vex2(0xEF, 0, 0, 0, 1, 1)
+    emit_vex2(0xEF, 1, 1, 1, 1, 1)
+    let loop8 = label_new()
+    let rem4 = label_new()
+    let hsum_a = label_new()
+    label_define(loop8)
+    emit_alu_imm32(7, rdx, 8)
+    emit_jcc(12, rem4)
+    emit_vex2_mem(0x6F, 2, rdi, 0, 1, 2)
+    emit_vex2_mem(0x6F, 3, rsi, 0, 1, 2)
+    emit_dot4_ymm(0)
+    emit_vex2_mem(0x6F, 2, rdi, 32, 1, 2)
+    emit_vex2_mem(0x6F, 3, rsi, 32, 1, 2)
+    emit_dot4_ymm(1)
+    emit_add_imm8(rdi, 64)
+    emit_add_imm8(rsi, 64)
+    emit_alu_imm32(5, rdx, 8)
+    emit_jmp(loop8)
+    label_define(rem4)
+    emit_alu_imm32(7, rdx, 4)
+    emit_jcc(12, hsum_a)
+    emit_vex2_mem(0x6F, 2, rdi, 0, 1, 2)
+    emit_vex2_mem(0x6F, 3, rsi, 0, 1, 2)
+    emit_dot4_ymm(0)
+    emit_add_imm8(rdi, 32)
+    emit_add_imm8(rsi, 32)
+    emit_alu_imm32(5, rdx, 4)
+    label_define(hsum_a)
+    emit_hsum_ymm()
+    emit_add_rr(rax, rcx)
+    emit_jmp(scalar)
+    label_define(sse2)
+    emit_sse2_rr(0xEF, 0, 0)
+    emit_sse2_rr(0xEF, 1, 1)
+    let loop4 = label_new()
+    let rem2 = label_new()
+    let hsum_s = label_new()
+    label_define(loop4)
+    emit_alu_imm32(7, rdx, 4)
+    emit_jcc(12, rem2)
+    emit_movdqu_mem(2, rdi, 0)
+    emit_movdqu_mem(3, rsi, 0)
+    emit_dot2_xmm(0)
+    emit_movdqu_mem(2, rdi, 16)
+    emit_movdqu_mem(3, rsi, 16)
+    emit_dot2_xmm(1)
+    emit_add_imm8(rdi, 32)
+    emit_add_imm8(rsi, 32)
+    emit_alu_imm32(5, rdx, 4)
+    emit_jmp(loop4)
+    label_define(rem2)
+    emit_alu_imm32(7, rdx, 2)
+    emit_jcc(12, hsum_s)
+    emit_movdqu_mem(2, rdi, 0)
+    emit_movdqu_mem(3, rsi, 0)
+    emit_dot2_xmm(0)
+    emit_add_imm8(rdi, 16)
+    emit_add_imm8(rsi, 16)
+    emit_alu_imm32(5, rdx, 2)
+    label_define(hsum_s)
+    emit_hsum_xmm()
+    emit_add_rr(rax, rcx)
+    emit_jmp(scalar)
+}
+
 fn native_runtime() {
     // rt[1] is the stack-overflow handler installer, called
     // unconditionally at entry; its trap stub and every other
@@ -9161,6 +10651,11 @@ fn native_runtime() {
     native_split()
     native_io()
     native_maps()
+    if simd_needed == 1 {
+        native_simd_detect()
+        native_simd_sum()
+        native_simd_dot()
+    }
     if rt_used[25] == 1 {
     // join(array, sep) -> string: the elements with sep
     // between them, sized in one pass first. The total follows
@@ -9316,10 +10811,72 @@ fn reserve_frame() -> int {
     ret_count = 0
     locals_truncate_native(0)
     emit_prologue(1)
-    return len(code) - 4
+    let pos = len(code) - 4
+    if cur_hot == 1 {
+        // Placeholder for the callee-saved pushes, patched by
+        // close_frame once allocation is known. The pushes sit
+        // below the frame, so slot displacements do not move.
+        let mut i = 0
+        while i < 10 { emit_u8(0x90)
+        i += 1 }
+    }
+    return pos
 }
 
 fn close_frame(pos: int) {
+    if cur_hot == 1 {
+        let mut saved_count = 0
+        let mut i = 0
+        while i < 5 {
+            if ((used_mask >> i) & 1) == 1 { saved_count += 1 }
+            i += 1
+        }
+        let frame = ((8 * frame_slots + 8 * saved_count + 15) / 16) * 16 - 8 * saved_count
+        i = 0
+        while i < 4 {
+            code[pos + i] = (frame >> (8 * i)) & 255
+            i += 1
+        }
+        // Patch the prologue placeholder with pushes in
+        // register order, NOP-padding the rest; patch each
+        // return placeholder with pops in reverse order.
+        let mut at = pos + 4
+        i = 0
+        while i < 5 {
+            if ((used_mask >> i) & 1) == 1 {
+                let reg = reg_of_idx(i)
+                if reg >= 8 { code[at] = 0x41
+                    at += 1 }
+                code[at] = 0x50 + (reg & 7)
+                at += 1
+            }
+            i += 1
+        }
+        let mut site = 0
+        while site < ret_count {
+            let mut rat = ret_sites[site]
+            i = 4
+            while i >= 0 {
+                if ((used_mask >> i) & 1) == 1 {
+                    let reg = reg_of_idx(i)
+                    if reg >= 8 { code[rat] = 0x41
+                        rat += 1 }
+                    code[rat] = 0x58 + (reg & 7)
+                    rat += 1
+                }
+                i -= 1
+            }
+            site += 1
+        }
+        emit_mov_imm32(rax, 0)
+        i = 4
+        while i >= 0 {
+            if ((used_mask >> i) & 1) == 1 { emit_pop(reg_of_idx(i)) }
+            i -= 1
+        }
+        emit_epilogue()
+        return
+    }
     if frame_slots == 0 {
         // No slot was ever allocated, so nothing in the body
         // addresses through rbp (parameters, locals and every
@@ -9374,7 +10931,8 @@ fn check_top_name(name: string) {
 // An enum field cannot close a cycle: enum payloads are scalar
 // or string only, so no path leads back into a struct.
 fn check_acyclic(sid: int) {
-    if cycle_marks[sid] == 2 { return }
+    if cycle_marks[sid] == 2 {
+        return }
     if cycle_marks[sid] == 1 {
         fail_native("recursive type " + struct_names[sid])
     }
@@ -9545,7 +11103,8 @@ fn collect_native(prog: int) {
 // newly marked functions go on a worklist for the same
 // reason, so a long call chain cannot either.
 fn mark_fn(name: string) {
-    if len(fn_buckets) == 0 { return }
+    if len(fn_buckets) == 0 {
+        return }
     let mut i = fn_buckets[bucket_of(name, len(fn_buckets))]
     while i > 0 {
         if functions_native[i] == name {
@@ -9632,6 +11191,7 @@ fn discard_dead(fn_label: int) {
 fn lower_fn_body(i: int) {
     let id = native_fn(ntext[i])
     label_define(fn_labels[id])
+    prepare_regs(i)
     let patch = reserve_frame()
     emit_spill_args(fn_counts[id])
     // Parameters past the sixth arrived on the stack; move
@@ -9644,11 +11204,21 @@ fn lower_fn_body(i: int) {
         argi += 1
     }
     let mut p = nchild[i]
+    let mut argi = 0
     while p >= 0 && nkind[p] == "param" {
         if ntext[p] != "->" {
             if nchild[p] < 0 { fail_native("untyped parameter") }
-            native_local(ntext[p], native_type_node(nchild[p]),
-                         storage(), 0)
+            let pk = native_type_node(nchild[p])
+            let slot = storage()
+            let reg = alloc_reg(ntext[p], pk)
+            if reg != 0 && argi < 6 {
+                emit_mov_rr(reg, arg_reg(argi))
+                native_local(ntext[p], pk, 0, 0)
+                local_regs[live] = reg
+            } else {
+                native_local(ntext[p], pk, slot, 0)
+            }
+            argi += 1
         }
         p = nnext[p]
     }
@@ -9667,7 +11237,8 @@ fn lower_program(prog: int) {
     // is the index-store address entry in native_arrays, whose
     // upstream number rt[36] is a file builtin here, and
     // rt[60] is is_hex_digit (upstream rt[41]).
-    while i < rt_count { push(rt, label_new()); push(rt_used, 0); i += 1 }
+    while i < rt_count { push(rt, label_new()); push(rt_used, 0);
+        i += 1 }
     register_float_runtime()
     collect_native(prog)
     if cc_decl_count != 0 && cc_decl_count != 22 {
@@ -9718,6 +11289,8 @@ fn lower_program(prog: int) {
     emit_mov_imm32(rax, 60)
     emit_syscall()
     label_define(init)
+    cur_hot = 0
+    used_mask = 0
     let start_patch = reserve_frame()
     // Runtime globals: the bignum pool starts as [0]; the two
     // counters are already zero in BSS. They sit ahead of every
@@ -9807,6 +11380,12 @@ fn lower_program(prog: int) {
             id += 1
         }
         emit_ret()
+    }
+    if simd_needed == 1 {
+        simd_cache_off = 64 + 8 * len(globals_native)
+        push(globals_native, "ache_native_simd_level")
+        push(global_k, 1)
+        push(global_mut, 1)
     }
     native_runtime()
     i = 1
