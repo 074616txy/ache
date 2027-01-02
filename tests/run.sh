@@ -2114,6 +2114,34 @@ for src in \
     check_diff "$T/ache-matcharm-bad.ache"
     emit_diff "$T/ache-matcharm-bad.ache"
 done
+# An all-empty match arm has no element type, exactly like a
+# bare []: it unifies with an array arm in either order (and
+# infer skips it, so the other arm pins the element type),
+# but it fits no non-array arm, in either order, bare or not.
+printf 'fn main() {\n    let mut xs = match 0 { 0 => match 1 { _ => [] }, _ => ["a"] }\n    push(xs, "b")\n    print(xs[0])\n    let mut ys = match 0 { 0 => ["a"], _ => match 1 { 0 => [], _ => [] } }\n    push(ys, "b")\n    print(ys[0])\n    print(ys[1])\n    let mut zs = match 0 { 0 => match 1 { 0 => match 2 { _ => [] }, _ => [] }, _ => [1.5] }\n    push(zs, 2.5)\n    print(zs[0])\n}\n' > "$T/ache-match-empty-arm.ache"
+check_diff "$T/ache-match-empty-arm.ache"
+emit_diff "$T/ache-match-empty-arm.ache"
+"$SEED" emit-c "$T/ache-match-empty-arm.ache" > "$T/ache-match-empty-arm.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-match-empty-arm" "$T/ache-match-empty-arm.c"
+[ "$("$T/ache-match-empty-arm")" = "b
+a
+b
+2.5" ] || { echo "FAIL match empty arm output"; "$T/ache-match-empty-arm"; exit 1; }
+for src in \
+  'fn main() { let x = match 0 { 0 => match 1 { _ => [] }, _ => 1 } print(x) }' \
+  'fn main() { let x = match 0 { 0 => 1, _ => match 1 { _ => [] } } print(x) }' \
+  'fn main() { let x = match 0 { 0 => [], _ => 1 } print(x) }' \
+  'fn main() { let x = match 0 { 0 => 1, _ => [] } print(x) }' \
+  'fn main() { let x = match 0 { 0 => [], 1 => match 1 { _ => [] }, _ => "s" } print(x) }' \
+  'struct P { x: int } fn main() { let x = match 0 { 0 => match 1 { _ => [] }, _ => P(1) } print(x.x) }' \
+  'fn main() { let x = match 0 { 0 => match 1 { _ => [] }, 1 => [1.5], _ => ["a"] } print(len(x)) }' \
+  'fn main() { let x = match 0 { 0 => match 1 { 0 => ["a"], _ => [] }, _ => [1] } print(len(x)) }' \
+  'fn main() { let mut xs = match 0 { 0 => match 1 { _ => [] }, _ => ["a"] } push(xs, 1) }'; do
+    printf '%s\n' "$src" > "$T/ache-match-empty-arm-bad.ache"
+    expect_fail 1 "bad empty match arm accepted: $src" "$SEED" check "$T/ache-match-empty-arm-bad.ache" 2>/dev/null
+    check_diff "$T/ache-match-empty-arm-bad.ache"
+    emit_diff "$T/ache-match-empty-arm-bad.ache"
+done
 # map[string,int] annotation: the one map type there is, in
 # let, parameter, return and global position. Other key/value
 # spellings are unknown types, spelled as written.

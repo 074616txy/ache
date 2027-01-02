@@ -13,14 +13,17 @@ concatenate before dependents).
 Commands:
   ache-pkg init [path] [--name NAME]
   ache-pkg fetch [--locked]
+  ache-pkg update
   ache-pkg build [-o OUT] [--locked]
   ache-pkg verify
   ache-pkg tree
 
 Exit codes follow the seed: 0 ok, 1 manifest/integrity/source
-error, 2 usage/IO error. Only `fetch` (and an implicit fetch in
-`build` without --locked) may touch the network, and only for
-git dependencies; path and file:// dependencies work offline.
+error, 2 usage/IO error. Only `fetch` and `update` may touch
+the network or rewrite the lockfile, and only for git
+dependencies. `build` and `verify` are fully offline: they read
+only ache.toml, ache.lock, and the vendored tree, and never
+mutate the lock.
 
 Environment:
   ACHE_BIN   ache checker binary (default: <repo>/seed/ache,
@@ -69,6 +72,8 @@ def err(msg, code=1):
 
 def load_manifest(root):
     path = os.path.join(root, "ache.toml")
+    if os.path.islink(path):
+        err("error: %s is a symlink; refusing" % path)
     if not os.path.isfile(path):
         err("error: no ache.toml in %s" % root, 2)
     if os.path.getsize(path) > MAX_MANIFEST:
@@ -396,7 +401,11 @@ def lock_data(root_manifest, nodes):
     for name in sorted(nodes):
         node = nodes[name]
         files = source_files(node["root"])
-        entry_path(node["manifest"], is_root=False)
+        entry = entry_path(node["manifest"], is_root=False)
+        if entry not in files:
+            err("error: dependency %s: entry %r is outside the "
+                "hashed payload (hidden, tests/, or examples/)"
+                % (name, entry))
         packages.append({
             "name": name,
             "version": node["version"],
@@ -429,6 +438,8 @@ def write_lock(root, data):
 
 def read_lock(root):
     path = os.path.join(root, "ache.lock")
+    if os.path.islink(path):
+        err("error: ache.lock is a symlink; refusing")
     if not os.path.isfile(path):
         return None
     try:
@@ -439,21 +450,51 @@ def read_lock(root):
     if not isinstance(data, dict) or data.get("lock_version") != 1 \
             or not isinstance(data.get("packages"), list):
         err("error: ache.lock: unsupported or corrupt lockfile")
+    if len(data["packages"]) > MAX_DEPS:
+        err("error: ache.lock: too many packages (cap %d)"
+            % MAX_DEPS)
     names = [p.get("name") for p in data["packages"]
              if isinstance(p, dict)]
     if len(names) != len(data["packages"]) \
             or len(set(names)) != len(names):
         err("error: ache.lock: duplicate or malformed packages")
+    root_info = data.get("root")
+    if not isinstance(root_info, dict) \
+            or not isinstance(root_info.get("name"), str) \
+            or not NAME_RE.match(root_info["name"]) \
+            or not isinstance(root_info.get("version"), str) \
+            or not VERSION_RE.match(root_info["version"]):
+        err("error: ache.lock: malformed root entry")
     for p in data["packages"]:
-        if not NAME_RE.match(p.get("name", "")) \
+        if not isinstance(p.get("name"), str) \
+                or not NAME_RE.match(p["name"]) \
+                or not isinstance(p.get("version"), str) \
+                or not VERSION_RE.match(p["version"]) \
+                or not isinstance(p.get("source"), str) \
                 or not re.match(r"^sha256:[0-9a-f]{64}$",
                                 p.get("checksum", "")) \
-                or not isinstance(p.get("version"), str) \
                 or not isinstance(p.get("dependencies"), list) \
-                or not all(isinstance(d, str)
-                           for d in p["dependencies"]):
+                or len(set(p["dependencies"])) != \
+                len(p["dependencies"]) \
+                or any(not isinstance(d, str) or not NAME_RE.match(d)
+                       for d in p["dependencies"]):
             err("error: ache.lock: malformed entry for %r"
                 % p.get("name"))
+        # Git deps pin the full resolved commit, never a branch,
+        # tag, or abbreviated rev; path deps pin no commit. The
+        # content digest above pins the vendored payload itself.
+        if p["source"].startswith("git+"):
+            if not re.match(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+                            p.get("commit") or ""):
+                err("error: ache.lock: %s: git entry must pin a "
+                    "full commit" % p["name"])
+        elif p["source"].startswith("path+"):
+            if p.get("commit") is not None:
+                err("error: ache.lock: %s: path entry must not "
+                    "pin a commit" % p["name"])
+        else:
+            err("error: ache.lock: %s: unknown source %r"
+                % (p["name"], p["source"]))
     return data
 
 
@@ -524,6 +565,170 @@ def fetch(root, locked=False):
     return manifest, data
 
 
+def spec_source(spec):
+    """Lock source string for a manifest dependency spec."""
+    if "path" in spec:
+        return "path+" + spec["path"]
+    sel = next(k for k in ("rev", "tag", "branch") if k in spec)
+    return "git+%s#%s=%s" % (spec["git"], sel, spec[sel])
+
+
+def locked_state(root="."):
+    """Offline view: manifest + lock + vendored tree only.
+
+    Never resolves sources, never touches the network, never
+    writes the lock or the vendor tree. Returns (manifest, lock,
+    problems); a package with no dependencies needs no lock.
+    """
+    manifest = load_manifest(root)
+    lock = read_lock(root)
+    if lock is None:
+        if manifest["dependencies"]:
+            err("error: no ache.lock; run ache-pkg fetch "
+                "(build and verify never fetch)", 2)
+        return manifest, {"lock_version": 1,
+                          "root": {"name": manifest["name"],
+                                   "version": manifest["version"]},
+                          "packages": []}, []
+    problems = []
+    if lock["root"] != {"name": manifest["name"],
+                        "version": manifest["version"]}:
+        problems.append(
+            "ache.lock root %s %s does not match ache.toml "
+            "%s %s; run ache-pkg fetch"
+            % (lock["root"]["name"], lock["root"]["version"],
+               manifest["name"], manifest["version"]))
+    locked = {p["name"]: p for p in lock["packages"]}
+    for dep_name, spec in sorted(manifest["dependencies"].items()):
+        entry = locked.get(dep_name)
+        if entry is not None \
+                and entry["source"] != spec_source(spec):
+            problems.append(
+                "%s: ache.toml source %s does not match "
+                "ache.lock source %s; run ache-pkg fetch"
+                % (dep_name, spec_source(spec), entry["source"]))
+    # The lock must be exactly the reachable closure of the
+    # manifest's direct dependencies: nothing missing, nothing
+    # extra, no dangling transitive edge.
+    reachable = set()
+    stack = sorted(manifest["dependencies"])
+    while stack:
+        name = stack.pop()
+        if name in reachable:
+            continue
+        reachable.add(name)
+        entry = locked.get(name)
+        if entry is None:
+            problems.append(
+                "%s: required but missing from ache.lock" % name)
+            continue
+        stack.extend(entry["dependencies"])
+    for name in sorted(set(locked) - reachable):
+        problems.append(
+            "%s: in ache.lock but not reachable from ache.toml"
+            % name)
+    vendor_dir = os.path.join(root, VENDOR)
+    if os.path.islink(vendor_dir):
+        problems.append("%s is a symlink" % VENDOR)
+        return manifest, lock, problems
+    for name in sorted(locked):
+        entry = locked[name]
+        dep_root = os.path.join(vendor_dir, name)
+        if not os.path.isdir(dep_root) or os.path.islink(dep_root):
+            problems.append("%s: missing from %s/" % (name, VENDOR))
+            continue
+        marker_path = os.path.join(dep_root, MARKER)
+        if not os.path.isfile(marker_path) \
+                or os.path.islink(marker_path):
+            problems.append("%s: no vendor marker" % name)
+            continue
+        try:
+            with open(marker_path) as f:
+                marker = json.load(f)
+        except (json.JSONDecodeError, UnicodeDecodeError,
+                OSError):
+            problems.append("%s: corrupt vendor marker" % name)
+            continue
+        for field in ("name", "source", "commit", "checksum"):
+            if not isinstance(marker, dict) \
+                    or marker.get(field) != entry[field]:
+                problems.append(
+                    "%s: vendor marker %s does not match "
+                    "ache.lock" % (name, field))
+                break
+        try:
+            dep_manifest = load_manifest(dep_root)
+            if dep_manifest["name"] != name \
+                    or dep_manifest["version"] != entry["version"]:
+                problems.append(
+                    "%s: vendored manifest does not match "
+                    "ache.lock" % name)
+            if sorted(dep_manifest["dependencies"]) != \
+                    sorted(entry["dependencies"]):
+                problems.append(
+                    "%s: vendored dependencies do not match "
+                    "ache.lock" % name)
+            dep_entry = entry_path(dep_manifest, is_root=False)
+            files = source_files(dep_root)
+            if dep_entry not in files:
+                problems.append(
+                    "%s: entry %r is outside the hashed payload"
+                    % (name, dep_entry))
+            for child, spec in sorted(
+                    dep_manifest["dependencies"].items()):
+                child_entry = locked.get(child)
+                if child_entry is not None and \
+                        child_entry["source"] != spec_source(spec):
+                    problems.append(
+                        "%s: vendored source for %s does not "
+                        "match ache.lock" % (name, child))
+            # Vendor tree must be exactly payload + marker:
+            # planted files outside the payload are flagged,
+            # never silently compiled.
+            actual = []
+            for dirpath, dirnames, filenames in os.walk(dep_root):
+                for fn in filenames:
+                    actual.append(os.path.relpath(
+                        os.path.join(dirpath, fn), dep_root)
+                        .replace(os.sep, "/"))
+            for extra in sorted(set(actual) - set(files)
+                                - {MARKER}):
+                problems.append(
+                    "%s: extra file %s in vendored tree"
+                    % (name, extra))
+            got = content_hash(dep_root, files)
+        except PkgError as e:
+            problems.append(str(e))
+            continue
+        if got != entry["checksum"]:
+            problems.append(
+                "%s: checksum mismatch (lock %s, vendored %s)"
+                % (name, entry["checksum"], got))
+    try:
+        topo_order(manifest,
+                   {n: {"dependencies": locked[n]["dependencies"]}
+                    for n in locked})
+    except PkgError as e:
+        problems.append(str(e))
+    if os.path.isdir(vendor_dir) and not os.path.islink(vendor_dir):
+        for entry_name in sorted(os.listdir(vendor_dir)):
+            if entry_name.startswith(".tmp-"):
+                continue
+            if entry_name not in locked:
+                problems.append("%s: in %s/ but not in ache.lock"
+                                % (entry_name, VENDOR))
+    return manifest, lock, problems
+
+
+def require_locked(root="."):
+    manifest, lock, problems = locked_state(root)
+    if problems:
+        for problem in problems:
+            sys.stderr.write("error[integrity]: %s\n" % problem)
+        err("error: locked tree is not usable (%d problems); "
+            "run ache-pkg fetch" % len(problems))
+    return manifest, lock
+
 # ---------- commands ----------
 
 def cmd_init(args):
@@ -561,6 +766,14 @@ def cmd_init(args):
                     '    print("hello from %s")\n'
                     '    return 0\n}\n' % name)
     print("created package %s in %s" % (name, path))
+
+
+def cmd_update(args):
+    if args:
+        err("usage: ache-pkg update", 2)
+    manifest, data = fetch(".", locked=False)
+    print("updated %d dependencies into %s/"
+          % (len(data["packages"]), VENDOR))
 
 
 def cmd_fetch(args):
@@ -603,7 +816,10 @@ def cmd_build(args):
             i += 1
         else:
             err("usage: ache-pkg build [-o OUT] [--locked]", 2)
-    manifest, data = fetch(".", locked)
+    # Build is always offline and never rewrites the lock;
+    # --locked is accepted for compatibility and changes
+    # nothing. Fetching is fetch/update's job alone.
+    manifest, data = require_locked(".")
     nodes = {}
     for p in data["packages"]:
         dep_root = os.path.join(VENDOR, p["name"])
@@ -678,49 +894,12 @@ def cmd_build(args):
 def cmd_verify(args):
     if args:
         err("usage: ache-pkg verify", 2)
-    manifest = load_manifest(".")
-    lock = read_lock(".")
-    if lock is None:
-        err("error: no ache.lock; run ache-pkg fetch", 2)
-    problems = []
-    locked = {p["name"]: p for p in lock["packages"]}
-    if set(locked) != set(manifest["dependencies"]):
-        # Transitive deps live in the lock too; only direct deps
-        # must be a subset, and every locked dep must be vendored.
-        if not set(manifest["dependencies"]) <= set(locked):
-            problems.append(
-                "manifest dependencies missing from ache.lock")
-    vendor_dir = VENDOR
-    for name in sorted(locked):
-        dep_root = os.path.join(vendor_dir, name)
-        if not os.path.isdir(dep_root) or os.path.islink(dep_root):
-            problems.append("%s: missing from %s/" % (name, VENDOR))
-            continue
-        if not os.path.isfile(os.path.join(dep_root, MARKER)):
-            problems.append("%s: no vendor marker" % name)
-            continue
-        try:
-            files = source_files(dep_root)
-            got = content_hash(dep_root, files)
-        except PkgError as e:
-            problems.append(str(e))
-            continue
-        if got != locked[name]["checksum"]:
-            problems.append(
-                "%s: checksum mismatch (lock %s, vendored %s)"
-                % (name, locked[name]["checksum"], got))
-    if os.path.isdir(vendor_dir):
-        for entry in sorted(os.listdir(vendor_dir)):
-            if entry.startswith(".tmp-"):
-                continue
-            if entry not in locked:
-                problems.append("%s: in %s/ but not in ache.lock"
-                                % (entry, VENDOR))
+    manifest, lock, problems = locked_state(".")
     if problems:
-        for p in problems:
-            sys.stderr.write("error[integrity]: %s\n" % p)
+        for problem in problems:
+            sys.stderr.write("error[integrity]: %s\n" % problem)
         err("error: verify failed (%d problems)" % len(problems))
-    print("ok: %d packages verified" % len(locked))
+    print("ok: %d packages verified" % len(lock["packages"]))
 
 
 def cmd_tree(args):
@@ -756,6 +935,8 @@ def main(argv):
     try:
         if cmd == "init":
             cmd_init(args)
+        elif cmd == "update":
+            cmd_update(args)
         elif cmd == "fetch":
             cmd_fetch(args)
         elif cmd == "build":
@@ -765,7 +946,7 @@ def main(argv):
         elif cmd == "tree":
             cmd_tree(args)
         else:
-            err("usage: ache-pkg init|fetch|build|verify|tree", 2)
+            err("usage: ache-pkg init|fetch|update|build|verify|tree", 2)
     except PkgError as e:
         sys.stderr.write(str(e) + "\n")
         return e.code

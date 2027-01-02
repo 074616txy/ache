@@ -1524,6 +1524,50 @@ def main():
         "    print(xs[1])\n"
         "    xs[idx()] = val()\n"
         "    print(xs[1])\n",
+        # method body forward-referencing a later function is
+        # fine when the call itself happens after both exist;
+        # an annotation naming a builtin the module later
+        # shadows still evaluated the builtin at def time
+        "class C:\n"
+        "    def __init__(self, v: int):\n"
+        "        self.v = v\n"
+        "    def m(self) -> int:\n"
+        "        return g() + self.v\n"
+        "def g() -> int:\n"
+        "    return 5\n"
+        "def f(v: int) -> int:\n"
+        "    return v\n"
+        "int = 5\n"
+        "if __name__ == \"__main__\":\n"
+        "    c = C(1)\n"
+        "    print(c.m())\n"
+        "    print(f(2))\n",
+        # __init__ returning None and a string self annotation
+        # evaluate harmlessly and must keep converting
+        "class C:\n"
+        "    def __init__(self, v: int) -> None:\n"
+        "        self.v = v\n"
+        "    def m(self: \"C\") -> int:\n"
+        "        return self.v\n"
+        "if __name__ == \"__main__\":\n"
+        "    print(C(3).m())\n",
+        # string annotations are not evaluated, function-local
+        # annotations are not evaluated, and generic aliases
+        # of builtin types evaluate harmlessly: all convert
+        "x: \"Missing\" = 1\n"
+        "xs: list[int] = [1, 2]\n"
+        "def f() -> int:\n"
+        "    y: Missing = 2\n"
+        "    return y\n"
+        "if __name__ == \"__main__\":\n"
+        "    z: \"Missing\" = 3\n"
+        "    print(x + xs[1] + f() + z)\n",
+        # repeated __all__ assignments are dropped, so they
+        # may repeat without emitting a second definition
+        "__all__ = [\"a\"]\n"
+        "__all__ = [\"b\"]\n"
+        "if __name__ == \"__main__\":\n"
+        "    print(1)\n",
     ]
     for src in py_regressions:
         diff = tool("differential_test",
@@ -1609,6 +1653,201 @@ def main():
          "    print(f())\n"
          "def f() -> int:\n"
          "    return 3\n", "unsupported-order"),
+        # method calls run the method body immediately too:
+        # its references must already be defined, whether the
+        # call is at module level or inside a called function
+        ("class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "    def m(self) -> int:\n"
+         "        return g()\n"
+         "c = C(1)\n"
+         "y = c.m()\n"
+         "def g() -> int:\n"
+         "    return 5\n", "unsupported-order"),
+        ("class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "    def m(self) -> int:\n"
+         "        return g()\n"
+         "def f() -> int:\n"
+         "    c = C(1)\n"
+         "    return c.m()\n"
+         "y = f()\n"
+         "def g() -> int:\n"
+         "    return 5\n", "unsupported-order"),
+        ("class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "    def m(self) -> int:\n"
+         "        return self.n()\n"
+         "    def n(self) -> int:\n"
+         "        return x\n"
+         "y = C(1).m()\n"
+         "x = 5\n", "unsupported-order"),
+        # the __init__ signature is evaluated at class
+        # definition but discarded by the struct conversion:
+        # defaults, decorators, exotic parameters, and
+        # annotations must not be silently dropped
+        ("class C:\n"
+         "    def __init__(self, v: int = missing):\n"
+         "        self.v = v\n", "unsupported"),
+        ("def s() -> int:\n"
+         "    print(\"s\")\n"
+         "    return 1\n"
+         "class C:\n"
+         "    def __init__(self, v: int = s()):\n"
+         "        self.v = v\n", "unsupported"),
+        ("class C:\n"
+         "    @missing\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n", "unsupported"),
+        ("class C:\n"
+         "    def __init__(self, v: int) -> Missing:\n"
+         "        self.v = v\n", "unsupported-type"),
+        ("class C:\n"
+         "    def __init__(self, v: int, w: Missing):\n"
+         "        self.v = v\n", "unsupported-type"),
+        ("class C:\n"
+         "    def __init__(self, v: int, *, w: int = missing):\n"
+         "        self.v = v\n", "unsupported"),
+        ("class C:\n"
+         "    def __init__(self, v: int, *rest: Missing):\n"
+         "        self.v = v\n", "unsupported"),
+        ("class C:\n"
+         "    def __init__(self: Missing, v: int):\n"
+         "        self.v = v\n", "unsupported-type"),
+        ("class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "    def m(self: Missing) -> int:\n"
+         "        return self.v\n", "unsupported-type"),
+        # parameters that do not fill the fields one-to-one
+        # in order would change the constructor's arity or
+        # argument order
+        ("class C:\n"
+         "    def __init__(self, v: int, w: int):\n"
+         "        self.v = v\n", "unsupported"),
+        ("class C:\n"
+         "    def __init__(self, h: int, w: int):\n"
+         "        self.w = w\n"
+         "        self.h = h\n", "unsupported"),
+        ("class C:\n"
+         "    def __init__(self):\n"
+         "        self.v = 1\n", "unsupported"),
+        # module-level and main-guard annotations are
+        # evaluated in Python; dropping one must not drop a
+        # NameError or a side effect
+        ("x: Missing = 1\n", "unsupported-type"),
+        ("def s() -> int:\n"
+         "    print(\"s\")\n"
+         "    return 1\n"
+         "x: s() = 1\n", "unsupported-type"),
+        ("xs: list[Missing] = [1, 2]\n", "unsupported-type"),
+        ("if __name__ == \"__main__\":\n"
+         "    x: Missing = 1\n"
+         "    print(x)\n", "unsupported-type"),
+        ("if __name__ == \"__main__\":\n"
+         "    xs: list[Missing] = [1]\n"
+         "    print(xs[0])\n", "unsupported-type"),
+        # top-level redefinition/reassignment converts to a
+        # duplicate definition or a bare assignment Ache
+        # rejects, so it must refuse instead of saying ok
+        ("x = 1\n"
+         "x = 2\n", "unsupported"),
+        ("x: int = 1\n"
+         "x = 2\n", "unsupported"),
+        ("def f() -> int:\n"
+         "    return 1\n"
+         "def f() -> int:\n"
+         "    return 2\n", "unsupported"),
+        ("class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n", "unsupported"),
+        ("def f() -> int:\n"
+         "    return 1\n"
+         "f = 2\n", "unsupported"),
+        ("class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "C = 2\n", "unsupported"),
+        ("f = 2\n"
+         "def f() -> int:\n"
+         "    return 1\n", "unsupported"),
+        ("class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "    def m(self) -> int:\n"
+         "        return 1\n"
+         "    def m(self) -> int:\n"
+         "        return 2\n", "unsupported"),
+        ("if __name__ == \"__main__\":\n"
+         "    print(1)\n"
+         "if __name__ == \"__main__\":\n"
+         "    print(2)\n", "unsupported"),
+        # a plain user class is not subscriptable, so this
+        # evaluated annotation raises TypeError in Python
+        ("class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "x: C[int] = 1\n", "unsupported-type"),
+        # a user class shadowing a builtin generic alias is
+        # not subscriptable either
+        ("class list:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "x: list[int] = 1\n", "unsupported-type"),
+        # a tuple is not a union operand
+        ("class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "    def m(self: (int, str) | float) -> int:\n"
+         "        return self.v\n", "unsupported-type"),
+        # a name bound only in a dead branch is not bound for
+        # a later evaluated guard annotation
+        ("if __name__ == \"__main__\":\n"
+         "    if False:\n"
+         "        y = 1\n"
+         "    x: y = 2\n"
+         "    print(x)\n", "unsupported-type"),
+        # two methods generating one Ache function name
+        ("class A_B:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "    def c(self) -> int:\n"
+         "        return self.v\n"
+         "class A:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "    def B_c(self) -> int:\n"
+         "        return self.v + 1\n", "unsupported"),
+        # dropped __all__ must not drop a call or a read
+        ("def s() -> int:\n"
+         "    print(\"s\")\n"
+         "    return 1\n"
+         "__all__ = s()\n", "unsupported"),
+        ("__all__ = [\"a\"]\n"
+         "if __name__ == \"__main__\":\n"
+         "    print(__all__[0])\n", "unsupported"),
+        # receiver narrowing trusts the value, not a lying
+        # annotation: c holds a D, whose m runs g early
+        ("class C:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "    def m(self) -> int:\n"
+         "        return self.v\n"
+         "class D:\n"
+         "    def __init__(self, v: int):\n"
+         "        self.v = v\n"
+         "    def m(self) -> int:\n"
+         "        return g()\n"
+         "c: C = D(1)\n"
+         "y = c.m()\n"
+         "def g() -> int:\n"
+         "    return 5\n", "unsupported-order"),
     ]
     for code, want_code in py_bad:
         r = tool("convert_library",

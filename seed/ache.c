@@ -1700,6 +1700,7 @@ static int is_compound_op(const char *s, size_t n) {
             ((s[0]=='<' && s[1]=='<') || (s[0]=='>' && s[1]=='>')));
 }
 static int infer(int idx); /* memoizing wrapper below */
+static int expr_empty_array(int expr); /* defined with the checker below */
 static int infer_compute(int idx) {
     Node *nd = &nodes[idx];
     switch (nd->kind) {
@@ -1745,14 +1746,15 @@ static int infer_compute(int idx) {
             return sn ? opt_payload_ty(sn, snn, 0) : TY_UNKNOWN;
         }
         case N_MATCH: {
-            /* first arm with a determined type: a leading [] has
-               no element type, the next array arm pins it */
+            /* first arm with a determined type: a leading empty
+               array (a bare [] or a match whose arms are all
+               empty) has no element type, the next array arm
+               pins it */
             int arm = nodes[nd->child].next;
             if (arm < 0) return TY_UNKNOWN;
             while (nodes[arm].next >= 0) {
                 int b0 = nodes[nodes[arm].child].next;
-                if (!(nodes[b0].kind == N_ARRAY && nodes[b0].child < 0))
-                    break;
+                if (!expr_empty_array(b0)) break;
                 arm = nodes[arm].next;
             }
             int pat = nodes[arm].child, body = nodes[pat].next;
@@ -5170,6 +5172,7 @@ static void check_expr(int idx) {
             if (sty == TY_ENUM || sty == TY_OPTION || sty == TY_RESULT)
                 en = expr_type_name(nd->child, &enn);
             int narms = 0, has_wild = 0, arm_ty = TY_UNKNOWN;
+            int saw_empty = 0;
             StrSet seen = {0, 0, 0};
             size_t arm_tn_n = 0; const char *arm_tn = 0;
             for (int arm = nodes[nd->child].next; arm >= 0; arm = nodes[arm].next) {
@@ -5289,14 +5292,24 @@ static void check_expr(int idx) {
                 int bt = infer(body);
                 if (bt == TY_VOID)
                     check_die("match arm cannot be void in", "match", 5);
-                /* [] has no element type of its own: it fits any
-                   array arm, like None fits any Option */
-                int empty_arr = nodes[body].kind == N_ARRAY &&
-                                nodes[body].child < 0;
+                /* An empty array (a bare [] or a match whose
+                   arms are all empty) has no element type of its
+                   own: it fits any array arm, like None fits any
+                   Option, but no non-array arm in either order */
+                int empty_arr = expr_empty_array(body);
+                if (empty_arr) saw_empty = 1;
                 if (arm_ty == TY_UNKNOWN) {
-                    if (!empty_arr) arm_ty = bt;
+                    if (!empty_arr) {
+                        if (saw_empty && bt != TY_UNKNOWN &&
+                            !is_array_ty(bt))
+                            check_die("match arms have different types in", "match", 5);
+                        arm_ty = bt;
+                    }
                     arm_tn = expr_type_name(body, &arm_tn_n);
-                } else if (!empty_arr && bt != TY_UNKNOWN && bt != arm_ty)
+                } else if (empty_arr) {
+                    if (!is_array_ty(arm_ty))
+                        check_die("match arms have different types in", "match", 5);
+                } else if (bt != TY_UNKNOWN && bt != arm_ty)
                     check_die("match arms have different types in", "match", 5);
                 else if (bt == TY_STRUCT || bt == TY_ENUM || bt == TY_OPTION || bt == TY_RESULT || bt == TY_FN) {
                     size_t bn = 0;
