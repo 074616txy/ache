@@ -171,7 +171,7 @@ fn main() {
     emit_syscall()
     emit_u8(0xCC)
     if !build() {
-        eprint("error: undefined or duplicate label")
+        eprint("error: label fixup failed (undefined or duplicate label, or branch out of range)")
         exit(1)
     }
     if !write_bytes(arg(1), bytes) {
