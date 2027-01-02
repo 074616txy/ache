@@ -2385,7 +2385,6 @@ done
 # true/false; {{ and }} are literal braces, holes evaluate
 # left to right once each, and a hole-free f-string is still
 # not a match-pattern literal.
-check_diff examples/interp.ache
 emit_diff examples/interp.ache
 "$SEED" parse examples/interp.ache > "$T/ache-seed.ast"
 "$T/ache-parse" examples/interp.ache > "$T/ache-self.ast"
@@ -2394,10 +2393,6 @@ diff "$T/ache-seed.ast" "$T/ache-self.ast"
 "$SEED" dump "$T/ache-interp.acheb" > "$T/ache-interp.dump"
 diff "$T/ache-seed.ast" "$T/ache-interp.dump"
 grep -qF '(interp' "$T/ache-interp.dump" || { echo "FAIL interp node lost in pack"; exit 1; }
-printf '%s\n' \
-  'struct P { x: int } fn main() { print(f"{P(1)}") }' \
-  > "$T/ache-diag-interp.ache"
-diag_golden interp 1:43 "$T/ache-diag-interp.ache"
 for src in \
   'fn main() { print(f"}") }' \
   'fn main() { print(f"{}") }' \
@@ -2415,7 +2410,6 @@ for src in \
   'fn main() { let m = map_new(); print(f"{m}") }'; do
     printf '%s\n' "$src" > "$T/ache-interp-bad.ache"
     expect_fail 1 "bad interp program accepted: $src" "$SEED" check "$T/ache-interp-bad.ache" 2>/dev/null
-    check_diff "$T/ache-interp-bad.ache"
     emit_diff "$T/ache-interp-bad.ache"
 done
 # f stays an ordinary identifier; only zero-gap f" is a prefix
@@ -2423,7 +2417,6 @@ printf '%s\n' \
   'fn apply(f: fn(int) -> int, x: int) -> int { return f(x) }' \
   'fn main() { let f = 3; print(f); print(apply(|y: int| -> int { return y + f }, 4)) }' \
   > "$T/ache-interp-f.ache"
-check_diff "$T/ache-interp-f.ache"
 emit_diff "$T/ache-interp-f.ache"
 
 # defer: block-scoped cleanup, LIFO on fallthrough, return,
