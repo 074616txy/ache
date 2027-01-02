@@ -16307,10 +16307,23 @@ if ((ache_arr_get(ache_v_rt_used, 3LL) == 1LL)) {
 if ((ache_arr_get(ache_v_rt_used, 4LL) == 1LL)) {
 (void)(ache_u_label_define(ache_arr_get(ache_v_rt, 4LL)));
 int64_t ache_v_slow = ache_u_label_new(); (void)ache_v_slow;
+int64_t ache_v_hit = ache_u_label_new(); (void)ache_v_hit;
 (void)(({ int64_t _a0 = ache_v_rax; int64_t _a1 = ache_arr_get(ache_v_rt, 0LL); int64_t _a2 = 32LL; ache_u_emit_mov_load_rip_add(_a0, _a1, _a2); }));
 (void)(ache_u_emit_cmp_rr(ache_v_rdi, ache_v_rax));
 (void)(ache_u_emit_jcc(5LL, ache_v_slow));
-(void)(({ int64_t _a0 = ache_v_rax; int64_t _a1 = ache_arr_get(ache_v_rt, 0LL); int64_t _a2 = 40LL; ache_u_emit_mov_load_rip_add(_a0, _a1, _a2); }));
+(void)(({ int64_t _a0 = ache_v_rcx; int64_t _a1 = ache_arr_get(ache_v_rt, 0LL); int64_t _a2 = 40LL; ache_u_emit_mov_load_rip_add(_a0, _a1, _a2); }));
+(void)(ache_u_emit_movzx_byte_indexed(ache_v_rax, ache_v_rdi, ache_v_rcx, 0LL, 0LL));
+(void)(ache_u_emit_test_rr(ache_v_rax, ache_v_rax));
+(void)(ache_u_emit_jcc(5LL, ache_v_slow));
+(void)(ache_u_emit_test_rr(ache_v_rcx, ache_v_rcx));
+(void)(ache_u_emit_jcc(4LL, ache_v_hit));
+(void)(ache_u_emit_mov_rr(ache_v_rax, ache_v_rcx));
+(void)(ache_u_emit_dec_rr(ache_v_rax));
+(void)(ache_u_emit_movzx_byte_indexed(ache_v_rax, ache_v_rdi, ache_v_rax, 0LL, 0LL));
+(void)(ache_u_emit_test_rr(ache_v_rax, ache_v_rax));
+(void)(ache_u_emit_jcc(4LL, ache_v_slow));
+(void)(ache_u_label_define(ache_v_hit));
+(void)(ache_u_emit_mov_rr(ache_v_rax, ache_v_rcx));
 (void)(ache_u_emit_ret());
 (void)(ache_u_label_define(ache_v_slow));
 int64_t ache_v_scan = ache_u_label_new(); (void)ache_v_scan;
