@@ -76,6 +76,22 @@ let mut loop_end = -1
 let mut loop_next = -1
 let mut runtime_needed = false
 let mut cc_decl_count = 0
+let mut lo_nodes = [0]
+let mut lo_slots = [0]
+let mut lo_count = 0
+let mut bc_nodes = [0]
+let mut bc_count = 0
+let mut sr_slots = [0]
+let mut sr_consts = [0]
+let mut sr_count = 0
+let mut lo_names = [""]
+let mut lo_has_call = 0
+let mut lo_visits = 0
+let mut lo_pending = [0]
+let mut lo_pending_n = 0
+let mut lo_sr_nodes = [0]
+let mut lo_sr_consts = [0]
+let mut lo_sr_n = 0
 let mut struct_names = [""]
 let mut struct_field_at = [0]
 let mut struct_field_count = [0]
@@ -2113,9 +2129,9 @@ fn array_address(i: int) -> int {
     if k != 3 && k != 4 { fail_native("index on non-array") }
     let slot = save_result()
     if expr_native(nnext[a]) != 1 { fail_native("index type") }
-    emit_mov_load_rbp(rdi, slot)
-    emit_mov_rr(rsi, rax)
-    emit_index_addr()
+    emit_mov_load_rbp(rcx, slot)
+    emit_mov_rr(rdi, rax)
+    emit_index_addr_maybe(i, rt[127])
     return k - 2
 }
 
@@ -2249,9 +2265,9 @@ fn bin_native(i: int) -> int {
             if expr_native(nnext[base]) != 1 { fail_native("index type") }
             idx = save_result()
             if op != "=" {
-                emit_mov_load_rbp(rdi, arr)
-                emit_mov_load_rbp(rsi, idx)
-                emit_index_addr()
+                emit_mov_load_rbp(rcx, arr)
+                emit_mov_load_rbp(rdi, idx)
+                emit_index_addr_maybe(a, rt[127])
                 emit_mov_load_mem(rax, rax, 0)
                 old = save_result()
             }
@@ -2262,8 +2278,6 @@ fn bin_native(i: int) -> int {
             check_mutable(ntext[root], "assignment through")
             k = field_chain_kind(a)
             if op != "=" {
-                // Old value first, as in C; the address itself is
-                // resolved again after the right side below.
                 emit_field_address(a)
                 emit_mov_load_mem(rax, rax, 0)
                 old = save_result()
@@ -2347,9 +2361,9 @@ fn bin_native(i: int) -> int {
             emit_mov_rr(rax, rcx)
         } else if nkind[a] == "index" {
             let val = save_result()
-            emit_mov_load_rbp(rdi, arr)
-            emit_mov_load_rbp(rsi, idx)
-            call_rt(127)
+            emit_mov_load_rbp(rcx, arr)
+            emit_mov_load_rbp(rdi, idx)
+            emit_index_addr_maybe(a, rt[127])
             emit_mov_load_rbp(rcx, val)
             emit_mov_store_mem(rax, 0, rcx)
             emit_mov_rr(rax, rcx)
@@ -4305,6 +4319,16 @@ fn expr_native(i: int) -> int {
     let k = nkind[i]
     let s = ntext[i]
     let a = nchild[i]
+    if k == "bin" && lo_count > 0 {
+        // A loop-invariant or strength-reduced product the
+        // enclosing loop already computed into a slot (see
+        // lo_setup_while and lo_setup_for).
+        let slot = lo_lookup(i)
+        if slot != 0 {
+            emit_mov_load_rbp(rax, slot)
+            return 1
+        }
+    }
     if k == "bin" || k == "un" || k == "call" {
         let fk = fold_expr(i)
         if fk == 1 || fk == 6 {
@@ -4647,10 +4671,415 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
     if sense == 1 { emit_jcc(5, label) } else { emit_jcc(4, label) }
 }
 
+// Loop optimizations, three provable slices over the AST
+// lowering. There is no IR, so each transform is a node table
+// the expression lowering consults: lo_nodes maps a bin node
+// to the frame slot holding its value, bc_nodes marks index
+// nodes whose bounds check the enclosing loop already proved.
+// Tables are a stack: loop_native saves the counts on entry
+// and restores them on exit, so nested loops and inlined
+// bodies (whose node ids are distinct) compose, and a dead
+// function's discarded code leaves no table state behind.
+// Every scan is budgeted in visited nodes, charged in source
+// order, so the transform is deterministic and a huge loop
+// body simply keeps the ordinary lowering.
+//
+// 1. Invariant motion: a pure int bin subtree (arithmetic,
+//    bitwise, comparison; never division, modulo or shifts,
+//    which trap) whose identifier leaves are int locals or
+//    globals that the loop neither assigns nor rebinds is
+//    evaluated once before the loop into a slot. Non-trapping
+//    and side-effect free, so evaluating it on a zero-trip
+//    loop is unobservable. A global leaf additionally needs
+//    no call anywhere in the loop (a callee may write it);
+//    a scalar local cannot be written by a callee. The while
+//    condition is scanned for assignments and calls too: it
+//    runs every iteration, so it can invalidate a leaf even
+//    though candidates are only collected from the body.
+// 2. Strength reduction: in a for-range loop, i * C for a
+//    constant C becomes an accumulator seeded with lo * C
+//    before the loop and stepped by C at loop_next, where
+//    continue also lands, so it updates exactly once per
+//    iteration. Wrapping arithmetic makes the accumulator
+//    equal i * C at every iteration, overflow included.
+//    Powers of two already lower to a shift and stay.
+// 3. Bounds-check elimination: in for i in lo..len(xs) with
+//    a constant lo >= 0, an xs[i] access needs no check when
+//    the body contains no call at all and neither xs nor i
+//    is assigned or rebound in it: the length the limit
+//    snapshot took cannot change, and i stays inside it.
+//    Element writes are fine; they change neither length
+//    nor buffer. Any call disqualifies, since a callee
+//    handed the array could resize it.
+fn lo_lookup(node: int) -> int {
+    let mut i = lo_count - 1
+    while i >= 0 {
+        if lo_nodes[i] == node { return lo_slots[i] }
+        i -= 1
+    }
+    return 0
+}
+
+fn bc_lookup(node: int) -> int {
+    let mut i = bc_count - 1
+    while i >= 0 {
+        if bc_nodes[i] == node { return 1 }
+        i -= 1
+    }
+    return 0
+}
+
+// rcx = array header, rdi = index, as emit_index_addr takes
+// them; a proven node skips the length load and compare.
+fn emit_index_addr_maybe(node: int, trap: int) {
+    if bc_lookup(node) == 1 {
+        emit_mov_load_mem(rdx, rcx, 16)
+        emit_lea_indexed(rax, rdx, rdi, 3, 0)
+    } else {
+        emit_mov_rr(rsi, rdi)
+        emit_mov_rr(rdi, rcx)
+        emit_index_addr()
+    }
+}
+
+fn lo_table_add(node: int, slot: int) {
+    if lo_count == len(lo_nodes) {
+        push(lo_nodes, node)
+        push(lo_slots, slot)
+    } else {
+        lo_nodes[lo_count] = node
+        lo_slots[lo_count] = slot
+    }
+    lo_count += 1
+}
+
+fn bc_table_add(node: int) {
+    if bc_count == len(bc_nodes) { push(bc_nodes, node) }
+    else { bc_nodes[bc_count] = node }
+    bc_count += 1
+}
+
+fn lo_name_seen(name: string) -> int {
+    let mut i = 0
+    while i < len(lo_names) {
+        if lo_names[i] == name { return 1 }
+        i += 1
+    }
+    return 0
+}
+
+fn lo_name_add(name: string) {
+    if lo_name_seen(name) == 0 && len(lo_names) < 513 {
+        push(lo_names, name)
+    }
+}
+
+// Collect every name the subtree assigns or binds, and
+// whether it calls anything. Match pattern binders are the
+// identifier inside a variant call pattern; every identifier
+// in a pattern is collected, which is conservative and
+// simple. Over budget, lo_visits stays past the cap and the
+// caller abandons the transform for this loop.
+fn lo_scan_pattern(i: int) {
+    if i < 0 { return }
+    if nkind[i] == "ident" { lo_name_add(ntext[i]) }
+    let mut c = nchild[i]
+    while c >= 0 { lo_scan_pattern(c) c = nnext[c] }
+}
+
+fn lo_scan(i: int) {
+    if i < 0 || lo_visits > 4000 { return }
+    lo_visits += 1
+    let k = nkind[i]
+    if k == "let" || k == "for" || k == "param" {
+        lo_name_add(ntext[i])
+    } else if k == "call" {
+        lo_has_call = 1
+    } else if k == "arm" {
+        lo_scan_pattern(nchild[i])
+    } else if k == "bin" {
+        let op = ntext[i]
+        if (op == "=" || op == "+=" || op == "-=" ||
+            op == "*=" || op == "/=" || op == "%=") &&
+           nkind[nchild[i]] == "ident" {
+            lo_name_add(ntext[nchild[i]])
+        }
+    }
+    let mut c = nchild[i]
+    while c >= 0 { lo_scan(c) c = nnext[c] }
+}
+
+// native_find without the failure: an unknown or not yet
+// initialized name is simply not a candidate, and the
+// diagnostic stays where the body lowering raises it.
+fn lo_safe_id(name: string) -> int {
+    let mut i = live
+    while i > 0 {
+        if local_names[i] == name { return i }
+        i -= 1
+    }
+    i = len(globals_native) - 1
+    while i > 0 {
+        if globals_native[i] == name {
+            if init_global >= 0 && i >= init_global { return 0 }
+            return -i
+        }
+        i -= 1
+    }
+    return 0
+}
+
+fn lo_invariant(i: int) -> int {
+    let k = nkind[i]
+    if k == "int" || k == "bool" { return 1 }
+    if k == "ident" {
+        if lo_name_seen(ntext[i]) == 1 { return 0 }
+        let id = lo_safe_id(ntext[i])
+        if id == 0 || ident_kind(id) != 1 { return 0 }
+        if id < 0 && lo_has_call == 1 { return 0 }
+        return 1
+    }
+    if k == "un" {
+        if ntext[i] == "-" || ntext[i] == "~" ||
+           ntext[i] == "!" {
+            return lo_invariant(nchild[i])
+        }
+        return 0
+    }
+    if k == "bin" {
+        let op = ntext[i]
+        if op == "+" || op == "-" || op == "*" ||
+           op == "&" || op == "|" || op == "^" ||
+           is_compare_op(op) == 1 {
+            if lo_invariant(nchild[i]) == 0 { return 0 }
+            return lo_invariant(nnext[nchild[i]])
+        }
+    }
+    return 0
+}
+
+fn lo_has_ident(i: int) -> int {
+    if nkind[i] == "ident" { return 1 }
+    let mut c = nchild[i]
+    while c >= 0 {
+        if lo_has_ident(c) == 1 { return 1 }
+        c = nnext[c]
+    }
+    return 0
+}
+
+// Outermost candidates first: a collected node is not
+// descended into, so its inner subtrees are not hoisted
+// separately. At most eight per loop.
+fn lo_collect(i: int) {
+    if i < 0 || lo_pending_n >= 8 || lo_visits > 4000 {
+        return
+    }
+    lo_visits += 1
+    if nkind[i] == "bin" && lo_lookup(i) == 0 &&
+       lo_invariant(i) == 1 && lo_has_ident(i) == 1 {
+        if lo_pending_n == len(lo_pending) {
+            push(lo_pending, i)
+        } else { lo_pending[lo_pending_n] = i }
+        lo_pending_n += 1
+        return
+    }
+    let mut c = nchild[i]
+    while c >= 0 { lo_collect(c) c = nnext[c] }
+}
+
+fn lo_emit_hoists() {
+    let mut i = 0
+    while i < lo_pending_n {
+        let node = lo_pending[i]
+        if expr_native(node) != 1 {
+            fail_native("loop invariant type")
+        }
+        lo_table_add(node, save_result())
+        i += 1
+    }
+    lo_pending_n = 0
+}
+
+// i * C and C * i occurrences for the range variable.
+fn lo_collect_sr(i: int, var: string) {
+    if i < 0 || lo_sr_n >= 64 || lo_visits > 4000 { return }
+    lo_visits += 1
+    if nkind[i] == "bin" && ntext[i] == "*" &&
+       lo_lookup(i) == 0 {
+        let a = nchild[i]
+        let b = nnext[a]
+        let mut c = 0
+        let mut hit = 0
+        if nkind[a] == "ident" && ntext[a] == var &&
+           const_kind(b) == 1 {
+            c = const_value(b)
+            hit = 1
+        } else if nkind[b] == "ident" && ntext[b] == var &&
+                  const_kind(a) == 1 {
+            c = const_value(a)
+            hit = 1
+        }
+        if hit == 1 && c != 0 && c != 1 &&
+           !(c > 0 && (c & (c - 1)) == 0) {
+            if lo_sr_n == len(lo_sr_nodes) {
+                push(lo_sr_nodes, i)
+                push(lo_sr_consts, c)
+            } else {
+                lo_sr_nodes[lo_sr_n] = i
+                lo_sr_consts[lo_sr_n] = c
+            }
+            lo_sr_n += 1
+            return
+        }
+    }
+    let mut ch = nchild[i]
+    while ch >= 0 { lo_collect_sr(ch, var) ch = nnext[ch] }
+}
+
+// Seed one accumulator per distinct constant (at most four;
+// further constants keep the ordinary multiply) and point
+// every collected node at its accumulator slot.
+fn lo_emit_sr(index_reg: int, index_slot: int) {
+    let mut done = 0
+    let mut i = 0
+    while i < lo_sr_n && done < 4 {
+        let c = lo_sr_consts[i]
+        let mut seen = 0
+        let mut j = 0
+        while j < i {
+            if lo_sr_consts[j] == c { seen = 1 }
+            j += 1
+        }
+        if seen == 0 {
+            if index_reg != 0 { emit_mov_rr(rax, index_reg) }
+            else { emit_mov_load_rbp(rax, index_slot) }
+            if fits_imm32(c) == 1 {
+                emit_imul_imm32(rax, rax, c)
+            } else {
+                emit_mov_imm(rcx, c)
+                emit_imul_rr(rax, rcx)
+            }
+            let slot = save_result()
+            if sr_count == len(sr_slots) {
+                push(sr_slots, slot)
+                push(sr_consts, c)
+            } else {
+                sr_slots[sr_count] = slot
+                sr_consts[sr_count] = c
+            }
+            sr_count += 1
+            j = 0
+            while j < lo_sr_n {
+                if lo_sr_consts[j] == c {
+                    lo_table_add(lo_sr_nodes[j], slot)
+                }
+                j += 1
+            }
+            done += 1
+        }
+        i += 1
+    }
+    lo_sr_n = 0
+}
+
+// Step this loop's accumulators, at loop_next.
+fn lo_step_sr(from: int) {
+    let mut i = from
+    while i < sr_count {
+        emit_mov_load_rbp(rax, sr_slots[i])
+        let c = sr_consts[i]
+        if fits_imm32(c) == 1 {
+            emit_alu_imm32(0, rax, c)
+        } else {
+            emit_mov_imm(rcx, c)
+            emit_add_rr(rax, rcx)
+        }
+        emit_mov_store_rbp(sr_slots[i], rax)
+        i += 1
+    }
+}
+
+fn lo_collect_bc(i: int, xs: string, var: string) {
+    if i < 0 || bc_count >= 64 || lo_visits > 4000 { return }
+    lo_visits += 1
+    if nkind[i] == "index" {
+        let a = nchild[i]
+        if nkind[a] == "ident" && ntext[a] == xs &&
+           nkind[nnext[a]] == "ident" &&
+           ntext[nnext[a]] == var {
+            bc_table_add(i)
+        }
+    }
+    let mut c = nchild[i]
+    while c >= 0 { lo_collect_bc(c, xs, var) c = nnext[c] }
+}
+
+fn lo_scan_reset() {
+    lo_names = [""]
+    lo_has_call = 0
+    lo_visits = 0
+    lo_pending_n = 0
+    lo_sr_n = 0
+}
+
+fn lo_setup_while(cond: int, body: int) {
+    lo_scan_reset()
+    lo_scan(cond)
+    lo_scan(body)
+    if lo_visits > 4000 { return }
+    lo_visits = 0
+    lo_collect(body)
+    lo_emit_hoists()
+}
+
+fn lo_setup_for(i: int, a: int, range: int,
+                index_reg: int, index_slot: int) {
+    let body = nnext[a]
+    lo_scan_reset()
+    lo_scan(body)
+    if lo_visits > 4000 { return }
+    let var = ntext[i]
+    let var_bound = lo_name_seen(var)
+    if range == 1 && var_bound == 0 {
+        lo_visits = 0
+        lo_collect_sr(body, var)
+        lo_emit_sr(index_reg, index_slot)
+        // Bounds-check elimination for lo..len(xs).
+        let lo = nchild[a]
+        let hi = nnext[lo]
+        if const_kind(lo) == 1 && const_value(lo) >= 0 &&
+           nkind[hi] == "call" && lo_has_call == 0 {
+            let callee = nchild[hi]
+            let argn = nnext[callee]
+            if nkind[callee] == "ident" &&
+               ntext[callee] == "len" && argn >= 0 &&
+               nnext[argn] < 0 && nkind[argn] == "ident" &&
+               lo_name_seen(ntext[argn]) == 0 {
+                let id = lo_safe_id(ntext[argn])
+                if id != 0 &&
+                   (ident_kind(id) == 3 ||
+                    ident_kind(id) == 4) {
+                    lo_visits = 0
+                    lo_collect_bc(body, ntext[argn], var)
+                }
+            }
+        }
+    }
+    lo_name_add(var)
+    lo_visits = 0
+    lo_collect(body)
+    lo_emit_hoists()
+}
+
 fn loop_native(i: int) {
     let saved = live
     let end_saved = loop_end
     let next_saved = loop_next
+    let lo_saved = lo_count
+    let bc_saved = bc_count
+    let sr_saved = sr_count
+    loop_depth += 1
     let top = label_new()
     loop_end = label_new()
     loop_next = label_new()
@@ -4658,6 +5087,7 @@ fn loop_native(i: int) {
     let mut index_slot = 0
     let mut index_reg = 0
     if nkind[i] == "while" {
+        lo_setup_while(a, nnext[a])
         label_define(top)
         cond_native(a, loop_end, 0, "while condition type")
     } else {
@@ -4710,6 +5140,9 @@ fn loop_native(i: int) {
             emit_imul_imm8(rdx, rdx, 8)
             call_rt(3)
         }
+        let mut range_flag = 0
+        if range { range_flag = 1 }
+        lo_setup_for(i, a, range_flag, index_reg, index_slot)
         label_define(top)
         if index_reg != 0 { emit_mov_rr(rsi, index_reg) }
         else { emit_mov_load_rbp(rsi, index_slot) }
@@ -4730,6 +5163,7 @@ fn loop_native(i: int) {
     stmt_native(nnext[a])
     label_define(loop_next)
     if nkind[i] == "for" {
+        lo_step_sr(sr_saved)
         if index_reg != 0 { emit_inc_rr(index_reg) }
         else {
             emit_mov_load_rbp(rax, index_slot)
@@ -4741,7 +5175,11 @@ fn loop_native(i: int) {
     label_define(loop_end)
     loop_end = end_saved
     loop_next = next_saved
+    loop_depth -= 1
     locals_truncate_native(saved)
+    lo_count = lo_saved
+    bc_count = bc_saved
+    sr_count = sr_saved
 }
 
 // Let annotation validation. Native kinds: 1 int, 2 string,
