@@ -112,15 +112,17 @@ pass_manifest_runtime . tests/run.ache "$T/ache-test-runner.out" \
 # pipe, the macOS aggregate/arena/large-frame/
 # proc_run/codesign checks and the Windows aggregate/
 # large-frame/deep/arg-trap/proc_run/arg checks.
-# tests/platform-real.sh is only a thin launcher that
-# builds and runs it on a real Mac, Windows or Linux
-# arm64 host. On this Linux host no target matches,
-# so execution reports SKIP and only the cross-builds
-# run. The suite cross-builds for macos-arm64,
-# windows-x86_64 and linux-arm64 below (the arm64
-# driver dispatches the host builtins it uses); real
-# Linux arm64 execution stays uncovered until a
-# unified compiler binary exists for that host.
+# There is no shell launcher: on a real Mac,
+# Windows or Linux arm64 host the suite is built for
+# that target with the unified compiler and run
+# directly (exact commands in docs/build.md). On
+# this Linux host no target matches, so execution
+# reports SKIP and only the cross-builds run. The
+# suite cross-builds for macos-arm64, windows-x86_64
+# and linux-arm64 below (the arm64 driver dispatches
+# the host builtins it uses); real Linux arm64
+# execution stays uncovered until a unified compiler
+# binary exists for that host.
 "$T/ache-unified" build --target linux-x86_64 \
     tests/platform-real.ache -o "$T/platform-real-runner" \
     || { echo "FAIL tests/platform-real.ache build"; exit 1; }
