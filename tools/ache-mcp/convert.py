@@ -2734,7 +2734,10 @@ class Converter:
         "ws_len": [
             "fn __py_ws_len(s: string, i: int) -> int {",
             "    let b = byte_at(s, i)",
-            "    if b == 32 || (b >= 9 && b <= 13) {",
+            # Python whitespace also includes \x1c-\x1f
+            # (file/group/record/unit separators).
+            "    if b == 32 || (b >= 9 && b <= 13) || "
+            "(b >= 28 && b <= 31) {",
             "        return 1",
             "    }",
             "    if i + 1 < len(s) && b == 194 {",

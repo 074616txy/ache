@@ -1092,6 +1092,13 @@ def main():
         "    print(min(x, -x))\n"
         "    print(max(-x, x))\n"
         "    print(min(one(), 2.0))\n",
+        # \x1c-\x1f are Python whitespace for split/strip
+        "if __name__ == \"__main__\":\n"
+        "    print(len(\"a\\x1cb\\x1dc\\x1ed\\x1fe\".split()))\n"
+        "    print(len(\"a\\x1cb\".rsplit()))\n"
+        "    print(len((\"\\x1c\\x1dx\\x1e\\x1f\").strip()))\n"
+        "    print(len((\"\\x1cx\\x1f\").lstrip()))\n"
+        "    print(len((\"\\x1cx\\x1f\").rstrip()))\n",
         # side effects evaluated once, in Python order
         "def idx() -> int:\n"
         "    print(\"idx\")\n"
