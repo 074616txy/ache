@@ -139,6 +139,71 @@ fn main() {
     input += frame("{\"jsonrpc\": \"2.0\", \"id\": 9, " +
         "\"method\": \"textDocument/hover\", " +
         "\"params\": \"x\"}")
+    // Multi-file buffer: relative imports resolve beside
+    // the document, channel builtins hover, and pub /
+    // trait / let declarations are symbols. A missing
+    // import is a diagnostic, never a clean file.
+    let proj = scratch + "/lsp-proj"
+    if !mkdir_all(proj) {
+        fail("project dir", proj)
+    }
+    if !write_file(proj + "/lib.ache",
+        "pub fn f() -> int { return 41 }\n") {
+        fail("write lib.ache", proj)
+    }
+    let main_uri = "file://" + proj + "/main.ache"
+    let main_text = "use \\\"lib.ache\\\" as lib\\n" +
+        "pub fn g() -> int { return lib.f() }\\n" +
+        "let answer = 42\\n" +
+        "fn main() { print(g() + 1) }\\n"
+    input += frame("{\"jsonrpc\": \"2.0\", " +
+        "\"method\": \"textDocument/didOpen\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        main_uri + "\", \"version\": 1, \"text\": \"" +
+        main_text + "\"}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 10, " +
+        "\"method\": \"textDocument/documentSymbol\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        main_uri + "\"}}}")
+    let trait_uri = "file://" + proj + "/trait.ache"
+    input += frame("{\"jsonrpc\": \"2.0\", " +
+        "\"method\": \"textDocument/didOpen\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        trait_uri + "\", \"version\": 1, \"text\": \"" +
+        "trait T { fn m(self: Self) -> int }\\n" +
+        "fn main() { print(1) }\\n\"}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", \"id\": 14, " +
+        "\"method\": \"textDocument/documentSymbol\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        trait_uri + "\"}}}")
+    input += frame("{\"jsonrpc\": \"2.0\", " +
+        "\"method\": \"textDocument/didChange\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        main_uri + "\", \"version\": 2}, " +
+        "\"contentChanges\": [{\"text\": \"" +
+        "use \\\"nope.ache\\\" as nope\\n" +
+        "fn main() { print(nope.f()) }\\n\"}]}}")
+    let chan_uri = "file://" + proj + "/chan.ache"
+    input += frame("{\"jsonrpc\": \"2.0\", " +
+        "\"method\": \"textDocument/didOpen\", " +
+        "\"params\": {\"textDocument\": {\"uri\": \"" +
+        chan_uri + "\", \"version\": 1, \"text\": \"" +
+        "send recv close\\n\"}}}")
+    let chan_cols = [1, 6, 11]
+    let mut ci = 0
+    while ci < 3 {
+        input += frame("{\"jsonrpc\": \"2.0\", \"id\": " +
+            str(11 + ci) +
+            ", \"method\": \"textDocument/hover\", " +
+            "\"params\": {\"textDocument\": {\"uri\": \"" +
+            chan_uri + "\"}, \"position\": {\"line\": 0, " +
+            "\"character\": " + str(chan_cols[ci]) + "}}}")
+        ci += 1
+    }
+    // Deeply nested JSON body: parse error, and the
+    // server keeps serving.
+    input += frame(repeat("[", 100000) +
+        repeat("]", 100000))
     input += frame("{\"jsonrpc\": \"2.0\", \"id\": 8, " +
         "\"method\": \"shutdown\", \"params\": null}")
     input += frame("{\"jsonrpc\": \"2.0\", " +
@@ -177,7 +242,7 @@ fn main() {
             body_start + n))
         pos = body_start + n
     }
-    check(len(frames) == 15, "reply frame count",
+    check(len(frames) == 25, "reply frame count",
         str(len(frames)))
 
     // initialize: capabilities pinned field by field.
@@ -285,8 +350,75 @@ fn main() {
         contains(r, "\"error\"")),
         "bad params answered", r)
 
-    // Shutdown replies null; exit already proved rc 0.
+    // The importing buffer is clean: the relative import
+    // resolved beside the document, and no temp buffer
+    // is left behind in the project directory.
     r = frames[14]
+    has(r, "\"diagnostics\": []",
+        "importing buffer is clean")
+    let proj_entries = list_dir(proj)
+    check(len(proj_entries) == 1 &&
+        proj_entries[0] == "lib.ache",
+        "no temp buffer left in project",
+        join(proj_entries, ","))
+
+    // pub fn and top-level let are symbols, in order.
+    r = frames[15]
+    has(r, "\"id\": 10", "pub/let symbols id")
+    let p_g = index_of(r, "\"name\": \"g\", \"kind\": 12")
+    let p_answer = index_of(r,
+        "\"name\": \"answer\", \"kind\": 14")
+    let p_main2 = index_of(r,
+        "\"name\": \"main\", \"kind\": 12")
+    check(p_g >= 0 && p_g < p_answer &&
+        p_answer < p_main2, "pub/let symbols", r)
+    check(count(r, "\"name\":") == 3,
+        "three pub/let symbols", r)
+
+    // The trait buffer publishes diagnostics, and the
+    // trait itself is a symbol.
+    r = frames[16]
+    has(r, "\"method\": " +
+        "\"textDocument/publishDiagnostics\"",
+        "trait diag method")
+    r = frames[17]
+    has(r, "\"id\": 14", "trait symbol id")
+    let p_trait = index_of(r,
+        "\"name\": \"T\", \"kind\": 11")
+    let p_tmain = index_of(r,
+        "\"name\": \"main\", \"kind\": 12")
+    check(p_trait >= 0 && p_trait < p_tmain,
+        "trait symbol", r)
+    check(count(r, "\"name\":") == 2,
+        "two trait symbols", r)
+
+    // A missing import is diagnosed, never clean.
+    r = frames[18]
+    check(count(r, "\"severity\"") >= 1,
+        "missing import diagnosed", r)
+
+    // Channel builtins hover with their signatures.
+    r = frames[19]
+    has(r, "\"method\": " +
+        "\"textDocument/publishDiagnostics\"",
+        "chan diag method")
+    r = frames[20]
+    has(r, "\"id\": 11", "send hover id")
+    has(r, "send(c, v)", "send hover")
+    r = frames[21]
+    has(r, "\"id\": 12", "recv hover id")
+    has(r, "recv(c) -> Option[T]", "recv hover")
+    r = frames[22]
+    has(r, "\"id\": 13", "close hover id")
+    has(r, "close(c)", "close hover")
+
+    // Deeply nested JSON gets a parse error reply.
+    r = frames[23]
+    has(r, "\"error\": {\"code\": -32700",
+        "deep json parse error")
+
+    // Shutdown replies null; exit already proved rc 0.
+    r = frames[24]
     check(r == "{\"jsonrpc\": \"2.0\", \"id\": 8, " +
         "\"result\": null}", "shutdown null", r)
     print("PASS lsp framing, diagnostics, hover, symbols, formatting")

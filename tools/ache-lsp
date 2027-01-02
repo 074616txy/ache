@@ -24,12 +24,12 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # name -> (signature, one-line description)
 BUILTINS = {
-    "len": ("len(x) -> int", "length of a string, array, or map"),
+    "len": ("len(x) -> int", "byte length of a string, or array length"),
     "arg_count": ("arg_count() -> int", "number of command-line arguments"),
     "arg": ("arg(i: int) -> string", "command-line argument i (0 is the program)"),
     "byte_at": ("byte_at(s: string, i: int) -> int", "byte at index i, bounds-checked"),
     "chr": ("chr(n: int) -> string", "one-byte string from a byte value"),
-    "str": ("str(x) -> string", "convert a value to its string form"),
+    "str": ("str(n: int) -> string", "decimal string form of an int"),
     "slice": ("slice(x, a: int, b: int)", "substring or subarray x[a..b]"),
     "join": ("join(parts: [string], sep: string) -> string", "join strings with a separator"),
     "split": ("split(s: string, sep: string) -> [string]", "split on a separator"),
@@ -66,7 +66,7 @@ BUILTINS = {
     "exit": ("exit(code: int)", "exit the process"),
     "push": ("push(a, x)", "append to an array"),
     "insert": ("insert(a, i: int, x)", "insert into an array"),
-    "clear": ("clear(a)", "empty an array or map"),
+    "clear": ("clear(a)", "empty an array in place"),
     "truncate": ("truncate(a, n: int)", "shrink an array to n elements"),
     "swap": ("swap(a, i: int, j: int)", "swap two array elements"),
     "sort": ("sort(a)", "sort an array in place"),
@@ -78,10 +78,10 @@ BUILTINS = {
     "map_has": ("map_has(m, k: string) -> bool", "map key test"),
     "map_len": ("map_len(m) -> int", "number of map entries"),
     "map_keys": ("map_keys(m) -> [string]", "sorted snapshot of map keys"),
-    "read_file": ("read_file(path: string) -> string", "read a whole file"),
+    "read_file": ("read_file(path: string) -> string", "read a whole file; traps with exit 2 on IO error"),
     "write_file": ("write_file(path: string, data: string) -> bool", "write a whole file"),
     "append_file": ("append_file(path: string, data: string) -> bool", "append to a file"),
-    "write_bytes": ("write_bytes(path: string, data) -> bool", "write bytes to a file"),
+    "write_bytes": ("write_bytes(path: string, data: [int]) -> bool", "create a new file (mode 0600) and write bytes; false if it exists"),
     "to_bytes": ("to_bytes(s: string) -> [int]", "string as byte array"),
     "from_bytes": ("from_bytes(b: [int]) -> string", "byte array as string"),
     "file_exists": ("file_exists(path: string) -> bool", "existence test"),
@@ -93,16 +93,16 @@ BUILTINS = {
     "rename_file": ("rename_file(a: string, b: string) -> bool", "rename a file"),
     "symlink_create": ("symlink_create(target: string, path: string) -> bool", "create a symbolic link"),
     "fifo_create": ("fifo_create(path: string) -> bool", "create a named pipe"),
-    "list_dir": ("list_dir(path: string) -> [string]", "directory entries"),
+    "list_dir": ("list_dir(path: string) -> [string]", "directory entries; traps with exit 2 on IO error"),
     "make_executable": ("make_executable(path: string) -> bool", "chmod +x"),
     "path_join": ("path_join(a: string, b: string) -> string", "join path components"),
     "path_dir": ("path_dir(p: string) -> string", "directory part of a path"),
     "path_base": ("path_base(p: string) -> string", "final component of a path"),
     "path_ext": ("path_ext(p: string) -> string", "extension of a path"),
     "path_stem": ("path_stem(p: string) -> string", "base name without extension"),
-    "env_get": ("env_get(name: string) -> string", "environment variable"),
+    "env_get": ("env_get(name: string) -> string", "environment variable, or \"\" when unset"),
     "env_has": ("env_has(name: string) -> bool", "environment variable test"),
-    "read_line": ("read_line() -> string", "read one line from stdin"),
+    "read_line": ("read_line() -> string", "read one line from stdin, keeping the newline"),
     "read_stdin": ("read_stdin() -> string", "read all of stdin"),
     "now_ms": ("now_ms() -> int", "wall clock milliseconds"),
     "monotonic_ms": ("monotonic_ms() -> int", "monotonic milliseconds"),
@@ -141,7 +141,7 @@ BUILTINS = {
     "proc_run": ("proc_run(argv: [string], stdin_path: string, stdout_path: string, stderr_path: string, cwd: string, env: [string], timeout_ms: int, flags: int) -> int", "run a child process without a shell; exit code, 128+signal, 127/126 start failure, 124 timeout; flag bit 5 runs it on a pty (bit 6 keeps echo)"),
     "is_symlink": ("is_symlink(path: string) -> bool", "symlink test (lstat)"),
     "file_mode": ("file_mode(path: string) -> int", "permission bits, or -1"),
-    "set_file_mode": ("set_file_mode(path: string, mode: int) -> bool", "chmod"),
+    "set_file_mode": ("set_file_mode(path: string, mode: int) -> bool", "set permission bits (chmod)"),
     "umask_set": ("umask_set(mask: int) -> int", "set file-creation mask, returns previous; linux-x86_64 only"),
     "rlimit_get": ("rlimit_get(name: string) -> int", "soft resource limit (cpu/fsize/nofile/as), -1 for unlimited or unknown"),
     "rlimit_set": ("rlimit_set(name: string, value: int) -> bool", "set soft resource limit, hard limit preserved"),
@@ -154,15 +154,18 @@ BUILTINS = {
     "remove_dir": ("remove_dir(path: string) -> bool", "delete an empty directory"),
     "round": ("round(x: float) -> float", "round half away from zero"),
     "rsplit_once": ("rsplit_once(s: string, sep: string) -> [string]", "split at last separator"),
-    "signum": ("signum(x) -> same type", "sign of a number"),
+    "signum": ("signum(x) -> int", "sign of a number: -1, 0, or 1"),
     "split_once": ("split_once(s: string, sep: string) -> [string]", "split at first separator"),
     "strip_prefix": ("strip_prefix(s: string, p: string) -> string", "remove prefix if present"),
     "strip_suffix": ("strip_suffix(s: string, p: string) -> string", "remove suffix if present"),
-    "to_float": ("to_float(x) -> float", "convert to float"),
-    "to_int": ("to_int(x) -> int", "convert to int"),
+    "to_float": ("to_float(n: int) -> float", "convert an int to float"),
+    "to_int": ("to_int(x: float) -> int", "convert a float to int"),
     "trim_end": ("trim_end(s: string) -> string", "strip trailing whitespace"),
     "trim_start": ("trim_start(s: string) -> string", "strip leading whitespace"),
     "trunc": ("trunc(x: float) -> float", "truncate toward zero"),
+    "send": ("send(c, v)", "send a value on a chan[T]"),
+    "recv": ("recv(c) -> Option[T]", "receive from a chan[T]"),
+    "close": ("close(c)", "close a chan[T]"),
 }
 
 KEYWORDS = {
@@ -174,10 +177,25 @@ KEYWORDS = {
     "true": "bool literal", "false": "bool literal",
     "nil": "nil literal", "break": "break out of loop",
     "continue": "next loop iteration", "use": "module import",
+    "defer": "run at scope exit", "pub": "exported declaration",
+    "trait": "trait declaration", "impl": "trait implementation",
+    "async": "async function", "await": "await a future",
+    "spawn": "spawn a task", "yield": "yield to the scheduler",
+    "select": "select on channels",
 }
 
-DECL_RE = re.compile(r"^(fn|struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b")
-DIAG_RE = re.compile(r"^error (\d+):(\d+):?\s+(.*)$")
+DECL_RE = re.compile(
+    r"^(?:pub\s+)?(?:async\s+)?(fn|struct|enum|trait)"
+    r"\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+IMPL_RE = re.compile(
+    r"^impl\s+(?:[A-Za-z_][A-Za-z0-9_]*\s+for\s+)?"
+    r"([A-Za-z_][A-Za-z0-9_]*)\b")
+LET_RE = re.compile(
+    r"^(?:pub\s+)?let\s+(mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\b")
+# Checker diagnostics come in three shapes: "error L:C: msg"
+# for the entry file, "error path:L:C: msg" for an imported
+# file, and bare IO lines like "path: not a regular file".
+DIAG_RE = re.compile(r"^error (?:(.*):)?(\d+):(\d+):?\s+(.*)$")
 WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -278,7 +296,7 @@ class Server:
                 return None
             try:
                 return json.loads(body.decode("utf-8", "replace"))
-            except ValueError:
+            except (ValueError, RecursionError):
                 self.send({"jsonrpc": "2.0", "id": None,
                            "error": {"code": -32700,
                                      "message": "parse error"}})
@@ -295,14 +313,45 @@ class Server:
         self.send({"jsonrpc": "2.0", "method": method, "params": params})
 
     # -- diagnostics ----------------------------------------------------
+    def doc_path(self, uri):
+        try:
+            u = urlparse(uri)
+        except ValueError:
+            return None
+        if u.scheme != "file" or u.netloc not in ("", "localhost"):
+            return None
+        return unquote(u.path) or None
+
     def diagnose(self, uri):
         text = self.docs.get(uri, "")
         diags = []
         if self.checker:
+            path = None
             try:
-                with tempfile.NamedTemporaryFile(
+                # Write the buffer beside the document so that
+                # relative `use "lib.ache"` imports resolve the
+                # way they do for the file on disk. A buffer in
+                # the system temp dir made every multi-file
+                # program fail its import, and that failure was
+                # then dropped by the diagnostic parser, so the
+                # editor showed a clean file. Imported files
+                # are read from disk, not from other buffers.
+                doc = self.doc_path(uri)
+                docdir = os.path.dirname(doc) if doc else None
+                f = None
+                if docdir and os.path.isdir(docdir):
+                    try:
+                        f = tempfile.NamedTemporaryFile(
+                            "w", prefix=".ache-lsp-", suffix=".ache",
+                            dir=docdir, delete=False,
+                            encoding="utf-8", errors="replace")
+                    except OSError:
+                        f = None
+                if f is None:
+                    f = tempfile.NamedTemporaryFile(
                         "w", suffix=".ache", delete=False,
-                        encoding="utf-8", errors="replace") as f:
+                        encoding="utf-8", errors="replace")
+                with f:
                     f.write(text)
                     path = f.name
                 try:
@@ -313,20 +362,42 @@ class Server:
                     os.unlink(path)
                 lines = text.split("\n")
                 for line in (p.stderr or "").splitlines():
-                    m = DIAG_RE.match(line.strip())
-                    if not m:
-                        if line.strip().startswith("error:"):
-                            diags.append({
-                                "range": {"start": {"line": 0,
-                                                    "character": 0},
-                                          "end": {"line": 0,
-                                                  "character": 1}},
-                                "severity": 1, "source": "ache",
-                                "message": line.strip()[6:].strip(),
-                            })
+                    line = line.strip()
+                    if not line:
                         continue
-                    ln = max(0, int(m.group(1)) - 1)
-                    col = max(0, int(m.group(2)) - 1)
+                    m = DIAG_RE.match(line)
+                    if not m:
+                        # "error: msg" and bare IO lines
+                        # ("path: not a regular file") are still
+                        # diagnostics; dropping them reported a
+                        # broken program as clean.
+                        msg = line[6:].strip() \
+                            if line.startswith("error:") else line
+                        diags.append({
+                            "range": {"start": {"line": 0,
+                                                "character": 0},
+                                      "end": {"line": 0,
+                                              "character": 1}},
+                            "severity": 1, "source": "ache",
+                            "message": msg,
+                        })
+                        continue
+                    where, ln_s, col_s, msg = m.groups()
+                    if where and where not in (path, doc):
+                        # Position is in an imported file; do
+                        # not pin it onto this buffer's lines.
+                        diags.append({
+                            "range": {"start": {"line": 0,
+                                                "character": 0},
+                                      "end": {"line": 0,
+                                              "character": 1}},
+                            "severity": 1, "source": "ache",
+                            "message": "%s:%s:%s: %s"
+                                       % (where, ln_s, col_s, msg),
+                        })
+                        continue
+                    ln = max(0, int(ln_s) - 1)
+                    col = max(0, int(col_s) - 1)
                     # checker columns are byte offsets; LSP wants UTF-16
                     if ln < len(lines):
                         raw = lines[ln].encode("utf-8", "replace")[:col]
@@ -337,24 +408,49 @@ class Server:
                                   "end": {"line": ln, "character": col + 1}},
                         "severity": 1,
                         "source": "ache",
-                        "message": m.group(3),
+                        "message": msg,
                     })
+                if p.returncode != 0 and not diags:
+                    diags.append({
+                        "range": {"start": {"line": 0, "character": 0},
+                                  "end": {"line": 0, "character": 1}},
+                        "severity": 1, "source": "ache",
+                        "message": "checker failed with exit code %d"
+                                   % p.returncode,
+                    })
+            except subprocess.TimeoutExpired:
+                diags = [{
+                    "range": {"start": {"line": 0, "character": 0},
+                              "end": {"line": 0, "character": 1}},
+                    "severity": 1, "source": "ache",
+                    "message": "checker timed out",
+                }]
             except Exception as e:
                 log("diagnose failed:", e)
+                diags = [{
+                    "range": {"start": {"line": 0, "character": 0},
+                              "end": {"line": 0, "character": 1}},
+                    "severity": 1, "source": "ache",
+                    "message": "diagnostics unavailable: %s" % e,
+                }]
         self.notify("textDocument/publishDiagnostics",
                     {"uri": uri, "version": self.versions.get(uri),
                      "diagnostics": diags})
 
     # -- helpers --------------------------------------------------------
     def word_at(self, uri, pos):
+        if not isinstance(pos, dict):
+            return None, None
         text = self.docs.get(uri, "")
         lines = text.split("\n")
         ln = pos.get("line", 0)
-        if ln >= len(lines):
+        if not isinstance(ln, int) or ln < 0 or ln >= len(lines):
             return None, None
         line = lines[ln]
         # LSP character is UTF-16 units; convert to python index
         col16 = pos.get("character", 0)
+        if not isinstance(col16, int) or col16 < 0:
+            col16 = 0
         idx, units = 0, 0
         for ch in line:
             if units >= col16:
@@ -372,8 +468,18 @@ class Server:
         for i, line in enumerate(text.split("\n")):
             m = DECL_RE.match(line)
             if m:
-                kind = {"fn": 12, "struct": 23, "enum": 10}[m.group(1)]
                 out.append((m.group(1), m.group(2), i,
+                            m.start(2), m.end(2), line.strip()))
+                continue
+            m = IMPL_RE.match(line)
+            if m:
+                out.append(("impl", m.group(1), i,
+                            m.start(1), m.end(1), line.strip()))
+                continue
+            m = LET_RE.match(line)
+            if m:
+                kind = "let mut" if m.group(1) else "let"
+                out.append((kind, m.group(2), i,
                             m.start(2), m.end(2), line.strip()))
         return out
 
@@ -390,10 +496,30 @@ class Server:
             cache = cache_dir()
             out = os.path.join(cache, "ache-fmt")
             try:
-                p = subprocess.run([self.checker, "build", fmt_src, "-o", out],
-                                   capture_output=True, text=True, timeout=60)
-                if p.returncode == 0 and os.path.exists(out):
-                    self.fmt_bin = out
+                fresh = os.path.exists(out) and \
+                    os.path.getmtime(out) >= \
+                    max(os.path.getmtime(fmt_src),
+                        os.path.getmtime(self.checker))
+            except OSError:
+                fresh = False
+            if fresh:
+                self.fmt_bin = out
+                return out
+            try:
+                fd, tmp = tempfile.mkstemp(dir=cache,
+                                           prefix=".ache-fmt-")
+                os.close(fd)
+                try:
+                    p = subprocess.run(
+                        [self.checker, "build", fmt_src, "-o", tmp],
+                        capture_output=True, text=True, timeout=60)
+                    if p.returncode == 0 and os.path.exists(tmp):
+                        os.chmod(tmp, 0o755)
+                        os.replace(tmp, out)
+                        self.fmt_bin = out
+                finally:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
             except Exception as e:
                 log("fmt build failed:", e)
         return self.fmt_bin
@@ -477,7 +603,9 @@ class Server:
             for kind, name, ln, a, b, sig in self.declarations(uri):
                 rng = {"start": {"line": ln, "character": a},
                        "end": {"line": ln, "character": b}}
-                k = {"fn": 12, "struct": 23, "enum": 10}[kind]
+                k = {"fn": 12, "struct": 23, "enum": 10,
+                     "trait": 11, "impl": 5, "let": 14,
+                     "let mut": 13}[kind]
                 if self.hierarchical:
                     syms.append({"name": name, "kind": k, "detail": sig,
                                  "range": rng, "selectionRange": rng})

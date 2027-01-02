@@ -5,11 +5,13 @@ gives you:
 
 - diagnostics from `ache check`, refreshed on open/change/save
 - hover for builtins, keywords, and top-level declarations
-- document symbols for `fn` / `struct` / `enum` declarations
+- document symbols for `fn` / `struct` / `enum` / `trait` /
+  `impl` / top-level `let` declarations (including `pub`)
 - formatting through `tools/fmt.ache`
 
 It is a single Python 3 script with no dependencies. It finds the
-checker at `bootstrap/ache-linux-x86_64` (or `./ache`) and builds
+checker at `bootstrap/ache-linux-x86_64` (then `ache` beside
+the repository root, then `ache` on `PATH`) and builds
 the formatter with `ache build` on first use.
 Override either with environment variables:
 
@@ -25,7 +27,7 @@ vim.api.nvim_create_autocmd("FileType", {
     vim.lsp.start({
       name = "ache-lsp",
       cmd = { "python3", "/path/to/ache/tools/ache-lsp" },
-      root_dir = vim.fs.dirname(vim.fs.find({ "seed" }, { upward = true })[1]),
+      root_dir = vim.fs.dirname(vim.fs.find({ "bootstrap" }, { upward = true })[1]),
     })
   end,
 })
@@ -67,7 +69,12 @@ repository it finds `tools/ache-lsp` automatically; elsewhere set
 ## Notes
 
 - Sync is full-document; positions are UTF-16 as usual.
-- Diagnostics are exactly what `ache check` prints for the buffer,
-  including its positions.
+- Diagnostics are what `ache check` prints for the buffer,
+  including its positions. The buffer is checked from a
+  temporary file beside the document, so relative
+  `use "lib.ache"` imports resolve as they do on disk;
+  imported files are read from disk, not from other open
+  buffers. Errors inside an imported file are reported on
+  the first line with their `path:line:col` in the message.
 - Formatting returns no edits when the formatter refuses the file
   (for example a comment inside parentheses) instead of guessing.
