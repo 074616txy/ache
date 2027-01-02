@@ -218,9 +218,28 @@ array itself).
 
 Arrays are reference-like: binding another name to an array
 aliases the same storage, so a `push` through one name is
-visible through the other. Mutating builtins (`push`, `pop`,
-`insert`, `remove_at`, `clear`, `truncate`, `swap`, `sort`,
-`sort_strings`, `reverse`) require a mutable binding.
+visible through the other; assignment, argument passing,
+returns, struct fields, and enum payloads all share the
+storage the same way, and rebinding one name never touches
+the other. There is no copy-on-write. Mutating builtins
+(`push`, `pop`, `insert`, `remove_at`, `clear`, `truncate`,
+`swap`, `sort`, `sort_strings`, `reverse`) and element
+assignment require a mutable binding.
+
+An immutable binding is a view, not a snapshot: it cannot
+mutate, but it observes every later write made through a
+mutable alias. A mutable binding may only receive storage
+that does not alias an immutable value -- a fresh literal, a
+fresh-container builtin (`split`, `slice`, `map_keys`,
+`map_new`, `copy`, and their kin), or an alias of an already
+mutable binding. Binding a mutable alias of an immutable
+array, a parameter (parameters are immutable views), a field
+extraction, or a match binder is rejected; `copy(xs)` is the
+way to get an independent, mutable array. A user function's
+return value counts as possibly aliasing a parameter or a
+global, so it cannot be bound mutably even when the callee
+returns a fresh literal: bind it immutably, or bind
+`copy(...)` of it.
 
 ## Maps
 
@@ -255,11 +274,31 @@ blood
 traps (`key not found: <key>`, exit code 1); test with
 `map_has` first when a key may be absent.
 
+Maps follow the same aliasing rules as arrays: binding,
+assignment, parameters, and returns share the one map, an
+immutable name observes later `map_set` writes but cannot
+make them, a mutable alias of an immutable map is rejected,
+and `copy(m)` is an independent map. Values are `int`, so
+there is no nested container inside a map value to share.
+`map_keys` and `map_values` return fresh snapshot arrays
+that may be bound mutably; mutating them does not touch the
+map, and later map writes do not extend them.
+
 ## Structs
 
 Structs are plain records with typed fields, constructed
 positionally. They have value semantics: assignment and
-argument passing copy.
+argument passing copy. The copy is shallow: scalar fields
+become independent, but an array or map field still aliases
+the same container, so `push` or `map_set` through the copy's
+field is visible through the original (replacing the field
+itself, `q.xs = [9]`, is not). Extracting a container field
+gives an immutable view that cannot be bound mutably, and a
+mutable struct may not be built from or assigned from a
+container that aliases an immutable value; a struct returned
+from a user function likewise cannot be bound mutably when
+it holds a container. To detach a copied struct's
+containers, copy the fields too: `q.xs = copy(q.xs)`.
 
 ```ache
 struct Point {

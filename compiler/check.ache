@@ -3763,9 +3763,10 @@ fn type_node_name(tnode: int) -> string {
     return "[" + ntext[nchild[tnode]] + "]"
 }
 
-// Does a struct/enum type hold an array anywhere inside it,
-// directly or through nested struct/enum fields? Payloads are
-// scalar or array, so only fields nest. Cyclic types are
+// Does a struct/enum type hold a container anywhere inside it,
+// directly or through nested struct/enum fields? A map field
+// aliases exactly like an array field, so both count. Payloads
+// are scalar or array, so only fields nest. Cyclic types are
 // rejected at registration; the depth cap only guards this
 // walk against a pathological chain, answering conservatively.
 fn type_contains_array(name: string, depth: int) -> bool {
@@ -3775,7 +3776,7 @@ fn type_contains_array(name: string, depth: int) -> bool {
     let mut i = 1
     while i < len(fld_name) {
         if fld_owner[i] == name {
-            if is_array_ty(fld_ty[i]) {
+            if is_array_ty(fld_ty[i]) || fld_ty[i] == 8 {
                 return true
             }
             if (fld_ty[i] == 7 || fld_ty[i] == 10) &&
@@ -3787,7 +3788,8 @@ fn type_contains_array(name: string, depth: int) -> bool {
     }
     i = 1
     while i < len(var_name) {
-        if var_owner[i] == name && is_array_ty(var_ty[i]) {
+        if var_owner[i] == name &&
+           (is_array_ty(var_ty[i]) || var_ty[i] == 8) {
             return true
         }
         i += 1
@@ -3795,9 +3797,9 @@ fn type_contains_array(name: string, depth: int) -> bool {
     return false
 }
 
-// Does this expression's value hold container storage an array
+// Does this expression's value hold container storage a write
 // could alias through: an array or map itself, or a struct/enum
-// with an array inside?
+// with an array or map inside?
 fn expr_holds_array(idx: int) -> bool {
     let t = infer(idx)
     if is_array_ty(t) || t == 8 {

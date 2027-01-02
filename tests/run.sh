@@ -6428,6 +6428,48 @@ reject "mutable alias payload construction" 'enum E { V([int]), N } fn main() { 
 reject "mutable alias field extraction" 'struct Bag { xs: [int] } fn main() { let mut b = Bag([1]); let mut xs = b.xs; push(xs, 2) }'
 reject "mutable alias match binder" 'enum E { V([int]), N } fn main() { let e = E.V([1]); let mut xs = match e { E.V(ys) => ys, E.N => [0] } push(xs, 2) }'
 reject "mutable alias call assignment" 'fn make() -> [int] { return [1] } fn main() { let mut xs = [0]; xs = make(); push(xs, 2) }'
+# A map field aliases exactly like an array field: a struct
+# holding only a map used to slip past the provenance check, so
+# an immutable struct, a parameter, a global, or a call result
+# could be rebound mutably and map_set through the alias wrote
+# into the original. The stage0 seed still accepts these, so
+# this runs the self-hosted checker directly, like the
+# copy-aggregate cases above.
+for spec in \
+    'struct Bag { m: map[string,int] } fn main() { let mut mm = map_new(); let b = Bag(mm); let mut c = b; map_set(c.m, "k", 1) }' \
+    'struct Bag { m: map[string,int] } fn main() { let mut mm = map_new(); let b = Bag(mm); let mut c = Bag(map_new()); c = b; map_set(c.m, "k", 1) }' \
+    'struct Bag { m: map[string,int] } fn f(b: Bag) -> int { let mut c = b; map_set(c.m, "k", 1); return map_len(c.m) } fn main() { print(f(Bag(map_new()))) }' \
+    'struct Bag { m: map[string,int] } fn make() -> Bag { return Bag(map_new()) } fn main() { let mut b = make(); map_set(b.m, "k", 1) }' \
+    'struct Inner { m: map[string,int] } struct Outer { inner: Inner } fn main() { let o = Outer(Inner(map_new())); let mut c = o; map_set(c.inner.m, "k", 1) }' \
+    'struct Bag { m: map[string,int] } let B = Bag(map_new()); fn main() { let mut c = B; map_set(c.m, "k", 1) }' \
+    'struct Bag { m: map[string,int] } fn main() { let m = map_new(); let mut b = Bag(m); map_set(b.m, "k", 1) }' \
+; do
+    printf '%s\n' "$spec" > "$T/ache-mapfield-alias.ache"
+    expect_fail 1 "mutable alias of map-field struct accepted: $spec" \
+        "$T/ache-check" "$T/ache-mapfield-alias.ache" 2>/dev/null
+done
+# The shared-reference ruling the docs pin: an immutable name is
+# a view that observes the owner's writes (array and map), a
+# user call result is bound immutably and copy() detaches it,
+# struct assignment is shallow (scalar fields split, container
+# fields share), and copying the fields detaches a copied
+# struct's containers.
+printf 'struct Bag { x: int, xs: [int], m: map[string,int] }\nfn make() -> [int] { return [1, 2] }\nfn main() {\n    let mut a = [1]\n    let view = a\n    push(a, 2)\n    a[0] = 9\n    print(len(view))\n    print(view[0])\n    let got = make()\n    let mut own = copy(got)\n    push(own, 3)\n    print(len(got))\n    print(len(own))\n    let mut mm = map_new()\n    map_set(mm, "k", 1)\n    let mview = mm\n    map_set(mm, "k", 7)\n    print(map_get(mview, "k"))\n    let mut b = Bag(1, a, mm)\n    let mut c = b\n    c.x = 9\n    push(c.xs, 3)\n    map_set(c.m, "j", 2)\n    print(b.x)\n    print(len(a))\n    print(map_len(mm))\n    let mut d = copy(b)\n    d.xs = copy(d.xs)\n    d.m = copy(d.m)\n    push(d.xs, 4)\n    map_set(d.m, "z", 3)\n    print(len(a))\n    print(map_len(mm))\n    print(len(d.xs))\n    print(map_len(d.m))\n}\n' > "$T/ache-alias-ruling.ache"
+"$SEED" build "$T/ache-alias-ruling.ache" -o "$T/ache-alias-ruling"
+[ "$("$T/ache-alias-ruling")" = "2
+9
+2
+3
+7
+1
+3
+2
+3
+2
+4
+3" ] || { echo "FAIL alias ruling output"; "$T/ache-alias-ruling"; exit 1; }
+"$T/ache-check" "$T/ache-alias-ruling.ache" > /dev/null \
+    || { echo "FAIL alias ruling rejected by checker"; exit 1; }
 # native backend: compiler/elf.ache encodes x86-64 itself (labels
 # with rel32 fixups), lays out an ELF64 executable around the code
 # (no cc/as/ld) and writes it with write_bytes. The demo program
