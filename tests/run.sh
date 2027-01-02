@@ -9062,6 +9062,24 @@ fn main() -> int {
         }
         return 0
     }
+    if mode == "query_pairs" {
+        let pairs = url_query_pairs(arg(2))
+        print(len(pairs.keys))
+        let mut i = 0
+        while i < len(pairs.keys) {
+            print(hex_of(pairs.keys[i]) + "=" +
+                hex_of(pairs.values[i]))
+            i += 1
+        }
+        return 0
+    }
+    if mode == "query_at" {
+        let q = arg(2)
+        let i = parse_int(arg(3))
+        print(hex_of(url_query_key_at(q, i)) + "=" +
+            hex_of(url_query_value_at(q, i)))
+        return 0
+    }
     if mode == "query_get" {
         let r = url_query_get(arg(2), arg(3))
         print(bool_int(r.found))
