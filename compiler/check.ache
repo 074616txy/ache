@@ -3696,7 +3696,8 @@ fn builtin_ret(name: string) -> int {
        name == "index_of" || name == "last_index_of" ||
        name == "index_of_from" || name == "count" ||
        name == "to_int" || name == "gcd" || name == "lcm" ||
-       name == "pow_int" || name == "signum" || name == "arena_mark" {
+       name == "pow_int" || name == "signum" || name == "arena_mark" ||
+       name == "proc_run" {
         return 0
     }
     if name == "read_file" || name == "arg" || name == "slice" ||
@@ -5645,7 +5646,7 @@ fn is_reserved(name: string) -> bool {
                  "remove_file",
                  "rename_file", "copy_file", "copy", "map_values",
                  "read_bytes", "remove_dir", "random_bytes", "arena_mark",
-                 "arena_reset", "arena_promote", "send", "recv", "close"]
+                 "arena_reset", "arena_promote", "send", "recv", "close", "proc_run"]
     for n in names {
         map_set(reserved_idx, n, 1)
     }
@@ -6367,6 +6368,9 @@ fn builtin_arity(name: string) -> int {
        name == "arena_mark" {
         return 0
     }
+    if name == "proc_run" {
+        return 8
+    }
     return -1
 }
 
@@ -6374,6 +6378,15 @@ fn builtin_arity(name: string) -> int {
 fn builtin_arg_ty(name: string, ai: int) -> int {
     if name == "eprint" {
         return -1
+    }
+    if name == "proc_run" {
+        if ai == 0 || ai == 5 {
+            return 9
+        }
+        if ai == 6 || ai == 7 {
+            return 0
+        }
+        return 3
     }
     if name == "read_file" || name == "parse_int" || name == "trim" ||
        name == "trim_start" || name == "trim_end" ||
@@ -7157,6 +7170,14 @@ fn check_call(idx: int) {
         check_die("env mutation while an arena mark is live in",
                   name)
     }
+    // proc_run materializes argv/env/redirect state and the
+    // child inherits the address space at fork; running it
+    // inside a region would let the child observe (and the
+    // parent retain pointers into) memory a reset reclaims.
+    if arena_depth > 0 && name == "proc_run" {
+        check_die("proc_run while an arena mark is live in",
+                  name)
+    }
     if arena_depth > 0 && name == "eprint" && nargs == 1 &&
        infer(nnext[f]) == 1 {
         check_die("float conversion while an arena mark is live in",
@@ -7470,7 +7491,7 @@ fn check_call(idx: int) {
                    t == 14 || t == 15 || t == 4 || t == 16 || t == 17 {
                     check_die("cannot print this type with", name)
                 }
-            } else if t != 5 && t != want {
+            } else if !type_accepts(want, a) {
                 check_die("argument type mismatch in call to", name)
             }
             ai += 1

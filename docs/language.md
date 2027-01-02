@@ -362,7 +362,7 @@ ache
 
 ## Builtins
 
-There are 127 builtin functions. Their names are reserved: you
+There are 134 builtin functions. Their names are reserved: you
 cannot declare a function, variable, field, or variant with one
 of these names. Signatures below use `[int]` and `[string]` for
 the two array types and `map` for the string-to-int map.
@@ -463,6 +463,30 @@ Files, paths, environment, time:
 - `env_get(name) -> string`, `env_has(name) -> bool`,
   `env_set(name, value) -> bool`, `env_unset(name) -> bool`
 - `cwd() -> string`, `chdir(path) -> bool`, `pid() -> int`
+- `proc_run(argv: [string], stdin_path: string,
+  stdout_path: string, stderr_path: string, cwd: string,
+  env: [string], timeout_ms: int, flags: int) -> int` -- run
+  a child process directly, never through a shell, and wait
+  for it. `argv[0]` containing `/` execs that path; otherwise
+  it is searched in the child environment's `PATH` (empty
+  elements skipped, no shell fallback). An empty `argv`
+  returns 127. A redirect path of `""` inherits that stream;
+  any other path is opened relative to the parent's working
+  directory (`/dev/null` works as spelled), and identical
+  stdout/stderr paths open once and share the file. `cwd`
+  `""` inherits; a failed `chdir` is a start failure. `env`
+  entries `K=V` override and bare `K` unsets, over the
+  inherited environment (including `env_set`/`env_unset`
+  changes) unless flag bit 0 makes the base empty; flag
+  bit 1 appends stdout and bit 2 appends stderr instead of
+  truncating. `timeout_ms` 0 waits forever; otherwise the
+  child runs in its own session and on expiry its process
+  group gets SIGTERM, about a second of grace, then SIGKILL.
+  Returns the exit code, 128+signal, 124 on timeout, 127 for
+  a not-found start failure, 126 for permission denied, and
+  -1 for any other start failure (including over-cap
+  argv/env: at most 1024 entries and 1 MiB of strings each).
+  Rejected while an arena mark is live, like `env_set`.
 - `random_bytes(n: int) -> [int]` -- n bytes (0..1048576) from
   the operating system CSPRNG, fail-closed: a bad length traps
   with exit 1 and a randomness failure exits 2; there is no
@@ -500,8 +524,8 @@ older map, is rejected), cannot be returned, and cannot be
 captured by a lambda. Bindings declared after the mark are
 dead after the reset and using one is rejected. Float
 conversion (`parse_float`, `str_float`, printing a float) and
-environment mutation (`env_set`, `env_unset`) are also
-rejected while a mark is live, because both grow runtime
+environment mutation (`env_set`, `env_unset`) and `proc_run` are also
+rejected while a mark is live, because they grow runtime
 state that outlives the call. Scalar values are
 unaffected. If a program uses the arena anywhere, storing a
 pointer-like value into a global or mutating a global
