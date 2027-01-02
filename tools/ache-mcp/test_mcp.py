@@ -132,6 +132,20 @@ def main():
         "console.log(1);\n",
         "let x = 1.0;\nconsole.log(x === 1, x !== 2);\n",
         "function get() { return 1; }\nconsole.log(get());\n",
+        # Index assignment at the length appends, as in JS;
+        # index/value evaluate once, in order.
+        "let xs = [1, 2];\nxs[xs.length] = 3;\n"
+        "console.log(xs.length, xs[2]);\nxs[0] = 9;\n"
+        "console.log(xs[0], xs.length);\n",
+        "const ss = [\"a\"];\nss[ss.length] = \"b\";\n"
+        "console.log(ss.length, ss[1]);\n",
+        "let c = 0;\nfunction idx() { c += 1; return 2; }\n"
+        "function val() { c += 10; return 7; }\n"
+        "let xs = [1, 2];\nxs[idx()] = val();\n"
+        "console.log(xs.length, xs[2], c);\n",
+        "let xs = [];\nxs.push(0);\n"
+        "for (let i = 1; i < 4; i++) { xs[xs.length] = i; }\n"
+        "console.log(xs.length, xs[3]);\n",
     ]
     for code in js_diff:
         diff = tool("differential_test",
@@ -169,6 +183,11 @@ def main():
         ("if (true) let x = 1;\n", "syntax"),
         ("let c = 0;\nfunction f() { c += 1; return 3; }\n"
          "console.log(f() ** 3, c);\n", "unsupported"),
+        # Negative index assignment is a property write in JS.
+        ("let xs = [1, 2];\nxs[-1] = 3;\n", "unsupported"),
+        # A huge integer literal reports int-range, it must not
+        # raise out of the tokenizer (Python int digit limit).
+        ("console.log(" + "9" * 5000 + ");\n", "int-range"),
     ]
     for code, want_code in js_bad:
         r = tool("convert_library",
@@ -177,6 +196,17 @@ def main():
         codes = [d["code"] for d in r["diagnostics"]]
         assert want_code in codes, (code, want_code, r)
     print("PASS js adversarial refusals")
+
+    # A sparse index assignment converts but traps at runtime
+    # (JS would create holes); it must not silently extend.
+    sparse = tool("convert_library",
+                  {"language": "javascript",
+                   "code": "let xs = [1, 2];\nxs[5] = 3;\n"
+                           "console.log(xs.length);\n"})
+    assert sparse["ok"], sparse
+    ran = tool("run_ache", {"code": sparse["ache_code"]})
+    assert ran["rc"] != 0, ran
+    print("PASS js sparse index assignment traps")
 
     # Go samples: convert + run against pinned expected output.
     # No Go toolchain is assumed; differential_test must then
@@ -1265,6 +1295,25 @@ def main():
     proc.stdin.flush()
     resp = json.loads(proc.stdout.readline())
     assert resp["error"]["code"] == -32600, resp
+    assert call("ping")["result"] == {}
+    # A non-string tool name is an error reply, not a crash.
+    for bad_name in (["x"], {"x": 1}):
+        resp = call("tools/call",
+                    {"name": bad_name, "arguments": {}})
+        assert resp["error"]["code"] == -32602, resp
+    assert call("ping")["result"] == {}
+    # Deeply nested JSON reports a parse error, server lives.
+    proc.stdin.write("[" * 200000 + "\n")
+    proc.stdin.flush()
+    resp = json.loads(proc.stdout.readline())
+    assert resp["error"]["code"] == -32700, resp
+    assert call("ping")["result"] == {}
+    # An overlong line is refused and drained; the next
+    # request still parses.
+    proc.stdin.write("x" * (16 * 1024 * 1024 + 1) + "\n")
+    proc.stdin.flush()
+    resp = json.loads(proc.stdout.readline())
+    assert resp["error"]["code"] == -32700, resp
     assert call("ping")["result"] == {}
     # Lone surrogates come back as diagnostics, not exceptions.
     r = tool("convert_library",
