@@ -175,8 +175,16 @@ pass_manifest_static() {
         return 1
     }
     for _pm_file in tests/run.sh tests/native.sh; do
-        _pm_strip_heredocs "$_pm_root/$_pm_file" \
-            > "$_pm_tmp/$(printf '%s' "$_pm_file" | tr / _)"
+        # A failed strip (full scratch filesystem, say) must
+        # fail once, here, not as hundreds of missing PASS
+        # lines against a truncated copy.
+        if ! _pm_strip_heredocs "$_pm_root/$_pm_file" \
+            > "$_pm_tmp/$(printf '%s' "$_pm_file" | tr / _)" \
+            || [ ! -s "$_pm_tmp/$(printf '%s' "$_pm_file" | tr / _)" ]; then
+            builtin echo "FAIL pass manifest: cannot strip heredocs from $_pm_file"
+            rm -rf -- "$_pm_tmp"
+            return 1
+        fi
     done
     # The || clause keeps a final line with no trailing
     # newline from being silently skipped by read.
