@@ -76,6 +76,12 @@
 //     sites ride the reject corpus). Exit code,
 //     stdout and stderr must match exactly, and the
 //     exit code must be 0 or 1.
+//     the reject corpus), and the arrayalias fixture
+//     with the json/csv/builder/test/args std drivers
+//     after it (their reject neighbours likewise ride
+//     the reject corpus). Exit code, stdout and
+//     stderr must match exactly, and the exit code
+//     must be 0 or 1.
 //   - emit_diff differential: the self-hosted emitter
 //     (compiler/emit.ache built by the seed) against seed
 //     check on the named fixtures of the first emit blocks
@@ -5052,6 +5058,112 @@ fn check_diff_late_drivers() {
     pass("PASS check_diff late driver corpus (proc_run)")
 }
 
+// Alias/driver check_diff stretch of run.sh, in shell
+// order: the arrayalias fixture, then the json, csv,
+// builder (api and differential), test (pass and fail),
+// testing-example and args std drivers. Each driver is
+// std/<lib>.ache plus a main; run.sh still generates
+// that main from a heredoc for its build/run and
+// differential assertions, so the main is extracted
+// from run.sh here instead of duplicated, exactly as
+// the late drivers above do: the fixture check_diff
+// sees is byte-identical to the shell one by
+// construction, and a missing, duplicated or resized
+// heredoc fails loudly (main lengths are pinned). The
+// testing example is std/test.ache plus
+// examples/testing.ache, like the json-pretty and
+// csv-sum concatenations above. The twenty-eight
+// reject-file check_diff sites inside this range ride
+// the reject corpus with diff=true, so they are not
+// duplicated here. Every fixture accepts; verdicts
+// are pinned. The shell check_diff lines for this
+// stretch are deleted; this corpus and the reject
+// corpus own them now.
+fn check_diff_alias_drivers() {
+    build_ache_check()
+    let alias = write_scratch("arrayalias.ache",
+        "struct Bag { xs: [int] }\n"
+        + "enum E { V([int]), N }\n"
+        + "fn view(xs: [int]) -> int { return len(xs) }\n"
+        + "fn main() {\n"
+        + "    let mut a = [1, 2]\n"
+        + "    let mut b = Bag(a)\n"
+        + "    push(b.xs, 3)\n"
+        + "    print(len(a))\n"
+        + "    let mut c = b\n"
+        + "    push(c.xs, 4)\n"
+        + "    print(len(a))\n"
+        + "    print(view(a))\n"
+        + "    print(match E.V(a) { E.V(xs) => len(xs), E.N => 0 })\n"
+        + "    let mut parts = split(\"a,b\", \",\")\n"
+        + "    push(parts, \"c\")\n"
+        + "    print(join(parts, \"-\"))\n"
+        + "    let mut copied = copy(b.xs)\n"
+        + "    push(copied, 9)\n"
+        + "    print(len(a))\n"
+        + "    print(len(copied))\n"
+        + "}\n")
+    expect_rc("check arrayalias", 0,
+        check_diff("arrayalias", alias))
+    let names = ["json-driver", "csv-driver",
+        "builder-api", "builder-diff", "test-pass",
+        "test-fail", "args-driver"]
+    let libs = ["json", "csv", "builder", "builder",
+        "test", "test", "args"]
+    let main_lens = [226, 219, 1086, 1681, 631, 470,
+        1288]
+    if len(names) != len(libs)
+    || len(names) != len(main_lens) {
+        fail("FAIL alias driver corpus length drift")
+    }
+    let shell = read_rel("tests/run.sh")
+    let mut i = 0
+    while i < len(names) {
+        let name = names[i]
+        let marker = "cat >> \"$T/ache-" + name +
+            ".ache\" <<'EOF'\n"
+        let start = index_of(shell, marker)
+        if start < 0 {
+            fail("FAIL alias driver " + name
+                + " heredoc not found in tests/run.sh")
+        }
+        if index_of_from(shell, marker,
+            start + len(marker)) >= 0 {
+            fail("FAIL alias driver " + name
+                + " heredoc duplicated in tests/run.sh")
+        }
+        let body_start = start + len(marker)
+        let body_end = index_of_from(shell, "\nEOF\n",
+            body_start)
+        if body_end < 0 {
+            fail("FAIL alias driver " + name
+                + " heredoc unterminated in tests/run.sh")
+        }
+        let main_src = slice(shell, body_start,
+            body_end + 1)
+        if len(main_src) != main_lens[i] {
+            fail("FAIL alias driver " + name
+                + " main length " + str(len(main_src))
+                + " want " + str(main_lens[i]))
+        }
+        let path = write_scratch(name + ".ache",
+            read_rel("std/" + libs[i] + ".ache")
+            + main_src)
+        expect_rc("check " + name, 0,
+            check_diff(name, path))
+        if name == "test-fail" {
+            let testing = write_scratch(
+                "ex-testing.ache",
+                read_rel("std/test.ache")
+                + read_rel("examples/testing.ache"))
+            expect_rc("check ex-testing", 0,
+                check_diff("ex-testing", testing))
+        }
+        i += 1
+    }
+    pass("PASS check_diff alias/driver corpus (proc_run)")
+}
+
 // emit_diff differential, first portion of run.sh: the
 // emitter written in Ache must agree with the seed check
 // command on exit code (0 accept / 1 reject only) and
@@ -6108,14 +6220,15 @@ fn check_proc_corpus() {
     check_accept_corpus()
     check_check_diff_tail()
     check_diff_late_drivers()
+    check_diff_alias_drivers()
     check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
-    if check_diff_count != 824
+    if check_diff_count != 833
     || emit_diff_count != 674 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 824/674")
+            + str(emit_diff_count) + " want 833/674")
     }
 }
 
@@ -6159,9 +6272,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 50 {
+    if pass_count != 51 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 50")
+            + " want 51")
     }
     print("PASS tests/run.ache shadow checks")
 }

@@ -188,6 +188,7 @@ pass	tests/run.ache	PASS diag golden corpus (proc_run)
 pass	tests/run.ache	PASS check_diff/emit_diff interp corpus (proc_run)
 pass	tests/run.ache	PASS check_diff tail corpus (proc_run)
 pass	tests/run.ache	PASS check_diff late driver corpus (proc_run)
+pass	tests/run.ache	PASS check_diff alias/driver corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff fixture corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff CR corpus (proc_run)
 pass	tests/run.ache	PASS emit_diff sep corpus (proc_run)
@@ -337,7 +338,7 @@ count	tests/native.ache	25	^[[:space:]]*subset_reject\(
 count	tests/native.ache	147	^[[:space:]]*probe_out\(
 count	tests/native.ache	147	^[[:space:]]*probe_err\(
 count	tests/run.sh	393	^reject[[:space:]]
-count	tests/run.sh	36	^[[:space:]]*check_diff[[:space:]]
+count	tests/run.sh	0	^[[:space:]]*check_diff[[:space:]]
 count	tests/run.sh	0	^[[:space:]]*emit_diff[[:space:]]
 count	tests/run.ache	79	^[[:space:]]*diag_golden\(
 count	tests/native.sh	34	^run_probe[[:space:]]

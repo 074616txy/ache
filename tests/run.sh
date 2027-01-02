@@ -6309,35 +6309,20 @@ reject "mutable alias map" 'fn main() { let m = map_new(); let mut n = m; map_se
 reject "mutable alias string array" 'fn main() { let a = ["x"]; let mut b = a; push(b, "y") }'
 reject "mutable alias chain" 'fn main() { let a = [1]; let b = a; let mut c = b; push(c, 2) }'
 reject "mutable alias match" 'fn main() { let a = [1]; let mut b = match 1 { 1 => [9], _ => a } push(b, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias nested match" 'fn main() { let a = [1]; let mut b = match 1 { 1 => match 2 { 2 => a, _ => [9] }, _ => [8] } push(b, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias assignment expr" 'fn main() { let a = [1]; let mut b = [0]; let mut c = (b = a); push(c, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias rebind" 'fn main() { let a = [1]; let mut b = [0]; b = a; push(b, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias rebind match" 'fn main() { let a = [1]; let mut b = [0]; b = match 1 { 1 => a, _ => [9] } push(b, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias global" 'let G = [1]; fn main() { let mut b = G; push(b, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias global init" 'let G = [1]; let mut H = G; fn main() { push(H, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias global rebind" 'let G = [1]; let mut H = [0]; fn main() { H = G; push(H, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "copy int arg" 'fn main() { print(copy(1)) }'
-check_diff "$T/ache-reject.ache"
 reject "copy arity" 'fn main() { let a = [1]; print(copy(a, a)) }'
-check_diff "$T/ache-reject.ache"
 reject "copy redefinition" 'fn copy(x: int) -> int { return x } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 reject "copy shadow" 'fn main() { let copy = [1]; print(len(copy)) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias nested binder" 'enum E { A(int), B } fn main() { let a = [1]; let mut b = match E.A(5) { E.A(x) => match E.A(6) { E.A(y) => a, _ => [9] }, _ => [8] } push(b, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "copy float arg" 'fn main() { print(copy(1.5)) }'
-check_diff "$T/ache-reject.ache"
 reject "copy bool arg" 'fn main() { print(copy(true)) }'
-check_diff "$T/ache-reject.ache"
 # copy() of a struct or enum value, as docs/language.md
 # promises: a fresh aggregate like assignment, so field
 # writes on the copy leave the original alone while arrays
@@ -6377,7 +6362,6 @@ expect_fail 1 "copy of wrong struct accepted" "$T/ache-check" "$T/ache-copy-wron
 # and a match binder views its payload. None of them may be
 # bound or assigned mutably; copy() is the way out.
 printf 'struct Bag { xs: [int] }\nenum E { V([int]), N }\nfn view(xs: [int]) -> int { return len(xs) }\nfn main() {\n    let mut a = [1, 2]\n    let mut b = Bag(a)\n    push(b.xs, 3)\n    print(len(a))\n    let mut c = b\n    push(c.xs, 4)\n    print(len(a))\n    print(view(a))\n    print(match E.V(a) { E.V(xs) => len(xs), E.N => 0 })\n    let mut parts = split("a,b", ",")\n    push(parts, "c")\n    print(join(parts, "-"))\n    let mut copied = copy(b.xs)\n    push(copied, 9)\n    print(len(a))\n    print(len(copied))\n}\n' > "$T/ache-arrayalias.ache"
-check_diff "$T/ache-arrayalias.ache"
 "$SEED" build "$T/ache-arrayalias.ache" -o "$T/ache-arrayalias"
 [ "$("$T/ache-arrayalias")"  = "3
 4
@@ -6387,29 +6371,17 @@ a-b-c
 4
 5" ] || { echo "FAIL array aliasing output"; "$T/ache-arrayalias"; exit 1; }
 reject "push array parameter" 'fn f(xs: [int]) -> int { push(xs, 2); return len(xs) } fn main() { print(f([1])) }'
-check_diff "$T/ache-reject.ache"
 reject "assign through array parameter" 'fn f(xs: [int]) -> int { xs[0] = 2; return xs[0] } fn main() { print(f([1])) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias parameter" 'fn f(xs: [int]) -> int { let mut ys = xs; push(ys, 2); return len(ys) } fn main() { print(f([1])) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias call result" 'fn make() -> [int] { return [1] } fn main() { let mut xs = make(); push(xs, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias returned parameter" 'fn id(xs: [int]) -> [int] { return xs } fn main() { let a = [1]; let mut b = id(a); push(b, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias struct construction" 'struct Bag { xs: [int] } fn main() { let a = [1]; let mut b = Bag(a); push(b.xs, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias nested construction" 'struct Inner { xs: [int] } struct Outer { inner: Inner } fn main() { let a = [1]; let mut o = Outer(Inner(a)); push(o.inner.xs, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias field assignment" 'struct Bag { xs: [int] } fn main() { let a = [1]; let mut b = Bag([0]); b.xs = a; push(b.xs, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias payload construction" 'enum E { V([int]), N } fn main() { let a = [1]; let mut e = E.V(a); print(0) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias field extraction" 'struct Bag { xs: [int] } fn main() { let mut b = Bag([1]); let mut xs = b.xs; push(xs, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias match binder" 'enum E { V([int]), N } fn main() { let e = E.V([1]); let mut xs = match e { E.V(ys) => ys, E.N => [0] } push(xs, 2) }'
-check_diff "$T/ache-reject.ache"
 reject "mutable alias call assignment" 'fn make() -> [int] { return [1] } fn main() { let mut xs = [0]; xs = make(); push(xs, 2) }'
-check_diff "$T/ache-reject.ache"
 # native backend: compiler/elf.ache encodes x86-64 itself (labels
 # with rel32 fixups), lays out an ELF64 executable around the code
 # (no cc/as/ld) and writes it with write_bytes. The demo program
@@ -6879,7 +6851,6 @@ fn main() {
     }
 }
 EOF
-check_diff "$T/ache-json-driver.ache"
 "$SEED" build "$T/ache-json-driver.ache" -o "$T/ache-json-driver"
 cat std/json.ache > "$T/ache-json-api.ache"
 cat >> "$T/ache-json-api.ache" <<'EOF'
@@ -7005,7 +6976,6 @@ fn main() {
     }
 }
 EOF
-check_diff "$T/ache-csv-driver.ache"
 "$SEED" build "$T/ache-csv-driver.ache" -o "$T/ache-csv-driver"
 cat std/csv.ache > "$T/ache-csv-api.ache"
 cat >> "$T/ache-csv-api.ache" <<'EOF'
@@ -7114,7 +7084,6 @@ fn main() {
     print(builder_len(0))
 }
 EOF
-check_diff "$T/ache-builder-api.ache"
 "$SEED" build "$T/ache-builder-api.ache" -o "$T/ache-builder-api"
 "$T/ache-builder-api" > "$T/ache-builder-api.out"
 cat > "$T/ache-builder-api.expected" <<'EOF'
@@ -7194,7 +7163,6 @@ fn main() {
     print("builder differential ok")
 }
 EOF
-check_diff "$T/ache-builder-diff.ache"
 "$SEED" build "$T/ache-builder-diff.ache" -o "$T/ache-builder-diff"
 "$T/ache-builder-diff" > "$T/ache-builder-diff.out"
 printf '1\n1\n1\n1\n1\n1\n0\n1\nbuilder differential ok\n' > "$T/ache-builder-diff.expected"
@@ -7291,7 +7259,6 @@ fn main() -> int {
     return test_summary()
 }
 EOF
-check_diff "$T/ache-test-pass.ache"
 "$SEED" build "$T/ache-test-pass.ache" -o "$T/ache-test-pass"
 rc=0; $TO "$T/ache-test-pass" > "$T/ache-test-pass.out" 2> "$T/ache-test-pass.err" || rc=$?
 [ $rc -eq 0 ] || { echo "FAIL test pass rc=$rc"; cat "$T/ache-test-pass.err"; exit 1; }
@@ -7325,7 +7292,6 @@ fn main() -> int {
     return test_summary()
 }
 EOF
-check_diff "$T/ache-test-fail.ache"
 "$SEED" build "$T/ache-test-fail.ache" -o "$T/ache-test-fail"
 expect_fail 1 "test failing suite" "$T/ache-test-fail" > "$T/ache-test-fail.out" 2> "$T/ache-test-fail.err"
 cat > "$T/ache-test-fail.expected" <<'EOF'
@@ -7343,7 +7309,6 @@ EOF
 diff "$T/ache-test-fail.expected" "$T/ache-test-fail.out" || { echo "FAIL test fail output"; exit 1; }
 [ ! -s "$T/ache-test-fail.err" ] || { echo "FAIL test fail stderr not empty"; cat "$T/ache-test-fail.err"; exit 1; }
 cat std/test.ache examples/testing.ache > "$T/ache-ex-testing.ache"
-check_diff "$T/ache-ex-testing.ache"
 "$SEED" build "$T/ache-ex-testing.ache" -o "$T/ache-ex-testing"
 rc=0; $TO "$T/ache-ex-testing" > "$T/ache-ex-testing.out" 2> "$T/ache-ex-testing.err" || rc=$?
 [ $rc -eq 0 ] || { echo "FAIL testing example rc=$rc"; cat "$T/ache-ex-testing.err"; exit 1; }
@@ -7407,7 +7372,6 @@ fn main() -> int {
     return 0
 }
 EOF
-check_diff "$T/ache-args-driver.ache"
 "$SEED" build "$T/ache-args-driver.ache" -o "$T/ache-args-driver"
 cat std/args.ache > "$T/ache-args-errkeep.ache"
 cat >> "$T/ache-args-errkeep.ache" <<'EOF'
