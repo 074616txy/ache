@@ -4844,7 +4844,7 @@ emit_diff "$T/ache-field-same.ache"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-field-same" "$T/ache-field-same.c"
 [ "$("$T/ache-field-same")" = "3
 ab" ] || { echo "FAIL same field name across structs"; exit 1; }
-printf 'enum A { X(int), Y }\nenum B { X(string), Y }\nfn main() { print(match A.X(3) { A.X(v) => v, A.Y => 0 }) print(match B.X("s") { B.X(v) => v, B.Y => "z" }) }\n' > "$T/ache-variant-same.ache"
+printf 'enum A { X(int), Y }\nenum B { X(string), Y }\nfn main() { print(match A.X(3) { A.X(v) => v, A.Y => 0 }); print(match B.X("s") { B.X(v) => v, B.Y => "z" }) }\n' > "$T/ache-variant-same.ache"
 check_diff "$T/ache-variant-same.ache"
 emit_diff "$T/ache-variant-same.ache"
 "$SEED" emit-c "$T/ache-variant-same.ache" > "$T/ache-variant-same.c"
@@ -4853,7 +4853,7 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-variant-same" "$T/ache-variant-same.c"
 s" ] || { echo "FAIL same variant name across enums"; exit 1; }
 # unknown field/variant that another owner has: still rejected with
 # the exact diagnostic, not resolved through the other owner
-printf 'struct P { x: int }\nstruct Q { zzz: int }\nfn main() { let p = P(1) print(p.zzz) }\n' > "$T/ache-field-unknown.ache"
+printf 'struct P { x: int }\nstruct Q { zzz: int }\nfn main() { let p = P(1); print(p.zzz) }\n' > "$T/ache-field-unknown.ache"
 check_diff "$T/ache-field-unknown.ache"
 emit_diff "$T/ache-field-unknown.ache"
 printf 'enum A { X(int) }\nenum B { Z }\nfn main() { let b = B.X(1) }\n' > "$T/ache-variant-unknown.ache"
