@@ -12986,15 +12986,24 @@ while read -r docs_tag docs_src docs_exp; do
     esac
 done < "$T/docs-snips/manifest"
 echo "PASS docs snippets"
+# Structural checks for the cross-target images below
+# (PE, Mach-O, ELF, wasm) live in tests/structcheck.ache:
+# it parses each image and asserts the header fields,
+# sections or segments, imports, strings, entry code and
+# Mach-O signature hashes. Built once here with the seed;
+# the per-target blocks call it by mode.
+"$SEED" build tests/structcheck.ache -o "$T/ache-structcheck" \
+    || { echo "FAIL tests/structcheck.ache build"; exit 1; }
 # PE writer: compiler/native/pe.ache lays out a PE32+ executable
 # for Windows x86-64 around the encoded code (no linker, no
 # import library) and writes it with write_bytes: RX .text for
 # code and imports, RW .data for the IAT, handle slot and
 # message. The product cannot run here, so validation is
-# structural: determinism by cmp, CLI parity with elf, and a
-# python3 parse of the DOS, COFF and optional headers, the
-# sections and the imports. Building and parsing need no
-# Windows; loader acceptance is not proven by this block.
+# structural: determinism by cmp, CLI parity with elf, and
+# a structcheck parse of the DOS, COFF and optional
+# headers, the sections and the imports. Building and
+# parsing need no Windows; loader acceptance is not
+# proven by this block.
 "$SEED" check compiler/native/pe.ache > /dev/null
 "$SEED" build compiler/native/pe.ache -o "$T/ache-pe"
 $TO "$T/ache-pe" "$T/ache-pe.exe"
@@ -13017,146 +13026,17 @@ for flag in --version -V; do
     [ ! -e "$T/$flag" ] || { echo "FAIL pe $flag wrote a file"; exit 1; }
 done
 [ "$(wc -c < "$T/ache-pe.exe")" -eq 1536 ] || { echo "FAIL pe size"; exit 1; }
-if command -v python3 > /dev/null 2>&1; then
-$TO python3 - "$T/ache-pe.exe" <<'PYEOF' || { echo "FAIL pe structure"; exit 1; }
-import struct, sys
-d = open(sys.argv[1], "rb").read()
-def fail(m):
-    print("pe:", m, file=sys.stderr); sys.exit(1)
-def need(off, n, what):
-    if off < 0 or off + n > len(d): fail(f"{what} out of bounds")
-def u16(off, what="u16"): need(off, 2, what); return struct.unpack_from("<H", d, off)[0]
-def u32(off, what="u32"): need(off, 4, what); return struct.unpack_from("<I", d, off)[0]
-def u64(off, what="u64"): need(off, 8, what); return struct.unpack_from("<Q", d, off)[0]
-def eq(what, got, want):
-    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
-eq("MZ magic", d[:2], b"MZ")
-pe = u32(0x3C, "e_lfanew")
-eq("e_lfanew", pe, 0x80)
-need(pe, 24, "PE headers")
-eq("PE signature", d[pe:pe+4], b"PE\0\0")
-coff = pe + 4
-eq("Machine", u16(coff), 0x8664)
-nsec = u16(coff + 2)
-eq("NumberOfSections", nsec, 2)
-eq("TimeDateStamp (deterministic)", u32(coff + 4), 0)
-eq("PointerToSymbolTable", u32(coff + 8), 0)
-eq("NumberOfSymbols", u32(coff + 12), 0)
-eq("SizeOfOptionalHeader", u16(coff + 16), 240)
-eq("Characteristics", u16(coff + 18), 0x0022)
-opt = pe + 24
-eq("Magic", u16(opt), 0x20B)
-entry = u32(opt + 16)
-eq("AddressOfEntryPoint", entry, 0x1000)
-eq("BaseOfCode", u32(opt + 20), 0x1000)
-eq("ImageBase", u64(opt + 24), 0x140000000)
-eq("SectionAlignment", u32(opt + 32), 0x1000)
-eq("FileAlignment", u32(opt + 36), 0x200)
-eq("SizeOfImage", u32(opt + 56), 0x3000)
-eq("SizeOfCode", u32(opt + 4), 0x200)
-eq("SizeOfInitializedData", u32(opt + 8), 0x200)
-eq("SizeOfUninitializedData", u32(opt + 12), 0)
-eq("SizeOfHeaders", u32(opt + 60), 0x200)
-eq("CheckSum (zero is valid for an exe)", u32(opt + 64), 0)
-eq("Subsystem", u16(opt + 68), 3)
-eq("DllCharacteristics", u16(opt + 70), 0x8160)
-eq("NumberOfRvaAndSizes", u32(opt + 108), 16)
-dirs = [(u32(opt + 112 + 8*i), u32(opt + 116 + 8*i)) for i in range(16)]
-for i in range(16):
-    if i not in (1, 5, 12):
-        eq(f"data directory {i}", dirs[i], (0, 0))
-imp_rva, imp_size = dirs[1]
-eq("import directory size", imp_size, 40)
-eq("reloc directory size", dirs[5][1], 10)
-eq("IAT directory size", dirs[12][1], 32)
-secs = []
-for i in range(nsec):
-    s = opt + 240 + 40 * i
-    need(s, 40, "section header")
-    name = d[s:s+8].split(b"\0")[0].decode("ascii", "strict")
-    secs.append(dict(name=name, vsize=u32(s+8), va=u32(s+12),
-                     raw=u32(s+16), ptr=u32(s+20), chars=u32(s+36)))
-eq("section names", [s["name"] for s in secs], [".text", ".data"])
-text = secs[0]
-eq(".text VA", text["va"], 0x1000)
-eq(".text raw size", text["raw"], 0x200)
-eq(".text raw pointer", text["ptr"], 0x200)
-eq(".text characteristics", text["chars"], 0x60000020)
-data_sec = secs[1]
-def align_up(v, a):
-    return (v + a - 1) // a * a
-eq(".data VA", data_sec["va"],
-   align_up(text["va"] + text["vsize"], 0x1000))
-eq(".data raw size", data_sec["raw"],
-   align_up(data_sec["vsize"], 0x200))
-eq(".data raw pointer", data_sec["ptr"],
-   text["ptr"] + text["raw"])
-eq(".data characteristics", data_sec["chars"], 0xC0000040)
-if not text["va"] <= entry < text["va"] + text["vsize"]:
-    fail(f"entry {entry:#x} outside .text")
-eq("file size (no overlay)", len(d),
-   data_sec["ptr"] + data_sec["raw"])
-def rva_off(rva, what):
-    for s in secs:
-        if s["va"] <= rva < s["va"] + max(s["vsize"], s["raw"]):
-            off = s["ptr"] + (rva - s["va"])
-            need(off, 1, what)
-            return off
-    fail(f"{what} RVA {rva:#x} not in any section")
-def cstr(rva, what):
-    off = rva_off(rva, what)
-    end = d.find(b"\0", off, off + 256)
-    if end < 0: fail(f"{what} not NUL-terminated")
-    return d[off:end].decode("ascii", "strict")
-imports = {}
-off = rva_off(imp_rva, "import directory")
-for _ in range(64):
-    need(off, 20, "import descriptor")
-    oft, stamp, fwd, name_rva, ft = struct.unpack_from("<IIIII", d, off)
-    off += 20
-    if oft == stamp == fwd == name_rva == ft == 0:
-        break
-    eq("import TimeDateStamp", stamp, 0)
-    eq("import ForwarderChain", fwd, 0)
-    dll = cstr(name_rva, "DLL name")
-    names = []
-    ilt, iat = rva_off(oft, "ILT"), rva_off(ft, "IAT")
-    eq("IAT directory RVA", ft, dirs[12][0])
-    for j in range(1024):
-        v, w = u64(ilt + 8*j, "ILT entry"), u64(iat + 8*j, "IAT entry")
-        eq("ILT/IAT agree before load", w, v)
-        if v == 0: break
-        if v & (1 << 63): fail(f"{dll}: ordinal import not expected")
-        eq("import hint", u16(rva_off(v & 0x7FFFFFFF, "hint/name")), 0)
-        names.append(cstr((v & 0x7FFFFFFF) + 2, "import name"))
-    else:
-        fail(f"{dll}: thunk table not terminated")
-    imports[dll] = names
-else:
-    fail("import descriptors not terminated")
-eq("imports", imports,
-   {"kernel32.dll": ["GetStdHandle", "WriteFile", "ExitProcess"]})
-# The message the demo writes sits in .data, and the IAT
-# directory points into .data too (writable, not executable).
-if b"hello\r\n" not in d[data_sec["ptr"]:
-        data_sec["ptr"] + data_sec["vsize"]]:
-    fail("hello message not in .data")
-if not data_sec["va"] <= dirs[12][0] < \
-        data_sec["va"] + data_sec["vsize"]:
-    fail("IAT not in .data")
-PYEOF
-else
-    echo "SKIP pe structural (python3 not found)"
-fi
+$TO "$T/ache-structcheck" pe "$T/ache-pe.exe" || { echo "FAIL pe structure"; exit 1; }
 # Windows driver: compiler/native/win.ache lowers the
 # int/fn/print/array/string/map/struct/enum/match/float subset
 # to a PE32+ executable,
 # assembled by
 # markers like the ELF native compiler (parser, PE encoder
 # and writer, subset lowering) and seed-compiled. The
-# product cannot run here, so validation is structural: a
-# python3 parse of sections/imports/.data strings, objdump
-# disassembly of the entry stub when available, determinism,
+# product cannot run here, so validation is structural:
+# a structcheck parse of sections/imports/.data strings,
+# objdump disassembly of the entry stub when available,
+# determinism,
 # CLI parity and clean subset rejection. Loader acceptance
 # and Windows execution are not proven by this block.
 {
@@ -13455,212 +13335,7 @@ for src in \
     grep -q "^windows subset: " "$T/ache-cli.err" || { echo "FAIL win reject [$src] message"; cat "$T/ache-cli.err"; exit 1; }
     [ "$(cat "$T/ache-win-keep.exe")" = "sentinel" ] || { echo "FAIL win reject [$src] clobbered output"; exit 1; }
 done
-if command -v python3 > /dev/null 2>&1; then
-$TO python3 - "$T/ache-win-fib.exe" <<'PYEOF' || { echo "FAIL win structure"; exit 1; }
-import struct, sys
-d = open(sys.argv[1], "rb").read()
-def fail(m):
-    print("win:", m, file=sys.stderr); sys.exit(1)
-def u16(off): return struct.unpack_from("<H", d, off)[0]
-def u32(off): return struct.unpack_from("<I", d, off)[0]
-def u64(off): return struct.unpack_from("<Q", d, off)[0]
-def eq(what, got, want):
-    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
-eq("MZ magic", d[:2], b"MZ")
-pe = u32(0x3C)
-eq("PE signature", d[pe:pe+4], b"PE\0\0")
-coff = pe + 4
-eq("Machine", u16(coff), 0x8664)
-eq("NumberOfSections", u16(coff + 2), 4)
-opt = pe + 24
-eq("Magic", u16(opt), 0x20B)
-eq("AddressOfEntryPoint", u32(opt + 16), 0x1000)
-dirs = [(u32(opt + 112 + 8*i), u32(opt + 116 + 8*i))
-        for i in range(16)]
-for i in range(16):
-    if i not in (1, 3, 5, 12):
-        eq(f"data directory {i}", dirs[i], (0, 0))
-secs = []
-for i in range(4):
-    s = opt + 240 + 40 * i
-    name = d[s:s+8].split(b"\0")[0].decode("ascii", "strict")
-    secs.append(dict(name=name, vsize=u32(s+8), va=u32(s+12),
-                     raw=u32(s+16), ptr=u32(s+20),
-                     chars=u32(s+36)))
-eq("section names", [s["name"] for s in secs],
-   [".text", ".pdata", ".xdata", ".data"])
-text, pdata, xdata, data_sec = secs
-eq(".text characteristics", text["chars"], 0x60000020)
-eq(".pdata characteristics", pdata["chars"], 0x40000040)
-eq(".xdata characteristics", xdata["chars"], 0x40000040)
-eq("SizeOfHeaders", u32(opt + 60), 0x400)
-eq(".text raw pointer", text["ptr"], 0x400)
-eq(".data characteristics", data_sec["chars"], 0xC0000040)
-eq("SizeOfUninitializedData", u32(opt + 12), 16777216)
-arena_tail = data_sec["vsize"] - data_sec["raw"]
-if not 16777216 - 512 < arena_tail <= 16777216:
-    fail(f".data zero-fill tail {arena_tail} is not the 16 MiB arena")
-def align_up(v, a):
-    return (v + a - 1) // a * a
-eq(".pdata VA", pdata["va"],
-   align_up(text["va"] + text["vsize"], 0x1000))
-eq(".pdata raw pointer", pdata["ptr"],
-   text["ptr"] + text["raw"])
-eq(".xdata VA", xdata["va"],
-   align_up(pdata["va"] + pdata["vsize"], 0x1000))
-eq(".xdata raw pointer", xdata["ptr"],
-   pdata["ptr"] + pdata["raw"])
-eq(".data VA", data_sec["va"],
-   align_up(xdata["va"] + xdata["vsize"], 0x1000))
-eq(".data raw pointer", data_sec["ptr"],
-   xdata["ptr"] + xdata["raw"])
-eq("SizeOfInitializedData", u32(opt + 8),
-   pdata["raw"] + xdata["raw"] + data_sec["raw"])
-eq("SizeOfImage", u32(opt + 56),
-   data_sec["va"] + align_up(data_sec["vsize"], 0x1000))
-eq("file size (no overlay)", len(d),
-   data_sec["ptr"] + data_sec["raw"])
-def rva_off(rva):
-    for s in secs:
-        if s["va"] <= rva < s["va"] + max(s["vsize"], s["raw"]):
-            return s["ptr"] + (rva - s["va"])
-    fail(f"RVA {rva:#x} not in any section")
-def cstr(rva):
-    off = rva_off(rva)
-    end = d.find(b"\0", off, off + 256)
-    if end < 0: fail("string not NUL-terminated")
-    return d[off:end].decode("ascii", "strict")
-imp_rva, imp_size = dirs[1]
-eq("import directory size", imp_size, 40)
-eq("reloc directory size", dirs[5][1], 10)
-eq("IAT directory size", dirs[12][1], 32)
-if not data_sec["va"] <= dirs[12][0] < \
-        data_sec["va"] + data_sec["vsize"]:
-    fail("IAT not in .data")
-off = rva_off(imp_rva)
-oft, stamp, fwd, name_rva, ft = \
-    struct.unpack_from("<IIIII", d, off)
-eq("DLL name", cstr(name_rva), "kernel32.dll")
-eq("IAT directory RVA", ft, dirs[12][0])
-names = []
-ilt, iat = rva_off(oft), rva_off(ft)
-for j in range(16):
-    v, w = u64(ilt + 8*j), u64(iat + 8*j)
-    eq("ILT/IAT agree before load", w, v)
-    if v == 0: break
-    names.append(cstr((v & 0x7FFFFFFF) + 2))
-eq("imports", names,
-   ["GetStdHandle", "WriteFile", "ExitProcess"])
-# Program strings and trap messages live in .data; the
-# greeting must not be in .text.
-data_bytes = d[data_sec["ptr"]:
-               data_sec["ptr"] + data_sec["vsize"]]
-text_bytes = d[text["ptr"]:text["ptr"] + text["vsize"]]
-for s in [b"hello, windows", b"division by zero",
-          b"shift count out of range",
-          b"index out of bounds: ", b" (len ",
-          b"slice out of bounds",
-          b"byte index out of bounds",
-          b"chr out of range",
-          b"repeat: result too large",
-          b"key not found: ", b"banana", b"apple",
-          b"one", b"three", b"changed",
-          b"out of memory"]:
-    if s not in data_bytes:
-        fail(f"{s!r} not in .data")
-if b"hello, windows" in text_bytes:
-    fail("greeting leaked into .text")
-if b"three" in text_bytes:
-    fail("string literal leaked into .text")
-# Entry stub: push rbp; mov rbp, rsp; sub rsp, 48, then
-# GetStdHandle(-11) through the IAT, and an ExitProcess
-# call through the IAT exists.
-eq("entry prolog", text_bytes[:8],
-   bytes([0x55, 0x48, 0x89, 0xE5,
-          0x48, 0x83, 0xEC, 0x30]))
-eq("entry mov ecx,-11", text_bytes[8:13],
-   bytes([0xB9, 0xF5, 0xFF, 0xFF, 0xFF]))
-# No frame in this fixture exceeds one page, so the
-# stack-probe sequence must not appear.
-if bytes([0x4C, 0x8D, 0x9C, 0x24]) in text_bytes:
-    fail("stack probe in small-frame fixture")
-# Exception directory: the RUNTIME_FUNCTION table in
-# .pdata, entries sorted and non-overlapping inside
-# .text, each pointing at a version-1 UNWIND_INFO blob
-# in .xdata whose codes decode to known operations in
-# descending prolog-offset order.
-exc_rva, exc_size = dirs[3]
-eq("exception directory RVA", exc_rva, pdata["va"])
-eq("exception directory covers .pdata", exc_size,
-   pdata["vsize"])
-if exc_size == 0 or exc_size % 12 != 0:
-    fail(f"exception directory size {exc_size}")
-entries = []
-for i in range(exc_size // 12):
-    b, e, u = struct.unpack_from(
-        "<III", d, rva_off(exc_rva) + 12 * i)
-    entries.append((b, e, u))
-if len(entries) < 30:
-    fail(f"too few unwind entries: {len(entries)}")
-eq("first unwind entry is the entry stub",
-   entries[0][0], u32(opt + 16))
-prev_end = text["va"]
-for b, e, u in entries:
-    if not text["va"] <= b < e <= \
-            text["va"] + text["vsize"]:
-        fail(f"unwind range {b:#x}..{e:#x} outside .text")
-    if b < prev_end:
-        fail("unwind entries overlap or out of order")
-    prev_end = e
-    if not xdata["va"] <= u < \
-            xdata["va"] + xdata["vsize"]:
-        fail(f"unwind info {u:#x} outside .xdata")
-    uo = rva_off(u)
-    eq("unwind version/flags", d[uo], 1)
-    prolog, count, frame = d[uo + 1], d[uo + 2], d[uo + 3]
-    if prolog == 0 or count == 0:
-        fail("empty unwind prolog or codes")
-    # No frame register, rbp set from rsp (offset 0),
-    # or rbp set to rsp + 240 (offset 15) are the only
-    # shapes the driver emits.
-    if frame not in (0, 5, (15 << 4) | 5):
-        fail(f"bad frame register byte {frame:#x}")
-    codes = [u16(uo + 4 + 2 * j) for j in range(count)]
-    offs = []
-    j = 0
-    while j < count:
-        op = (codes[j] >> 8) & 15
-        if op not in (0, 1, 2, 3):
-            fail(f"unknown unwind op {op}")
-        offs.append(codes[j] & 0xFF)
-        j += 1
-        if op == 1:
-            j += 1 + ((codes[j - 1] >> 12) & 1)
-    if offs != sorted(offs, reverse=True):
-        fail(f"unwind codes not descending: {offs}")
-    if offs[0] > prolog:
-        fail("unwind code past prolog")
-# The entry stub entry: alloc 48, set frame register,
-# push rbp; rbp was set from rsp before the alloc, so
-# the frame offset is 0.
-uo = rva_off(entries[0][2])
-eq("entry unwind prolog", d[uo + 1], 8)
-eq("entry unwind frame byte", d[uo + 3], 5)
-eq("entry unwind codes",
-   [u16(uo + 4 + 2 * j) for j in range(d[uo + 2])],
-   [0x5208, 0x0304, 0x5001])
-calls = []
-for i in range(len(text_bytes) - 6):
-    if text_bytes[i] == 0xFF and text_bytes[i+1] == 0x15:
-        disp = struct.unpack_from("<i", text_bytes, i + 2)[0]
-        calls.append(text["va"] + i + 6 + disp)
-for slot in range(3):
-    if dirs[12][0] + 8 * slot not in calls:
-        fail(f"no call through IAT slot {slot}")
-PYEOF
-else
-    echo "SKIP win structural (python3 not found)"
-fi
+$TO "$T/ache-structcheck" win "$T/ache-win-fib.exe" || { echo "FAIL win structure"; exit 1; }
 # Large frames: 512 locals make a 4096-byte frame (one
 # page, no probe), 514 locals 4112 bytes (probe), and
 # 1536 locals 12288 bytes (probe plus UWOP_ALLOC_LARGE
@@ -13683,105 +13358,7 @@ done
 $TO "$T/ache-win" "$T/ache-win-big1536.ache" \
     "$T/ache-win-big1536b.exe"
 cmp "$T/ache-win-big1536.exe" "$T/ache-win-big1536b.exe"
-if command -v python3 > /dev/null 2>&1; then
-$TO python3 - "$T/ache-win-big512.exe" \
-    "$T/ache-win-big514.exe" "$T/ache-win-big1536.exe" \
-    <<'PYEOF' || { echo "FAIL win large frame"; exit 1; }
-import struct, sys
-def load(path):
-    d = open(path, "rb").read()
-    def u16(o): return struct.unpack_from("<H", d, o)[0]
-    def u32(o): return struct.unpack_from("<I", d, o)[0]
-    pe = u32(0x3C); opt = pe + 24
-    secs = []
-    for i in range(u16(pe + 6)):
-        s = opt + 240 + 40 * i
-        secs.append(dict(
-            name=d[s:s+8].split(b"\0")[0].decode(),
-            vsize=u32(s + 8), va=u32(s + 12),
-            raw=u32(s + 16), ptr=u32(s + 20)))
-    dirs = [(u32(opt + 112 + 8*i), u32(opt + 116 + 8*i))
-            for i in range(16)]
-    return d, u16, u32, secs, dirs
-def fail(m):
-    print("win large frame:", m, file=sys.stderr)
-    sys.exit(1)
-# Probe sequence prefix: lea r11, [rsp - frame];
-# mov rax, rsp; sub rax, 4096; cmp rax, r11; jbe +8;
-# cmp byte [rax], 0; jmp back; cmp byte [r11], 0.
-def probe_sig(frame):
-    return (bytes([0x4C, 0x8D, 0x9C, 0x24]) +
-        struct.pack("<i", -frame) +
-        bytes([0x48, 0x89, 0xE0,
-               0x48, 0x81, 0xE8, 0x00, 0x10, 0x00, 0x00,
-               0x4C, 0x39, 0xD8, 0x0F, 0x86, 0x08, 0x00,
-               0x00, 0x00, 0x80, 0x38, 0x00,
-               0xE9, 0xE8, 0xFF, 0xFF, 0xFF,
-               0x41, 0x80, 0x3B, 0x00]))
-for path, frame, want_probe in [
-        (sys.argv[1], 4096, False),
-        (sys.argv[2], 4112, True),
-        (sys.argv[3], 12288, True)]:
-    d, u16, u32, secs, dirs = load(path)
-    text = secs[0]
-    tb = d[text["ptr"]:text["ptr"] + text["vsize"]]
-    at = tb.find(probe_sig(frame))
-    if want_probe and at < 0:
-        fail(f"{path}: no probe for frame {frame}")
-    if not want_probe and \
-            bytes([0x4C, 0x8D, 0x9C, 0x24]) in tb:
-        fail(f"{path}: probe for one-page frame")
-    if want_probe:
-        # push rbp precedes the probe; sub rsp, frame
-        # and lea rbp, [rsp + 240] follow it.
-        if tb[at - 1] != 0x55:
-            fail(f"{path}: probe not after push rbp")
-        tail = tb[at + 39:at + 39 + 15]
-        want = (bytes([0x48, 0x81, 0xEC]) +
-            struct.pack("<i", frame) +
-            bytes([0x48, 0x8D, 0xAC, 0x24]) +
-            struct.pack("<i", 240))
-        if tail != want:
-            fail(f"{path}: prolog tail {tail.hex()}")
-    # The big function's unwind entry is the one with
-    # the longest prolog; check its allocation code and
-    # frame byte against the frame size.
-    def rva_off(rva):
-        for s in secs:
-            if s["va"] <= rva < s["va"] + max(
-                    s["vsize"], s["raw"]):
-                return s["ptr"] + (rva - s["va"])
-        fail(f"RVA {rva:#x} not in any section")
-    exc_rva, exc_size = dirs[3]
-    best = None
-    for i in range(exc_size // 12):
-        b, e, u = struct.unpack_from(
-            "<III", d, rva_off(exc_rva) + 12 * i)
-        uo = rva_off(u)
-        if best is None or d[uo + 1] > best[0]:
-            best = (d[uo + 1], uo)
-    prolog, uo = best
-    codes = [u16(uo + 4 + 2 * j)
-             for j in range(d[uo + 2])]
-    if frame > 240:
-        if d[uo + 3] != (15 << 4) | 5:
-            fail(f"{path}: frame byte {d[uo+3]:#x}")
-        # Codes in descending prolog offset order:
-        # UWOP_SET_FPREG at prolog end (the lea runs
-        # last), UWOP_ALLOC_LARGE info 0 with size / 8
-        # in the next slot, UWOP_PUSH_NONVOL rbp at
-        # offset 1.
-        want_codes = [prolog | (3 << 8),
-                      ((prolog - 8) | (1 << 8)),
-                      frame // 8, 0x5001]
-        if codes != want_codes:
-            fail(f"{path}: codes {[hex(c) for c in codes]}")
-    if want_probe and prolog != 55:
-        fail(f"{path}: prolog {prolog}, want 55")
-PYEOF
-else
-    echo "SKIP win large frame (python3 not found)"
-fi
+$TO "$T/ache-structcheck" win-big "$T/ache-win-big512.exe" "$T/ache-win-big514.exe" "$T/ache-win-big1536.exe" || { echo "FAIL win large frame"; exit 1; }
 if command -v objdump > /dev/null 2>&1; then
     objdump -f "$T/ache-win-fib.exe" > "$T/ache-win.objdump"
     grep -Eq 'file format pei-x86-64' "$T/ache-win.objdump" || { echo "FAIL win objdump format"; exit 1; }
@@ -13835,62 +13412,7 @@ $TO "$T/ache-win" build --target windows-x86_64 \
 $TO "$T/ache-win" build --target windows-x86_64 \
     "$T/ache-win-proc.ache" -o "$T/ache-win-proc2.exe"
 cmp "$T/ache-win-proc.exe" "$T/ache-win-proc2.exe"
-if command -v python3 > /dev/null 2>&1; then
-$TO python3 - "$T/ache-win-proc.exe" <<'PYEOF' || { echo "FAIL win proc_run structure"; exit 1; }
-import struct, sys
-d = open(sys.argv[1], "rb").read()
-def fail(m):
-    print("win proc:", m, file=sys.stderr); sys.exit(1)
-def u32(o): return struct.unpack_from("<I", d, o)[0]
-def u64(o): return struct.unpack_from("<Q", d, o)[0]
-pe = u32(0x3C); opt = pe + 24
-dirs = [(u32(opt + 112 + 8*i), u32(opt + 116 + 8*i))
-        for i in range(16)]
-secs = []
-for i in range(4):
-    so = opt + 240 + 40 * i
-    secs.append((u32(so + 8), u32(so + 12),
-                 u32(so + 16), u32(so + 20)))
-def rva_off(rva):
-    for vsize, va, raw, ptr in secs:
-        if va <= rva < va + max(vsize, raw):
-            return ptr + (rva - va)
-    fail(f"RVA {rva:#x} not in any section")
-def cstr(rva):
-    off = rva_off(rva)
-    end = d.find(b"\0", off, off + 256)
-    return d[off:end].decode("ascii", "strict")
-if dirs[12][1] != 144:
-    fail(f"IAT directory size {dirs[12][1]}, want 144")
-off = rva_off(dirs[1][0])
-oft, stamp, fwd, name_rva, ft = \
-    struct.unpack_from("<IIIII", d, off)
-if cstr(name_rva) != "kernel32.dll":
-    fail("DLL name")
-names = []
-ilt, iat = rva_off(oft), rva_off(ft)
-for j in range(32):
-    v, w = u64(ilt + 8*j), u64(iat + 8*j)
-    if w != v: fail("ILT/IAT disagree before load")
-    if v == 0: break
-    names.append(cstr((v & 0x7FFFFFFF) + 2))
-want = ["GetStdHandle", "WriteFile", "ExitProcess",
-        "CreateProcessA", "CreateFileA", "CloseHandle",
-        "GetLastError", "GetEnvironmentStringsA",
-        "FreeEnvironmentStringsA", "WaitForSingleObject",
-        "GetExitCodeProcess", "TerminateProcess",
-        "SetHandleInformation", "CreateJobObjectA",
-        "AssignProcessToJobObject", "TerminateJobObject",
-        "ResumeThread"]
-if names != want:
-    fail(f"imports {names}")
-for needle in [b"PATH", b"NUL", b"/dev/null", b"cmd.exe"]:
-    if needle not in d:
-        fail(f"{needle!r} not in image")
-PYEOF
-else
-    echo "SKIP win proc_run structural (python3 not found)"
-fi
+$TO "$T/ache-structcheck" win-proc "$T/ache-win-proc.exe" || { echo "FAIL win proc_run structure"; exit 1; }
 # arg/arg_count widen the subset the same opt-in way: a
 # program using them imports GetCommandLineA after the
 # base three (IAT 40 bytes) and carries the trap
@@ -13919,72 +13441,7 @@ EOF
 $TO "$T/ache-win" build --target windows-x86_64 \
     "$T/ache-win-args-proc.ache" \
     -o "$T/ache-win-args-proc.exe"
-if command -v python3 > /dev/null 2>&1; then
-$TO python3 - "$T/ache-win-args.exe" \
-    "$T/ache-win-args-proc.exe" <<'PYEOF' || { echo "FAIL win arg structure"; exit 1; }
-import struct, sys
-def imports(path):
-    d = open(path, "rb").read()
-    def u32(o): return struct.unpack_from("<I", d, o)[0]
-    def u64(o): return struct.unpack_from("<Q", d, o)[0]
-    pe = u32(0x3C); opt = pe + 24
-    dirs = [(u32(opt + 112 + 8*i), u32(opt + 116 + 8*i))
-            for i in range(16)]
-    secs = []
-    for i in range(4):
-        so = opt + 240 + 40 * i
-        secs.append((u32(so + 8), u32(so + 12),
-                     u32(so + 16), u32(so + 20)))
-    def rva_off(rva):
-        for vsize, va, raw, ptr in secs:
-            if va <= rva < va + max(vsize, raw):
-                return ptr + (rva - va)
-        raise SystemExit(f"{path}: RVA {rva:#x} unmapped")
-    def cstr(rva):
-        off = rva_off(rva)
-        end = d.find(b"\0", off, off + 256)
-        return d[off:end].decode("ascii", "strict")
-    off = rva_off(dirs[1][0])
-    oft, stamp, fwd, name_rva, ft = \
-        struct.unpack_from("<IIIII", d, off)
-    if cstr(name_rva) != "kernel32.dll":
-        raise SystemExit(f"{path}: DLL name")
-    names = []
-    ilt, iat = rva_off(oft), rva_off(ft)
-    for j in range(32):
-        v, w = u64(ilt + 8*j), u64(iat + 8*j)
-        if w != v:
-            raise SystemExit(f"{path}: ILT/IAT disagree")
-        if v == 0: break
-        names.append(cstr((v & 0x7FFFFFFF) + 2))
-    return d, dirs[12][1], names
-d, iat_size, names = imports(sys.argv[1])
-want = ["GetStdHandle", "WriteFile", "ExitProcess",
-        "GetCommandLineA"]
-if names != want:
-    raise SystemExit(f"arg imports {names}")
-if iat_size != 40:
-    raise SystemExit(f"arg IAT size {iat_size}, want 40")
-if b"arg index out of bounds\n" not in d:
-    raise SystemExit("arg trap message not in image")
-d, iat_size, names = imports(sys.argv[2])
-want = ["GetStdHandle", "WriteFile", "ExitProcess",
-        "CreateProcessA", "CreateFileA", "CloseHandle",
-        "GetLastError", "GetEnvironmentStringsA",
-        "FreeEnvironmentStringsA", "WaitForSingleObject",
-        "GetExitCodeProcess", "TerminateProcess",
-        "SetHandleInformation", "CreateJobObjectA",
-        "AssignProcessToJobObject", "TerminateJobObject",
-        "ResumeThread", "GetCommandLineA"]
-if names != want:
-    raise SystemExit(f"arg+proc imports {names}")
-if iat_size != 152:
-    raise SystemExit(
-        f"arg+proc IAT size {iat_size}, want 152")
-PYEOF
-else
-    echo "SKIP win arg structural (python3 not found)"
-fi
+$TO "$T/ache-structcheck" win-args "$T/ache-win-args.exe" "$T/ache-win-args-proc.exe" || { echo "FAIL win arg structure"; exit 1; }
 # env/file builtins widen the subset the same opt-in
 # way: only programs naming them import the env/file
 # kernel32 set, appended after any proc_run/arg set
@@ -14010,61 +13467,14 @@ $TO "$T/ache-win" build --target windows-x86_64 \
 $TO "$T/ache-win" build --target windows-x86_64 \
     "$T/ache-win-envfile.ache" -o "$T/ache-win-envfile2.exe"
 cmp "$T/ache-win-envfile.exe" "$T/ache-win-envfile2.exe"
-if command -v python3 > /dev/null 2>&1; then
-$TO python3 - "$T/ache-win-envfile.exe" <<'PYEOF' || { echo "FAIL win env/file structure"; exit 1; }
-import struct, sys
-d = open(sys.argv[1], "rb").read()
-def u32(o): return struct.unpack_from("<I", d, o)[0]
-def u64(o): return struct.unpack_from("<Q", d, o)[0]
-pe = u32(0x3C); opt = pe + 24
-dirs = [(u32(opt + 112 + 8*i), u32(opt + 116 + 8*i))
-        for i in range(16)]
-secs = []
-for i in range(4):
-    so = opt + 240 + 40 * i
-    secs.append((u32(so + 8), u32(so + 12),
-                 u32(so + 16), u32(so + 20)))
-def rva_off(rva):
-    for vsize, va, raw, ptr in secs:
-        if va <= rva < va + max(vsize, raw):
-            return ptr + (rva - va)
-    raise SystemExit(f"RVA {rva:#x} unmapped")
-def cstr(rva):
-    off = rva_off(rva)
-    end = d.find(b"\0", off, off + 256)
-    return d[off:end].decode("ascii", "strict")
-off = rva_off(dirs[1][0])
-oft, stamp, fwd, name_rva, ft = \
-    struct.unpack_from("<IIIII", d, off)
-names = []
-ilt, iat = rva_off(oft), rva_off(ft)
-for j in range(32):
-    v, w = u64(ilt + 8*j), u64(iat + 8*j)
-    if w != v: raise SystemExit("ILT/IAT disagree")
-    if v == 0: break
-    names.append(cstr((v & 0x7FFFFFFF) + 2))
-want = ["GetStdHandle", "WriteFile", "ExitProcess",
-        "GetEnvironmentVariableA",
-        "SetEnvironmentVariableA", "GetLastError",
-        "CreateFileA", "ReadFile", "CloseHandle",
-        "GetFileAttributesA", "GetFileSizeEx",
-        "SetFilePointerEx"]
-if names != want:
-    raise SystemExit(f"env/file imports {names}")
-for needle in [b"cannot read ", b"error: NUL byte in "]:
-    if needle not in d:
-        raise SystemExit(f"{needle!r} not in image")
-PYEOF
-else
-    echo "SKIP win env/file structural (python3 not found)"
-fi
+$TO "$T/ache-structcheck" win-envfile "$T/ache-win-envfile.exe" || { echo "FAIL win env/file structure"; exit 1; }
 echo "PASS windows target driver"
 # Mach-O writer: compiler/native/macho.ache lays out an arm64
 # macOS executable (LC_MAIN, dyld and libSystem declared, raw
 # BSD write/exit syscalls) and signs it ad-hoc itself: the
 # CodeDirectory page hashes are SHA-256 computed in Ache. The
 # product cannot run here, so validation is structural:
-# determinism by cmp, CLI parity with pe, and a python3 parse
+# determinism by cmp, CLI parity with pe, and a structcheck parse
 # of the header, segments, load commands and signature,
 # recomputing every page hash and the UUID. Building and
 # parsing need no Mac; kernel/dyld acceptance and AMFI
@@ -14091,147 +13501,7 @@ for flag in --version -V; do
     [ ! -e "$T/$flag" ] || { echo "FAIL macho $flag wrote a file"; exit 1; }
 done
 [ "$(wc -c < "$T/ache-hello-macho")" -eq 33217 ] || { echo "FAIL macho size"; exit 1; }
-if command -v python3 > /dev/null 2>&1; then
-$TO python3 - "$T/ache-hello-macho" <<'PYEOF2' || { echo "FAIL macho structure"; exit 1; }
-import hashlib, struct, sys
-d = open(sys.argv[1], "rb").read()
-def fail(m):
-    print("macho:", m, file=sys.stderr); sys.exit(1)
-def need(off, n, what):
-    if off < 0 or off + n > len(d): fail(f"{what} out of bounds")
-def u32(off, what="u32"): need(off, 4, what); return struct.unpack_from("<I", d, off)[0]
-def u64(off, what="u64"): need(off, 8, what); return struct.unpack_from("<Q", d, off)[0]
-def be32(off, what="be32"): need(off, 4, what); return struct.unpack_from(">I", d, off)[0]
-def eq(what, got, want):
-    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
-eq("magic", u32(0), 0xFEEDFACF)
-eq("cputype", u32(4), 0x0100000C)
-eq("cpusubtype", u32(8), 0)
-eq("filetype", u32(12), 2)
-ncmds, sizeofcmds = u32(16), u32(20)
-eq("ncmds", ncmds, 13)
-eq("sizeofcmds", sizeofcmds, 776)
-eq("flags", u32(24), 0x00200085)
-eq("reserved", u32(28), 0)
-cmds = []
-off = 32
-for _ in range(ncmds):
-    need(off, 8, "load command")
-    cmd, size = u32(off), u32(off + 4)
-    if size < 8 or size % 8: fail(f"bad cmdsize {size} at {off}")
-    need(off, size, "load command body")
-    cmds.append((cmd, off, size))
-    off += size
-eq("commands end", off, 32 + sizeofcmds)
-eq("command order", [c for c, _, _ in cmds],
-   [0x19, 0x19, 0x19, 0x19, 0x80000022, 0x2, 0xB, 0xE,
-    0x1B, 0x32, 0x80000028, 0xC, 0x1D])
-segs = []
-for cmd, o, size in cmds:
-    if cmd != 0x19: continue
-    name = d[o+8:o+24].split(b"\0")[0].decode("ascii", "strict")
-    seg = dict(name=name, vmaddr=u64(o+24), vmsize=u64(o+32),
-               fileoff=u64(o+40), filesize=u64(o+48),
-               maxprot=u32(o+56), initprot=u32(o+60),
-               nsects=u32(o+64))
-    eq(f"{name} cmdsize", size, 72 + seg["nsects"] * 80)
-    if seg["vmaddr"] % 0x4000 != seg["fileoff"] % 0x4000:
-        fail(f"{name} vmaddr/fileoff not congruent mod 16K")
-    secs = []
-    for i in range(seg["nsects"]):
-        s = o + 72 + 80 * i
-        secs.append(dict(
-            name=d[s:s+16].split(b"\0")[0].decode("ascii", "strict"),
-            seg=d[s+16:s+32].split(b"\0")[0].decode("ascii", "strict"),
-            addr=u64(s+32), size=u64(s+40), offset=u32(s+48),
-            align=u32(s+52), flags=u32(s+64)))
-    seg["secs"] = secs
-    segs.append(seg)
-eq("segments", [(s["name"], s["vmaddr"], s["vmsize"], s["fileoff"],
-                 s["filesize"], s["maxprot"], s["initprot"])
-                for s in segs],
-   [("__PAGEZERO", 0, 0x100000000, 0, 0, 0, 0),
-    ("__TEXT", 0x100000000, 0x4000, 0, 0x4000, 5, 5),
-    ("__DATA", 0x100004000, 0x4000, 0x4000, 0x4000, 3, 3),
-    ("__LINKEDIT", 0x100008000, 0x4000, 0x8000, 449, 1, 1)])
-eq("__TEXT sections",
-   [(s["name"], s["addr"], s["size"], s["offset"], s["flags"])
-    for s in segs[1]["secs"]],
-   [("__text", 0x100000400, 36, 0x400, 0x80000400)])
-eq("__DATA sections",
-   [(s["name"], s["addr"], s["size"], s["offset"], s["flags"])
-    for s in segs[2]["secs"]],
-   [("__data", 0x100004000, 6, 0x4000, 0)])
-eq("message", d[0x4000:0x4006], b"hello\n")
-words = [u32(0x400 + 4*i) for i in range(9)]
-eq("entry code", words,
-   [0xD2800020, 0x90000021, 0x91000021, 0xD28000C2,
-    0xD2800090, 0xD4001001, 0xD2800540, 0xD2800030,
-    0xD4001001])
-by_cmd = {c: o for c, o, _ in cmds}
-o = by_cmd[0x80000022]
-eq("dyld info zeroed", d[o+8:o+48], b"\0" * 40)
-o = by_cmd[0x2]
-eq("symtab", [u32(o+8+4*i) for i in range(4)],
-   [0x8000, 1, 0x8010, 21])
-o = by_cmd[0xB]
-eq("dysymtab", [u32(o+8+4*i) for i in range(6)],
-   [0, 0, 0, 1, 1, 0])
-eq("dysymtab tail zeroed", d[o+32:o+80], b"\0" * 48)
-eq("symbol", (u32(0x8000), d[0x8004], d[0x8005], u64(0x8008)),
-   (1, 0x0F, 1, 0x100000000))
-eq("strtab", d[0x8010:0x8025], b"\0__mh_execute_header\0")
-o = by_cmd[0xE]
-eq("dylinker name", d[o+12:o+26], b"/usr/lib/dyld\0")
-o = by_cmd[0x32]
-eq("build version", [u32(o+8+4*i) for i in range(4)],
-   [1, 0xB0000, 0xB0000, 0])
-o = by_cmd[0x80000028]
-eq("main entryoff", u64(o+8), 0x400)
-eq("main stacksize", u64(o+16), 0)
-o = by_cmd[0xC]
-eq("dylib name", d[o+24:o+51], b"/usr/lib/libSystem.B.dylib\0")
-o = by_cmd[0x1D]
-sig_off, sig_size = u32(o+8), u32(o+12)
-eq("signature offset", sig_off, 32816)
-eq("signature 16-aligned", sig_off % 16, 0)
-eq("signature is last", sig_off + sig_size, len(d))
-# UUID is the first half of the hash of the unsigned image.
-o = by_cmd[0x1B]
-z = bytearray(d[:sig_off]); z[o+8:o+24] = b"\0" * 16
-eq("uuid from content", d[o+8:o+24],
-   hashlib.sha256(bytes(z)).digest()[:16])
-# Ad-hoc signature: big-endian SuperBlob + CodeDirectory.
-eq("superblob magic", be32(sig_off), 0xFADE0CC0)
-eq("superblob length", be32(sig_off+4), sig_size)
-eq("superblob count", be32(sig_off+8), 1)
-eq("blob index", (be32(sig_off+12), be32(sig_off+16)), (0, 20))
-cd = sig_off + 20
-eq("codedirectory magic", be32(cd), 0xFADE0C02)
-eq("codedirectory length", be32(cd+4), sig_size - 20)
-eq("codedirectory version", be32(cd+8), 0x20400)
-eq("codedirectory flags", be32(cd+12), 0x20002)
-hash_off, ident_off = be32(cd+16), be32(cd+20)
-eq("ident offset", ident_off, 88)
-eq("special slots", be32(cd+24), 0)
-nslots, code_limit = be32(cd+28), be32(cd+32)
-eq("code limit", code_limit, sig_off)
-eq("code slots", nslots, (code_limit + 4095) // 4096)
-eq("hash size/type/platform/page", list(d[cd+36:cd+40]),
-   [32, 2, 0, 12])
-eq("exec seg", [struct.unpack_from(">Q", d, cd+64+8*i)[0]
-                for i in range(3)], [0, 0x4000, 1])
-eq("ident", d[cd+ident_off:cd+hash_off], b"ache\0")
-for i in range(nslots):
-    page = d[i*4096:min((i+1)*4096, code_limit)]
-    eq(f"page hash {i}",
-       d[cd+hash_off+32*i:cd+hash_off+32*(i+1)],
-       hashlib.sha256(page).digest())
-eq("signature exact end", cd + be32(cd+4), len(d))
-PYEOF2
-else
-    echo "SKIP macho structural (python3 not found)"
-fi
+$TO "$T/ache-structcheck" macho "$T/ache-hello-macho" || { echo "FAIL macho structure"; exit 1; }
 
 # macOS driver: compiler/native/mac.ache lowers the
 # int/fn/print/array/string/map/struct/enum/match/float subset
@@ -14240,7 +13510,7 @@ fi
 # assembled by markers like the Windows driver (parser,
 # Mach-O encoder and writer, subset lowering) and
 # seed-compiled. The product cannot run here, so
-# validation is structural: a python3 parse of segments,
+# validation is structural: a structcheck parse of segments,
 # __data strings and the ad-hoc signature (page hashes
 # and UUID recomputed), llvm-objdump disassembly when
 # available, determinism, CLI parity and clean subset
@@ -14623,137 +13893,7 @@ for src in \
     grep -q "^macos subset: " "$T/ache-cli.err" || { echo "FAIL mac reject [$src] message"; cat "$T/ache-cli.err"; exit 1; }
     [ "$(cat "$T/ache-mac-keep")" = "sentinel" ] || { echo "FAIL mac reject [$src] clobbered output"; exit 1; }
 done
-if command -v python3 > /dev/null 2>&1; then
-$TO python3 - "$T/ache-mac-fib" <<'PYEOF3' || { echo "FAIL mac structure"; exit 1; }
-import hashlib, struct, sys
-d = open(sys.argv[1], "rb").read()
-def fail(m):
-    print("mac:", m, file=sys.stderr); sys.exit(1)
-def u32(off): return struct.unpack_from("<I", d, off)[0]
-def u64(off): return struct.unpack_from("<Q", d, off)[0]
-def be32(off): return struct.unpack_from(">I", d, off)[0]
-def eq(what, got, want):
-    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
-eq("magic", u32(0), 0xFEEDFACF)
-eq("cputype", u32(4), 0x0100000C)
-eq("filetype", u32(12), 2)
-ncmds, sizeofcmds = u32(16), u32(20)
-eq("ncmds", ncmds, 13)
-eq("sizeofcmds", sizeofcmds, 856)
-cmds = []
-off = 32
-for _ in range(ncmds):
-    cmd, size = u32(off), u32(off + 4)
-    if size < 8 or size % 8: fail(f"bad cmdsize {size}")
-    cmds.append((cmd, off, size))
-    off += size
-eq("commands end", off, 32 + sizeofcmds)
-segs = []
-for cmd, o, size in cmds:
-    if cmd != 0x19: continue
-    name = d[o+8:o+24].split(b"\0")[0].decode("ascii", "strict")
-    seg = dict(name=name, vmaddr=u64(o+24), vmsize=u64(o+32),
-               fileoff=u64(o+40), filesize=u64(o+48),
-               maxprot=u32(o+56), initprot=u32(o+60),
-               nsects=u32(o+64))
-    if seg["vmaddr"] % 0x4000 != seg["fileoff"] % 0x4000:
-        fail(f"{name} vmaddr/fileoff not congruent mod 16K")
-    secs = []
-    for i in range(seg["nsects"]):
-        s = o + 72 + 80 * i
-        secs.append(dict(
-            name=d[s:s+16].split(b"\0")[0].decode("ascii", "strict"),
-            addr=u64(s+32), size=u64(s+40), offset=u32(s+48),
-            flags=u32(s+64)))
-    seg["secs"] = secs
-    segs.append(seg)
-eq("segment names", [s["name"] for s in segs],
-   ["__PAGEZERO", "__TEXT", "__DATA", "__LINKEDIT"])
-text, data_seg, linkedit = segs[1], segs[2], segs[3]
-eq("__TEXT prot", (text["maxprot"], text["initprot"]), (5, 5))
-eq("__DATA prot", (data_seg["maxprot"], data_seg["initprot"]), (3, 3))
-eq("__DATA after __TEXT", data_seg["fileoff"],
-   text["fileoff"] + text["filesize"])
-eq("__LINKEDIT after __DATA", linkedit["fileoff"],
-   data_seg["fileoff"] + data_seg["filesize"])
-eq("vmaddr delta", data_seg["vmaddr"] - data_seg["fileoff"],
-   0x100000000)
-eq("__DATA sections",
-   [s["name"] for s in data_seg["secs"]], ["__data", "__bss"])
-bss = data_seg["secs"][1]
-eq("__bss flags", bss["flags"], 1)
-eq("__bss size", bss["size"], 16777216)
-eq("__bss offset", bss["offset"], 0)
-eq("__bss after __data", bss["addr"],
-   data_seg["secs"][0]["addr"] + data_seg["secs"][0]["size"])
-if data_seg["vmsize"] - data_seg["filesize"] < 16777216:
-    fail("__DATA vmsize does not cover the 16 MiB arena")
-if linkedit["vmaddr"] - data_seg["vmaddr"] <= 16777216:
-    fail("__LINKEDIT vmaddr overlaps the arena")
-by_cmd = {c: o for c, o, _ in cmds}
-o = by_cmd[0x80000028]
-eq("main entryoff", u64(o+8), 0x400)
-# Program strings and trap messages live in __data; the
-# greeting must not be in __text.
-data_bytes = d[data_seg["fileoff"]:
-               data_seg["fileoff"] + data_seg["secs"][0]["size"]]
-text_bytes = d[text["secs"][0]["offset"]:
-               text["secs"][0]["offset"] + text["secs"][0]["size"]]
-for s in [b"hello, macos", b"division by zero",
-          b"shift count out of range",
-          b"index out of bounds: ", b" (len ",
-          b"slice out of bounds",
-          b"byte index out of bounds",
-          b"chr out of range",
-          b"repeat: result too large",
-          b"key not found: ", b"banana", b"apple",
-          b"one", b"three", b"changed",
-          b"out of memory"]:
-    if s not in data_bytes:
-        fail(f"{s!r} not in __data")
-if b"hello, macos" in text_bytes:
-    fail("greeting leaked into __text")
-if b"three" in text_bytes:
-    fail("string literal leaked into __text")
-# Entry stub initializes the string global, calls main,
-# then exits via svc: first bl targets inside __text and
-# an svc #0x80 word exists.
-words = [struct.unpack_from("<I", text_bytes, 4*i)[0]
-         for i in range(len(text_bytes) // 4)]
-if 0xD4001001 not in words:
-    fail("no svc #0x80 in __text")
-bls = [w for w in words if w & 0xFC000000 == 0x94000000]
-if len(bls) < 5:
-    fail(f"too few bl instructions: {len(bls)}")
-# Ad-hoc signature recomputed over the whole image.
-o = by_cmd[0x1D]
-sig_off, sig_size = u32(o+8), u32(o+12)
-eq("signature 16-aligned", sig_off % 16, 0)
-eq("signature is last", sig_off + sig_size, len(d))
-o = by_cmd[0x1B]
-z = bytearray(d[:sig_off]); z[o+8:o+24] = b"\0" * 16
-eq("uuid from content", d[o+8:o+24],
-   hashlib.sha256(bytes(z)).digest()[:16])
-eq("superblob magic", be32(sig_off), 0xFADE0CC0)
-cd = sig_off + 20
-eq("codedirectory magic", be32(cd), 0xFADE0C02)
-eq("codedirectory flags", be32(cd+12), 0x20002)
-hash_off, ident_off = be32(cd+16), be32(cd+20)
-nslots, code_limit = be32(cd+28), be32(cd+32)
-eq("code limit", code_limit, sig_off)
-eq("code slots", nslots, (code_limit + 4095) // 4096)
-eq("exec seg", [struct.unpack_from(">Q", d, cd+64+8*i)[0]
-                for i in range(3)], [0, text["filesize"], 1])
-eq("ident", d[cd+ident_off:cd+hash_off], b"ache\0")
-for i in range(nslots):
-    page = d[i*4096:min((i+1)*4096, code_limit)]
-    eq(f"page hash {i}",
-       d[cd+hash_off+32*i:cd+hash_off+32*(i+1)],
-       hashlib.sha256(page).digest())
-PYEOF3
-else
-    echo "SKIP mac structural (python3 not found)"
-fi
+$TO "$T/ache-structcheck" mac "$T/ache-mac-fib" || { echo "FAIL mac structure"; exit 1; }
 LLVM_OBJDUMP=""
 if command -v llvm-objdump > /dev/null 2>&1; then
     LLVM_OBJDUMP=llvm-objdump
@@ -14804,7 +13944,7 @@ echo "PASS macos target driver"
 # assembled by markers like the macOS driver (parser, the
 # shared AArch64 encoder from macho.ache, the ELF writer
 # in armelf.ache, subset lowering) and seed-compiled.
-# Validation is structural (python3 ELF parse, llvm-objdump
+# Validation is structural (structcheck ELF parse, llvm-objdump
 # disassembly when available, determinism, CLI parity,
 # clean subset rejection) plus real execution under
 # qemu-aarch64 when it is installed; without qemu the
@@ -15000,107 +14140,7 @@ for src in \
     grep -q "^linux subset: " "$T/ache-cli.err" || { echo "FAIL linux reject [$src] message"; cat "$T/ache-cli.err"; exit 1; }
     [ "$(cat "$T/ache-linux-keep")" = "sentinel" ] || { echo "FAIL linux reject [$src] clobbered output"; exit 1; }
 done
-if command -v python3 > /dev/null 2>&1; then
-$TO python3 - "$T/ache-linux-fib" <<'PYEOF4' || { echo "FAIL linux structure"; exit 1; }
-import struct, sys
-d = open(sys.argv[1], "rb").read()
-def fail(m):
-    print("linux:", m, file=sys.stderr); sys.exit(1)
-def u16(off): return struct.unpack_from("<H", d, off)[0]
-def u32(off): return struct.unpack_from("<I", d, off)[0]
-def u64(off): return struct.unpack_from("<Q", d, off)[0]
-def eq(what, got, want):
-    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
-eq("magic", d[:4], b"\x7fELF")
-eq("class/data/version/osabi", list(d[4:8]), [2, 1, 1, 0])
-eq("type", u16(16), 2)
-eq("machine", u16(18), 183)
-eq("version", u32(20), 1)
-eq("entry", u64(24), 0x400400)
-eq("phoff", u64(32), 64)
-eq("shoff", u64(40), 0)
-eq("flags", u32(48), 0)
-eq("ehsize/phentsize/phnum", (u16(52), u16(54), u16(56)),
-   (64, 56, 3))
-eq("shentsize/shnum/shstrndx", (u16(58), u16(60), u16(62)),
-   (0, 0, 0))
-ph = []
-for i in range(3):
-    o = 64 + 56 * i
-    ph.append(dict(type=u32(o), flags=u32(o + 4),
-                   offset=u64(o + 8), vaddr=u64(o + 16),
-                   paddr=u64(o + 24), filesz=u64(o + 32),
-                   memsz=u64(o + 40), align=u64(o + 48)))
-eq("phdr types", [p["type"] for p in ph],
-   [1, 1, 0x6474E551])
-text, data_seg, stack = ph
-eq("text flags", text["flags"], 5)
-eq("data flags", data_seg["flags"], 6)
-eq("stack flags", stack["flags"], 6)
-eq("text offset/vaddr", (text["offset"], text["vaddr"]),
-   (0, 0x400000))
-for p in (text, data_seg):
-    eq("paddr==vaddr", p["paddr"], p["vaddr"])
-    eq("align", p["align"], 0x10000)
-    if p["vaddr"] % p["align"] != p["offset"] % p["align"]:
-        fail("segment vaddr/offset not congruent")
-    if p["offset"] + p["filesz"] > len(d):
-        fail("segment past end of file")
-    if p["filesz"] > p["memsz"]:
-        fail("filesz exceeds memsz")
-eq("data offset", data_seg["offset"], 0x10000)
-eq("data vaddr", data_seg["vaddr"], 0x410000)
-eq("file ends at data", len(d),
-   data_seg["offset"] + data_seg["filesz"])
-eq("arena tail", data_seg["memsz"] - data_seg["filesz"],
-   16777216)
-# Program strings and trap messages live in the RW
-# segment; the greeting must not be in the RX segment.
-data_bytes = d[data_seg["offset"]:
-               data_seg["offset"] + data_seg["filesz"]]
-text_bytes = d[0x400:text["filesz"]]
-for s in [b"hello, aarch64", b"division by zero",
-          b"shift count out of range",
-          b"index out of bounds: ", b" (len ",
-          b"index out of bounds\n", b"slice out of bounds",
-          b"byte index out of bounds", b"chr out of range",
-          b"repeat: result too large", b"key not found: ",
-          b"out of memory", b"banana", b"apple", b"three"]:
-    if s not in data_bytes:
-        fail(f"{s!r} not in data segment")
-if b"hello, aarch64" in text_bytes or b"three" in text_bytes:
-    fail("greeting leaked into text segment")
-words = [struct.unpack_from("<I", text_bytes, 4*i)[0]
-         for i in range(len(text_bytes) // 4)]
-if 0xD4000001 not in words:
-    fail("no svc #0 in text segment")
-if 0xD4001001 in words:
-    fail("BSD svc #0x80 leaked into linux image")
-# Entry stub captures envp from the entry stack
-# (argc at sp, envp at sp + 8 * (argc + 2)) for
-# proc_run, then ignores SIGPIPE (13) and SIGXFSZ
-# (25) via rt_sigaction (134) before anything runs,
-# as the seed does: exact prefix, so the sequence is
-# reachable and ordered, not dead code with wrong
-# immediates. The second rt_sigaction immediate is
-# proc_run's sig_dfl helper. Kernel acceptance is
-# only proven under qemu/hardware.
-eq("entry envp capture prefix", words[:7],
-   [0xF94003E0, 0x91000800, 0xD37DF000, 0x8B2063E0,
-    0x90000091, 0x91002231, 0xF9000220])
-eq("entry sigaction prefix", words[7:22],
-   [0xD10083FF, 0xD2800020, 0xF90003E0, 0xF90007FF,
-    0xF9000BFF, 0xF9000FFF, 0xD28001A0, 0x910003E1,
-    0xD2800002, 0xD2800103, 0xD28010C8, 0xD4000001,
-    0xD2800320, 0xD4000001, 0x910083FF])
-eq("rt_sigaction count", words.count(0xD28010C8), 2)
-bls = [w for w in words if w & 0xFC000000 == 0x94000000]
-if len(bls) < 5:
-    fail(f"too few bl instructions: {len(bls)}")
-PYEOF4
-else
-    echo "SKIP linux structural (python3 not found)"
-fi
+$TO "$T/ache-structcheck" linux "$T/ache-linux-fib" || { echo "FAIL linux structure"; exit 1; }
 LLVM_OBJDUMP=""
 if command -v llvm-objdump > /dev/null 2>&1; then
     LLVM_OBJDUMP=llvm-objdump
@@ -15412,7 +14452,7 @@ echo "PASS linux-arm64 target driver"
 # preview1 hosts, assembled by markers like the other
 # target drivers (parser, the module writer in
 # wasm.ache, subset lowering) and seed-compiled.
-# Validation is structural (python3 module parse,
+# Validation is structural (structcheck module parse,
 # determinism, CLI parity, clean subset rejection) plus
 # real execution under node WASI when node is installed;
 # without node the execution check is skipped, not
@@ -15607,84 +14647,7 @@ for src in \
     grep -q "^wasm subset: " "$T/ache-cli.err" || { echo "FAIL wasm reject [$src] message"; cat "$T/ache-cli.err"; exit 1; }
     [ "$(cat "$T/ache-wasm-keep")" = "sentinel" ] || { echo "FAIL wasm reject [$src] clobbered output"; exit 1; }
 done
-if command -v python3 > /dev/null 2>&1; then
-$TO python3 - "$T/ache-wasm-fib.wasm" <<'PYEOF5' || { echo "FAIL wasm structure"; exit 1; }
-import sys
-d = open(sys.argv[1], "rb").read()
-def fail(m):
-    print("wasm:", m, file=sys.stderr); sys.exit(1)
-def eq(what, got, want):
-    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
-pos = 0
-def need(n):
-    if pos + n > len(d): fail("truncated module")
-def u8():
-    global pos
-    need(1); v = d[pos]; pos += 1; return v
-def uleb():
-    global pos
-    v = 0; shift = 0
-    while True:
-        b = u8(); v |= (b & 0x7F) << shift; shift += 7
-        if not b & 0x80: return v
-        if shift > 35: fail("uleb too long")
-def name():
-    global pos
-    n = uleb(); need(n)
-    s = d[pos:pos+n]; pos += n
-    return s.decode()
-eq("magic", d[:4], b"\0asm")
-eq("version", list(d[4:8]), [1, 0, 0, 0])
-pos = 8
-sections = []
-counts = {}
-imports = []
-exports = []
-mem_min = None
-while pos < len(d):
-    sid = u8(); size = uleb()
-    start = pos
-    if start + size > len(d): fail("section past end of file")
-    sections.append(sid)
-    if sid in (1, 2, 3, 5, 6, 7, 10, 11):
-        counts[sid] = uleb()
-    if sid == 2:
-        for _ in range(counts[sid]):
-            mod = name(); nm = name(); kind = u8(); uleb()
-            imports.append((mod, nm, kind))
-    if sid == 5:
-        flags = u8(); mem_min = uleb()
-        eq("memory flags", flags, 0)
-    if sid == 7:
-        for _ in range(counts[sid]):
-            nm = name(); kind = u8(); idx = uleb()
-            exports.append((nm, kind, idx))
-    pos = start + size
-eq("section order", sections, [1, 2, 3, 5, 6, 7, 10, 11])
-eq("imports", imports,
-   [("wasi_snapshot_preview1", "fd_write", 0),
-    ("wasi_snapshot_preview1", "proc_exit", 0)])
-eq("exports", [e[:2] for e in exports],
-   [("memory", 2), ("_start", 0)])
-eq("memory minimum pages", mem_min, 1)
-eq("function/code counts", (counts[3], counts[10]), (37, 37))
-eq("global count", counts[6], 5)
-eq("data segments", counts[11], 1)
-if counts[1] < 7: fail("too few types")
-for s in [b"hello, wasm32!", b"division by zero",
-          b"division overflow",
-          b"shift count out of range",
-          b"stdout: write failed",
-          b"index out of bounds: ", b" (len ",
-          b"slice out of bounds", b"byte index out of bounds",
-          b"chr out of range", b"repeat: result too large",
-          b"key not found: ", b"out of memory",
-          b"banana", b"apple", b"three"]:
-    if s not in d: fail(f"{s!r} not in module")
-PYEOF5
-else
-    echo "SKIP wasm structural (python3 not found)"
-fi
+$TO "$T/ache-structcheck" wasm "$T/ache-wasm-fib.wasm" || { echo "FAIL wasm structure"; exit 1; }
 if command -v node > /dev/null 2>&1; then
     cat > "$T/ache-wasm-run.mjs" <<'EOF'
 import { WASI } from 'node:wasi';
@@ -15834,7 +14797,7 @@ echo "PASS wasm32-wasi target driver"
 # ELF, assembled by markers like the arm64 driver
 # (parser, the RV64 encoder and ELF writer in
 # riscvelf.ache, subset lowering) and seed-compiled.
-# Validation is structural (python3 ELF parse,
+# Validation is structural (structcheck ELF parse,
 # llvm-objdump disassembly when available, determinism,
 # CLI parity, clean subset rejection) plus real
 # execution under qemu-riscv64 when it is installed;
@@ -15952,87 +14915,7 @@ for src in \
     grep -q "^riscv subset: " "$T/ache-cli.err" || { echo "FAIL riscv reject [$src] message"; cat "$T/ache-cli.err"; exit 1; }
     [ "$(cat "$T/ache-riscv-keep")" = "sentinel" ] || { echo "FAIL riscv reject [$src] clobbered output"; exit 1; }
 done
-if command -v python3 > /dev/null 2>&1; then
-$TO python3 - "$T/ache-riscv-fib" <<'PYEOF6' || { echo "FAIL riscv structure"; exit 1; }
-import struct, sys
-d = open(sys.argv[1], "rb").read()
-def fail(m):
-    print("riscv:", m, file=sys.stderr); sys.exit(1)
-def u16(off): return struct.unpack_from("<H", d, off)[0]
-def u32(off): return struct.unpack_from("<I", d, off)[0]
-def u64(off): return struct.unpack_from("<Q", d, off)[0]
-def eq(what, got, want):
-    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
-eq("magic", d[:4], b"\x7fELF")
-eq("class/data/version/osabi", list(d[4:8]), [2, 1, 1, 0])
-eq("type", u16(16), 2)
-eq("machine", u16(18), 243)
-eq("version", u32(20), 1)
-eq("entry", u64(24), 0x400400)
-eq("phoff", u64(32), 64)
-eq("shoff", u64(40), 0)
-eq("flags", u32(48), 0)
-eq("ehsize/phentsize/phnum", (u16(52), u16(54), u16(56)),
-   (64, 56, 3))
-eq("shentsize/shnum/shstrndx", (u16(58), u16(60), u16(62)),
-   (0, 0, 0))
-ph = []
-for i in range(3):
-    o = 64 + 56 * i
-    ph.append(dict(type=u32(o), flags=u32(o + 4),
-                   offset=u64(o + 8), vaddr=u64(o + 16),
-                   paddr=u64(o + 24), filesz=u64(o + 32),
-                   memsz=u64(o + 40), align=u64(o + 48)))
-eq("phdr types", [p["type"] for p in ph],
-   [1, 1, 0x6474E551])
-text, data_seg, stack = ph
-eq("text flags", text["flags"], 5)
-eq("data flags", data_seg["flags"], 6)
-eq("stack flags", stack["flags"], 6)
-eq("text offset/vaddr", (text["offset"], text["vaddr"]),
-   (0, 0x400000))
-for p in (text, data_seg):
-    eq("paddr==vaddr", p["paddr"], p["vaddr"])
-    eq("align", p["align"], 0x10000)
-    if p["vaddr"] % p["align"] != p["offset"] % p["align"]:
-        fail("segment vaddr/offset not congruent")
-    if p["offset"] + p["filesz"] > len(d):
-        fail("segment past end of file")
-    if p["filesz"] > p["memsz"]:
-        fail("filesz exceeds memsz")
-eq("data offset", data_seg["offset"], 0x10000)
-eq("data vaddr", data_seg["vaddr"], 0x410000)
-eq("file ends at data", len(d),
-   data_seg["offset"] + data_seg["filesz"])
-eq("arena tail", data_seg["memsz"] - data_seg["filesz"],
-   16777216)
-# Program strings and trap messages live in the RW
-# segment; the greeting must not be in the RX segment.
-data_bytes = d[data_seg["offset"]:
-               data_seg["offset"] + data_seg["filesz"]]
-text_bytes = d[0x400:text["filesz"]]
-for s in [b"hello, riscv", b"division by zero",
-          b"shift count out of range"]:
-    if s not in data_bytes:
-        fail(f"{s!r} not in data segment")
-if b"hello, riscv" in text_bytes:
-    fail("greeting leaked into text segment")
-words = [struct.unpack_from("<I", text_bytes, 4*i)[0]
-         for i in range(len(text_bytes) // 4)]
-if 0x00000073 not in words:
-    fail("no ecall in text segment")
-if 0xD4000001 in words:
-    fail("arm64 svc leaked into riscv image")
-jals = [w for w in words if w & 0x7F == 0x6F]
-if len(jals) < 5:
-    fail(f"too few jal instructions: {len(jals)}")
-auipcs = [w for w in words if w & 0x7F == 0x17]
-if len(auipcs) < 3:
-    fail(f"too few auipc instructions: {len(auipcs)}")
-PYEOF6
-else
-    echo "SKIP riscv structural (python3 not found)"
-fi
+$TO "$T/ache-structcheck" riscv "$T/ache-riscv-fib" || { echo "FAIL riscv structure"; exit 1; }
 LLVM_OBJDUMP=""
 if command -v llvm-objdump > /dev/null 2>&1; then
     LLVM_OBJDUMP=llvm-objdump
@@ -16106,7 +14989,7 @@ echo "PASS linux-riscv64 target driver"
 # (parser, the x86-64 encoder shared with the Windows
 # driver in pe.ache, the ELF writer in bsdelf.ache,
 # subset lowering) and seed-compiled. Validation is
-# structural (python3 ELF parse, llvm-objdump
+# structural (structcheck ELF parse, llvm-objdump
 # disassembly when available, determinism, CLI parity,
 # clean subset rejection) plus real execution when
 # the host itself is FreeBSD amd64; on any other host
@@ -16225,99 +15108,7 @@ for src in \
     grep -q "^freebsd subset: " "$T/ache-cli.err" || { echo "FAIL freebsd reject [$src] message"; cat "$T/ache-cli.err"; exit 1; }
     [ "$(cat "$T/ache-freebsd-keep")" = "sentinel" ] || { echo "FAIL freebsd reject [$src] clobbered output"; exit 1; }
 done
-if command -v python3 > /dev/null 2>&1; then
-$TO python3 - "$T/ache-freebsd-fib" <<'PYEOF7' || { echo "FAIL freebsd structure"; exit 1; }
-import struct, sys
-d = open(sys.argv[1], "rb").read()
-def fail(m):
-    print("freebsd:", m, file=sys.stderr); sys.exit(1)
-def u16(off): return struct.unpack_from("<H", d, off)[0]
-def u32(off): return struct.unpack_from("<I", d, off)[0]
-def u64(off): return struct.unpack_from("<Q", d, off)[0]
-def eq(what, got, want):
-    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
-eq("magic", d[:4], b"\x7fELF")
-eq("class/data/version/osabi", list(d[4:8]), [2, 1, 1, 9])
-eq("abiversion/padding", list(d[8:16]), [0] * 8)
-eq("type", u16(16), 2)
-eq("machine", u16(18), 62)
-eq("version", u32(20), 1)
-eq("entry", u64(24), 0x401000)
-eq("phoff", u64(32), 64)
-eq("shoff", u64(40), 0)
-eq("flags", u32(48), 0)
-eq("ehsize/phentsize/phnum", (u16(52), u16(54), u16(56)),
-   (64, 56, 4))
-eq("shentsize/shnum/shstrndx", (u16(58), u16(60), u16(62)),
-   (0, 0, 0))
-ph = []
-for i in range(4):
-    o = 64 + 56 * i
-    ph.append(dict(type=u32(o), flags=u32(o + 4),
-                   offset=u64(o + 8), vaddr=u64(o + 16),
-                   paddr=u64(o + 24), filesz=u64(o + 32),
-                   memsz=u64(o + 40), align=u64(o + 48)))
-eq("phdr types", [p["type"] for p in ph],
-   [1, 1, 4, 0x6474E551])
-text, data_seg, note, stack = ph
-eq("text flags", text["flags"], 5)
-eq("data flags", data_seg["flags"], 6)
-eq("note flags", note["flags"], 4)
-eq("stack flags", stack["flags"], 6)
-eq("text offset/vaddr", (text["offset"], text["vaddr"]),
-   (0, 0x400000))
-for p in (text, data_seg):
-    eq("paddr==vaddr", p["paddr"], p["vaddr"])
-    eq("align", p["align"], 0x1000)
-    if p["vaddr"] % p["align"] != p["offset"] % p["align"]:
-        fail("segment vaddr/offset not congruent")
-    if p["offset"] + p["filesz"] > len(d):
-        fail("segment past end of file")
-    if p["filesz"] > p["memsz"]:
-        fail("filesz exceeds memsz")
-eq("data offset", data_seg["offset"], 0x3000)
-eq("data vaddr", data_seg["vaddr"], 0x403000)
-eq("file ends at data", len(d),
-   data_seg["offset"] + data_seg["filesz"])
-eq("arena tail", data_seg["memsz"] - data_seg["filesz"],
-   16777216)
-# The ABI note brands the binary for FreeBSD: namesz 8,
-# descsz 4, type 1, name "FreeBSD", low version word.
-eq("note offset/align", (note["offset"], note["align"]),
-   (288, 4))
-eq("note filesz", note["filesz"], 24)
-no = note["offset"]
-eq("note namesz/descsz/type",
-   (u32(no), u32(no + 4), u32(no + 8)), (8, 4, 1))
-eq("note name", d[no + 12:no + 20], b"FreeBSD\x00")
-eq("note version", u32(no + 20), 1300000)
-# Program strings and trap messages live in the RW
-# segment; the greeting must not be in the RX segment.
-data_bytes = d[data_seg["offset"]:
-               data_seg["offset"] + data_seg["filesz"]]
-text_bytes = d[0x1000:text["filesz"]]
-for s in [b"hello, freebsd", b"division by zero",
-          b"shift count out of range"]:
-    if s not in data_bytes:
-        fail(f"{s!r} not in data segment")
-if b"hello, freebsd" in text_bytes:
-    fail("greeting leaked into text segment")
-# FreeBSD syscall numbers are loaded as mov eax, imm32:
-# write is 4 and exit is 1, never the Linux 1 and 60
-# pairing at a syscall site.
-if b"\xb8\x04\x00\x00\x00\xf8\x0f\x05" not in text_bytes:
-    fail("no FreeBSD write syscall in text segment")
-if b"\xb8\x01\x00\x00\x00\x0f\x05" not in text_bytes:
-    fail("no FreeBSD exit syscall in text segment")
-if b"\xb8\x3c\x00\x00\x00\x0f\x05" in text_bytes:
-    fail("Linux exit_group leaked into freebsd image")
-calls = text_bytes.count(b"\xe8")
-if calls < 5:
-    fail(f"too few call instructions: {calls}")
-PYEOF7
-else
-    echo "SKIP freebsd structural (python3 not found)"
-fi
+$TO "$T/ache-structcheck" freebsd "$T/ache-freebsd-fib" || { echo "FAIL freebsd structure"; exit 1; }
 LLVM_OBJDUMP=""
 if command -v llvm-objdump > /dev/null 2>&1; then
     LLVM_OBJDUMP=llvm-objdump
@@ -16387,7 +15178,7 @@ echo "PASS freebsd-x86_64 target driver"
 # linux arm64 driver (parser, the shared AArch64 encoder
 # from macho.ache, the ELF writer in androidelf.ache,
 # subset lowering) and seed-compiled. Validation is
-# structural (python3 ELF parse, llvm-objdump
+# structural (structcheck ELF parse, llvm-objdump
 # disassembly when available, determinism, CLI parity,
 # clean subset rejection); no Android device or
 # emulator runs the product here, and qemu-aarch64
@@ -16539,138 +15330,7 @@ for spec in \
         [ $rc -eq 1 ] && [ "$(cat "$T/ache-cli.err")" = "$want" ] || { echo "FAIL $target type name diagnostic: $src"; cat "$T/ache-cli.err"; exit 1; }
     done
 done
-if command -v python3 > /dev/null 2>&1; then
-$TO python3 - "$T/ache-android-fib" <<'PYEOF8' || { echo "FAIL android structure"; exit 1; }
-import struct, sys
-d = open(sys.argv[1], "rb").read()
-def fail(m):
-    print("android:", m, file=sys.stderr); sys.exit(1)
-def u16(off): return struct.unpack_from("<H", d, off)[0]
-def u32(off): return struct.unpack_from("<I", d, off)[0]
-def u64(off): return struct.unpack_from("<Q", d, off)[0]
-def eq(what, got, want):
-    if got != want: fail(f"{what}: got {got!r}, want {want!r}")
-eq("magic", d[:4], b"\x7fELF")
-eq("class/data/version/osabi", list(d[4:8]), [2, 1, 1, 0])
-eq("type", u16(16), 3)
-eq("machine", u16(18), 183)
-eq("version", u32(20), 1)
-eq("entry", u64(24), 0x400)
-eq("phoff", u64(32), 64)
-eq("shoff", u64(40), 0)
-eq("flags", u32(48), 0)
-eq("ehsize/phentsize/phnum", (u16(52), u16(54), u16(56)),
-   (64, 56, 7))
-eq("shentsize/shnum/shstrndx", (u16(58), u16(60), u16(62)),
-   (0, 0, 0))
-ph = []
-for i in range(7):
-    o = 64 + 56 * i
-    ph.append(dict(type=u32(o), flags=u32(o + 4),
-                   offset=u64(o + 8), vaddr=u64(o + 16),
-                   paddr=u64(o + 24), filesz=u64(o + 32),
-                   memsz=u64(o + 40), align=u64(o + 48)))
-eq("phdr types", [p["type"] for p in ph],
-   [6, 3, 1, 1, 2, 4, 0x6474E551])
-phdr, interp, text, data_seg, dynamic, note, stack = ph
-eq("phdr offset/vaddr/filesz",
-   (phdr["offset"], phdr["vaddr"], phdr["filesz"]),
-   (64, 64, 392))
-eq("interp offset/filesz", (interp["offset"],
-   interp["filesz"]), (0x1C8, 21))
-eq("interp string", d[0x1C8:0x1C8 + 21],
-   b"/system/bin/linker64\x00")
-eq("text flags", text["flags"], 5)
-eq("data flags", data_seg["flags"], 6)
-eq("dynamic flags", dynamic["flags"], 6)
-eq("stack flags", stack["flags"], 6)
-eq("text offset/vaddr", (text["offset"], text["vaddr"]),
-   (0, 0))
-for p in (text, data_seg):
-    eq("paddr==vaddr", p["paddr"], p["vaddr"])
-    eq("align", p["align"], 0x10000)
-    if p["vaddr"] % p["align"] != p["offset"] % p["align"]:
-        fail("segment vaddr/offset not congruent")
-    if p["offset"] + p["filesz"] > len(d):
-        fail("segment past end of file")
-    if p["filesz"] > p["memsz"]:
-        fail("filesz exceeds memsz")
-eq("data offset", data_seg["offset"], 0x10000)
-eq("data vaddr", data_seg["vaddr"], 0x10000)
-eq("file ends at data", len(d),
-   data_seg["offset"] + data_seg["filesz"])
-eq("arena tail", data_seg["memsz"] - data_seg["filesz"],
-   16777216)
-eq("dynamic offset/filesz", (dynamic["offset"],
-   dynamic["filesz"]), (0x10000, 144))
-eq("note offset/filesz", (note["offset"],
-   note["filesz"]), (0x1E0, 24))
-eq("note header", (u32(0x1E0), u32(0x1E4), u32(0x1E8)),
-   (8, 4, 1))
-eq("note name", d[0x1EC:0x1EC + 8], b"Android\x00")
-eq("note api level", u32(0x1F4), 21)
-eq("hash table", [u32(0x1F8 + 4 * i) for i in range(4)],
-   [1, 1, 0, 0])
-eq("gnu hash header",
-   [u32(0x208 + 4 * i) for i in range(4)], [1, 1, 1, 6])
-eq("gnu hash bloom/bucket",
-   (u64(0x218), u32(0x220)), (0, 0))
-eq("dynsym null entry", d[0x228:0x240], bytes(24))
-eq("dynstr", d[0x240], 0)
-dyn = []
-for i in range(9):
-    o = dynamic["offset"] + 16 * i
-    dyn.append((u64(o), u64(o + 8)))
-eq("dynamic entries", dyn,
-   [(0x6FFFFFFB, 0x08000000), (21, 0), (6, 0x228),
-    (11, 24), (5, 0x240), (10, 1),
-    (0x6FFFFEF5, 0x208), (4, 0x1F8), (0, 0)])
-for tag, _ in dyn:
-    if tag in (1, 7, 8, 9, 22, 23, 0x6FFFFFFA):
-        fail(f"dynamic tag {tag:#x} must be absent")
-# Program strings and trap messages live in the RW
-# segment after the dynamic table; the greeting must
-# not be in the RX segment.
-data_bytes = d[data_seg["offset"] + 144:
-               data_seg["offset"] + data_seg["filesz"]]
-text_bytes = d[0x400:text["filesz"]]
-for s in [b"hello, android", b"division by zero",
-          b"shift count out of range"]:
-    if s not in data_bytes:
-        fail(f"{s!r} not in data segment")
-if b"hello, android" in text_bytes:
-    fail("greeting leaked into text segment")
-words = [struct.unpack_from("<I", text_bytes, 4*i)[0]
-         for i in range(len(text_bytes) // 4)]
-if 0xD4000001 not in words:
-    fail("no svc #0 in text segment")
-if 0xD4001001 in words:
-    fail("BSD svc #0x80 leaked into android image")
-# Entry stub captures envp from the entry stack
-# (argc at sp, envp at sp + 8 * (argc + 2)) for
-# proc_run, then ignores SIGPIPE (13) and SIGXFSZ
-# (25) via rt_sigaction (134) before anything runs,
-# as the seed does: exact prefix, so the sequence is
-# reachable and ordered, not dead code with wrong
-# immediates. The second rt_sigaction immediate is
-# proc_run's sig_dfl helper. Kernel acceptance is
-# only proven under qemu/hardware.
-eq("entry envp capture prefix", words[:7],
-   [0xF94003E0, 0x91000800, 0xD37DF000, 0x8B2063E0,
-    0x90000091, 0x91026231, 0xF9000220])
-eq("entry sigaction prefix", words[7:22],
-   [0xD10083FF, 0xD2800020, 0xF90003E0, 0xF90007FF,
-    0xF9000BFF, 0xF9000FFF, 0xD28001A0, 0x910003E1,
-    0xD2800002, 0xD2800103, 0xD28010C8, 0xD4000001,
-    0xD2800320, 0xD4000001, 0x910083FF])
-eq("rt_sigaction count", words.count(0xD28010C8), 2)
-bls = [w for w in words if w & 0xFC000000 == 0x94000000]
-if len(bls) < 5:
-    fail(f"too few bl instructions: {len(bls)}")
-PYEOF8
-else
-    echo "SKIP android structural (python3 not found)"
-fi
+$TO "$T/ache-structcheck" android "$T/ache-android-fib" || { echo "FAIL android structure"; exit 1; }
 LLVM_OBJDUMP=""
 if command -v llvm-objdump > /dev/null 2>&1; then
     LLVM_OBJDUMP=llvm-objdump

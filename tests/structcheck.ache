@@ -1,0 +1,2077 @@
+// Structural checks for the cross-target binaries, written
+// in Ache: parse the PE, Mach-O, ELF and wasm images the
+// target drivers emit and assert the exact header fields,
+// sections or segments, imports, strings, entry code and
+// (for Mach-O) ad-hoc signature hashes that tests/run.sh
+// used to assert with python3 heredocs. The images cannot
+// run on the test host, so this parse is the validation;
+// loader acceptance is not proven here.
+//
+// Usage: structcheck MODE PATH [PATH ...]
+//   pe PATH                 compiler/native/pe.ache demo
+//   win PATH                windows-x86_64 fib fixture
+//   win-big A B C           large-frame fixtures (512/514/1536)
+//   win-proc PATH           windows proc_run fixture
+//   win-args A B            windows arg and arg+proc fixtures
+//   win-envfile PATH        windows env/file fixture
+//   macho PATH              compiler/native/macho.ache demo
+//   mac PATH                macos-arm64 fib fixture
+//   linux PATH              linux-arm64 fib fixture
+//   wasm PATH               wasm32-wasi fib fixture
+//   riscv PATH              linux-riscv64 fib fixture
+//   freebsd PATH            freebsd-x86_64 fib fixture
+//   android PATH            android-arm64 fib fixture
+// The first mismatch prints "<mode>: <what>" to stderr and
+// exits 1. Usage errors exit 2. Success prints nothing.
+
+let mut d = [0]
+let mut label = "structcheck"
+
+fn fail(msg: string) {
+    eprint(label + ": " + msg)
+    exit(1)
+}
+
+fn load(path: string) {
+    if !is_file(path) {
+        fail("cannot read " + path)
+    }
+    d = read_bytes(path)
+}
+
+fn need(off: int, n: int, what: string) {
+    if off < 0 || n < 0 || off + n > len(d) {
+        fail(what + " out of bounds")
+    }
+}
+
+fn u16(off: int) -> int {
+    need(off, 2, "u16")
+    return d[off] | d[off + 1] << 8
+}
+
+fn u32(off: int) -> int {
+    need(off, 4, "u32")
+    return d[off] | d[off + 1] << 8 | d[off + 2] << 16 |
+        d[off + 3] << 24
+}
+
+fn u64(off: int) -> int {
+    need(off, 8, "u64")
+    let mut v = 0
+    let mut i = 7
+    while i >= 0 {
+        v = v << 8 | d[off + i]
+        i -= 1
+    }
+    return v
+}
+
+fn be32(off: int) -> int {
+    need(off, 4, "be32")
+    return d[off] << 24 | d[off + 1] << 16 | d[off + 2] << 8 |
+        d[off + 3]
+}
+
+fn be64(off: int) -> int {
+    need(off, 8, "be64")
+    let mut v = 0
+    let mut i = 0
+    while i < 8 {
+        v = v << 8 | d[off + i]
+        i += 1
+    }
+    return v
+}
+
+fn eq(what: string, got: int, want: int) {
+    if got != want {
+        fail(what + ": got " + str(got) + ", want " + str(want))
+    }
+}
+
+fn eqs(what: string, got: string, want: string) {
+    if got != want {
+        fail(what + ": got " + got + ", want " + want)
+    }
+}
+
+fn eq_ints(what: string, got: [int], want: [int]) {
+    if len(got) != len(want) {
+        fail(what + ": got " + str(len(got)) + " entries, want " +
+            str(len(want)))
+    }
+    let mut i = 0
+    while i < len(got) {
+        if got[i] != want[i] {
+            fail(what + " [" + str(i) + "]: got " + str(got[i]) +
+                ", want " + str(want[i]))
+        }
+        i += 1
+    }
+}
+
+fn eq_names(what: string, got: [string], want: [string]) {
+    if len(got) != len(want) {
+        fail(what + ": got " + join(got, ",") + ", want " +
+            join(want, ","))
+    }
+    let mut i = 0
+    while i < len(got) {
+        if got[i] != want[i] {
+            fail(what + " [" + str(i) + "]: got " + got[i] +
+                ", want " + want[i])
+        }
+        i += 1
+    }
+}
+
+// The bytes at [off, off + len(want)) equal want exactly.
+fn eq_bytes(what: string, off: int, want: [int]) {
+    need(off, len(want), what)
+    let mut i = 0
+    while i < len(want) {
+        if d[off + i] != want[i] {
+            fail(what + ": byte " + str(i) + " got " +
+                str(d[off + i]) + ", want " + str(want[i]))
+        }
+        i += 1
+    }
+}
+
+fn eq_str_bytes(what: string, off: int, want: string) {
+    eq_bytes(what, off, to_bytes(want))
+}
+
+// The range [off, off + n) is all zero bytes.
+fn eq_zero(what: string, off: int, n: int) {
+    need(off, n, what)
+    let mut i = 0
+    while i < n {
+        if d[off + i] != 0 {
+            fail(what + ": byte " + str(i) + " is " +
+                str(d[off + i]) + ", want 0")
+        }
+        i += 1
+    }
+}
+
+// First index of needle inside [lo, hi), or -1.
+fn find_bytes(lo: int, hi: int, needle: [int]) -> int {
+    let mut end = hi
+    if end > len(d) {
+        end = len(d)
+    }
+    let mut i = lo
+    while i + len(needle) <= end {
+        let mut ok = true
+        let mut j = 0
+        while j < len(needle) {
+            if d[i + j] != needle[j] {
+                ok = false
+                break
+            }
+            j += 1
+        }
+        if ok {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+fn contains_bytes(lo: int, hi: int, needle: [int]) -> bool {
+    return find_bytes(lo, hi, needle) >= 0
+}
+
+fn contains_str(lo: int, hi: int, needle: string) -> bool {
+    return contains_bytes(lo, hi, to_bytes(needle))
+}
+
+fn need_str(lo: int, hi: int, needle: string, where: string) {
+    if !contains_str(lo, hi, needle) {
+        fail(needle + " not in " + where)
+    }
+}
+
+// A NUL-terminated ASCII string at off, at most 256 bytes
+// to the terminator, as the python cstr() helpers read it.
+fn cstr_at(off: int, what: string) -> string {
+    need(off, 1, what)
+    let mut out = ""
+    let mut i = 0
+    while i < 256 {
+        if off + i >= len(d) {
+            fail(what + " not NUL-terminated")
+        }
+        let b = d[off + i]
+        if b == 0 {
+            return out
+        }
+        if b >= 128 {
+            fail(what + " is not ASCII")
+        }
+        out += chr(b)
+        i += 1
+    }
+    fail(what + " not NUL-terminated")
+    return out
+}
+
+// A fixed-width name field: bytes up to the first NUL.
+fn name_field(off: int, width: int, what: string) -> string {
+    need(off, width, what)
+    let mut out = ""
+    let mut i = 0
+    while i < width {
+        let b = d[off + i]
+        if b == 0 {
+            return out
+        }
+        if b >= 128 {
+            fail(what + " is not ASCII")
+        }
+        out += chr(b)
+        i += 1
+    }
+    return out
+}
+
+fn align_up(v: int, a: int) -> int {
+    return (v + a - 1) / a * a
+}
+
+// SHA-256 of d[lo:hi), with the range [zero_lo, zero_hi)
+// read as zeros when zero_lo >= 0 (the Mach-O UUID is the
+// hash of the image with its own UUID field zeroed).
+// Returns the 32 digest bytes.
+fn sha256_range(lo: int, hi: int, zero_lo: int,
+        zero_hi: int) -> [int] {
+    let k = [
+        0x428A2F98, 0x71374491, 0xB5C0FBCF, 0xE9B5DBA5,
+        0x3956C25B, 0x59F111F1, 0x923F82A4, 0xAB1C5ED5,
+        0xD807AA98, 0x12835B01, 0x243185BE, 0x550C7DC3,
+        0x72BE5D74, 0x80DEB1FE, 0x9BDC06A7, 0xC19BF174,
+        0xE49B69C1, 0xEFBE4786, 0x0FC19DC6, 0x240CA1CC,
+        0x2DE92C6F, 0x4A7484AA, 0x5CB0A9DC, 0x76F988DA,
+        0x983E5152, 0xA831C66D, 0xB00327C8, 0xBF597FC7,
+        0xC6E00BF3, 0xD5A79147, 0x06CA6351, 0x14292967,
+        0x27B70A85, 0x2E1B2138, 0x4D2C6DFC, 0x53380D13,
+        0x650A7354, 0x766A0ABB, 0x81C2C92E, 0x92722C85,
+        0xA2BFE8A1, 0xA81A664B, 0xC24B8B70, 0xC76C51A3,
+        0xD192E819, 0xD6990624, 0xF40E3585, 0x106AA070,
+        0x19A4C116, 0x1E376C08, 0x2748774C, 0x34B0BCB5,
+        0x391C0CB3, 0x4ED8AA4A, 0x5B9CCA4F, 0x682E6FF3,
+        0x748F82EE, 0x78A5636F, 0x84C87814, 0x8CC70208,
+        0x90BEFFFA, 0xA4506CEB, 0xBEF9A3F7, 0xC67178F2]
+    let mut h = [
+        0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+        0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
+    let msg_len = hi - lo
+    let padded = align_up(msg_len + 9, 64)
+    let mut chunk = 0
+    while chunk < padded {
+        let mut w = [0, 0, 0, 0, 0, 0, 0, 0,
+                     0, 0, 0, 0, 0, 0, 0, 0,
+                     0, 0, 0, 0, 0, 0, 0, 0,
+                     0, 0, 0, 0, 0, 0, 0, 0,
+                     0, 0, 0, 0, 0, 0, 0, 0,
+                     0, 0, 0, 0, 0, 0, 0, 0,
+                     0, 0, 0, 0, 0, 0, 0, 0,
+                     0, 0, 0, 0, 0, 0, 0, 0]
+        let mut t = 0
+        while t < 16 {
+            let mut word = 0
+            let mut j = 0
+            while j < 4 {
+                let at = chunk + 4 * t + j
+                let mut b = 0
+                if at < msg_len {
+                    b = d[lo + at]
+                    if zero_lo >= 0 && lo + at >= zero_lo &&
+                            lo + at < zero_hi {
+                        b = 0
+                    }
+                } else if at == msg_len {
+                    b = 0x80
+                } else if at >= padded - 8 {
+                    let shift = (padded - 1 - at) * 8
+                    b = msg_len * 8 >> shift & 255
+                }
+                word = word << 8 | b
+                j += 1
+            }
+            w[t] = word
+            t += 1
+        }
+        t = 16
+        while t < 64 {
+            let x = w[t - 15]
+            let y = w[t - 2]
+            let s0 = (x >> 7 | x << 25) ^ (x >> 18 | x << 14) ^
+                x >> 3
+            let s1 = (y >> 17 | y << 15) ^ (y >> 19 | y << 13) ^
+                y >> 10
+            w[t] = w[t - 16] + s0 + w[t - 7] + s1 & 0xFFFFFFFF
+            t += 1
+        }
+        let mut a = h[0]
+        let mut b = h[1]
+        let mut c = h[2]
+        let mut e = h[3]
+        let mut f = h[4]
+        let mut g = h[5]
+        let mut hh = h[6]
+        let mut ii = h[7]
+        t = 0
+        while t < 64 {
+            let big1 = (f >> 6 | f << 26) ^ (f >> 11 | f << 21) ^
+                (f >> 25 | f << 7)
+            let ch = f & g ^ ~f & hh
+            let temp1 = ii + big1 + ch + k[t] + w[t] & 0xFFFFFFFF
+            let big0 = (a >> 2 | a << 30) ^ (a >> 13 | a << 19) ^
+                (a >> 22 | a << 10)
+            let maj = a & b ^ a & c ^ b & c
+            let temp2 = big0 + maj & 0xFFFFFFFF
+            ii = hh
+            hh = g
+            g = f
+            f = e + temp1 & 0xFFFFFFFF
+            e = c
+            c = b
+            b = a
+            a = temp1 + temp2 & 0xFFFFFFFF
+            t += 1
+        }
+        h[0] = h[0] + a & 0xFFFFFFFF
+        h[1] = h[1] + b & 0xFFFFFFFF
+        h[2] = h[2] + c & 0xFFFFFFFF
+        h[3] = h[3] + e & 0xFFFFFFFF
+        h[4] = h[4] + f & 0xFFFFFFFF
+        h[5] = h[5] + g & 0xFFFFFFFF
+        h[6] = h[6] + hh & 0xFFFFFFFF
+        h[7] = h[7] + ii & 0xFFFFFFFF
+        chunk += 64
+    }
+    let mut out = [0]
+    out = slice(out, 0, 0)
+    let mut i = 0
+    while i < 8 {
+        push(out, h[i] >> 24 & 255)
+        push(out, h[i] >> 16 & 255)
+        push(out, h[i] >> 8 & 255)
+        push(out, h[i] & 255)
+        i += 1
+    }
+    return out
+}
+
+// The digest of d[lo:hi) equals the 32 bytes at off.
+fn eq_sha256(what: string, off: int, lo: int, hi: int,
+        zero_lo: int, zero_hi: int) {
+    let digest = sha256_range(lo, hi, zero_lo, zero_hi)
+    eq_bytes(what, off, digest)
+}
+
+// ---- PE32+ images (pe, win, win-big, win-proc, win-args,
+// win-envfile) ----
+
+let mut pe_off = 0
+let mut opt_off = 0
+let mut sec_name = split("", ",")
+let mut sec_vsize = [0]
+let mut sec_va = [0]
+let mut sec_raw = [0]
+let mut sec_ptr = [0]
+let mut sec_chars = [0]
+let mut dir_rva = [0]
+let mut dir_size = [0]
+let mut imp_names = split("", ",")
+
+// Read the section table (nsec entries) and the 16 data
+// directories. Header field assertions stay with the
+// caller, as they differ per fixture.
+fn pe_parse(nsec: int) {
+    pe_off = u32(0x3C)
+    opt_off = pe_off + 24
+    sec_name = split("", ",")
+    sec_vsize = slice(sec_vsize, 0, 0)
+    sec_va = slice(sec_va, 0, 0)
+    sec_raw = slice(sec_raw, 0, 0)
+    sec_ptr = slice(sec_ptr, 0, 0)
+    sec_chars = slice(sec_chars, 0, 0)
+    let mut i = 0
+    while i < nsec {
+        let s = opt_off + 240 + 40 * i
+        need(s, 40, "section header")
+        push(sec_name, name_field(s, 8, "section name"))
+        push(sec_vsize, u32(s + 8))
+        push(sec_va, u32(s + 12))
+        push(sec_raw, u32(s + 16))
+        push(sec_ptr, u32(s + 20))
+        push(sec_chars, u32(s + 36))
+        i += 1
+    }
+    dir_rva = slice(dir_rva, 0, 0)
+    dir_size = slice(dir_size, 0, 0)
+    i = 0
+    while i < 16 {
+        push(dir_rva, u32(opt_off + 112 + 8 * i))
+        push(dir_size, u32(opt_off + 116 + 8 * i))
+        i += 1
+    }
+}
+
+fn pe_rva_off(rva: int) -> int {
+    let mut i = 0
+    while i < len(sec_va) {
+        let mut span = sec_vsize[i]
+        if sec_raw[i] > span {
+            span = sec_raw[i]
+        }
+        if rva >= sec_va[i] && rva < sec_va[i] + span {
+            return sec_ptr[i] + rva - sec_va[i]
+        }
+        i += 1
+    }
+    fail("RVA " + str(rva) + " not in any section")
+    return 0
+}
+
+fn pe_cstr(rva: int) -> string {
+    return cstr_at(pe_rva_off(rva), "string")
+}
+
+// Walk one import thunk table pair into imp_names: ILT and
+// IAT agree before load, the table terminates within limit
+// entries, and each name is read past its hint. The pe demo
+// also pins hint 0 and rejects ordinal imports.
+fn pe_thunk_names(oft: int, ft: int, limit: int,
+        check_hint: bool, reject_ordinal: bool) {
+    imp_names = split("", ",")
+    let ilt = pe_rva_off(oft)
+    let iat = pe_rva_off(ft)
+    let mut j = 0
+    let mut done = false
+    while j < limit {
+        let v = u64(ilt + 8 * j)
+        let w = u64(iat + 8 * j)
+        eq("ILT/IAT agree before load", w, v)
+        if v == 0 {
+            done = true
+            break
+        }
+        if reject_ordinal && v < 0 {
+            fail("ordinal import not expected")
+        }
+        if check_hint {
+            eq("import hint",
+                u16(pe_rva_off(v & 0x7FFFFFFF)), 0)
+        }
+        push(imp_names, pe_cstr((v & 0x7FFFFFFF) + 2))
+        j += 1
+    }
+    if !done {
+        fail("thunk table not terminated")
+    }
+}
+
+// The single-descriptor import table the win fixtures use:
+// returns the DLL name, names land in imp_names.
+fn pe_imports(limit: int) -> string {
+    let off = pe_rva_off(dir_rva[1])
+    need(off, 20, "import descriptor")
+    let oft = u32(off)
+    let name_rva = u32(off + 12)
+    let ft = u32(off + 16)
+    let dll = pe_cstr(name_rva)
+    pe_thunk_names(oft, ft, limit, false, false)
+    return dll
+}
+
+fn check_pe(path: string) {
+    label = "pe"
+    load(path)
+    eq_str_bytes("MZ magic", 0, "MZ")
+    pe_off = u32(0x3C)
+    eq("e_lfanew", pe_off, 0x80)
+    need(pe_off, 24, "PE headers")
+    eq_bytes("PE signature", pe_off, [0x50, 0x45, 0, 0])
+    let coff = pe_off + 4
+    eq("Machine", u16(coff), 0x8664)
+    let nsec = u16(coff + 2)
+    eq("NumberOfSections", nsec, 2)
+    eq("TimeDateStamp (deterministic)", u32(coff + 4), 0)
+    eq("PointerToSymbolTable", u32(coff + 8), 0)
+    eq("NumberOfSymbols", u32(coff + 12), 0)
+    eq("SizeOfOptionalHeader", u16(coff + 16), 240)
+    eq("Characteristics", u16(coff + 18), 0x0022)
+    pe_parse(nsec)
+    eq("Magic", u16(opt_off), 0x20B)
+    let entry = u32(opt_off + 16)
+    eq("AddressOfEntryPoint", entry, 0x1000)
+    eq("BaseOfCode", u32(opt_off + 20), 0x1000)
+    eq("ImageBase", u64(opt_off + 24), 0x140000000)
+    eq("SectionAlignment", u32(opt_off + 32), 0x1000)
+    eq("FileAlignment", u32(opt_off + 36), 0x200)
+    eq("SizeOfImage", u32(opt_off + 56), 0x3000)
+    eq("SizeOfCode", u32(opt_off + 4), 0x200)
+    eq("SizeOfInitializedData", u32(opt_off + 8), 0x200)
+    eq("SizeOfUninitializedData", u32(opt_off + 12), 0)
+    eq("SizeOfHeaders", u32(opt_off + 60), 0x200)
+    eq("CheckSum (zero is valid for an exe)",
+        u32(opt_off + 64), 0)
+    eq("Subsystem", u16(opt_off + 68), 3)
+    eq("DllCharacteristics", u16(opt_off + 70), 0x8160)
+    eq("NumberOfRvaAndSizes", u32(opt_off + 108), 16)
+    let mut i = 0
+    while i < 16 {
+        if i != 1 && i != 5 && i != 12 {
+            eq("data directory " + str(i) + " rva", dir_rva[i], 0)
+            eq("data directory " + str(i) + " size",
+                dir_size[i], 0)
+        }
+        i += 1
+    }
+    eq("import directory size", dir_size[1], 40)
+    eq("reloc directory size", dir_size[5], 10)
+    eq("IAT directory size", dir_size[12], 32)
+    eq_names("section names", sec_name, [".text", ".data"])
+    eq(".text VA", sec_va[0], 0x1000)
+    eq(".text raw size", sec_raw[0], 0x200)
+    eq(".text raw pointer", sec_ptr[0], 0x200)
+    eq(".text characteristics", sec_chars[0], 0x60000020)
+    eq(".data VA", sec_va[1],
+        align_up(sec_va[0] + sec_vsize[0], 0x1000))
+    eq(".data raw size", sec_raw[1],
+        align_up(sec_vsize[1], 0x200))
+    eq(".data raw pointer", sec_ptr[1], sec_ptr[0] + sec_raw[0])
+    eq(".data characteristics", sec_chars[1], 0xC0000040)
+    if entry < sec_va[0] || entry >= sec_va[0] + sec_vsize[0] {
+        fail("entry " + str(entry) + " outside .text")
+    }
+    eq("file size (no overlay)", len(d),
+        sec_ptr[1] + sec_raw[1])
+    // Import descriptors: exactly one DLL, kernel32.dll,
+    // with the three demo imports, then the zero descriptor.
+    let mut off = pe_rva_off(dir_rva[1])
+    let mut seen = 0
+    let mut terminated = false
+    let mut n = 0
+    while n < 64 {
+        need(off, 20, "import descriptor")
+        let oft = u32(off)
+        let stamp = u32(off + 4)
+        let fwd = u32(off + 8)
+        let name_rva = u32(off + 12)
+        let ft = u32(off + 16)
+        off += 20
+        if oft == 0 && stamp == 0 && fwd == 0 &&
+                name_rva == 0 && ft == 0 {
+            terminated = true
+            break
+        }
+        eq("import TimeDateStamp", stamp, 0)
+        eq("import ForwarderChain", fwd, 0)
+        let dll = pe_cstr(name_rva)
+        eq("IAT directory RVA", ft, dir_rva[12])
+        pe_thunk_names(oft, ft, 1024, true, true)
+        eqs("import DLL", dll, "kernel32.dll")
+        eq_names("imports", imp_names,
+            ["GetStdHandle", "WriteFile", "ExitProcess"])
+        seen += 1
+        n += 1
+    }
+    if !terminated {
+        fail("import descriptors not terminated")
+    }
+    eq("import descriptor count", seen, 1)
+    // The message the demo writes sits in .data, and the IAT
+    // directory points into .data too (writable, not
+    // executable).
+    if !contains_bytes(sec_ptr[1], sec_ptr[1] + sec_vsize[1],
+            [0x68, 0x65, 0x6C, 0x6C, 0x6F, 0x0D, 0x0A]) {
+        fail("hello message not in .data")
+    }
+    if dir_rva[12] < sec_va[1] ||
+            dir_rva[12] >= sec_va[1] + sec_vsize[1] {
+        fail("IAT not in .data")
+    }
+}
+
+fn check_win(path: string) {
+    label = "win"
+    load(path)
+    eq_str_bytes("MZ magic", 0, "MZ")
+    pe_off = u32(0x3C)
+    eq_bytes("PE signature", pe_off, [0x50, 0x45, 0, 0])
+    let coff = pe_off + 4
+    eq("Machine", u16(coff), 0x8664)
+    eq("NumberOfSections", u16(coff + 2), 4)
+    pe_parse(4)
+    eq("Magic", u16(opt_off), 0x20B)
+    eq("AddressOfEntryPoint", u32(opt_off + 16), 0x1000)
+    let mut i = 0
+    while i < 16 {
+        if i != 1 && i != 3 && i != 5 && i != 12 {
+            eq("data directory " + str(i) + " rva", dir_rva[i], 0)
+            eq("data directory " + str(i) + " size",
+                dir_size[i], 0)
+        }
+        i += 1
+    }
+    eq_names("section names", sec_name,
+        [".text", ".pdata", ".xdata", ".data"])
+    eq(".text characteristics", sec_chars[0], 0x60000020)
+    eq(".pdata characteristics", sec_chars[1], 0x40000040)
+    eq(".xdata characteristics", sec_chars[2], 0x40000040)
+    eq("SizeOfHeaders", u32(opt_off + 60), 0x400)
+    eq(".text raw pointer", sec_ptr[0], 0x400)
+    eq(".data characteristics", sec_chars[3], 0xC0000040)
+    eq("SizeOfUninitializedData", u32(opt_off + 12), 16777216)
+    let arena_tail = sec_vsize[3] - sec_raw[3]
+    if arena_tail <= 16777216 - 512 || arena_tail > 16777216 {
+        fail(".data zero-fill tail " + str(arena_tail) +
+            " is not the 16 MiB arena")
+    }
+    eq(".pdata VA", sec_va[1],
+        align_up(sec_va[0] + sec_vsize[0], 0x1000))
+    eq(".pdata raw pointer", sec_ptr[1],
+        sec_ptr[0] + sec_raw[0])
+    eq(".xdata VA", sec_va[2],
+        align_up(sec_va[1] + sec_vsize[1], 0x1000))
+    eq(".xdata raw pointer", sec_ptr[2],
+        sec_ptr[1] + sec_raw[1])
+    eq(".data VA", sec_va[3],
+        align_up(sec_va[2] + sec_vsize[2], 0x1000))
+    eq(".data raw pointer", sec_ptr[3],
+        sec_ptr[2] + sec_raw[2])
+    eq("SizeOfInitializedData", u32(opt_off + 8),
+        sec_raw[1] + sec_raw[2] + sec_raw[3])
+    eq("SizeOfImage", u32(opt_off + 56),
+        sec_va[3] + align_up(sec_vsize[3], 0x1000))
+    eq("file size (no overlay)", len(d),
+        sec_ptr[3] + sec_raw[3])
+    eq("import directory size", dir_size[1], 40)
+    eq("reloc directory size", dir_size[5], 10)
+    eq("IAT directory size", dir_size[12], 32)
+    if dir_rva[12] < sec_va[3] ||
+            dir_rva[12] >= sec_va[3] + sec_vsize[3] {
+        fail("IAT not in .data")
+    }
+    let off = pe_rva_off(dir_rva[1])
+    need(off, 20, "import descriptor")
+    let oft = u32(off)
+    let name_rva = u32(off + 12)
+    let ft = u32(off + 16)
+    eqs("DLL name", pe_cstr(name_rva), "kernel32.dll")
+    eq("IAT directory RVA", ft, dir_rva[12])
+    pe_thunk_names(oft, ft, 16, false, false)
+    eq_names("imports", imp_names,
+        ["GetStdHandle", "WriteFile", "ExitProcess"])
+    // Program strings and trap messages live in .data; the
+    // greeting must not be in .text.
+    let data_lo = sec_ptr[3]
+    let data_hi = sec_ptr[3] + sec_vsize[3]
+    let text_lo = sec_ptr[0]
+    let text_hi = sec_ptr[0] + sec_vsize[0]
+    let needles = ["hello, windows", "division by zero",
+        "shift count out of range", "index out of bounds: ",
+        " (len ", "slice out of bounds",
+        "byte index out of bounds", "chr out of range",
+        "repeat: result too large", "key not found: ",
+        "banana", "apple", "one", "three", "changed",
+        "out of memory"]
+    i = 0
+    while i < len(needles) {
+        need_str(data_lo, data_hi, needles[i], ".data")
+        i += 1
+    }
+    if contains_str(text_lo, text_hi, "hello, windows") {
+        fail("greeting leaked into .text")
+    }
+    if contains_str(text_lo, text_hi, "three") {
+        fail("string literal leaked into .text")
+    }
+    // Entry stub: push rbp; mov rbp, rsp; sub rsp, 48, then
+    // GetStdHandle(-11) through the IAT, and an ExitProcess
+    // call through the IAT exists.
+    eq_bytes("entry prolog", text_lo,
+        [0x55, 0x48, 0x89, 0xE5, 0x48, 0x83, 0xEC, 0x30])
+    eq_bytes("entry mov ecx,-11", text_lo + 8,
+        [0xB9, 0xF5, 0xFF, 0xFF, 0xFF])
+    // No frame in this fixture exceeds one page, so the
+    // stack-probe sequence must not appear.
+    if contains_bytes(text_lo, text_hi, [0x4C, 0x8D, 0x9C, 0x24]) {
+        fail("stack probe in small-frame fixture")
+    }
+    // Exception directory: the RUNTIME_FUNCTION table in
+    // .pdata, entries sorted and non-overlapping inside
+    // .text, each pointing at a version-1 UNWIND_INFO blob
+    // in .xdata whose codes decode to known operations in
+    // descending prolog-offset order.
+    eq("exception directory RVA", dir_rva[3], sec_va[1])
+    eq("exception directory covers .pdata", dir_size[3],
+        sec_vsize[1])
+    if dir_size[3] == 0 || dir_size[3] % 12 != 0 {
+        fail("exception directory size " + str(dir_size[3]))
+    }
+    let nentries = dir_size[3] / 12
+    if nentries < 30 {
+        fail("too few unwind entries: " + str(nentries))
+    }
+    let exc_off = pe_rva_off(dir_rva[3])
+    eq("first unwind entry is the entry stub",
+        u32(exc_off), u32(opt_off + 16))
+    let mut prev_end = sec_va[0]
+    let mut first_unwind = 0
+    i = 0
+    while i < nentries {
+        let b = u32(exc_off + 12 * i)
+        let e = u32(exc_off + 12 * i + 4)
+        let u = u32(exc_off + 12 * i + 8)
+        if i == 0 {
+            first_unwind = u
+        }
+        if b < sec_va[0] || b >= e ||
+                e > sec_va[0] + sec_vsize[0] {
+            fail("unwind range " + str(b) + ".." + str(e) +
+                " outside .text")
+        }
+        if b < prev_end {
+            fail("unwind entries overlap or out of order")
+        }
+        prev_end = e
+        if u < sec_va[2] || u >= sec_va[2] + sec_vsize[2] {
+            fail("unwind info " + str(u) + " outside .xdata")
+        }
+        let uo = pe_rva_off(u)
+        need(uo, 4, "unwind info")
+        eq("unwind version/flags", d[uo], 1)
+        let prolog = d[uo + 1]
+        let ncode = d[uo + 2]
+        let frame = d[uo + 3]
+        if prolog == 0 || ncode == 0 {
+            fail("empty unwind prolog or codes")
+        }
+        // No frame register, rbp set from rsp (offset 0),
+        // or rbp set to rsp + 240 (offset 15) are the only
+        // shapes the driver emits.
+        if frame != 0 && frame != 5 && frame != 245 {
+            fail("bad frame register byte " + str(frame))
+        }
+        let mut offs = [0]
+        offs = slice(offs, 0, 0)
+        let mut j = 0
+        while j < ncode {
+            let code = u16(uo + 4 + 2 * j)
+            let op = code >> 8 & 15
+            if op > 3 {
+                fail("unknown unwind op " + str(op))
+            }
+            push(offs, code & 0xFF)
+            j += 1
+            if op == 1 {
+                j += 1 + (code >> 12 & 1)
+            }
+        }
+        let mut m = 1
+        while m < len(offs) {
+            if offs[m] > offs[m - 1] {
+                fail("unwind codes not descending")
+            }
+            m += 1
+        }
+        if len(offs) > 0 && offs[0] > prolog {
+            fail("unwind code past prolog")
+        }
+        i += 1
+    }
+    // The entry stub entry: alloc 48, set frame register,
+    // push rbp; rbp was set from rsp before the alloc, so
+    // the frame offset is 0.
+    let uo = pe_rva_off(first_unwind)
+    eq("entry unwind prolog", d[uo + 1], 8)
+    eq("entry unwind frame byte", d[uo + 3], 5)
+    let mut codes = [0]
+    codes = slice(codes, 0, 0)
+    i = 0
+    while i < d[uo + 2] {
+        push(codes, u16(uo + 4 + 2 * i))
+        i += 1
+    }
+    eq_ints("entry unwind codes", codes, [0x5208, 0x0304, 0x5001])
+    let mut slot = 0
+    while slot < 3 {
+        let want = dir_rva[12] + 8 * slot
+        let mut found = false
+        let mut at = text_lo
+        while at + 7 <= text_hi {
+            if d[at] == 0xFF && d[at + 1] == 0x15 {
+                let disp = u32(at + 2)
+                let mut sdisp = disp
+                if disp >= 0x80000000 {
+                    sdisp = disp - 0x100000000
+                }
+                if sec_va[0] + at - text_lo + 6 + sdisp == want {
+                    found = true
+                }
+            }
+            at += 1
+        }
+        if !found {
+            fail("no call through IAT slot " + str(slot))
+        }
+        slot += 1
+    }
+}
+
+fn le32(v: int) -> [int] {
+    return [v & 255, v >> 8 & 255, v >> 16 & 255,
+        v >> 24 & 255]
+}
+
+fn check_win_big_one(path: string, frame: int,
+        want_probe: bool) {
+    load(path)
+    pe_off = u32(0x3C)
+    pe_parse(u16(pe_off + 6))
+    let text_lo = sec_ptr[0]
+    let text_hi = sec_ptr[0] + sec_vsize[0]
+    // Probe sequence prefix: lea r11, [rsp - frame];
+    // mov rax, rsp; sub rax, 4096; cmp rax, r11; jbe +8;
+    // cmp byte [rax], 0; jmp back; cmp byte [r11], 0.
+    let mut sig = [0x4C, 0x8D, 0x9C, 0x24]
+    let frame_bytes = le32(0 - frame)
+    let mut i = 0
+    while i < 4 {
+        push(sig, frame_bytes[i])
+        i += 1
+    }
+    let sig_tail = [0x48, 0x89, 0xE0,
+        0x48, 0x81, 0xE8, 0x00, 0x10, 0x00, 0x00,
+        0x4C, 0x39, 0xD8, 0x0F, 0x86, 0x08, 0x00,
+        0x00, 0x00, 0x80, 0x38, 0x00,
+        0xE9, 0xE8, 0xFF, 0xFF, 0xFF,
+        0x41, 0x80, 0x3B, 0x00]
+    i = 0
+    while i < len(sig_tail) {
+        push(sig, sig_tail[i])
+        i += 1
+    }
+    let at = find_bytes(text_lo, text_hi, sig)
+    if want_probe && at < 0 {
+        fail(path + ": no probe for frame " + str(frame))
+    }
+    if !want_probe &&
+            contains_bytes(text_lo, text_hi,
+                [0x4C, 0x8D, 0x9C, 0x24]) {
+        fail(path + ": probe for one-page frame")
+    }
+    if want_probe {
+        // push rbp precedes the probe; sub rsp, frame
+        // and lea rbp, [rsp + 240] follow it.
+        if at < 1 || d[at - 1] != 0x55 {
+            fail(path + ": probe not after push rbp")
+        }
+        let mut want = [0x48, 0x81, 0xEC]
+        let frame_le = le32(frame)
+        i = 0
+        while i < 4 {
+            push(want, frame_le[i])
+            i += 1
+        }
+        let want_tail = [0x48, 0x8D, 0xAC, 0x24]
+        i = 0
+        while i < len(want_tail) {
+            push(want, want_tail[i])
+            i += 1
+        }
+        let tail_le = le32(240)
+        i = 0
+        while i < 4 {
+            push(want, tail_le[i])
+            i += 1
+        }
+        need(at + 39, 15, "prolog tail")
+        let mut j = 0
+        while j < 15 {
+            if d[at + 39 + j] != want[j] {
+                fail(path + ": prolog tail mismatch")
+            }
+            j += 1
+        }
+    }
+    // The big function's unwind entry is the one with
+    // the longest prolog; check its allocation code and
+    // frame byte against the frame size.
+    let exc_off = pe_rva_off(dir_rva[3])
+    let mut best_prolog = -1
+    let mut best_uo = 0
+    i = 0
+    while i < dir_size[3] / 12 {
+        let u = u32(exc_off + 12 * i + 8)
+        let uo = pe_rva_off(u)
+        need(uo, 4, "unwind info")
+        if d[uo + 1] > best_prolog {
+            best_prolog = d[uo + 1]
+            best_uo = uo
+        }
+        i += 1
+    }
+    if best_prolog < 0 {
+        fail(path + ": no unwind entries")
+    }
+    let mut codes = [0]
+    codes = slice(codes, 0, 0)
+    i = 0
+    while i < d[best_uo + 2] {
+        push(codes, u16(best_uo + 4 + 2 * i))
+        i += 1
+    }
+    if frame > 240 {
+        eq(path + ": frame byte", d[best_uo + 3], 245)
+        // Codes in descending prolog offset order:
+        // UWOP_SET_FPREG at prolog end (the lea runs
+        // last), UWOP_ALLOC_LARGE info 0 with size / 8
+        // in the next slot, UWOP_PUSH_NONVOL rbp at
+        // offset 1.
+        eq_ints(path + ": codes", codes,
+            [best_prolog | 3 << 8, best_prolog - 8 | 1 << 8,
+             frame / 8, 0x5001])
+    }
+    if want_probe {
+        eq(path + ": prolog", best_prolog, 55)
+    }
+}
+
+fn check_win_big(a: string, b: string, c: string) {
+    label = "win large frame"
+    check_win_big_one(a, 4096, false)
+    check_win_big_one(b, 4112, true)
+    check_win_big_one(c, 12288, true)
+}
+
+fn check_win_proc(path: string) {
+    label = "win proc"
+    load(path)
+    pe_parse(4)
+    eq("IAT directory size", dir_size[12], 144)
+    eqs("DLL name", pe_imports(32), "kernel32.dll")
+    eq_names("imports", imp_names,
+        ["GetStdHandle", "WriteFile", "ExitProcess",
+         "CreateProcessA", "CreateFileA", "CloseHandle",
+         "GetLastError", "GetEnvironmentStringsA",
+         "FreeEnvironmentStringsA", "WaitForSingleObject",
+         "GetExitCodeProcess", "TerminateProcess",
+         "SetHandleInformation", "CreateJobObjectA",
+         "AssignProcessToJobObject", "TerminateJobObject",
+         "ResumeThread"])
+    let needles = ["PATH", "NUL", "/dev/null", "cmd.exe"]
+    let mut i = 0
+    while i < len(needles) {
+        need_str(0, len(d), needles[i], "image")
+        i += 1
+    }
+}
+
+fn check_win_args(a: string, b: string) {
+    label = "win arg"
+    load(a)
+    pe_parse(4)
+    eqs("DLL name", pe_imports(32), "kernel32.dll")
+    eq_names("arg imports", imp_names,
+        ["GetStdHandle", "WriteFile", "ExitProcess",
+         "GetCommandLineA"])
+    eq("arg IAT size", dir_size[12], 40)
+    if !contains_str(0, len(d), "arg index out of bounds\n") {
+        fail("arg trap message not in image")
+    }
+    load(b)
+    pe_parse(4)
+    eqs("DLL name", pe_imports(32), "kernel32.dll")
+    eq_names("arg+proc imports", imp_names,
+        ["GetStdHandle", "WriteFile", "ExitProcess",
+         "CreateProcessA", "CreateFileA", "CloseHandle",
+         "GetLastError", "GetEnvironmentStringsA",
+         "FreeEnvironmentStringsA", "WaitForSingleObject",
+         "GetExitCodeProcess", "TerminateProcess",
+         "SetHandleInformation", "CreateJobObjectA",
+         "AssignProcessToJobObject", "TerminateJobObject",
+         "ResumeThread", "GetCommandLineA"])
+    eq("arg+proc IAT size", dir_size[12], 152)
+}
+
+fn check_win_envfile(path: string) {
+    label = "win env/file"
+    load(path)
+    pe_parse(4)
+    pe_imports(32)
+    eq_names("env/file imports", imp_names,
+        ["GetStdHandle", "WriteFile", "ExitProcess",
+         "GetEnvironmentVariableA",
+         "SetEnvironmentVariableA", "GetLastError",
+         "CreateFileA", "ReadFile", "CloseHandle",
+         "GetFileAttributesA", "GetFileSizeEx",
+         "SetFilePointerEx"])
+    let needles = ["cannot read ", "error: NUL byte in "]
+    let mut i = 0
+    while i < len(needles) {
+        need_str(0, len(d), needles[i], "image")
+        i += 1
+    }
+}
+
+// ---- Mach-O arm64 images (macho, mac) ----
+
+let mut cmd_id = [0]
+let mut cmd_off = [0]
+let mut cmd_size = [0]
+let mut seg_name = split("", ",")
+let mut seg_vmaddr = [0]
+let mut seg_vmsize = [0]
+let mut seg_fileoff = [0]
+let mut seg_filesize = [0]
+let mut seg_maxprot = [0]
+let mut seg_initprot = [0]
+let mut seg_nsects = [0]
+// Sections flattened across segments; m_sec_seg is the
+// owning segment index.
+let mut m_sec_name = split("", ",")
+let mut m_sec_segname = split("", ",")
+let mut m_sec_addr = [0]
+let mut m_sec_size = [0]
+let mut m_sec_offset = [0]
+let mut m_sec_align = [0]
+let mut m_sec_flags = [0]
+let mut m_sec_seg = [0]
+
+// Parse the load commands and segment/section tables.
+// Header assertions and per-command checks stay with the
+// caller; cmdsize sanity and the congruence rule are
+// common to both fixtures.
+fn macho_parse(ncmds: int, sizeofcmds: int,
+        check_body: bool) {
+    cmd_id = slice(cmd_id, 0, 0)
+    cmd_off = slice(cmd_off, 0, 0)
+    cmd_size = slice(cmd_size, 0, 0)
+    let mut off = 32
+    let mut i = 0
+    while i < ncmds {
+        need(off, 8, "load command")
+        let cmd = u32(off)
+        let size = u32(off + 4)
+        if size < 8 || size % 8 != 0 {
+            fail("bad cmdsize " + str(size) + " at " + str(off))
+        }
+        if check_body {
+            need(off, size, "load command body")
+        }
+        push(cmd_id, cmd)
+        push(cmd_off, off)
+        push(cmd_size, size)
+        off += size
+        i += 1
+    }
+    eq("commands end", off, 32 + sizeofcmds)
+    seg_name = split("", ",")
+    seg_vmaddr = slice(seg_vmaddr, 0, 0)
+    seg_vmsize = slice(seg_vmsize, 0, 0)
+    seg_fileoff = slice(seg_fileoff, 0, 0)
+    seg_filesize = slice(seg_filesize, 0, 0)
+    seg_maxprot = slice(seg_maxprot, 0, 0)
+    seg_initprot = slice(seg_initprot, 0, 0)
+    seg_nsects = slice(seg_nsects, 0, 0)
+    m_sec_name = split("", ",")
+    m_sec_segname = split("", ",")
+    m_sec_addr = slice(m_sec_addr, 0, 0)
+    m_sec_size = slice(m_sec_size, 0, 0)
+    m_sec_offset = slice(m_sec_offset, 0, 0)
+    m_sec_align = slice(m_sec_align, 0, 0)
+    m_sec_flags = slice(m_sec_flags, 0, 0)
+    m_sec_seg = slice(m_sec_seg, 0, 0)
+    i = 0
+    while i < len(cmd_id) {
+        if cmd_id[i] == 0x19 {
+            let o = cmd_off[i]
+            let name = name_field(o + 8, 16, "segment name")
+            let vmaddr = u64(o + 24)
+            let fileoff = u64(o + 40)
+            let nsects = u32(o + 64)
+            if vmaddr % 0x4000 != fileoff % 0x4000 {
+                fail(name +
+                    " vmaddr/fileoff not congruent mod 16K")
+            }
+            let seg_idx = len(seg_name)
+            push(seg_name, name)
+            push(seg_vmaddr, vmaddr)
+            push(seg_vmsize, u64(o + 32))
+            push(seg_fileoff, fileoff)
+            push(seg_filesize, u64(o + 48))
+            push(seg_maxprot, u32(o + 56))
+            push(seg_initprot, u32(o + 60))
+            push(seg_nsects, nsects)
+            let mut j = 0
+            while j < nsects {
+                let s = o + 72 + 80 * j
+                push(m_sec_name,
+                    name_field(s, 16, "section name"))
+                push(m_sec_segname,
+                    name_field(s + 16, 16, "section segment"))
+                push(m_sec_addr, u64(s + 32))
+                push(m_sec_size, u64(s + 40))
+                push(m_sec_offset, u32(s + 48))
+                push(m_sec_align, u32(s + 52))
+                push(m_sec_flags, u32(s + 64))
+                push(m_sec_seg, seg_idx)
+                j += 1
+            }
+        }
+        i += 1
+    }
+}
+
+fn macho_by_cmd(cmd: int) -> int {
+    let mut i = 0
+    let mut found = -1
+    while i < len(cmd_id) {
+        if cmd_id[i] == cmd {
+            found = cmd_off[i]
+        }
+        i += 1
+    }
+    if found < 0 {
+        fail("missing load command " + str(cmd))
+    }
+    return found
+}
+
+// Section indices belonging to segment seg_idx, in order.
+fn macho_secs_of(seg_idx: int) -> [int] {
+    let mut out = [0]
+    out = slice(out, 0, 0)
+    let mut i = 0
+    while i < len(m_sec_seg) {
+        if m_sec_seg[i] == seg_idx {
+            push(out, i)
+        }
+        i += 1
+    }
+    return out
+}
+
+fn check_macho(path: string) {
+    label = "macho"
+    load(path)
+    eq("magic", u32(0), 0xFEEDFACF)
+    eq("cputype", u32(4), 0x0100000C)
+    eq("cpusubtype", u32(8), 0)
+    eq("filetype", u32(12), 2)
+    let ncmds = u32(16)
+    let sizeofcmds = u32(20)
+    eq("ncmds", ncmds, 13)
+    eq("sizeofcmds", sizeofcmds, 776)
+    eq("flags", u32(24), 0x00200085)
+    eq("reserved", u32(28), 0)
+    macho_parse(ncmds, sizeofcmds, true)
+    eq_ints("command order", cmd_id,
+        [0x19, 0x19, 0x19, 0x19, 0x80000022, 0x2, 0xB, 0xE,
+         0x1B, 0x32, 0x80000028, 0xC, 0x1D])
+    // Each segment command is exactly its header plus its
+    // section records.
+    let mut i = 0
+    let mut seg_i = 0
+    while i < len(cmd_id) {
+        if cmd_id[i] == 0x19 {
+            eq(seg_name[seg_i] + " cmdsize", cmd_size[i],
+                72 + seg_nsects[seg_i] * 80)
+            seg_i += 1
+        }
+        i += 1
+    }
+    eq_names("segment names", seg_name,
+        ["__PAGEZERO", "__TEXT", "__DATA", "__LINKEDIT"])
+    let want_vmaddr = [0, 0x100000000, 0x100004000, 0x100008000]
+    let want_vmsize = [0x100000000, 0x4000, 0x4000, 0x4000]
+    let want_fileoff = [0, 0, 0x4000, 0x8000]
+    let want_filesize = [0, 0x4000, 0x4000, 449]
+    let want_prot = [0, 5, 3, 1]
+    i = 0
+    while i < 4 {
+        eq(seg_name[i] + " vmaddr", seg_vmaddr[i],
+            want_vmaddr[i])
+        eq(seg_name[i] + " vmsize", seg_vmsize[i],
+            want_vmsize[i])
+        eq(seg_name[i] + " fileoff", seg_fileoff[i],
+            want_fileoff[i])
+        eq(seg_name[i] + " filesize", seg_filesize[i],
+            want_filesize[i])
+        eq(seg_name[i] + " maxprot", seg_maxprot[i],
+            want_prot[i])
+        eq(seg_name[i] + " initprot", seg_initprot[i],
+            want_prot[i])
+        i += 1
+    }
+    let text_secs = macho_secs_of(1)
+    eq("__TEXT section count", len(text_secs), 1)
+    let ts = text_secs[0]
+    eqs("__TEXT section name", m_sec_name[ts], "__text")
+    eq("__text addr", m_sec_addr[ts], 0x100000400)
+    eq("__text size", m_sec_size[ts], 36)
+    eq("__text offset", m_sec_offset[ts], 0x400)
+    eq("__text flags", m_sec_flags[ts], 0x80000400)
+    let data_secs = macho_secs_of(2)
+    eq("__DATA section count", len(data_secs), 1)
+    let ds = data_secs[0]
+    eqs("__DATA section name", m_sec_name[ds], "__data")
+    eq("__data addr", m_sec_addr[ds], 0x100004000)
+    eq("__data size", m_sec_size[ds], 6)
+    eq("__data offset", m_sec_offset[ds], 0x4000)
+    eq("__data flags", m_sec_flags[ds], 0)
+    eq_bytes("message", 0x4000,
+        [0x68, 0x65, 0x6C, 0x6C, 0x6F, 0x0A])
+    let mut words = [0]
+    words = slice(words, 0, 0)
+    i = 0
+    while i < 9 {
+        push(words, u32(0x400 + 4 * i))
+        i += 1
+    }
+    eq_ints("entry code", words,
+        [0xD2800020, 0x90000021, 0x91000021, 0xD28000C2,
+         0xD2800090, 0xD4001001, 0xD2800540, 0xD2800030,
+         0xD4001001])
+    let mut o = macho_by_cmd(0x80000022)
+    eq_zero("dyld info zeroed", o + 8, 40)
+    o = macho_by_cmd(0x2)
+    let mut vals = [0]
+    vals = slice(vals, 0, 0)
+    i = 0
+    while i < 4 {
+        push(vals, u32(o + 8 + 4 * i))
+        i += 1
+    }
+    eq_ints("symtab", vals, [0x8000, 1, 0x8010, 21])
+    o = macho_by_cmd(0xB)
+    vals = slice(vals, 0, 0)
+    i = 0
+    while i < 6 {
+        push(vals, u32(o + 8 + 4 * i))
+        i += 1
+    }
+    eq_ints("dysymtab", vals, [0, 0, 0, 1, 1, 0])
+    eq_zero("dysymtab tail zeroed", o + 32, 48)
+    eq("symbol n_strx", u32(0x8000), 1)
+    need(0x8004, 2, "symbol")
+    eq("symbol n_type", d[0x8004], 0x0F)
+    eq("symbol n_sect", d[0x8005], 1)
+    eq("symbol n_value", u64(0x8008), 0x100000000)
+    eq_bytes("strtab", 0x8010,
+        [0, 0x5F, 0x5F, 0x6D, 0x68, 0x5F, 0x65, 0x78, 0x65,
+         0x63, 0x75, 0x74, 0x65, 0x5F, 0x68, 0x65, 0x61,
+         0x64, 0x65, 0x72, 0])
+    o = macho_by_cmd(0xE)
+    eq_bytes("dylinker name", o + 12,
+        [0x2F, 0x75, 0x73, 0x72, 0x2F, 0x6C, 0x69, 0x62,
+         0x2F, 0x64, 0x79, 0x6C, 0x64, 0])
+    o = macho_by_cmd(0x32)
+    vals = slice(vals, 0, 0)
+    i = 0
+    while i < 4 {
+        push(vals, u32(o + 8 + 4 * i))
+        i += 1
+    }
+    eq_ints("build version", vals, [1, 0xB0000, 0xB0000, 0])
+    o = macho_by_cmd(0x80000028)
+    eq("main entryoff", u64(o + 8), 0x400)
+    eq("main stacksize", u64(o + 16), 0)
+    o = macho_by_cmd(0xC)
+    eq_str_bytes("dylib name", o + 24,
+        "/usr/lib/libSystem.B.dylib")
+    need(o + 24 + 26, 1, "dylib name")
+    eq("dylib name terminator", d[o + 24 + 26], 0)
+    o = macho_by_cmd(0x1D)
+    let sig_off = u32(o + 8)
+    let sig_size = u32(o + 12)
+    eq("signature offset", sig_off, 32816)
+    eq("signature 16-aligned", sig_off % 16, 0)
+    eq("signature is last", sig_off + sig_size, len(d))
+    // UUID is the first half of the hash of the unsigned
+    // image.
+    o = macho_by_cmd(0x1B)
+    let digest = sha256_range(0, sig_off, o + 8, o + 24)
+    eq_bytes("uuid from content", o + 8, slice(digest, 0, 16))
+    // Ad-hoc signature: big-endian SuperBlob +
+    // CodeDirectory.
+    eq("superblob magic", be32(sig_off), 0xFADE0CC0)
+    eq("superblob length", be32(sig_off + 4), sig_size)
+    eq("superblob count", be32(sig_off + 8), 1)
+    eq("blob index type", be32(sig_off + 12), 0)
+    eq("blob index offset", be32(sig_off + 16), 20)
+    let cd = sig_off + 20
+    eq("codedirectory magic", be32(cd), 0xFADE0C02)
+    eq("codedirectory length", be32(cd + 4), sig_size - 20)
+    eq("codedirectory version", be32(cd + 8), 0x20400)
+    eq("codedirectory flags", be32(cd + 12), 0x20002)
+    let hash_off = be32(cd + 16)
+    let ident_off = be32(cd + 20)
+    eq("ident offset", ident_off, 88)
+    eq("special slots", be32(cd + 24), 0)
+    let nslots = be32(cd + 28)
+    let code_limit = be32(cd + 32)
+    eq("code limit", code_limit, sig_off)
+    eq("code slots", nslots, (code_limit + 4095) / 4096)
+    need(cd + 36, 4, "hash size/type/platform/page")
+    eq_ints("hash size/type/platform/page",
+        [d[cd + 36], d[cd + 37], d[cd + 38], d[cd + 39]],
+        [32, 2, 0, 12])
+    vals = slice(vals, 0, 0)
+    i = 0
+    while i < 3 {
+        push(vals, be64(cd + 64 + 8 * i))
+        i += 1
+    }
+    eq_ints("exec seg", vals, [0, 0x4000, 1])
+    eq_bytes("ident", cd + ident_off,
+        [0x61, 0x63, 0x68, 0x65, 0])
+    eq("ident end", cd + ident_off + 5, cd + hash_off)
+    i = 0
+    while i < nslots {
+        let mut page_hi = (i + 1) * 4096
+        if page_hi > code_limit {
+            page_hi = code_limit
+        }
+        eq_sha256("page hash " + str(i),
+            cd + hash_off + 32 * i, i * 4096, page_hi, -1, -1)
+        i += 1
+    }
+    eq("signature exact end", cd + be32(cd + 4), len(d))
+}
+
+fn check_mac(path: string) {
+    label = "mac"
+    load(path)
+    eq("magic", u32(0), 0xFEEDFACF)
+    eq("cputype", u32(4), 0x0100000C)
+    eq("filetype", u32(12), 2)
+    let ncmds = u32(16)
+    let sizeofcmds = u32(20)
+    eq("ncmds", ncmds, 13)
+    eq("sizeofcmds", sizeofcmds, 856)
+    macho_parse(ncmds, sizeofcmds, false)
+    eq_names("segment names", seg_name,
+        ["__PAGEZERO", "__TEXT", "__DATA", "__LINKEDIT"])
+    eq("__TEXT maxprot", seg_maxprot[1], 5)
+    eq("__TEXT initprot", seg_initprot[1], 5)
+    eq("__DATA maxprot", seg_maxprot[2], 3)
+    eq("__DATA initprot", seg_initprot[2], 3)
+    eq("__DATA after __TEXT", seg_fileoff[2],
+        seg_fileoff[1] + seg_filesize[1])
+    eq("__LINKEDIT after __DATA", seg_fileoff[3],
+        seg_fileoff[2] + seg_filesize[2])
+    eq("vmaddr delta", seg_vmaddr[2] - seg_fileoff[2],
+        0x100000000)
+    let data_secs = macho_secs_of(2)
+    eq("__DATA section count", len(data_secs), 2)
+    eqs("__DATA section 0", m_sec_name[data_secs[0]], "__data")
+    eqs("__DATA section 1", m_sec_name[data_secs[1]], "__bss")
+    let bss = data_secs[1]
+    eq("__bss flags", m_sec_flags[bss], 1)
+    eq("__bss size", m_sec_size[bss], 16777216)
+    eq("__bss offset", m_sec_offset[bss], 0)
+    eq("__bss after __data", m_sec_addr[bss],
+        m_sec_addr[data_secs[0]] + m_sec_size[data_secs[0]])
+    if seg_vmsize[2] - seg_filesize[2] < 16777216 {
+        fail("__DATA vmsize does not cover the 16 MiB arena")
+    }
+    if seg_vmaddr[3] - seg_vmaddr[2] <= 16777216 {
+        fail("__LINKEDIT vmaddr overlaps the arena")
+    }
+    let mut o = macho_by_cmd(0x80000028)
+    eq("main entryoff", u64(o + 8), 0x400)
+    // Program strings and trap messages live in __data;
+    // the greeting must not be in __text.
+    let text_secs = macho_secs_of(1)
+    if len(text_secs) < 1 {
+        fail("no __text section")
+    }
+    let data_lo = seg_fileoff[2]
+    let data_hi = seg_fileoff[2] + m_sec_size[data_secs[0]]
+    let text_lo = m_sec_offset[text_secs[0]]
+    let text_hi = text_lo + m_sec_size[text_secs[0]]
+    let needles = ["hello, macos", "division by zero",
+        "shift count out of range", "index out of bounds: ",
+        " (len ", "slice out of bounds",
+        "byte index out of bounds", "chr out of range",
+        "repeat: result too large", "key not found: ",
+        "banana", "apple", "one", "three", "changed",
+        "out of memory"]
+    let mut i = 0
+    while i < len(needles) {
+        need_str(data_lo, data_hi, needles[i], "__data")
+        i += 1
+    }
+    if contains_str(text_lo, text_hi, "hello, macos") {
+        fail("greeting leaked into __text")
+    }
+    if contains_str(text_lo, text_hi, "three") {
+        fail("string literal leaked into __text")
+    }
+    // Entry stub initializes the string global, calls main,
+    // then exits via svc: first bl targets inside __text
+    // and an svc #0x80 word exists.
+    let nwords = (text_hi - text_lo) / 4
+    let mut svc = 0
+    let mut bls = 0
+    i = 0
+    while i < nwords {
+        let w = u32(text_lo + 4 * i)
+        if w == 0xD4001001 {
+            svc += 1
+        }
+        if (w & 0xFC000000) == 0x94000000 {
+            bls += 1
+        }
+        i += 1
+    }
+    if svc < 1 {
+        fail("no svc #0x80 in __text")
+    }
+    if bls < 5 {
+        fail("too few bl instructions: " + str(bls))
+    }
+    // Ad-hoc signature recomputed over the whole image.
+    o = macho_by_cmd(0x1D)
+    let sig_off = u32(o + 8)
+    let sig_size = u32(o + 12)
+    eq("signature 16-aligned", sig_off % 16, 0)
+    eq("signature is last", sig_off + sig_size, len(d))
+    o = macho_by_cmd(0x1B)
+    let digest = sha256_range(0, sig_off, o + 8, o + 24)
+    eq_bytes("uuid from content", o + 8, slice(digest, 0, 16))
+    eq("superblob magic", be32(sig_off), 0xFADE0CC0)
+    let cd = sig_off + 20
+    eq("codedirectory magic", be32(cd), 0xFADE0C02)
+    eq("codedirectory flags", be32(cd + 12), 0x20002)
+    let hash_off = be32(cd + 16)
+    let ident_off = be32(cd + 20)
+    let nslots = be32(cd + 28)
+    let code_limit = be32(cd + 32)
+    eq("code limit", code_limit, sig_off)
+    eq("code slots", nslots, (code_limit + 4095) / 4096)
+    let mut vals = [0]
+    vals = slice(vals, 0, 0)
+    i = 0
+    while i < 3 {
+        push(vals, be64(cd + 64 + 8 * i))
+        i += 1
+    }
+    eq_ints("exec seg", vals, [0, seg_filesize[1], 1])
+    eq_bytes("ident", cd + ident_off,
+        [0x61, 0x63, 0x68, 0x65, 0])
+    eq("ident end", cd + ident_off + 5, cd + hash_off)
+    i = 0
+    while i < nslots {
+        let mut page_hi = (i + 1) * 4096
+        if page_hi > code_limit {
+            page_hi = code_limit
+        }
+        eq_sha256("page hash " + str(i),
+            cd + hash_off + 32 * i, i * 4096, page_hi, -1, -1)
+        i += 1
+    }
+}
+
+// ---- ELF64 images (linux, riscv, freebsd, android) ----
+
+let mut ph_type = [0]
+let mut ph_flags = [0]
+let mut ph_offset = [0]
+let mut ph_vaddr = [0]
+let mut ph_paddr = [0]
+let mut ph_filesz = [0]
+let mut ph_memsz = [0]
+let mut ph_align = [0]
+
+fn elf_header(osabi: int, typ: int, machine: int,
+        entry: int, phnum: int) {
+    eq_bytes("magic", 0, [0x7F, 0x45, 0x4C, 0x46])
+    need(4, 4, "class/data/version/osabi")
+    eq_ints("class/data/version/osabi",
+        [d[4], d[5], d[6], d[7]], [2, 1, 1, osabi])
+    eq("type", u16(16), typ)
+    eq("machine", u16(18), machine)
+    eq("version", u32(20), 1)
+    eq("entry", u64(24), entry)
+    eq("phoff", u64(32), 64)
+    eq("shoff", u64(40), 0)
+    eq("flags", u32(48), 0)
+    eq("ehsize", u16(52), 64)
+    eq("phentsize", u16(54), 56)
+    eq("phnum", u16(56), phnum)
+    eq("shentsize", u16(58), 0)
+    eq("shnum", u16(60), 0)
+    eq("shstrndx", u16(62), 0)
+}
+
+fn elf_phdrs(n: int) {
+    ph_type = slice(ph_type, 0, 0)
+    ph_flags = slice(ph_flags, 0, 0)
+    ph_offset = slice(ph_offset, 0, 0)
+    ph_vaddr = slice(ph_vaddr, 0, 0)
+    ph_paddr = slice(ph_paddr, 0, 0)
+    ph_filesz = slice(ph_filesz, 0, 0)
+    ph_memsz = slice(ph_memsz, 0, 0)
+    ph_align = slice(ph_align, 0, 0)
+    let mut i = 0
+    while i < n {
+        let o = 64 + 56 * i
+        push(ph_type, u32(o))
+        push(ph_flags, u32(o + 4))
+        push(ph_offset, u64(o + 8))
+        push(ph_vaddr, u64(o + 16))
+        push(ph_paddr, u64(o + 24))
+        push(ph_filesz, u64(o + 32))
+        push(ph_memsz, u64(o + 40))
+        push(ph_align, u64(o + 48))
+        i += 1
+    }
+}
+
+// The text and data load segments share these rules:
+// paddr == vaddr, the pinned alignment, vaddr/offset
+// congruence, inside the file, filesz within memsz.
+fn elf_load_checks(text_i: int, data_i: int, align: int) {
+    let idx = [text_i, data_i]
+    let mut i = 0
+    while i < 2 {
+        let p = idx[i]
+        eq("paddr==vaddr", ph_paddr[p], ph_vaddr[p])
+        eq("align", ph_align[p], align)
+        if ph_vaddr[p] % ph_align[p] !=
+                ph_offset[p] % ph_align[p] {
+            fail("segment vaddr/offset not congruent")
+        }
+        if ph_offset[p] + ph_filesz[p] > len(d) {
+            fail("segment past end of file")
+        }
+        if ph_filesz[p] > ph_memsz[p] {
+            fail("filesz exceeds memsz")
+        }
+        i += 1
+    }
+}
+
+// Count 32-bit words in [lo, hi) equal to word, and words
+// matching (w & mask) == value.
+fn count_word(lo: int, hi: int, word: int) -> int {
+    let mut n = 0
+    let mut i = 0
+    while i < (hi - lo) / 4 {
+        if u32(lo + 4 * i) == word {
+            n += 1
+        }
+        i += 1
+    }
+    return n
+}
+
+fn count_masked(lo: int, hi: int, mask: int,
+        value: int) -> int {
+    let mut n = 0
+    let mut i = 0
+    while i < (hi - lo) / 4 {
+        if (u32(lo + 4 * i) & mask) == value {
+            n += 1
+        }
+        i += 1
+    }
+    return n
+}
+
+fn eq_words(what: string, lo: int, start: int, n: int,
+        want: [int]) {
+    let mut got = [0]
+    got = slice(got, 0, 0)
+    let mut i = 0
+    while i < n {
+        push(got, u32(lo + 4 * (start + i)))
+        i += 1
+    }
+    eq_ints(what, got, want)
+}
+
+// The arm64 entry stub shared by linux and android: envp
+// capture from the entry stack, then SIGPIPE (13) and
+// SIGXFSZ (25) ignored via rt_sigaction (134) before
+// anything runs. The adrp word differs with the image
+// base, so the caller passes it.
+fn check_arm64_entry(text_lo: int, text_hi: int,
+        adrp_word: int) {
+    eq_words("entry envp capture prefix", text_lo, 0, 7,
+        [0xF94003E0, 0x91000800, 0xD37DF000, 0x8B2063E0,
+         0x90000091, adrp_word, 0xF9000220])
+    eq_words("entry sigaction prefix", text_lo, 7, 15,
+        [0xD10083FF, 0xD2800020, 0xF90003E0, 0xF90007FF,
+         0xF9000BFF, 0xF9000FFF, 0xD28001A0, 0x910003E1,
+         0xD2800002, 0xD2800103, 0xD28010C8, 0xD4000001,
+         0xD2800320, 0xD4000001, 0x910083FF])
+    eq("rt_sigaction count",
+        count_word(text_lo, text_hi, 0xD28010C8), 2)
+    let bls = count_masked(text_lo, text_hi,
+        0xFC000000, 0x94000000)
+    if bls < 5 {
+        fail("too few bl instructions: " + str(bls))
+    }
+}
+
+fn check_linux(path: string) {
+    label = "linux"
+    load(path)
+    elf_header(0, 2, 183, 0x400400, 3)
+    elf_phdrs(3)
+    eq_ints("phdr types", ph_type, [1, 1, 0x6474E551])
+    eq("text flags", ph_flags[0], 5)
+    eq("data flags", ph_flags[1], 6)
+    eq("stack flags", ph_flags[2], 6)
+    eq("text offset", ph_offset[0], 0)
+    eq("text vaddr", ph_vaddr[0], 0x400000)
+    elf_load_checks(0, 1, 0x10000)
+    eq("data offset", ph_offset[1], 0x10000)
+    eq("data vaddr", ph_vaddr[1], 0x410000)
+    eq("file ends at data", len(d),
+        ph_offset[1] + ph_filesz[1])
+    eq("arena tail", ph_memsz[1] - ph_filesz[1], 16777216)
+    // Program strings and trap messages live in the RW
+    // segment; the greeting must not be in the RX segment.
+    let data_lo = ph_offset[1]
+    let data_hi = ph_offset[1] + ph_filesz[1]
+    let text_lo = 0x400
+    let text_hi = ph_filesz[0]
+    let needles = ["hello, aarch64", "division by zero",
+        "shift count out of range", "index out of bounds: ",
+        " (len ", "index out of bounds\n",
+        "slice out of bounds", "byte index out of bounds",
+        "chr out of range", "repeat: result too large",
+        "key not found: ", "out of memory", "banana",
+        "apple", "three"]
+    let mut i = 0
+    while i < len(needles) {
+        need_str(data_lo, data_hi, needles[i], "data segment")
+        i += 1
+    }
+    if contains_str(text_lo, text_hi, "hello, aarch64") ||
+            contains_str(text_lo, text_hi, "three") {
+        fail("greeting leaked into text segment")
+    }
+    if count_word(text_lo, text_hi, 0xD4000001) < 1 {
+        fail("no svc #0 in text segment")
+    }
+    if count_word(text_lo, text_hi, 0xD4001001) > 0 {
+        fail("BSD svc #0x80 leaked into linux image")
+    }
+    check_arm64_entry(text_lo, text_hi, 0x91002231)
+}
+
+fn check_riscv(path: string) {
+    label = "riscv"
+    load(path)
+    elf_header(0, 2, 243, 0x400400, 3)
+    elf_phdrs(3)
+    eq_ints("phdr types", ph_type, [1, 1, 0x6474E551])
+    eq("text flags", ph_flags[0], 5)
+    eq("data flags", ph_flags[1], 6)
+    eq("stack flags", ph_flags[2], 6)
+    eq("text offset", ph_offset[0], 0)
+    eq("text vaddr", ph_vaddr[0], 0x400000)
+    elf_load_checks(0, 1, 0x10000)
+    eq("data offset", ph_offset[1], 0x10000)
+    eq("data vaddr", ph_vaddr[1], 0x410000)
+    eq("file ends at data", len(d),
+        ph_offset[1] + ph_filesz[1])
+    eq("arena tail", ph_memsz[1] - ph_filesz[1], 16777216)
+    // Program strings and trap messages live in the RW
+    // segment; the greeting must not be in the RX segment.
+    let data_lo = ph_offset[1]
+    let data_hi = ph_offset[1] + ph_filesz[1]
+    let text_lo = 0x400
+    let text_hi = ph_filesz[0]
+    let needles = ["hello, riscv", "division by zero",
+        "shift count out of range"]
+    let mut i = 0
+    while i < len(needles) {
+        need_str(data_lo, data_hi, needles[i], "data segment")
+        i += 1
+    }
+    if contains_str(text_lo, text_hi, "hello, riscv") {
+        fail("greeting leaked into text segment")
+    }
+    if count_word(text_lo, text_hi, 0x00000073) < 1 {
+        fail("no ecall in text segment")
+    }
+    if count_word(text_lo, text_hi, 0xD4000001) > 0 {
+        fail("arm64 svc leaked into riscv image")
+    }
+    let jals = count_masked(text_lo, text_hi, 0x7F, 0x6F)
+    if jals < 5 {
+        fail("too few jal instructions: " + str(jals))
+    }
+    let auipcs = count_masked(text_lo, text_hi, 0x7F, 0x17)
+    if auipcs < 3 {
+        fail("too few auipc instructions: " + str(auipcs))
+    }
+}
+
+fn check_freebsd(path: string) {
+    label = "freebsd"
+    load(path)
+    elf_header(9, 2, 62, 0x401000, 4)
+    eq_zero("abiversion/padding", 8, 8)
+    elf_phdrs(4)
+    eq_ints("phdr types", ph_type, [1, 1, 4, 0x6474E551])
+    eq("text flags", ph_flags[0], 5)
+    eq("data flags", ph_flags[1], 6)
+    eq("note flags", ph_flags[2], 4)
+    eq("stack flags", ph_flags[3], 6)
+    eq("text offset", ph_offset[0], 0)
+    eq("text vaddr", ph_vaddr[0], 0x400000)
+    elf_load_checks(0, 1, 0x1000)
+    eq("data offset", ph_offset[1], 0x3000)
+    eq("data vaddr", ph_vaddr[1], 0x403000)
+    eq("file ends at data", len(d),
+        ph_offset[1] + ph_filesz[1])
+    eq("arena tail", ph_memsz[1] - ph_filesz[1], 16777216)
+    // The ABI note brands the binary for FreeBSD: namesz 8,
+    // descsz 4, type 1, name "FreeBSD", low version word.
+    eq("note offset", ph_offset[2], 288)
+    eq("note align", ph_align[2], 4)
+    eq("note filesz", ph_filesz[2], 24)
+    let no = ph_offset[2]
+    eq("note namesz", u32(no), 8)
+    eq("note descsz", u32(no + 4), 4)
+    eq("note type", u32(no + 8), 1)
+    eq_bytes("note name", no + 12,
+        [0x46, 0x72, 0x65, 0x65, 0x42, 0x53, 0x44, 0])
+    eq("note version", u32(no + 20), 1300000)
+    // Program strings and trap messages live in the RW
+    // segment; the greeting must not be in the RX segment.
+    let data_lo = ph_offset[1]
+    let data_hi = ph_offset[1] + ph_filesz[1]
+    let text_lo = 0x1000
+    let text_hi = ph_filesz[0]
+    let needles = ["hello, freebsd", "division by zero",
+        "shift count out of range"]
+    let mut i = 0
+    while i < len(needles) {
+        need_str(data_lo, data_hi, needles[i], "data segment")
+        i += 1
+    }
+    if contains_str(text_lo, text_hi, "hello, freebsd") {
+        fail("greeting leaked into text segment")
+    }
+    // FreeBSD syscall numbers are loaded as mov eax, imm32:
+    // write is 4 and exit is 1, never the Linux 1 and 60
+    // pairing at a syscall site.
+    if !contains_bytes(text_lo, text_hi,
+            [0xB8, 0x04, 0, 0, 0, 0xF8, 0x0F, 0x05]) {
+        fail("no FreeBSD write syscall in text segment")
+    }
+    if !contains_bytes(text_lo, text_hi,
+            [0xB8, 0x01, 0, 0, 0, 0x0F, 0x05]) {
+        fail("no FreeBSD exit syscall in text segment")
+    }
+    if contains_bytes(text_lo, text_hi,
+            [0xB8, 0x3C, 0, 0, 0, 0x0F, 0x05]) {
+        fail("Linux exit_group leaked into freebsd image")
+    }
+    let mut calls = 0
+    i = text_lo
+    while i < text_hi {
+        if d[i] == 0xE8 {
+            calls += 1
+        }
+        i += 1
+    }
+    if calls < 5 {
+        fail("too few call instructions: " + str(calls))
+    }
+}
+
+fn check_android(path: string) {
+    label = "android"
+    load(path)
+    elf_header(0, 3, 183, 0x400, 7)
+    elf_phdrs(7)
+    eq_ints("phdr types", ph_type,
+        [6, 3, 1, 1, 2, 4, 0x6474E551])
+    eq("phdr offset", ph_offset[0], 64)
+    eq("phdr vaddr", ph_vaddr[0], 64)
+    eq("phdr filesz", ph_filesz[0], 392)
+    eq("interp offset", ph_offset[1], 0x1C8)
+    eq("interp filesz", ph_filesz[1], 21)
+    eq_str_bytes("interp string", 0x1C8,
+        "/system/bin/linker64")
+    need(0x1C8 + 20, 1, "interp string")
+    eq("interp terminator", d[0x1C8 + 20], 0)
+    eq("text flags", ph_flags[2], 5)
+    eq("data flags", ph_flags[3], 6)
+    eq("dynamic flags", ph_flags[4], 6)
+    eq("stack flags", ph_flags[6], 6)
+    eq("text offset", ph_offset[2], 0)
+    eq("text vaddr", ph_vaddr[2], 0)
+    elf_load_checks(2, 3, 0x10000)
+    eq("data offset", ph_offset[3], 0x10000)
+    eq("data vaddr", ph_vaddr[3], 0x10000)
+    eq("file ends at data", len(d),
+        ph_offset[3] + ph_filesz[3])
+    eq("arena tail", ph_memsz[3] - ph_filesz[3], 16777216)
+    eq("dynamic offset", ph_offset[4], 0x10000)
+    eq("dynamic filesz", ph_filesz[4], 144)
+    eq("note offset", ph_offset[5], 0x1E0)
+    eq("note filesz", ph_filesz[5], 24)
+    eq("note namesz", u32(0x1E0), 8)
+    eq("note descsz", u32(0x1E4), 4)
+    eq("note type", u32(0x1E8), 1)
+    eq_bytes("note name", 0x1EC,
+        [0x41, 0x6E, 0x64, 0x72, 0x6F, 0x69, 0x64, 0])
+    eq("note api level", u32(0x1F4), 21)
+    let mut vals = [0]
+    vals = slice(vals, 0, 0)
+    let mut i = 0
+    while i < 4 {
+        push(vals, u32(0x1F8 + 4 * i))
+        i += 1
+    }
+    eq_ints("hash table", vals, [1, 1, 0, 0])
+    vals = slice(vals, 0, 0)
+    i = 0
+    while i < 4 {
+        push(vals, u32(0x208 + 4 * i))
+        i += 1
+    }
+    eq_ints("gnu hash header", vals, [1, 1, 1, 6])
+    eq("gnu hash bloom", u64(0x218), 0)
+    eq("gnu hash bucket", u32(0x220), 0)
+    eq_zero("dynsym null entry", 0x228, 24)
+    need(0x240, 1, "dynstr")
+    eq("dynstr", d[0x240], 0)
+    let want_tags = [0x6FFFFFFB, 21, 6, 11, 5, 10,
+        0x6FFFFEF5, 4, 0]
+    let want_vals = [0x08000000, 0, 0x228, 24, 0x240, 1,
+        0x208, 0x1F8, 0]
+    i = 0
+    while i < 9 {
+        let o = ph_offset[4] + 16 * i
+        let tag = u64(o)
+        eq("dynamic tag " + str(i), tag, want_tags[i])
+        eq("dynamic value " + str(i), u64(o + 8),
+            want_vals[i])
+        if tag == 1 || tag == 7 || tag == 8 || tag == 9 ||
+                tag == 22 || tag == 23 ||
+                tag == 0x6FFFFFFA {
+            fail("dynamic tag " + str(tag) + " must be absent")
+        }
+        i += 1
+    }
+    // Program strings and trap messages live in the RW
+    // segment after the dynamic table; the greeting must
+    // not be in the RX segment.
+    let data_lo = ph_offset[3] + 144
+    let data_hi = ph_offset[3] + ph_filesz[3]
+    let text_lo = 0x400
+    let text_hi = ph_filesz[2]
+    let needles = ["hello, android", "division by zero",
+        "shift count out of range"]
+    i = 0
+    while i < len(needles) {
+        need_str(data_lo, data_hi, needles[i], "data segment")
+        i += 1
+    }
+    if contains_str(text_lo, text_hi, "hello, android") {
+        fail("greeting leaked into text segment")
+    }
+    if count_word(text_lo, text_hi, 0xD4000001) < 1 {
+        fail("no svc #0 in text segment")
+    }
+    if count_word(text_lo, text_hi, 0xD4001001) > 0 {
+        fail("BSD svc #0x80 leaked into android image")
+    }
+    check_arm64_entry(text_lo, text_hi, 0x91026231)
+}
+
+// ---- wasm32-wasi module ----
+
+let mut wpos = 0
+
+fn wasm_u8() -> int {
+    if wpos + 1 > len(d) {
+        fail("truncated module")
+    }
+    let v = d[wpos]
+    wpos += 1
+    return v
+}
+
+fn wasm_uleb() -> int {
+    let mut v = 0
+    let mut shift = 0
+    while true {
+        let b = wasm_u8()
+        v = v | (b & 0x7F) << shift
+        shift += 7
+        if (b & 0x80) == 0 {
+            return v
+        }
+        if shift > 35 {
+            fail("uleb too long")
+        }
+    }
+    return v
+}
+
+fn wasm_name() -> string {
+    let n = wasm_uleb()
+    if wpos + n > len(d) {
+        fail("truncated module")
+    }
+    let mut out = ""
+    let mut i = 0
+    while i < n {
+        let b = d[wpos + i]
+        if b == 0 || b >= 128 {
+            fail("name is not plain ASCII")
+        }
+        out += chr(b)
+        i += 1
+    }
+    wpos += n
+    return out
+}
+
+fn check_wasm(path: string) {
+    label = "wasm"
+    load(path)
+    eq_bytes("magic", 0, [0, 0x61, 0x73, 0x6D])
+    need(4, 4, "version")
+    eq_ints("version", [d[4], d[5], d[6], d[7]], [1, 0, 0, 0])
+    wpos = 8
+    let mut sections = [0]
+    sections = slice(sections, 0, 0)
+    let mut counts = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut imp_mod = split("", ",")
+    let mut imp_name = split("", ",")
+    let mut imp_kind = [0]
+    imp_kind = slice(imp_kind, 0, 0)
+    let mut exp_name = split("", ",")
+    let mut exp_kind = [0]
+    exp_kind = slice(exp_kind, 0, 0)
+    let mut mem_min = -1
+    while wpos < len(d) {
+        let sid = wasm_u8()
+        let size = wasm_uleb()
+        let start = wpos
+        if start + size > len(d) {
+            fail("section past end of file")
+        }
+        push(sections, sid)
+        if sid == 1 || sid == 2 || sid == 3 || sid == 5 ||
+                sid == 6 || sid == 7 || sid == 10 ||
+                sid == 11 {
+            counts[sid] = wasm_uleb()
+        }
+        if sid == 2 {
+            let mut i = 0
+            while i < counts[sid] {
+                push(imp_mod, wasm_name())
+                push(imp_name, wasm_name())
+                push(imp_kind, wasm_u8())
+                wasm_uleb()
+                i += 1
+            }
+        }
+        if sid == 5 {
+            let flags = wasm_u8()
+            mem_min = wasm_uleb()
+            eq("memory flags", flags, 0)
+        }
+        if sid == 7 {
+            let mut i = 0
+            while i < counts[sid] {
+                push(exp_name, wasm_name())
+                push(exp_kind, wasm_u8())
+                wasm_uleb()
+                i += 1
+            }
+        }
+        wpos = start + size
+    }
+    eq_ints("section order", sections, [1, 2, 3, 5, 6, 7, 10, 11])
+    eq_names("import modules", imp_mod,
+        ["wasi_snapshot_preview1", "wasi_snapshot_preview1"])
+    eq_names("import names", imp_name, ["fd_write", "proc_exit"])
+    eq_ints("import kinds", imp_kind, [0, 0])
+    eq_names("export names", exp_name, ["memory", "_start"])
+    eq_ints("export kinds", exp_kind, [2, 0])
+    eq("memory minimum pages", mem_min, 1)
+    eq("function count", counts[3], 37)
+    eq("code count", counts[10], 37)
+    eq("global count", counts[6], 5)
+    eq("data segments", counts[11], 1)
+    if counts[1] < 7 {
+        fail("too few types")
+    }
+    let needles = ["hello, wasm32!", "division by zero",
+        "division overflow", "shift count out of range",
+        "stdout: write failed", "index out of bounds: ",
+        " (len ", "slice out of bounds",
+        "byte index out of bounds", "chr out of range",
+        "repeat: result too large", "key not found: ",
+        "out of memory", "banana", "apple", "three"]
+    let mut i = 0
+    while i < len(needles) {
+        need_str(0, len(d), needles[i], "module")
+        i += 1
+    }
+}
+
+fn usage() {
+    eprint("usage: structcheck MODE PATH [PATH ...]")
+    exit(2)
+}
+
+fn main() {
+    if arg_count() < 3 {
+        usage()
+    }
+    let mode = arg(1)
+    if mode == "pe" && arg_count() == 3 {
+        check_pe(arg(2))
+    } else if mode == "win" && arg_count() == 3 {
+        check_win(arg(2))
+    } else if mode == "win-big" && arg_count() == 5 {
+        check_win_big(arg(2), arg(3), arg(4))
+    } else if mode == "win-proc" && arg_count() == 3 {
+        check_win_proc(arg(2))
+    } else if mode == "win-args" && arg_count() == 4 {
+        check_win_args(arg(2), arg(3))
+    } else if mode == "win-envfile" && arg_count() == 3 {
+        check_win_envfile(arg(2))
+    } else if mode == "macho" && arg_count() == 3 {
+        check_macho(arg(2))
+    } else if mode == "mac" && arg_count() == 3 {
+        check_mac(arg(2))
+    } else if mode == "linux" && arg_count() == 3 {
+        check_linux(arg(2))
+    } else if mode == "wasm" && arg_count() == 3 {
+        check_wasm(arg(2))
+    } else if mode == "riscv" && arg_count() == 3 {
+        check_riscv(arg(2))
+    } else if mode == "freebsd" && arg_count() == 3 {
+        check_freebsd(arg(2))
+    } else if mode == "android" && arg_count() == 3 {
+        check_android(arg(2))
+    } else {
+        usage()
+    }
+}
