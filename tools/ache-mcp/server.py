@@ -397,6 +397,14 @@ EXPLANATIONS = [
      "returns may be int, float, bool, string, or a struct/enum "
      "declared in the file. Read-only [int]/[string] parameters "
      "cross boundaries; maps and array returns do not."),
+    ("needs key and value types", "The map type is spelled "
+     "map[string,int]: string keys, int values. Bare map is not "
+     "a type. Option, Result, chan and Future likewise need "
+     "their bracketed arguments, e.g. Option[int]."),
+    ("type argument must be a scalar type", "Generic type "
+     "arguments are scalar only (int, float, bool, string). A "
+     "struct, array, map or Option cannot fill a type "
+     "parameter; wrap the scalar or drop the generic."),
     ("parameter needs a type", "Every parameter needs an explicit "
      "type: fn f(x: int) -> int."),
     ("cannot assign to immutable", "Bindings are immutable unless "

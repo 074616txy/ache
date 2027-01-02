@@ -2651,6 +2651,7 @@ let mut call_inst_name = [""]
 let mut ninstances = 0
 let mut top_name_idx = map_new()
 let mut bind_bound = [""]
+let mut bind_nonscalar = 0
 let mut cycle_visited = [0]
 
 // Hash indexes over the top-level tables (name -> 1-based position,
@@ -2922,6 +2923,37 @@ fn check_die(msg: string, name: string) {
         eprint("error: " + msg + " '" + esc_path(name) + "'")
     }
     exit(1)
+}
+
+// A bare container head in type position is not an unknown
+// type: it is a known type missing its arguments, so name
+// the spelling that works. Anything else keeps the plain
+// unknown-type report, spelled as written. The caller has
+// already set check_node to the type node.
+fn die_unknown_type(tnode: int) {
+    if nkind[tnode] == "ident" {
+        if ntext[tnode] == "map" {
+            check_die("map needs key and value types, write",
+                      "map[string,int]")
+        }
+        if ntext[tnode] == "Option" {
+            check_die("Option needs a payload type, write",
+                      "Option[int]")
+        }
+        if ntext[tnode] == "Result" {
+            check_die("Result needs value and error types, write",
+                      "Result[int,string]")
+        }
+        if ntext[tnode] == "chan" {
+            check_die("chan needs an element type, write",
+                      "chan[int]")
+        }
+        if ntext[tnode] == "Future" {
+            check_die("Future needs a result type, write",
+                      "Future[int]")
+        }
+    }
+    check_die("unknown type", type_node_name(tnode))
 }
 
 fn local_find(name: string) -> int {
@@ -4142,21 +4174,21 @@ fn validate_generic_type(tnode: int, decl: int) {
         if gen_find(ntext[tnode], "struct") > 0 {
             check_die("generic type needs type arguments:", ntext[tnode])
         }
-        check_die("unknown type", ntext[tnode])
+        die_unknown_type(tnode)
     }
     if nkind[tnode] == "array" {
         let inner = nchild[tnode]
         if inner < 0 || nkind[inner] != "ident" ||
            (tp_index(decl, ntext[inner]) < 0 &&
             !is_scalar_ty(type_of_name(ntext[inner]))) {
-            check_die("unknown type", type_node_name(tnode))
+            die_unknown_type(tnode)
         }
         return
     }
     if nkind[tnode] == "typeapp" {
         let target = gen_find(ntext[tnode], "struct")
         if target == 0 {
-            check_die("unknown type", type_node_name(tnode))
+            die_unknown_type(tnode)
         }
         let mut nargs = 0
         let mut a = nchild[tnode]
@@ -4217,7 +4249,7 @@ fn validate_generic_type(tnode: int, decl: int) {
             }
         }
         if !ok {
-            check_die("unknown type", type_node_name(tnode))
+            die_unknown_type(tnode)
         }
         return
     }
@@ -4236,13 +4268,13 @@ fn validate_generic_type(tnode: int, decl: int) {
             } else if nkind[t] != "ident" ||
                       (tp_index(decl, ntext[t]) < 0 &&
                        !is_scalar_ty(type_of_name(ntext[t]))) {
-                check_die("unknown type", type_node_name(tnode))
+                die_unknown_type(tnode)
             }
             c = nnext[c]
         }
         return
     }
-    check_die("unknown type", type_node_name(tnode))
+    die_unknown_type(tnode)
 }
 
 // No value binding inside a generic declaration may reuse a type
@@ -4704,7 +4736,7 @@ fn instantiate_generic(decl: int, args: [string]) -> string {
             let ty = decl_type_ty(nchild[p])
             if ty == 5 || ty == 14 || ty == 15 {
                 check_node = nchild[p]
-                check_die("unknown type", type_node_name(nchild[p]))
+                die_unknown_type(nchild[p])
             }
             fld_ty[fi] = ty
             fld_aux[fi] = type_node_name(nchild[p])
@@ -4721,8 +4753,7 @@ fn instantiate_generic(decl: int, args: [string]) -> string {
             if nkind[p] == "param" {
                 check_node = nchild[p]
                 if decl_type_ty(nchild[p]) == 5 {
-                    check_die("unknown type",
-                              type_node_name(nchild[p]))
+                    die_unknown_type(nchild[p])
                 }
                 if ntext[p] == "->" {
                     ret = decl_type_ty(nchild[p])
@@ -4826,6 +4857,16 @@ fn bind_pattern(decl: int, pattern: int, argnode: int,
                 if sp != "" {
                     bind_scalar(decl, ti, sp, bound, call)
                 }
+            }
+        } else if ti >= 0 {
+            // A known non-scalar argument can never bind an
+            // unbounded parameter; remember it so the caller
+            // names the scalar-only rule instead of a bare
+            // inference failure. Unknown (5) and nil (11)
+            // carry no type to blame.
+            let at = infer(argnode)
+            if at != 5 && at != 11 {
+                bind_nonscalar = 1
             }
         }
         return
@@ -4952,6 +4993,7 @@ fn resolve_generic_call(call: int, f: int, nargs: int) -> string {
         i += 1
     }
     bind_bound = bound
+    bind_nonscalar = 0
     let mut argnode = nnext[f]
     p = nchild[gen_node[decl]]
     while p >= 0 && argnode >= 0 {
@@ -4966,6 +5008,10 @@ fn resolve_generic_call(call: int, f: int, nargs: int) -> string {
     i = 1
     while i <= gen_tp_count[decl] {
         if bound[i] == "" {
+            if bind_nonscalar == 1 {
+                check_die("type argument must be a scalar type in",
+                          name)
+            }
             check_die("cannot infer type argument for", name)
         }
         i += 1
@@ -5166,7 +5212,7 @@ fn validate_trait_type(tnode: int, method: int, allow_self: bool) {
         check_die("Self must stand alone in", ntext[method])
     }
     if decl_type_ty(tnode) == 5 {
-        check_die("unknown type", type_node_name(tnode))
+        die_unknown_type(tnode)
     }
 }
 
@@ -5344,7 +5390,7 @@ fn register_traits(prog: int) {
                    trait_find(target) > 0 {
                     check_die("impl target must be a struct type:", target)
                 }
-                check_die("unknown type", target)
+                die_unknown_type(target_node)
             }
             if impl_exists(ntext[c], target) {
                 check_node = c
@@ -6010,7 +6056,7 @@ fn let_annotation_ty(let_node: int) -> int {
     }
     if ty == 5 {
         check_node = annot
-        check_die("unknown type", annotation_spelling(annot))
+        die_unknown_type(annot)
     }
     return ty
 }
@@ -6919,7 +6965,7 @@ fn check_lambda(idx: int) {
             if ntext[c] == "->" {
                 if lambda_ret_ty(idx) == 5 {
                     check_node = nchild[c]
-                    check_die("unknown type", type_node_name(nchild[c]))
+                    die_unknown_type(nchild[c])
                 }
                 let rety = lambda_ret_ty(idx)
                 if !is_scalar_ty(rety) && rety != 4 && rety != 16 {
@@ -9802,7 +9848,7 @@ fn check_program(prog: int) {
                    decl_type_ty(nchild[p]) == 14 ||
                    decl_type_ty(nchild[p]) == 15 {
                     check_node = nchild[p]
-                    check_die("unknown type", type_node_name(nchild[p]))
+                    die_unknown_type(nchild[p])
                 }
                 p = nnext[p]
             }
@@ -9814,7 +9860,7 @@ fn check_program(prog: int) {
                     let pt = decl_type_ty(nchild[p])
                     if pt == 5 {
                         check_node = nchild[p]
-                        check_die("unknown type", type_node_name(nchild[p]))
+                        die_unknown_type(nchild[p])
                     }
                     if pt == 7 || pt == 8 || pt == 10 || pt == 14 || pt == 15 || pt == 16 || pt == 17 || pt == 18 {
                         check_node = nchild[p]
@@ -9877,7 +9923,7 @@ fn check_program(prog: int) {
                     }
                     if decl_type_ty(nchild[p]) == 5 {
                         check_node = nchild[p]
-                        check_die("unknown type", type_node_name(nchild[p]))
+                        die_unknown_type(nchild[p])
                     }
                     if ntext[p] == "->" {
                         ret = decl_type_ty(nchild[p])

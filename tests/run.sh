@@ -2129,6 +2129,24 @@ for src in \
     check_diff "$T/ache-mapann-bad.ache"
     emit_diff "$T/ache-mapann-bad.ache"
 done
+# A bare container head is a known type missing its arguments,
+# not an unknown type: the diagnostic names the spelling that
+# works, in let, parameter and field position alike.
+for spec in \
+  "error 1:20: map needs key and value types, write 'map[string,int]'|fn main() { let m: map = map_new(); print(map_len(m)) }" \
+  "error 1:12: map needs key and value types, write 'map[string,int]'|fn take(m: map) -> int { return map_len(m) } fn main() { print(take(map_new())) }" \
+  "error 1:15: map needs key and value types, write 'map[string,int]'|struct S { m: map } fn main() { print(1) }" \
+  "error 1:9: Option needs a payload type, write 'Option[int]'|fn f(x: Option) -> int { return 1 } fn main() { print(1) }" \
+  "error 1:9: Result needs value and error types, write 'Result[int,string]'|fn f(x: Result) -> int { return 1 } fn main() { print(1) }" \
+  "error 1:9: chan needs an element type, write 'chan[int]'|fn f(x: chan) -> int { return 1 } fn main() { print(1) }" \
+  "error 1:9: Future needs a result type, write 'Future[int]'|fn f(x: Future) -> int { return 1 } fn main() { print(1) }"; do
+    want=${spec%%|*}; src=${spec#*|}
+    printf '%s\n' "$src" > "$T/ache-barehead-bad.ache"
+    rc=0; "$SEED" check "$T/ache-barehead-bad.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
+    [ $rc -eq 1 ] && [ "$(cat "$T/ache-seed.err")" = "$want" ] || { echo "FAIL bare head diagnostic: $src"; cat "$T/ache-seed.err"; exit 1; }
+    check_diff "$T/ache-barehead-bad.ache"
+    emit_diff "$T/ache-barehead-bad.ache"
+done
 # ? unwraps Some/Ok and returns None/Err from the enclosing
 # function: the payload type is independent of the function's
 # own, a Result's Err type must agree, and a half-known operand
@@ -2384,6 +2402,22 @@ for src in \
 done
 printf 'fn same[T](x: T, y: T) -> T {\n    return x\n}\nfn main() {\n    print(same(1, "s"))\n}\n' > "$T/ache-diag-generics.ache"
 diag_golden generics 5:15 "$T/ache-diag-generics.ache"
+# Inference that fails only because the argument's type is a
+# known non-scalar names the scalar-only rule, like the
+# explicit spelling does; a genuinely undetermined argument
+# (None) keeps the cannot-infer report.
+for spec in \
+  "error 1:67: type argument must be a scalar type in 'Box'|struct P { x: int } struct Box[T] { v: T } fn main() { let b = Box(P(1)); print(b.v.x) }" \
+  "error 1:47: type argument must be a scalar type in 'Box'|struct Box[T] { v: T } fn main() { let b = Box([1, 2]); print(len(b.v)) }" \
+  "error 1:74: type argument must be a scalar type in 'id'|fn id[T](x: T) -> T { return x } struct P { x: int } fn main() { print(id(P(1)).x) }" \
+  "error 1:66: cannot infer type argument for 'get'|fn get[T](o: Option[T]) -> int { return 0 } fn main() { print(get(None)) }"; do
+    want=${spec%%|*}; src=${spec#*|}
+    printf '%s\n' "$src" > "$T/ache-gennonscalar-bad.ache"
+    rc=0; "$SEED" check "$T/ache-gennonscalar-bad.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
+    [ $rc -eq 1 ] && [ "$(cat "$T/ache-seed.err")" = "$want" ] || { echo "FAIL generic nonscalar diagnostic: $src"; cat "$T/ache-seed.err"; exit 1; }
+    check_diff "$T/ache-gennonscalar-bad.ache"
+    emit_diff "$T/ache-gennonscalar-bad.ache"
+done
 for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
          "$T/ache-diag-wordenum.ache" "$T/ache-diag-wordfield.ache" \
          "$T/ache-diag-wordvariant.ache" "$T/ache-diag-wordbind.ache"; do
