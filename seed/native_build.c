@@ -18150,6 +18150,9 @@ while ((ache_v_arm >= 0LL)) {
 int64_t ache_v_pat = ache_arr_get(ache_v_nchild, ache_v_arm); (void)ache_v_pat;
 int64_t ache_v_body = ache_arr_get(ache_v_nnext, ache_v_pat); (void)ache_v_body;
 int64_t ache_v_next = ache_u_label_new(); (void)ache_v_next;
+if (((ache_arr_get(ache_v_nnext, ache_v_body) >= 0LL) || (strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_pat)), "orpat") == 0))) {
+(void)(ache_u_fail_native("expression match"));
+}
 int64_t ache_v_saved = ache_v_live; (void)ache_v_saved;
 int64_t ache_v_saved_slot = ache_v_next_slot; (void)ache_v_saved_slot;
 if (((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_pat)), "ident") == 0) && (strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_pat)), "_") == 0))) {

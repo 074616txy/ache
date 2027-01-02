@@ -5556,6 +5556,10 @@ static void check_expr(int idx) {
                                alt_binder_ty != binder_ty)
                         check_die("or-pattern alternatives must bind the same name with the same type in",
                                   "match", 5);
+                    if (cover_key && !alt_full &&
+                        !(nkeys > 0 && cover_key == keys[0]))
+                        free(cover_key);
+                    free(keys);
                     alt = nodes[pat].kind == N_ORPAT ? nodes[alt].next : -1;
                 }
                 if (guard < 0) {
@@ -5567,6 +5571,17 @@ static void check_expr(int idx) {
                             strset_add(&seen, arm_full_set.slots[i]);
                     ncovered += arm_full_count;
                 }
+                if (guard >= 0) {
+                    for (int i = 0; i < arm_seen.cap; i++)
+                        free(arm_seen.slots[i]);
+                    for (int i = 0; i < arm_full_set.cap; i++) {
+                        char *k = arm_full_set.slots[i];
+                        if (k && !strset_has(&arm_seen, k))
+                            free(k);
+                    }
+                }
+                free(arm_seen.slots);
+                free(arm_full_set.slots);
                 if (binder_s) local_add(binder_s, binder_n, binder_ty);
                 if (guard >= 0) {
                     check_node = guard;

@@ -4514,6 +4514,9 @@ fn match_native(i: int) -> int {
         let pat = nchild[arm]
         let body = nnext[pat]
         let next = label_new()
+        if nnext[body] >= 0 || nkind[pat] == "orpat" {
+            fail_native("expression match")
+        }
         let saved = live
         let saved_slot = next_slot
         if nkind[pat] == "ident" && ntext[pat] == "_" {
