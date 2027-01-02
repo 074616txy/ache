@@ -71,8 +71,11 @@
 // exit are raw BSD syscalls (svc #0x80). Output bytes
 // match the Linux backend: print adds one LF. Write
 // failures exit 2 after a stderr message, never silently
-// succeed. Loader acceptance is not proven by structural
-// tests: no Mac ran this yet.
+// succeed. Loader acceptance has been proven on real
+// Apple Silicon hardware (Darwin arm64); see
+// tests/platform-real.sh. Distribution signing and
+// Gatekeeper acceptance of a quarantined copy are not
+// claimed.
 
 fn fail_mac(msg: string) {
     eprint("macos subset: " + msg)
