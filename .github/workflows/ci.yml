@@ -20,12 +20,16 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          # Full history: tests/bootstrap.sh rebuilds from the
+          # frozen seed and bridge revisions pinned in
+          # bootstrap/manifest.toml.
+          fetch-depth: 0
 
       - name: Check shell scripts are executable in the git index
         shell: bash
         run: |
           set -euo pipefail
-          for f in tests/run.sh tests/native.sh; do
+          for f in tests/run.sh tests/native.sh tests/bootstrap.sh; do
             git ls-files --error-unmatch -- "$f" >/dev/null
           done
           fail=0
@@ -62,3 +66,14 @@ jobs:
           ./tests/native.sh 2>&1 | tee "$RUNNER_TEMP/native.log"
           grep -Fxq 'PASS native fixed point: three identical generations' "$RUNNER_TEMP/native.log"
           grep -Fxq 'ALL NATIVE TESTS PASS' "$RUNNER_TEMP/native.log"
+
+      # Historical rebuild: frozen seed -> bridges -> current
+      # compiler, byte-identical to the daily path. Same
+      # skip-must-fail rule as the native leg.
+      - name: Run bootstrap tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./tests/bootstrap.sh 2>&1 | tee "$RUNNER_TEMP/bootstrap.log"
+          grep -Fxq 'PASS bootstrap historical rebuild: frozen seed chain reaches the current compiler byte for byte' "$RUNNER_TEMP/bootstrap.log"
+          grep -Fxq 'ALL BOOTSTRAP TESTS PASS' "$RUNNER_TEMP/bootstrap.log"
