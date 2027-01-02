@@ -8036,20 +8036,20 @@ void ache_u_emit_mov_rr(__attribute__((unused)) int64_t ache_v_dst, __attribute_
 void ache_u_emit_mov_load_mem(__attribute__((unused)) int64_t ache_v_reg, __attribute__((unused)) int64_t ache_v_ptr, __attribute__((unused)) int64_t ache_v_disp) {
 (void)(ache_u_emit_rex(true, (ache_v_reg >= 8LL), false, (ache_v_ptr >= 8LL)));
 (void)(ache_u_emit_u8(0x8BLL));
-(void)(ache_u_emit_modrm(2LL, ache_v_reg, ache_v_ptr));
+(void)(({ int64_t _a0 = ache_u_disp_mod(ache_v_ptr, ache_v_disp); int64_t _a1 = ache_v_reg; int64_t _a2 = ache_v_ptr; ache_u_emit_modrm(_a0, _a1, _a2); }));
 if (((ache_v_ptr & 7LL) == 4LL)) {
 (void)(ache_u_emit_u8(0x24LL));
 }
-(void)(ache_u_emit_u32(ache_v_disp));
+(void)(ache_u_emit_disp(ache_v_ptr, ache_v_disp));
 }
 void ache_u_emit_mov_store_mem(__attribute__((unused)) int64_t ache_v_ptr, __attribute__((unused)) int64_t ache_v_disp, __attribute__((unused)) int64_t ache_v_reg) {
 (void)(ache_u_emit_rex(true, (ache_v_reg >= 8LL), false, (ache_v_ptr >= 8LL)));
 (void)(ache_u_emit_u8(0x89LL));
-(void)(ache_u_emit_modrm(2LL, ache_v_reg, ache_v_ptr));
+(void)(({ int64_t _a0 = ache_u_disp_mod(ache_v_ptr, ache_v_disp); int64_t _a1 = ache_v_reg; int64_t _a2 = ache_v_ptr; ache_u_emit_modrm(_a0, _a1, _a2); }));
 if (((ache_v_ptr & 7LL) == 4LL)) {
 (void)(ache_u_emit_u8(0x24LL));
 }
-(void)(ache_u_emit_u32(ache_v_disp));
+(void)(ache_u_emit_disp(ache_v_ptr, ache_v_disp));
 }
 void ache_u_emit_mov_load_rbp(__attribute__((unused)) int64_t ache_v_reg, __attribute__((unused)) int64_t ache_v_disp) {
 (void)(ache_u_emit_mov_load_mem(ache_v_reg, ache_v_rbp, ache_v_disp));
@@ -8108,11 +8108,11 @@ if ((ache_v_reg >= 8LL)) {
 void ache_u_emit_lea_mem(__attribute__((unused)) int64_t ache_v_reg, __attribute__((unused)) int64_t ache_v_ptr, __attribute__((unused)) int64_t ache_v_disp) {
 (void)(ache_u_emit_rex(true, (ache_v_reg >= 8LL), false, (ache_v_ptr >= 8LL)));
 (void)(ache_u_emit_u8(0x8DLL));
-(void)(ache_u_emit_modrm(2LL, ache_v_reg, ache_v_ptr));
+(void)(({ int64_t _a0 = ache_u_disp_mod(ache_v_ptr, ache_v_disp); int64_t _a1 = ache_v_reg; int64_t _a2 = ache_v_ptr; ache_u_emit_modrm(_a0, _a1, _a2); }));
 if (((ache_v_ptr & 7LL) == 4LL)) {
 (void)(ache_u_emit_u8(0x24LL));
 }
-(void)(ache_u_emit_u32(ache_v_disp));
+(void)(ache_u_emit_disp(ache_v_ptr, ache_v_disp));
 }
 void ache_u_emit_lea_rbp(__attribute__((unused)) int64_t ache_v_reg, __attribute__((unused)) int64_t ache_v_disp) {
 (void)(ache_u_emit_lea_mem(ache_v_reg, ache_v_rbp, ache_v_disp));
@@ -8159,11 +8159,11 @@ if ((ache_v_ptr >= 8LL)) {
 (void)(ache_u_emit_rex(false, false, false, true));
 }
 (void)(ache_u_emit_u8(0xC6LL));
-(void)(ache_u_emit_modrm(2LL, 0LL, ache_v_ptr));
+(void)(({ int64_t _a0 = ache_u_disp_mod(ache_v_ptr, ache_v_disp); int64_t _a1 = 0LL; int64_t _a2 = ache_v_ptr; ache_u_emit_modrm(_a0, _a1, _a2); }));
 if (((ache_v_ptr & 7LL) == 4LL)) {
 (void)(ache_u_emit_u8(0x24LL));
 }
-(void)(ache_u_emit_u32(ache_v_disp));
+(void)(ache_u_emit_disp(ache_v_ptr, ache_v_disp));
 (void)(ache_u_emit_u8(ache_v_imm));
 }
 void ache_u_emit_mov_byte_store_mem_reg(__attribute__((unused)) int64_t ache_v_ptr, __attribute__((unused)) int64_t ache_v_disp, __attribute__((unused)) int64_t ache_v_src) {
@@ -8171,11 +8171,11 @@ if (((ache_v_src >= 4LL) || (ache_v_ptr >= 8LL))) {
 (void)(ache_u_emit_rex(false, (ache_v_src >= 8LL), false, (ache_v_ptr >= 8LL)));
 }
 (void)(ache_u_emit_u8(0x88LL));
-(void)(ache_u_emit_modrm(2LL, ache_v_src, ache_v_ptr));
+(void)(({ int64_t _a0 = ache_u_disp_mod(ache_v_ptr, ache_v_disp); int64_t _a1 = ache_v_src; int64_t _a2 = ache_v_ptr; ache_u_emit_modrm(_a0, _a1, _a2); }));
 if (((ache_v_ptr & 7LL) == 4LL)) {
 (void)(ache_u_emit_u8(0x24LL));
 }
-(void)(ache_u_emit_u32(ache_v_disp));
+(void)(ache_u_emit_disp(ache_v_ptr, ache_v_disp));
 }
 void ache_u_emit_mov_imm64(__attribute__((unused)) int64_t ache_v_reg, __attribute__((unused)) int64_t ache_v_lo, __attribute__((unused)) int64_t ache_v_hi) {
 (void)(ache_u_emit_rex(true, false, false, (ache_v_reg >= 8LL)));
@@ -8287,11 +8287,11 @@ void ache_u_emit_movzx_byte_mem(__attribute__((unused)) int64_t ache_v_reg, __at
 (void)(ache_u_emit_rex(true, (ache_v_reg >= 8LL), false, (ache_v_ptr >= 8LL)));
 (void)(ache_u_emit_u8(0x0FLL));
 (void)(ache_u_emit_u8(0xB6LL));
-(void)(ache_u_emit_modrm(2LL, ache_v_reg, ache_v_ptr));
+(void)(({ int64_t _a0 = ache_u_disp_mod(ache_v_ptr, ache_v_disp); int64_t _a1 = ache_v_reg; int64_t _a2 = ache_v_ptr; ache_u_emit_modrm(_a0, _a1, _a2); }));
 if (((ache_v_ptr & 7LL) == 4LL)) {
 (void)(ache_u_emit_u8(0x24LL));
 }
-(void)(ache_u_emit_u32(ache_v_disp));
+(void)(ache_u_emit_disp(ache_v_ptr, ache_v_disp));
 }
 void ache_u_emit_sib(__attribute__((unused)) int64_t ache_v_scale, __attribute__((unused)) int64_t ache_v_index, __attribute__((unused)) int64_t ache_v_base) {
 (void)(ache_u_emit_u8(({ int64_t _a0 = ({ int64_t _a0 = ((int64_t)((uint64_t)((ache_v_scale & 3LL)) << 6LL)); int64_t _a1 = ((int64_t)((uint64_t)((ache_v_index & 7LL)) << 3LL)); (_a0 | _a1); }); int64_t _a1 = (ache_v_base & 7LL); (_a0 | _a1); })));
@@ -8299,31 +8299,31 @@ void ache_u_emit_sib(__attribute__((unused)) int64_t ache_v_scale, __attribute__
 void ache_u_emit_mov_load_indexed(__attribute__((unused)) int64_t ache_v_reg, __attribute__((unused)) int64_t ache_v_base, __attribute__((unused)) int64_t ache_v_index, __attribute__((unused)) int64_t ache_v_scale, __attribute__((unused)) int64_t ache_v_disp) {
 (void)(ache_u_emit_rex(true, (ache_v_reg >= 8LL), (ache_v_index >= 8LL), (ache_v_base >= 8LL)));
 (void)(ache_u_emit_u8(0x8BLL));
-(void)(ache_u_emit_modrm(2LL, ache_v_reg, 4LL));
+(void)(({ int64_t _a0 = ache_u_disp_mod(ache_v_base, ache_v_disp); int64_t _a1 = ache_v_reg; int64_t _a2 = 4LL; ache_u_emit_modrm(_a0, _a1, _a2); }));
 (void)(ache_u_emit_sib(ache_v_scale, ache_v_index, ache_v_base));
-(void)(ache_u_emit_u32(ache_v_disp));
+(void)(ache_u_emit_disp(ache_v_base, ache_v_disp));
 }
 void ache_u_emit_mov_store_indexed(__attribute__((unused)) int64_t ache_v_base, __attribute__((unused)) int64_t ache_v_index, __attribute__((unused)) int64_t ache_v_scale, __attribute__((unused)) int64_t ache_v_disp, __attribute__((unused)) int64_t ache_v_reg) {
 (void)(ache_u_emit_rex(true, (ache_v_reg >= 8LL), (ache_v_index >= 8LL), (ache_v_base >= 8LL)));
 (void)(ache_u_emit_u8(0x89LL));
-(void)(ache_u_emit_modrm(2LL, ache_v_reg, 4LL));
+(void)(({ int64_t _a0 = ache_u_disp_mod(ache_v_base, ache_v_disp); int64_t _a1 = ache_v_reg; int64_t _a2 = 4LL; ache_u_emit_modrm(_a0, _a1, _a2); }));
 (void)(ache_u_emit_sib(ache_v_scale, ache_v_index, ache_v_base));
-(void)(ache_u_emit_u32(ache_v_disp));
+(void)(ache_u_emit_disp(ache_v_base, ache_v_disp));
 }
 void ache_u_emit_movzx_byte_indexed(__attribute__((unused)) int64_t ache_v_reg, __attribute__((unused)) int64_t ache_v_base, __attribute__((unused)) int64_t ache_v_index, __attribute__((unused)) int64_t ache_v_scale, __attribute__((unused)) int64_t ache_v_disp) {
 (void)(ache_u_emit_rex(true, (ache_v_reg >= 8LL), (ache_v_index >= 8LL), (ache_v_base >= 8LL)));
 (void)(ache_u_emit_u8(0x0FLL));
 (void)(ache_u_emit_u8(0xB6LL));
-(void)(ache_u_emit_modrm(2LL, ache_v_reg, 4LL));
+(void)(({ int64_t _a0 = ache_u_disp_mod(ache_v_base, ache_v_disp); int64_t _a1 = ache_v_reg; int64_t _a2 = 4LL; ache_u_emit_modrm(_a0, _a1, _a2); }));
 (void)(ache_u_emit_sib(ache_v_scale, ache_v_index, ache_v_base));
-(void)(ache_u_emit_u32(ache_v_disp));
+(void)(ache_u_emit_disp(ache_v_base, ache_v_disp));
 }
 void ache_u_emit_lea_indexed(__attribute__((unused)) int64_t ache_v_reg, __attribute__((unused)) int64_t ache_v_base, __attribute__((unused)) int64_t ache_v_index, __attribute__((unused)) int64_t ache_v_scale, __attribute__((unused)) int64_t ache_v_disp) {
 (void)(ache_u_emit_rex(true, (ache_v_reg >= 8LL), (ache_v_index >= 8LL), (ache_v_base >= 8LL)));
 (void)(ache_u_emit_u8(0x8DLL));
-(void)(ache_u_emit_modrm(2LL, ache_v_reg, 4LL));
+(void)(({ int64_t _a0 = ache_u_disp_mod(ache_v_base, ache_v_disp); int64_t _a1 = ache_v_reg; int64_t _a2 = 4LL; ache_u_emit_modrm(_a0, _a1, _a2); }));
 (void)(ache_u_emit_sib(ache_v_scale, ache_v_index, ache_v_base));
-(void)(ache_u_emit_u32(ache_v_disp));
+(void)(ache_u_emit_disp(ache_v_base, ache_v_disp));
 }
 void ache_u_emit_not_rr(__attribute__((unused)) int64_t ache_v_reg) {
 (void)(ache_u_emit_rex(true, false, false, (ache_v_reg >= 8LL)));
