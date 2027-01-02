@@ -21,11 +21,11 @@ wrong machine.
 | `linux-x86_64` | ELF64 executable | full native subset |
 | `windows-x86_64` | PE32+ executable | int/float/string/array/map/struct/enum/match |
 | `macos-arm64` | Mach-O executable, ad-hoc signed | int/float/string/array/map/struct/enum/match |
-| `linux-arm64` | ELF64 executable | int/string/array/map |
+| `linux-arm64` | ELF64 executable | int/string/array/map/proc_run |
 | `wasm32-wasi` | WebAssembly module (WASI preview1) | int/string/array/map |
 | `linux-riscv64` | ELF64 executable | int/string/array/map |
 | `freebsd-x86_64` | ELF64 executable | int/string/array/map |
-| `android-arm64` | ELF64 PIE for the Android linker | int/string/array/map |
+| `android-arm64` | ELF64 PIE for the Android linker | int/string/array/map/proc_run |
 
 A program outside a target's subset is rejected
 cleanly (`<target> subset: ...`, exit 1) before any
