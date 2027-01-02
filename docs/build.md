@@ -172,17 +172,24 @@ See the bootstrap contract below.)
   no C sources in the tree) plus a child-process
   corpus: examples build and run against their
   goldens, lex/parse fixtures, the pack/dump round
-  trip, and the reject, accept, and CLI-contract
-  corpora. The bulk of `run.sh` is still shell only,
+  trip, the full 375-case reject corpus (with
+  `check_diff` parity where the shell does it), the
+  accept and CLI-contract corpora, and `check_diff`
+  differential slices (examples/compiler, type-name,
+  position, diverging-body and tail corpora). The
+  bulk of `run.sh` is still shell only,
   including the per-target driver checks and
   structural validation described above.
-- `tests/native.ache` shadows the first slice of
-  `tests/native.sh`: the CLI contract, `check`
-  against the seed, plain builds, default output
-  naming, and building with no C toolchain on
-  `PATH`. The rest of `native.sh` -- the fixed-point
-  generations and the builtin-by-builtin native
-  corpus -- is still shell only.
+- `tests/native.ache` shadows `tests/native.sh`:
+  assembly markers, the stage0 manifest hash, the
+  three-generation fixed point, seed output
+  mode/symlink contract, size and cold self-compile,
+  the CLI contract, `check` against the seed, plain
+  builds, default output naming, building with no C
+  toolchain on `PATH`, and the selective-runtime ELF
+  format and runtime closure probes. The
+  builtin-by-builtin native corpus is still shell
+  only.
 - `tests/platform-real.ache` shadows
   `tests/platform-real.sh`'s host detection, target
   selection, and probe generation: non-matching
@@ -195,26 +202,23 @@ See the bootstrap contract below.)
   real hardware; that stays with
   `tests/platform-real.sh`, as described above.
 
-The shadows are themselves Linux x86-64 programs,
-and that is a hard limit today, not a choice.
-They drive child processes through the `proc_run`
-builtin, and `proc_run` is dispatched on exactly
-one target:
+The shadows drive child processes through the
+`proc_run` builtin, dispatched on five targets:
 
 | Target | `proc_run` |
 | --- | --- |
-| `linux-x86_64` | dispatched (native runtime) |
-| `windows-x86_64`, `macos-arm64`, `linux-arm64`, `wasm32-wasi`, `linux-riscv64`, `freebsd-x86_64`, `android-arm64` | reserved name, not dispatched: rejected as outside the subset |
+| `linux-x86_64`, `windows-x86_64`, `macos-arm64`, `linux-arm64`, `android-arm64` | dispatched (native runtime) |
+| `wasm32-wasi`, `linux-riscv64`, `freebsd-x86_64` | reserved name, not dispatched: rejected as outside the subset |
 
-Each subset driver keeps `proc_run` in its reserved
-name list, so a program calling it is rejected
-cleanly with that driver's subset diagnostic rather
-than miscompiled; the same holds for `env_get` and
-`arg_count`, which the shadows also use. Until the
-subset drivers dispatch those builtins, a shadow
-cannot even be built for the Mac, Windows, or arm64
-hosts `platform-real.sh` targets, so real-hardware
-probe execution cannot move into Ache yet.
+The remaining subset drivers keep `proc_run` in
+their reserved name list, so a program calling it
+is rejected cleanly with that driver's subset
+diagnostic rather than miscompiled. `env_get` and
+`arg_count`, which the shadows also use, are not
+yet dispatched on every `proc_run` target, so a
+shadow cannot yet be built for every Mac, Windows,
+or arm64 host `platform-real.sh` targets, and
+real-hardware probe execution stays in shell.
 `proc_run` also postdates the stage0 seed, so the
 shadows are built with a current compiler --
 `run.ache` and `platform-real.ache` with the unified
