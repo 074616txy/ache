@@ -44,11 +44,10 @@ leaves stdout empty for `info` exactly as for `dump`.
 
 Section types:
 
-- `1` AST: preorder nodes. Each node is kind u8, flag varint,
-  line varint, col varint, text_id varint (0 = none, else
-  string index + 1), child_count varint, children. The root
-  is a program node and no other node is; flag is 0 or 1,
-  and 1 only on a `let` (the mut bit); a bin node's
+- `1` AST: preorder nodes. Each node is kind u8, flag varint, line varint, col varint, text_id varint
+  (0 = none, else string index + 1), child_count varint, children.
+  The root is a program node and no other node is; flag is 0 or
+  1, and 1 only on a `let` (the mut bit); a bin node's
   in-memory operator id is not stored and is re-derived
   from its spelling on load; line and col are 1-based and
   fit in a signed 32-bit int; text is present exactly on
@@ -144,11 +143,32 @@ Section types:
   literal (optionally negated), or a variant with at most
   one binder, with no duplicate arm.
   Readers reject anything else. Line and col anchor the
-  node at the token it was created for (a name, an
-  operator, a keyword, the callee of a call, the first
-  token of a match arm or expression statement; the
-  program node anchors at 1:1), so a diagnostic about a
-  node points at that token.
+  node at the token it was created for (a name, an operator, a
+  keyword, the callee of a call, the first token of a match arm
+  or expression statement; the program node anchors at 1:1), so
+  a diagnostic about a node points at that token.
+  `float`, `bool` or `string`. Context that needs
+  no types is checked too: `break`/`continue` only inside a
+  loop, no reserved builtin name in a binding position (fn,
+  struct, let, parameter, for variable, match binder) and no
+  primitive type name on a struct or enum, no duplicate type,
+  field, variant, function, global or parameter, no name
+  colliding across those declaration kinds, and every match
+  pattern is a wildcard, a literal
+  (optionally negated), or a variant with at most one binder,
+  with no duplicate arm. A `let` has one child (its
+  initializer) or two, the second being its type annotation
+  -- an ident naming `int`, `float`, `bool` or `string`, or
+  an array node holding one ident naming `int` or `string`
+  for `[int]` / `[string]`. Declaration names are never one
+  of the reserved words `map`, `Option`, `Result`, `Ok`,
+  `Err`, `void`, `never` or `array`; references may still
+  spell them. Readers reject anything else. Line and col
+  anchor the node at the token it was created for (a name, an
+  operator, a keyword, the callee of a call, the first token
+  of a match arm or expression statement; the program node
+  anchors at 1:1), so a diagnostic about a node points at
+  that token.
 - `2` strings: count varint, then each length varint + bytes,
   in first-appearance order. Lengths are byte counts; entries
   are raw bytes with no encoding validation. Entries are
@@ -182,7 +202,7 @@ Node kinds, with the text each carries and its children:
 |---|---|---|---|
 | 0 | program | - | declarations (`use`, `fn`, `struct`, `enum`, `trait`, `impl`, `let`) |
 | 1 | use | - | 1+ `ident` |
-| 2 | fn | name | `tparam`*, `param`*, optional `param` `"->"`, `block` last |
+| 2 | fn | name | `tparam`*, `param`*, optional `param` `"->"`, `block` last (no block as a trait signature) |
 | 3 | param | name or `"->"` | optional type node (see above) |
 | 4 | block | - | statements (`let`, `if`, `for`, `while`, `return`, `expr`, `break`, `continue`) |
 | 5 | let | name | expression, optional annotation type node |
@@ -212,100 +232,22 @@ Node kinds, with the text each carries and its children:
 | 29 | break | - | - |
 | 30 | continue | - | - |
 | 31 | fntype | - | parameter type nodes, `param` `"->"` carrying the return type |
-| 32 | tparam | name | - |
-  from its spelling on load; line and col are 1-based and
-  fit in a signed 32-bit int; text is present exactly on
-  the kinds that carry a token (names, operators, literals)
-  and absent on structural kinds; bool, nil, try, bin and
-  un text is one of the fixed spellings the parser
-  produces; child count and child kinds match the grammar
-  for the node's kind (a bin has two expression children,
-  a fn's parameters carry their types and it ends in a
-  body block except as a trait method signature, a leaf
-  has none, and so on, per the table below); a `trait`
-  node (text naming the trait) appears only as a program
-  child and holds only `fn` signature children, whose
-  children are parameter and return-marker params with no
-  body block; an `impl` node (text naming the trait)
-  likewise appears only as a program child and holds an
-  ident child naming the target type, then `fn` method
-  children ending in body blocks. A try spelled `?.` only
-  ever appears as the receiver child of a field node, a
-  range `..` only ever as a for iterable (its bounds nest
-  no range), an assignment target is an ident or a
-  field/index chain rooted at one, a match has at least
-  one arm, a wildcard match arm is last, and a `break` or
-  `continue` only ever appears inside a `for` or `while`
-  body.
-  Type nodes appear in exactly these positions: the
-  optional second child of a `let` (its annotation), and
-  the optional single child of a `param` node -- a
-  function or lambda parameter, a `->` return marker, a
-  struct field, an enum variant, or a trait or impl
-  method parameter. A type node is one of: an ident; an
-  array node holding exactly one ident, spelling `[T]`;
-  a call node spelling `Option[T]` / `Result[T,U]` /
-  `map[string,int]` (inside a generic declaration,
-  `map[string,T]`; callee ident `Option`, `Result` or
-  `map`, the remaining children scalar idents); a
-  `typeapp` node spelling a generic application
-  `Box[T,...]` (its text is the generic name, its
-  children are scalar ident type arguments, at least
-  one); or a `fntype` node spelling `fn(T,...) -> U`
-  (parameter type nodes, then a `->` param carrying the
-  return type; each `T`/`U` is a scalar ident, `void` for
-  `U`, or a nested `fntype` -- no array type nests inside
-  a `fntype`, a `typeapp`, or an `Option`/`Result`/`map`
-  argument). Here a scalar is `int`, `float`, `bool` or
-  `string`. In a `let` annotation an ident type names a
-  scalar, and the element ident of an array type names a
-  scalar too, so `[int]`, `[string]`, `[float]` and
-  `[bool]` are all annotations pack writes. In a `param`
-  an ident type names a scalar, struct or enum type (or
-  `Self` in a trait method signature), and an array type
-  likewise holds one scalar element ident: array types
-  therefore appear as function parameter types, function
-  return types, struct field types and enum variant
-  payload types, always with a scalar element. Lambda
-  parameters and lambda return markers are narrower:
-  pack writes only a scalar ident or a `fntype` there,
-  never an array type. The enum variant payload is
-  narrower still: only a scalar ident or an array type
-  over a scalar, never a struct/enum ident, `Option`,
-  `Result`, `map`, `typeapp` or `fntype`. Inside a
-  generic declaration a type parameter ident stands where
-  a scalar would in any of those shapes (`Box[T]`, `[T]`,
-  `Option[T]`, `fn(T) -> T`, an annotation naming `T`);
-  a generic `fn` or `struct` declaration leads with
-  `tparam` children (one per type parameter, text naming
-  it, with ident children naming any trait bounds written
-  after a colon), and nowhere else does a `tparam`
-  appear. A `typeapp` node also spells an explicit
-  instantiation callee `id[int](...)` as a call's first
-  child. A `lambda` node holds its parameter params, an
-  optional `->` return param, and a block or expression
-  body.
-  Declaration names (function, type, trait, field,
-  variant, parameter, let, for variable, match binder,
-  type parameter) are never one of the reserved words
-  `map`, `Option`, `Result`, `Ok`, `Err`, `Some`, `None`,
-  `void`, `never` or `array`, and a type parameter,
-  `typeapp` head or trait name is never a reserved type
-  name or builtin name either; references may still
-  spell them. Trait and impl shapes are validated
-  structurally only: whether the named trait and target
-  exist, whether an impl provides exactly the trait's
-  methods, and whether a bound is satisfied are checker
-  questions, not reader questions. Context that needs no
-  types is checked too: `break`/`continue` only inside a
-  loop, no reserved builtin name in a binding position
-  (fn, struct, let, parameter, for variable, match
-  binder) and no primitive type name on a struct or enum,
-  no duplicate type, field, variant, function, global or
-  parameter, no name colliding across those declaration
-  kinds, and every match pattern is a wildcard, a
-  literal (optionally negated), or a variant with at most
-  one binder, with no duplicate arm.
+| 32 | tparam | name | `ident`* trait bounds |
+| 33 | typeapp | name | scalar `ident` type arguments (1+) |
+| 34 | trait | name | `fn` signature children |
+| 35 | impl | trait name | `ident` target, `fn` method children |
+
+Expression kinds are `call`, `field`, `index`, `bin`, `un`,
+`try`, `lambda`, `ident`, `int`, `float`, `string`, `bool`,
+`nil`, `array`, and `match`. Kind values above 35 are corrupt.
+The `"->"` param of a `fn` or `lambda` sits immediately
+before the body and always carries its return type node;
+fn parameters and struct fields always carry a type node,
+enum variant payloads and lambda parameters may omit
+theirs. An `array` node in type position (the `[T]` shape
+above) is distinguished from an array literal by position
+alone: it holds exactly one ident child and appears only
+where a type node is expected.
 
 Text is present exactly on the kinds listed with text above and
 absent on the rest. Fixed spellings: `bin` text is one of
