@@ -1435,7 +1435,42 @@ static void local_add(const char *s, size_t n, int ty) {
     syms[nsyms - 1].next = local_buckets[j];
     local_buckets[j] = nsyms;
 }
+/* Scoped-arena escape state, mirroring check.ache: while a
+   mark is live, stores that could carry a region pointer
+   into a binding declared before the mark (or any global)
+   are rejected, and bindings declared after the mark are
+   poisoned at reset. arena_promote is the one way a string
+   outlives a reset. */
+static int arena_program, arena_mark_ok, arena_depth;
+static const char *arena_names[65];
+static size_t arena_nlens[65];
+static int arena_thresh[65];
+static int *arena_poison; static int n_arena_poison, arena_poison_cap;
+static int *arena_safe; static int n_arena_safe, arena_safe_cap;
+static int arena_in(const int *list, int n, int v) {
+    for (int i = 0; i < n; i++) if (list[i] == v) return 1;
+    return 0;
+}
+static void arena_push(int **list, int *n, int *cap, int v) {
+    if (*n == *cap) {
+        *cap = *cap * 2 + 16;
+        *list = realloc(*list, (size_t)*cap * sizeof(int));
+        if (!*list) { fprintf(stderr, "out of memory\n"); exit(1); }
+    }
+    (*list)[(*n)++] = v;
+}
+static void arena_clear_above(int saved) {
+    int w = 0;
+    for (int i = 0; i < n_arena_poison; i++)
+        if (arena_poison[i] < saved) arena_poison[w++] = arena_poison[i];
+    n_arena_poison = w;
+    w = 0;
+    for (int i = 0; i < n_arena_safe; i++)
+        if (arena_safe[i] < saved) arena_safe[w++] = arena_safe[i];
+    n_arena_safe = w;
+}
 static void locals_truncate(int saved) {
+    arena_clear_above(saved);
     if (saved < nsyms) {
         /* Popping restores the outer tables exactly, so restore the
            generation saved by the earliest popped local too -- unless
@@ -3665,6 +3700,91 @@ static void check_die(const char *msg, const char *s, size_t n) {
     fprintf(stderr, "'\n");
     exit(1);
 }
+static int arena_ptr_ty(int t) {
+    return t != TY_INT && t != TY_FLOAT && t != TY_BOOL &&
+           t != TY_VOID;
+}
+static int arena_is_call(int idx, const char *name) {
+    size_t n = strlen(name);
+    return idx >= 0 && nodes[idx].kind == N_CALL &&
+           nodes[nodes[idx].child].kind == N_IDENT &&
+           nodes[nodes[idx].child].n == n &&
+           !strncmp(nodes[nodes[idx].child].s, name, n);
+}
+static int arena_root(int idx) {
+    int base = idx;
+    while (nodes[base].kind == N_FIELD ||
+           nodes[base].kind == N_INDEX)
+        base = nodes[base].child;
+    return nodes[base].kind == N_IDENT ? base : -1;
+}
+static int arena_pre_mark(const char *name, size_t n) {
+    int li = local_find(name, n);
+    if (li >= 0)
+        return arena_depth > 0 && li <= arena_thresh[arena_depth];
+    return global_lookup(name, n) >= 0;
+}
+static void arena_check_store(int root, int ty, int rhs) {
+    if (!arena_program || root < 0) return;
+    const char *name = nodes[root].s; size_t n = nodes[root].n;
+    for (int i = 1; i <= arena_depth; i++) {
+        int li = local_find(name, n);
+        if (arena_nlens[i] == n &&
+            !strncmp(arena_names[i], name, n) && li >= 0 &&
+            li <= arena_thresh[i]) {
+            check_node = root;
+            check_die("cannot assign to a live arena mark:", name, n);
+        }
+    }
+    if (arena_is_call(rhs, "arena_promote")) return;
+    if (!arena_ptr_ty(ty)) return;
+    if (arena_depth > 0 && arena_pre_mark(name, n)) {
+        check_node = root;
+        check_die("value may escape the arena into", name, n);
+    }
+    if (local_find(name, n) < 0 && global_lookup(name, n) >= 0) {
+        check_node = root;
+        check_die("value may escape the arena into", name, n);
+    }
+}
+static void arena_check_mutate(int a0) {
+    if (!arena_program) return;
+    int root = arena_root(a0);
+    if (root < 0) return;
+    const char *name = nodes[root].s; size_t n = nodes[root].n;
+    if (local_find(name, n) < 0 && global_lookup(name, n) >= 0) {
+        check_node = root;
+        check_die("value may escape the arena into", name, n);
+    }
+    if (arena_depth > 0 && arena_pre_mark(name, n)) {
+        check_node = root;
+        check_die("value may escape the arena into", name, n);
+    }
+}
+static void arena_check_user_args(int f) {
+    if (!arena_depth) return;
+    for (int a = nodes[f].next; a >= 0; a = nodes[a].next) {
+        if (arena_ptr_ty(infer(a))) {
+            int root = arena_root(a);
+            if (root >= 0 &&
+                arena_pre_mark(nodes[root].s, nodes[root].n)) {
+                check_node = root;
+                check_die("value may escape the arena into",
+                          nodes[root].s, nodes[root].n);
+            }
+        }
+    }
+}
+static void arena_on_reset(void) {
+    int thresh = arena_thresh[arena_depth];
+    for (int i = thresh + 1; i < nsyms; i++)
+        if (arena_ptr_ty(syms[i].ty) &&
+            !arena_in(arena_safe, n_arena_safe, i) &&
+            !arena_in(arena_poison, n_arena_poison, i))
+            arena_push(&arena_poison, &n_arena_poison,
+                       &arena_poison_cap, i);
+    arena_depth--;
+}
 static Sym *check_fns; static int ncheck_fns, check_fns_cap;
 static int is_builtin_name(const char *s, size_t n);
 static int is_reserved_word(const char *s, size_t n);
@@ -4164,7 +4284,11 @@ static void check_stmt(int idx) {
                     }
             { int annot_ty = let_annotation_ty(idx);
               check_node = idx;
+              if (is_builtin_name("arena_mark", 10) &&
+                  arena_is_call(nd->child, "arena_mark"))
+                  arena_mark_ok = 1;
               check_expr(nd->child);
+              arena_mark_ok = 0;
               if (infer(nd->child) == TY_VOID) {
                   check_node = idx;
                   check_die("cannot bind a void value to", nd->s, nd->n);
@@ -4190,7 +4314,22 @@ static void check_stmt(int idx) {
               local_add(nd->s, nd->n,
                         check_annotation_match(idx, annot_ty, infer(nd->child)));
               syms[nsyms-1].mut = nd->flag ? 1 : 0;
-              syms[nsyms-1].tname = tn; syms[nsyms-1].tn = tnn; }
+              syms[nsyms-1].tname = tn; syms[nsyms-1].tn = tnn;
+              if (is_builtin_name("arena_mark", 10) &&
+                  arena_is_call(nd->child, "arena_mark")) {
+                  if (arena_depth >= 64) {
+                      check_node = idx;
+                      check_die("arena marks nested too deeply in",
+                                nd->s, nd->n);
+                  }
+                  arena_depth++;
+                  arena_names[arena_depth] = nd->s;
+                  arena_nlens[arena_depth] = nd->n;
+                  arena_thresh[arena_depth] = nsyms - 1;
+              }
+              if (arena_is_call(nd->child, "arena_promote"))
+                  arena_push(&arena_safe, &n_arena_safe,
+                             &arena_safe_cap, nsyms - 1); }
             break;
         case N_IF:
             check_expr(child_at(idx,0));
@@ -4250,6 +4389,11 @@ static void check_stmt(int idx) {
             break;
         }
         case N_RETURN:
+            if (arena_depth > 0) {
+                check_node = idx;
+                check_die("return while an arena mark is live in",
+                          "return", 6);
+            }
             if (nd->child >= 0) {
                 check_expr(nd->child);
                 check_node = idx;
@@ -4273,7 +4417,16 @@ static void check_stmt(int idx) {
 }
 static void check_block(int idx) {
     int saved = nsyms;
+    int saved_depth = arena_depth;
     for (int c = nodes[idx].child; c >= 0; c = nodes[c].next) check_stmt(c);
+    if (arena_depth != saved_depth) {
+        check_node = idx;
+        if (arena_depth > saved_depth)
+            check_die("arena mark must be reset in its block:",
+                      arena_names[arena_depth],
+                      arena_nlens[arena_depth]);
+        check_die("arena mark must be reset in its block:", "", 0);
+    }
     locals_truncate(saved);
 }
 /* Name of the struct/enum type of an expression, or NULL. Identity
@@ -4969,6 +5122,12 @@ static void check_expr(int idx) {
                 check_node = idx;
                 die_undefined(nd->s, nd->n);
             }
+            if (arena_in(arena_poison, n_arena_poison,
+                         local_find(nd->s, nd->n))) {
+                check_node = idx;
+                check_die("use of a value from a reset arena:",
+                          nd->s, nd->n);
+            }
             break;
         case N_UN: {
             if (nd->n == 1 && nd->s[0] == '-' &&
@@ -5026,6 +5185,11 @@ static void check_expr(int idx) {
             break;
         }
         case N_LAMBDA: {
+            if (arena_depth > 0) {
+                check_node = idx;
+                check_die("lambda while an arena mark is live in",
+                          "lambda", 6);
+            }
             /* typed params, snapshot captures of scalar/fn locals */
             int saved = nsyms;
             int body = lambda_body_node(idx);
@@ -5432,6 +5596,15 @@ static void check_expr(int idx) {
                                          "assignment type mismatch with",
                                          nd->s, nd->n);
                 }
+                arena_check_store(arena_root(a), ta, b);
+                if (arena_is_call(b, "arena_promote") &&
+                    nodes[a].kind == N_IDENT &&
+                    local_find(nodes[a].s, nodes[a].n) >= 0 &&
+                    !arena_in(arena_safe, n_arena_safe,
+                              local_find(nodes[a].s, nodes[a].n)))
+                    arena_push(&arena_safe, &n_arena_safe,
+                               &arena_safe_cap,
+                               local_find(nodes[a].s, nodes[a].n));
             } else {
                 if (nd->n==2 && !strncmp(nd->s, "..", 2)) {
                     if (!check_range_ok)
@@ -5610,7 +5783,55 @@ static void check_expr(int idx) {
                 check_die("variable shadows the function or type", nodes[f].s, nodes[f].n);
             { char *inst = resolve_generic_call(idx, f, nargs);
               if (inst) { name = inst; n = strlen(inst); } }
-            if (n==5 && !strncmp(name,"print",5)) {
+            if (arena_depth > 0 &&
+                ((n==11 && !strncmp(name,"parse_float",11)) ||
+                 (n==14 && !strncmp(name,"parse_float_or",14)) ||
+                 (n==9 && !strncmp(name,"str_float",9))))
+                check_die("float conversion while an arena mark is live in",
+                          name, n);
+            if ((n==4 && !strncmp(name,"push",4)) ||
+                (n==6 && !strncmp(name,"insert",6)) ||
+                (n==5 && !strncmp(name,"clear",5)) ||
+                (n==8 && !strncmp(name,"truncate",8)) ||
+                (n==4 && !strncmp(name,"swap",4)) ||
+                (n==4 && !strncmp(name,"sort",4)) ||
+                (n==12 && !strncmp(name,"sort_strings",12)) ||
+                (n==7 && !strncmp(name,"reverse",7)) ||
+                (n==3 && !strncmp(name,"pop",3)) ||
+                (n==9 && !strncmp(name,"remove_at",9)) ||
+                (n==7 && !strncmp(name,"map_set",7)) ||
+                (n==10 && !strncmp(name,"map_remove",10))) {
+                if (nargs >= 1) arena_check_mutate(nodes[f].next);
+            }
+            if (n==10 && !strncmp(name,"arena_mark",10) &&
+                is_builtin_name(name, n)) {
+                if (!arena_mark_ok)
+                    check_die("arena_mark must bind directly with let in",
+                              name, n);
+                if (nargs != 0)
+                    check_die("wrong argument count for", name, n);
+            } else if (n==11 && !strncmp(name,"arena_reset",11) &&
+                       is_builtin_name(name, n)) {
+                if (nargs != 1)
+                    check_die("wrong argument count for", name, n);
+                int a0 = nodes[f].next;
+                if (!arena_depth || nodes[a0].kind != N_IDENT ||
+                    nodes[a0].n != arena_nlens[arena_depth] ||
+                    strncmp(nodes[a0].s, arena_names[arena_depth],
+                            nodes[a0].n)) {
+                    check_node = f;
+                    if (nodes[a0].kind == N_IDENT)
+                        check_die("arena_reset must reset the innermost mark first:",
+                                  nodes[a0].s, nodes[a0].n);
+                    check_die("arena_reset must reset the innermost mark first:",
+                              name, n);
+                }
+                arena_on_reset();
+            } else if (n==5 && !strncmp(name,"print",5)) {
+                if (arena_depth > 0 && nargs == 1 &&
+                    infer(nodes[f].next) == TY_FLOAT)
+                    check_die("float conversion while an arena mark is live in",
+                              name, n);
                 if (nargs != 1) check_node = f, check_die("wrong argument count for", name, n);
                 int t = infer(nodes[f].next);
                 if (is_array_ty(t) || t==TY_MAP || t==TY_STRUCT || t==TY_ENUM || t==TY_OPTION || t==TY_RESULT || t==TY_VOID || t==TY_FN)
@@ -5921,6 +6142,7 @@ static void check_expr(int idx) {
                     check_node = f, check_die("cannot call", name, n);
                 int ar = fn_arity(name, n);
                 if (ar < 0) check_node = f, check_die("undefined function", name, n);
+                arena_check_user_args(f);
                 if (ar != nargs) check_node = f, check_die("wrong argument count for", name, n);
                 int fi = sym_index_find(&check_fn_idx, check_fns, ncheck_fns,
                                         0, 0, name, n);
@@ -8208,6 +8430,13 @@ static void check_global_init_reach(int init, int gi) {
     init_walk(init);
 }
 static void check_program(int prog) {
+    arena_program = 0;
+    arena_depth = 0;
+    n_arena_poison = 0;
+    n_arena_safe = 0;
+    if (is_builtin_name("arena_mark", 10))
+        for (int i = 0; i < nnodes; i++)
+            if (arena_is_call(i, "arena_mark")) arena_program = 1;
     init_gen_bump(); /* check-fn/fn/global tables reset below */
     infer_generation_bump(); /* check-fn/fn/global tables reset below */
     ncheck_fns = 0;

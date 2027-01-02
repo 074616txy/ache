@@ -2364,6 +2364,13 @@ AcheArray* ache_v_sym_saved_epoch;
 AcheArray* ache_v_node_tn_cache;
 AcheArray* ache_v_node_tn_gen;
 int64_t ache_v_check_node;
+int64_t ache_v_arena_program;
+int64_t ache_v_arena_mark_ok;
+AcheArray* ache_v_arena_names;
+AcheArray* ache_v_arena_thresh;
+int64_t ache_v_arena_depth;
+AcheArray* ache_v_arena_poison;
+AcheArray* ache_v_arena_safe;
 int64_t ache_v_loop_depth;
 int64_t ache_v_range_ok;
 int64_t ache_v_cur_ret_ty;
@@ -2626,6 +2633,16 @@ int64_t ache_u_fld_find(const char*, const char*);
 int64_t ache_u_var_find(const char*, const char*);
 void ache_u_check_die(const char*, const char*);
 int64_t ache_u_local_find(const char*);
+bool ache_u_arena_ptr_ty(int64_t);
+bool ache_u_arena_is_call(int64_t, const char*);
+int64_t ache_u_arena_root(int64_t);
+bool ache_u_arena_pre_mark(const char*);
+void ache_u_arena_check_store(int64_t, int64_t, int64_t);
+void ache_u_arena_check_mutate(int64_t);
+void ache_u_arena_check_user_args(int64_t);
+bool ache_u_arena_in(AcheArray*, int64_t);
+void ache_u_arena_on_reset();
+void ache_u_arena_clear_above(int64_t);
 void ache_u_infer_gen_bump();
 void ache_u_locals_truncate(int64_t);
 void ache_u_sym_add(const char*, int64_t, const char*, int64_t);
@@ -5412,12 +5429,146 @@ return ache_map_get(ache_v_sym_idx, ache_v_name);
 return 0LL;
 fflush(stdout); fprintf(stderr, "function finished without returning a value\n"); ache_exit(1);
 }
+bool ache_u_arena_ptr_ty(__attribute__((unused)) int64_t ache_v_t) {
+return ((((ache_v_t != 0LL) && (ache_v_t != 1LL)) && (ache_v_t != 2LL)) && (ache_v_t != 4LL));
+fflush(stdout); fprintf(stderr, "function finished without returning a value\n"); ache_exit(1);
+}
+bool ache_u_arena_is_call(__attribute__((unused)) int64_t ache_v_idx, __attribute__((unused)) const char* ache_v_name) {
+return ((((ache_v_idx >= 0LL) && (strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_idx)), "call") == 0)) && (strcmp(((const char*)(uintptr_t)({ AcheArray* _a0 = ache_v_nkind; int64_t _a1 = ache_arr_get(ache_v_nchild, ache_v_idx); ache_arr_get(_a0, _a1); })), "ident") == 0)) && ({ const char* _a0 = ((const char*)(uintptr_t)({ AcheArray* _a0 = ache_v_ntext; int64_t _a1 = ache_arr_get(ache_v_nchild, ache_v_idx); ache_arr_get(_a0, _a1); })); const char* _a1 = ache_v_name; (strcmp(_a0, _a1) == 0); }));
+fflush(stdout); fprintf(stderr, "function finished without returning a value\n"); ache_exit(1);
+}
+int64_t ache_u_arena_root(__attribute__((unused)) int64_t ache_v_idx) {
+int64_t ache_v_base = ache_v_idx; (void)ache_v_base;
+while (((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_base)), "field") == 0) || (strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_base)), "index") == 0))) {
+(void)(({ int64_t _v = ache_arr_get(ache_v_nchild, ache_v_base); ache_v_base = _v; _v; }));
+}
+if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_base)), "ident") == 0)) {
+return ache_v_base;
+}
+return -1LL;
+fflush(stdout); fprintf(stderr, "function finished without returning a value\n"); ache_exit(1);
+}
+bool ache_u_arena_pre_mark(__attribute__((unused)) const char* ache_v_name) {
+int64_t ache_v_li = ache_u_local_find(ache_v_name); (void)ache_v_li;
+if ((ache_v_li > 0LL)) {
+return ((ache_v_arena_depth > 0LL) && ({ int64_t _a0 = ache_v_li; int64_t _a1 = ache_arr_get(ache_v_arena_thresh, ache_v_arena_depth); (_a0 <= _a1); }));
+}
+return (ache_u_global_lookup(ache_v_name) > 0LL);
+fflush(stdout); fprintf(stderr, "function finished without returning a value\n"); ache_exit(1);
+}
+void ache_u_arena_check_store(__attribute__((unused)) int64_t ache_v_root, __attribute__((unused)) int64_t ache_v_ty, __attribute__((unused)) int64_t ache_v_rhs) {
+if (((ache_v_arena_program == 0LL) || (ache_v_root < 0LL))) {
+return;
+}
+const char* ache_v_name = ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_root)); (void)ache_v_name;
+int64_t ache_v_i = 1LL; (void)ache_v_i;
+while ((ache_v_i <= ache_v_arena_depth)) {
+if (((({ const char* _a0 = ((const char*)(uintptr_t)ache_arr_get(ache_v_arena_names, ache_v_i)); const char* _a1 = ache_v_name; (strcmp(_a0, _a1) == 0); }) && (ache_u_local_find(ache_v_name) > 0LL)) && ({ int64_t _a0 = ache_u_local_find(ache_v_name); int64_t _a1 = ache_arr_get(ache_v_arena_thresh, ache_v_i); (_a0 <= _a1); }))) {
+(void)(({ int64_t _v = ache_v_root; ache_v_check_node = _v; _v; }));
+(void)(ache_u_check_die("cannot assign to a live arena mark:", ache_v_name));
+}
+(void)(({ int64_t _v = ache_v_i; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_i = _v; _v; }));
+}
+if (ache_u_arena_is_call(ache_v_rhs, "arena_promote")) {
+return;
+}
+if ((!ache_u_arena_ptr_ty(ache_v_ty))) {
+return;
+}
+if (((ache_v_arena_depth > 0LL) && ache_u_arena_pre_mark(ache_v_name))) {
+(void)(({ int64_t _v = ache_v_root; ache_v_check_node = _v; _v; }));
+(void)(ache_u_check_die("value may escape the arena into", ache_v_name));
+}
+if (((ache_u_local_find(ache_v_name) == 0LL) && (ache_u_global_lookup(ache_v_name) > 0LL))) {
+(void)(({ int64_t _v = ache_v_root; ache_v_check_node = _v; _v; }));
+(void)(ache_u_check_die("value may escape the arena into", ache_v_name));
+}
+}
+void ache_u_arena_check_mutate(__attribute__((unused)) int64_t ache_v_a0) {
+if ((ache_v_arena_program == 0LL)) {
+return;
+}
+int64_t ache_v_root = ache_u_arena_root(ache_v_a0); (void)ache_v_root;
+if ((ache_v_root < 0LL)) {
+return;
+}
+const char* ache_v_name = ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_root)); (void)ache_v_name;
+if (((ache_u_local_find(ache_v_name) == 0LL) && (ache_u_global_lookup(ache_v_name) > 0LL))) {
+(void)(({ int64_t _v = ache_v_root; ache_v_check_node = _v; _v; }));
+(void)(ache_u_check_die("value may escape the arena into", ache_v_name));
+}
+if (((ache_v_arena_depth > 0LL) && ache_u_arena_pre_mark(ache_v_name))) {
+(void)(({ int64_t _v = ache_v_root; ache_v_check_node = _v; _v; }));
+(void)(ache_u_check_die("value may escape the arena into", ache_v_name));
+}
+}
+void ache_u_arena_check_user_args(__attribute__((unused)) int64_t ache_v_f) {
+if ((ache_v_arena_depth == 0LL)) {
+return;
+}
+int64_t ache_v_a = ache_arr_get(ache_v_nnext, ache_v_f); (void)ache_v_a;
+while ((ache_v_a >= 0LL)) {
+if (ache_u_arena_ptr_ty(ache_u_infer(ache_v_a))) {
+int64_t ache_v_root = ache_u_arena_root(ache_v_a); (void)ache_v_root;
+if (((ache_v_root >= 0LL) && ache_u_arena_pre_mark(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_root))))) {
+(void)(({ int64_t _v = ache_v_root; ache_v_check_node = _v; _v; }));
+(void)(ache_u_check_die("value may escape the arena into", ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_root))));
+}
+}
+(void)(({ int64_t _v = ache_arr_get(ache_v_nnext, ache_v_a); ache_v_a = _v; _v; }));
+}
+}
+bool ache_u_arena_in(__attribute__((unused)) AcheArray* ache_v_list, __attribute__((unused)) int64_t ache_v_v) {
+int64_t ache_v_i = 1LL; (void)ache_v_i;
+while (({ int64_t _a0 = ache_v_i; int64_t _a1 = (ache_v_list)->len; (_a0 < _a1); })) {
+if (({ int64_t _a0 = ache_arr_get(ache_v_list, ache_v_i); int64_t _a1 = ache_v_v; (_a0 == _a1); })) {
+return true;
+}
+(void)(({ int64_t _v = ache_v_i; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_i = _v; _v; }));
+}
+return false;
+fflush(stdout); fprintf(stderr, "function finished without returning a value\n"); ache_exit(1);
+}
+void ache_u_arena_on_reset() {
+int64_t ache_v_thresh = ache_arr_get(ache_v_arena_thresh, ache_v_arena_depth); (void)ache_v_thresh;
+int64_t ache_v_i = ((int64_t)((uint64_t)(ache_v_thresh) + (uint64_t)(1LL))); (void)ache_v_i;
+while ((ache_v_i <= ache_v_nsyms)) {
+if (((ache_u_arena_ptr_ty(ache_arr_get(ache_v_sym_ty, ache_v_i)) && (!ache_u_arena_in(ache_v_arena_safe, ache_v_i))) && (!ache_u_arena_in(ache_v_arena_poison, ache_v_i)))) {
+(void)(ache_arr_push(ache_v_arena_poison, (int64_t)(uintptr_t)(ache_v_i)));
+}
+(void)(({ int64_t _v = ache_v_i; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_i = _v; _v; }));
+}
+(void)(({ int64_t _v = ache_v_arena_depth; _v = (int64_t)((uint64_t)(_v) - (uint64_t)(1LL)); ache_v_arena_depth = _v; _v; }));
+}
+void ache_u_arena_clear_above(__attribute__((unused)) int64_t ache_v_saved) {
+int64_t ache_v_w = 1LL; (void)ache_v_w;
+int64_t ache_v_i = 1LL; (void)ache_v_i;
+while (({ int64_t _a0 = ache_v_i; int64_t _a1 = (ache_v_arena_poison)->len; (_a0 < _a1); })) {
+if (({ int64_t _a0 = ache_arr_get(ache_v_arena_poison, ache_v_i); int64_t _a1 = ache_v_saved; (_a0 <= _a1); })) {
+(void)(({ AcheArray* _a = ache_v_arena_poison; int64_t _i = ache_v_w; int64_t _v = (int64_t)(uintptr_t)(ache_arr_get(ache_v_arena_poison, ache_v_i)); ache_arr_set(_a, _i, _v); _v; }));
+(void)(({ int64_t _v = ache_v_w; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_w = _v; _v; }));
+}
+(void)(({ int64_t _v = ache_v_i; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_i = _v; _v; }));
+}
+(void)(ache_arr_truncate(ache_v_arena_poison, ache_v_w));
+(void)(({ int64_t _v = 1LL; ache_v_w = _v; _v; }));
+(void)(({ int64_t _v = 1LL; ache_v_i = _v; _v; }));
+while (({ int64_t _a0 = ache_v_i; int64_t _a1 = (ache_v_arena_safe)->len; (_a0 < _a1); })) {
+if (({ int64_t _a0 = ache_arr_get(ache_v_arena_safe, ache_v_i); int64_t _a1 = ache_v_saved; (_a0 <= _a1); })) {
+(void)(({ AcheArray* _a = ache_v_arena_safe; int64_t _i = ache_v_w; int64_t _v = (int64_t)(uintptr_t)(ache_arr_get(ache_v_arena_safe, ache_v_i)); ache_arr_set(_a, _i, _v); _v; }));
+(void)(({ int64_t _v = ache_v_w; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_w = _v; _v; }));
+}
+(void)(({ int64_t _v = ache_v_i; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_i = _v; _v; }));
+}
+(void)(ache_arr_truncate(ache_v_arena_safe, ache_v_w));
+}
 void ache_u_infer_gen_bump() {
 (void)(({ int64_t _v = ache_v_infer_epoch; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_infer_epoch = _v; _v; }));
 (void)(({ int64_t _v = ache_v_infer_gen_counter; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_infer_gen_counter = _v; _v; }));
 (void)(({ int64_t _v = ache_v_infer_gen_counter; ache_v_infer_gen = _v; _v; }));
 }
 void ache_u_locals_truncate(__attribute__((unused)) int64_t ache_v_saved) {
+(void)(ache_u_arena_clear_above(ache_v_saved));
 if ((ache_v_nsyms > ache_v_saved)) {
 if (({ int64_t _a0 = ache_arr_get(ache_v_sym_saved_epoch, ((int64_t)((uint64_t)(ache_v_saved) + (uint64_t)(1LL)))); int64_t _a1 = ache_v_infer_epoch; (_a0 == _a1); })) {
 (void)(({ int64_t _v = ache_arr_get(ache_v_sym_saved_gen, ((int64_t)((uint64_t)(ache_v_saved) + (uint64_t)(1LL)))); ache_v_infer_gen = _v; _v; }));
@@ -7917,7 +8068,11 @@ if (ache_u_is_reserved_word(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, 
 }
 int64_t ache_v_annot_ty = ache_u_let_annotation_ty(ache_v_idx); (void)ache_v_annot_ty;
 (void)(({ int64_t _v = ache_v_idx; ache_v_check_node = _v; _v; }));
+if ((ache_u_is_reserved("arena_mark") && ache_u_arena_is_call(ache_arr_get(ache_v_nchild, ache_v_idx), "arena_mark"))) {
+(void)(({ int64_t _v = 1LL; ache_v_arena_mark_ok = _v; _v; }));
+}
 (void)(ache_u_check_expr(ache_arr_get(ache_v_nchild, ache_v_idx)));
+(void)(({ int64_t _v = 0LL; ache_v_arena_mark_ok = _v; _v; }));
 if ((ache_u_infer(ache_arr_get(ache_v_nchild, ache_v_idx)) == 4LL)) {
 (void)(({ int64_t _v = ache_v_idx; ache_v_check_node = _v; _v; }));
 (void)(ache_u_check_die("cannot bind a void value to", ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_idx))));
@@ -7935,6 +8090,24 @@ if (((((ache_v_annot_ty == 14LL) || (ache_v_annot_ty == 15LL)) || (ache_v_annot_
 (void)(({ const char* _v = ache_u_annotation_spelling(({ AcheArray* _a0 = ache_v_nnext; int64_t _a1 = ache_arr_get(ache_v_nchild, ache_v_idx); ache_arr_get(_a0, _a1); })); ache_v_tname = _v; _v; }));
 }
 (void)(({ const char* _a0 = ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_idx)); int64_t _a1 = ache_v_ty; const char* _a2 = ache_v_tname; int64_t _a3 = ache_arr_get(ache_v_nflag, ache_v_idx); ache_u_sym_add(_a0, _a1, _a2, _a3); }));
+if ((ache_u_is_reserved("arena_mark") && ache_u_arena_is_call(ache_arr_get(ache_v_nchild, ache_v_idx), "arena_mark"))) {
+if ((ache_v_arena_depth >= 64LL)) {
+(void)(({ int64_t _v = ache_v_idx; ache_v_check_node = _v; _v; }));
+(void)(ache_u_check_die("arena marks nested too deeply in", ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_idx))));
+}
+(void)(({ int64_t _v = ache_v_arena_depth; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_arena_depth = _v; _v; }));
+if (({ int64_t _a0 = ache_v_arena_depth; int64_t _a1 = (ache_v_arena_names)->len; (_a0 == _a1); })) {
+(void)(({ AcheArray* _a0 = ache_v_arena_names; const char* _a1 = ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_idx)); ache_arr_push(_a0, (int64_t)(uintptr_t)(_a1)); }));
+(void)(ache_arr_push(ache_v_arena_thresh, (int64_t)(uintptr_t)(ache_v_nsyms)));
+}
+else {
+(void)(({ AcheArray* _a = ache_v_arena_names; int64_t _i = ache_v_arena_depth; int64_t _v = (int64_t)(uintptr_t)(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_idx))); ache_arr_set(_a, _i, _v); (const char*)(uintptr_t)_v; }));
+(void)(({ AcheArray* _a = ache_v_arena_thresh; int64_t _i = ache_v_arena_depth; int64_t _v = (int64_t)(uintptr_t)(ache_v_nsyms); ache_arr_set(_a, _i, _v); _v; }));
+}
+}
+if (ache_u_arena_is_call(ache_arr_get(ache_v_nchild, ache_v_idx), "arena_promote")) {
+(void)(ache_arr_push(ache_v_arena_safe, (int64_t)(uintptr_t)(ache_v_nsyms)));
+}
 }
 else if ((strcmp(ache_v_kind, "if") == 0)) {
 (void)(ache_u_check_expr(ache_u_child_at(ache_v_idx, 0LL)));
@@ -8002,6 +8175,10 @@ int64_t ache_v_saved = ache_v_nsyms; (void)ache_v_saved;
 (void)(ache_u_locals_truncate(ache_v_saved));
 }
 else if ((strcmp(ache_v_kind, "return") == 0)) {
+if ((ache_v_arena_depth > 0LL)) {
+(void)(({ int64_t _v = ache_v_idx; ache_v_check_node = _v; _v; }));
+(void)(ache_u_check_die("return while an arena mark is live in", "return"));
+}
 if ((ache_arr_get(ache_v_nchild, ache_v_idx) >= 0LL)) {
 (void)(ache_u_check_expr(ache_arr_get(ache_v_nchild, ache_v_idx)));
 (void)(({ int64_t _v = ache_v_idx; ache_v_check_node = _v; _v; }));
@@ -8033,10 +8210,19 @@ else {
 }
 void ache_u_check_block(__attribute__((unused)) int64_t ache_v_idx) {
 int64_t ache_v_saved = ache_v_nsyms; (void)ache_v_saved;
+int64_t ache_v_saved_depth = ache_v_arena_depth; (void)ache_v_saved_depth;
 int64_t ache_v_c = ache_arr_get(ache_v_nchild, ache_v_idx); (void)ache_v_c;
 while ((ache_v_c >= 0LL)) {
 (void)(ache_u_check_stmt(ache_v_c));
 (void)(({ int64_t _v = ache_arr_get(ache_v_nnext, ache_v_c); ache_v_c = _v; _v; }));
+}
+if ((ache_v_arena_depth != ache_v_saved_depth)) {
+(void)(({ int64_t _v = ache_v_idx; ache_v_check_node = _v; _v; }));
+const char* ache_v_who = ""; (void)ache_v_who;
+if ((ache_v_arena_depth > ache_v_saved_depth)) {
+(void)(({ const char* _v = ((const char*)(uintptr_t)ache_arr_get(ache_v_arena_names, ache_v_arena_depth)); ache_v_who = _v; _v; }));
+}
+(void)(ache_u_check_die("arena mark must be reset in its block:", ache_v_who));
 }
 (void)(ache_u_locals_truncate(ache_v_saved));
 }
@@ -8426,6 +8612,10 @@ while (({ int64_t _a0 = ache_v_i; int64_t _a1 = (ache_v_scan_cap_name)->len; (_a
 }
 }
 void ache_u_check_lambda(__attribute__((unused)) int64_t ache_v_idx) {
+if ((ache_v_arena_depth > 0LL)) {
+(void)(({ int64_t _v = ache_v_idx; ache_v_check_node = _v; _v; }));
+(void)(ache_u_check_die("lambda while an arena mark is live in", "lambda"));
+}
 int64_t ache_v_saved = ache_v_nsyms; (void)ache_v_saved;
 int64_t ache_v_body = ache_u_lambda_body_node(ache_v_idx); (void)ache_v_body;
 (void)(ache_arr_truncate(ache_v_scan_cap_name, 1LL));
@@ -8681,7 +8871,43 @@ const char* ache_v_inst = ache_u_resolve_generic_call(ache_v_idx, ache_v_f, ache
 if ((strcmp(ache_v_inst, "") != 0)) {
 (void)(({ const char* _v = ache_v_inst; ache_v_name = _v; _v; }));
 }
+if (((strcmp(ache_v_name, "arena_mark") == 0) && ache_u_is_reserved(ache_v_name))) {
+if ((ache_v_arena_mark_ok == 0LL)) {
+(void)(ache_u_check_die("arena_mark must bind directly with let in", ache_v_name));
+}
+if ((ache_v_nargs != 0LL)) {
+(void)(ache_u_check_die("wrong argument count for", ache_v_name));
+}
+return;
+}
+if (((strcmp(ache_v_name, "arena_reset") == 0) && ache_u_is_reserved(ache_v_name))) {
+if ((ache_v_nargs != 1LL)) {
+(void)(ache_u_check_die("wrong argument count for", ache_v_name));
+}
+int64_t ache_v_a0 = ache_arr_get(ache_v_nnext, ache_v_f); (void)ache_v_a0;
+if ((((ache_v_arena_depth == 0LL) || (strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_a0)), "ident") != 0)) || ({ const char* _a0 = ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_a0)); const char* _a1 = ((const char*)(uintptr_t)ache_arr_get(ache_v_arena_names, ache_v_arena_depth)); (strcmp(_a0, _a1) != 0); }))) {
+(void)(({ int64_t _v = ache_v_f; ache_v_check_node = _v; _v; }));
+const char* ache_v_who = ache_v_name; (void)ache_v_who;
+if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_a0)), "ident") == 0)) {
+(void)(({ const char* _v = ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_a0)); ache_v_who = _v; _v; }));
+}
+(void)(ache_u_check_die("arena_reset must reset the innermost mark first:", ache_v_who));
+}
+(void)(ache_u_arena_on_reset());
+return;
+}
+if (((ache_v_arena_depth > 0LL) && (((strcmp(ache_v_name, "parse_float") == 0) || (strcmp(ache_v_name, "parse_float_or") == 0)) || (strcmp(ache_v_name, "str_float") == 0)))) {
+(void)(ache_u_check_die("float conversion while an arena mark is live in", ache_v_name));
+}
+if (((((((((((((strcmp(ache_v_name, "push") == 0) || (strcmp(ache_v_name, "insert") == 0)) || (strcmp(ache_v_name, "clear") == 0)) || (strcmp(ache_v_name, "truncate") == 0)) || (strcmp(ache_v_name, "swap") == 0)) || (strcmp(ache_v_name, "sort") == 0)) || (strcmp(ache_v_name, "sort_strings") == 0)) || (strcmp(ache_v_name, "reverse") == 0)) || (strcmp(ache_v_name, "pop") == 0)) || (strcmp(ache_v_name, "remove_at") == 0)) || (strcmp(ache_v_name, "map_set") == 0)) || (strcmp(ache_v_name, "map_remove") == 0))) {
+if ((ache_v_nargs >= 1LL)) {
+(void)(ache_u_arena_check_mutate(ache_arr_get(ache_v_nnext, ache_v_f)));
+}
+}
 if ((strcmp(ache_v_name, "print") == 0)) {
+if ((((ache_v_arena_depth > 0LL) && (ache_v_nargs == 1LL)) && (ache_u_infer(ache_arr_get(ache_v_nnext, ache_v_f)) == 1LL))) {
+(void)(ache_u_check_die("float conversion while an arena mark is live in", ache_v_name));
+}
 if ((ache_v_nargs != 1LL)) {
 (void)(({ int64_t _v = ache_v_f; ache_v_check_node = _v; _v; }));
 (void)(ache_u_check_die("wrong argument count for", ache_v_name));
@@ -9028,6 +9254,7 @@ if ((ache_v_fi == 0LL)) {
 (void)(({ int64_t _v = ache_v_f; ache_v_check_node = _v; _v; }));
 (void)(ache_u_check_die("undefined function", ache_v_name));
 }
+(void)(ache_u_arena_check_user_args(ache_v_f));
 if (({ int64_t _a0 = ache_arr_get(ache_v_fn_arity_tab, ache_v_fi); int64_t _a1 = ache_v_nargs; (_a0 != _a1); })) {
 (void)(({ int64_t _v = ache_v_f; ache_v_check_node = _v; _v; }));
 (void)(ache_u_check_die("wrong argument count for", ache_v_name));
@@ -9279,6 +9506,10 @@ if ((((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_idx)), 
 if ((ache_u_lookup_mutable(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_idx))) < 0LL)) {
 (void)(({ int64_t _v = ache_v_idx; ache_v_check_node = _v; _v; }));
 (void)(ache_u_die_undefined(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_idx))));
+}
+if (({ AcheArray* _a0 = ache_v_arena_poison; int64_t _a1 = ache_u_local_find(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_idx))); ache_u_arena_in(_a0, _a1); })) {
+(void)(({ int64_t _v = ache_v_idx; ache_v_check_node = _v; _v; }));
+(void)(ache_u_check_die("use of a value from a reset arena:", ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_idx))));
 }
 return;
 }
@@ -9682,6 +9913,10 @@ if ((((strcmp(ache_v_op, "=") == 0) && ((strcmp(((const char*)(uintptr_t)ache_ar
 }
 if ((((((ache_v_ta == 7LL) || (ache_v_ta == 10LL)) || (ache_v_ta == 14LL)) || (ache_v_ta == 15LL)) || (ache_v_ta == 16LL))) {
 (void)(({ int64_t _a0 = ache_v_b; const char* _a1 = ache_u_expr_type_name(ache_v_a); const char* _a2 = "assignment type mismatch with"; const char* _a3 = ache_v_op; ache_u_check_same_type_name(_a0, _a1, _a2, _a3); }));
+}
+(void)(({ int64_t _a0 = ache_u_arena_root(ache_v_a); int64_t _a1 = ache_v_ta; int64_t _a2 = ache_v_b; ache_u_arena_check_store(_a0, _a1, _a2); }));
+if ((((ache_u_arena_is_call(ache_v_b, "arena_promote") && (strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_a)), "ident") == 0)) && (ache_u_local_find(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_a))) > 0LL)) && (!({ AcheArray* _a0 = ache_v_arena_safe; int64_t _a1 = ache_u_local_find(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_a))); ache_u_arena_in(_a0, _a1); })))) {
+(void)(({ AcheArray* _a0 = ache_v_arena_safe; int64_t _a1 = ache_u_local_find(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_a))); ache_arr_push(_a0, (int64_t)(uintptr_t)(_a1)); }));
 }
 }
 else {
@@ -10559,6 +10794,17 @@ void ache_u_check_global_init_reach(__attribute__((unused)) int64_t ache_v_init,
 (void)(ache_u_init_walk(ache_v_init));
 }
 void ache_u_check_program(__attribute__((unused)) int64_t ache_v_prog) {
+(void)(({ int64_t _v = 0LL; ache_v_arena_program = _v; _v; }));
+(void)(({ int64_t _v = 0LL; ache_v_arena_depth = _v; _v; }));
+(void)(ache_arr_truncate(ache_v_arena_poison, 1LL));
+(void)(ache_arr_truncate(ache_v_arena_safe, 1LL));
+int64_t ache_v_scan = 0LL; (void)ache_v_scan;
+while (({ int64_t _a0 = ache_v_scan; int64_t _a1 = (ache_v_nkind)->len; (_a0 < _a1); })) {
+if ((ache_u_is_reserved("arena_mark") && ache_u_arena_is_call(ache_v_scan, "arena_mark"))) {
+(void)(({ int64_t _v = 1LL; ache_v_arena_program = _v; _v; }));
+}
+(void)(({ int64_t _v = ache_v_scan; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_scan = _v; _v; }));
+}
 (void)(ache_u_init_gen_bump());
 (void)(({ int64_t _v = 0LL; ache_v_globals_visible = _v; _v; }));
 (void)(ache_u_infer_gen_bump());
@@ -25498,6 +25744,13 @@ ache_v_sym_saved_epoch = ache_arr_of(1, (int64_t)(uintptr_t)(0LL));
 ache_v_node_tn_cache = ache_arr_of(1, (int64_t)(uintptr_t)(""));
 ache_v_node_tn_gen = ache_arr_of(1, (int64_t)(uintptr_t)(0LL));
 ache_v_check_node = -1LL;
+ache_v_arena_program = 0LL;
+ache_v_arena_mark_ok = 0LL;
+ache_v_arena_names = ache_arr_of(1, (int64_t)(uintptr_t)(""));
+ache_v_arena_thresh = ache_arr_of(1, (int64_t)(uintptr_t)(0LL));
+ache_v_arena_depth = 0LL;
+ache_v_arena_poison = ache_arr_of(1, (int64_t)(uintptr_t)(0LL));
+ache_v_arena_safe = ache_arr_of(1, (int64_t)(uintptr_t)(0LL));
 ache_v_loop_depth = 0LL;
 ache_v_range_ok = 0LL;
 ache_v_cur_ret_ty = 5LL;
