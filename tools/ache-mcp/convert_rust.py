@@ -1913,10 +1913,13 @@ class Converter:
             r"(\.[A-Za-z_][A-Za-z0-9_]*"
             r"|\[[A-Za-z_][A-Za-z0-9_]*\])*", code))
 
-    # ---------- usize provenance ----------
+    # ---------- usize / fixed-array provenance ----------
     # Env entries are (type, ache_name, tag); tag is
     # "usize" for a usize value, "vec[usize]" for a Vec
-    # of usize, else "". Ache int is signed, so usize
+    # of usize, "array"/"array[usize]" for a fixed array
+    # [T; N] (which resolves to the same vec[...] Ache
+    # type as Vec but is Copy in Rust, where Vec moves),
+    # else "". Ache int is signed, so usize
     # arithmetic (which wraps unsigned / underflows) is
     # refused wherever the value came from: len(), a
     # cast, an annotation, or a copy/alias of any of
@@ -1934,9 +1937,11 @@ class Converter:
                 and ty[2][0][0] == "named" \
                 and ty[2][0][1] == ["usize"]:
             return "vec[usize]"
-        if ty[0] == "array" and ty[1][0] == "named" \
-                and ty[1][1] == ["usize"]:
-            return "vec[usize]"
+        if ty[0] == "array":
+            if ty[1][0] == "named" \
+                    and ty[1][1] == ["usize"]:
+                return "array[usize]"
+            return "array"
         return ""
 
     def _shallow_type(self, e, env):
@@ -2071,7 +2076,7 @@ class Converter:
         if kind == "path" and len(e["parts"]) == 1:
             ent = env.get(e["parts"][0])
             return bool(ent) and len(ent) > 2 \
-                and ent[2] == "vec[usize]"
+                and ent[2] in ("vec[usize]", "array[usize]")
         if kind == "ref":
             return self._is_vec_usize_expr(e["expr"], env)
         if kind == "unary" and e["op"] == "*":
@@ -2102,8 +2107,77 @@ class Converter:
                        for arm in e["arms"])
         return False
 
+    def _array_tag(self, e, env):
+        """\"array\"/\"array[usize]\" if e's value is a fixed
+        array [T; N], else \"\". A fixed array is Copy:
+        binding or assigning it must copy the Ache array,
+        or the two names alias one array and a write
+        through either is visible through both (a Vec
+        move aliases correctly, since the source is dead
+        in valid Rust)."""
+        kind = e["kind"]
+        if kind in ("arraylit", "arrayrepeat"):
+            if self._is_vec_usize_expr(e, env):
+                return "array[usize]"
+            return "array"
+        if kind == "path" and len(e["parts"]) == 1:
+            ent = env.get(e["parts"][0])
+            if ent and len(ent) > 2 \
+                    and ent[2].startswith("array"):
+                return ent[2]
+            return ""
+        if kind == "block":
+            if e["tail"] is None:
+                return ""
+            benv = dict(env)
+            for s in e["stmts"]:
+                if s["kind"] == "let" and s["name"] != "_":
+                    benv[s["name"]] = (
+                        None, s["name"],
+                        self._expr_tag(s["init"], benv,
+                                       s["ty"]))
+            return self._array_tag(e["tail"], benv)
+        if kind in ("if", "iflet"):
+            tag = self._array_tag(e["then"], env)
+            if tag:
+                return tag
+            if e["els"] is not None:
+                return self._array_tag(e["els"], env)
+            return ""
+        if kind == "match":
+            for arm in e["arms"]:
+                tag = self._array_tag(arm["body"], env)
+                if tag:
+                    return tag
+            return ""
+        if kind == "loop":
+            found = []
+
+            def walk(x):
+                if isinstance(x, dict):
+                    if x.get("kind") == "break" \
+                            and x.get("expr") is not None:
+                        found.append(x["expr"])
+                    for v in x.values():
+                        walk(v)
+                elif isinstance(x, list):
+                    for v in x:
+                        walk(v)
+            walk(e["body"])
+            for x in found:
+                tag = self._array_tag(x, env)
+                if tag:
+                    return tag
+            return ""
+        if kind == "method" and e["name"] == "clone":
+            return self._array_tag(e["obj"], env)
+        return ""
+
     def _expr_tag(self, e, env, annotation=None):
         tag = self._type_tag(annotation)
+        if tag:
+            return tag
+        tag = self._array_tag(e, env)
         if tag:
             return tag
         if self._is_usize_expr(e, env):
@@ -3266,6 +3340,11 @@ class Converter:
         an = self.ache_name(name)
         mut = "mut " if s["mut"] or ty.startswith("vec[") \
             or ty == "map[string]int" else ""
+        if self._expr_tag(init, env, s["ty"]) \
+                .startswith("array"):
+            # Fixed arrays are Copy; the new binding must
+            # not alias the source array.
+            code = "copy(%s)" % code
         lines.append(pad + "let %s%s = %s" % (mut, an, code))
         env[name] = (ty, an,
                      self._expr_tag(init, env, s["ty"]))
@@ -3448,6 +3527,9 @@ class Converter:
             if code:
                 lines.append(pad + code)
             return lines
+        if self._array_tag(e, env):
+            # Copy, not alias (see _array_tag).
+            code = "copy(%s)" % code
         lines.append(pad + "%s = %s" % (dest, code))
         return lines
 
@@ -4475,6 +4557,9 @@ class Converter:
         if op == "=":
             rhs_code = self.coerce(rhs_code, rhs_ty, ty,
                                    e["line"])
+            if self._array_tag(e["rhs"], env):
+                # Copy, not alias (see _array_tag).
+                rhs_code = "copy(%s)" % rhs_code
             lines.append(pad + "%s = %s" % (place, rhs_code))
             return lines
         base_op = op[:-1]
@@ -5598,7 +5683,8 @@ class Converter:
                                               env)
             obj_code = self.temp_if_needed(obj_code, mut=True)
         if get_node["name"] == "pop":
-            if not (obj_ty.startswith("vec[") or obj_ty.startswith("slice[")):
+            if not (obj_ty.startswith("vec[") or obj_ty.startswith("slice[")) \
+                    or self._array_tag(get_node["obj"], env):
                 self.diag(e["line"], "unsupported",
                           "pop().%s only converts for Vec" % name)
             elem = obj_ty[4:-1]
@@ -5799,6 +5885,12 @@ class Converter:
             self.diag(e["line"], "container-boundary",
                       "slice parameter is read-only; .%s() "
                       "mutation is not converted" % name)
+        if name in ("push", "insert", "remove", "clear",
+                    "truncate") \
+                and self._array_tag(e["obj"], env):
+            self.diag(e["line"], "unsupported",
+                      "fixed arrays have no .%s() (that is a "
+                      "Vec method); declare a Vec" % name)
         if name == "len":
             return "len(%s)" % code, "int"
         if name == "is_empty":

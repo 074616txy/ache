@@ -2046,6 +2046,49 @@ def main():
     assert r["identical"], r
     print("PASS diff verdict inconclusive")
 
+    # Rust fixed arrays are Copy: binding/assigning one must
+    # copy, not alias (a Vec move aliases correctly). Every
+    # route into a new binding is covered, plus Vec-only
+    # methods on an array refusing instead of converting.
+    for code, want_out in [
+            ("fn main() { let a = [1, 2, 3]; let mut b = a; "
+             "b[0] = 9; println!(\"{} {}\", a[0], b[0]); }",
+             "1 9\n"),
+            ("fn main() { let a = [1, 2]; let mut b = [0, 0]; "
+             "b = a; b[0] = 9; "
+             "println!(\"{} {}\", a[0], b[0]); }", "1 9\n"),
+            ("fn main() { let a = [\"x\", \"y\"]; let mut b = a; "
+             "b[0] = \"z\"; println!(\"{} {}\", a[0], b[0]); }",
+             "x z\n"),
+            ("fn main() { let a = [7; 3]; let mut b = a; "
+             "b[1] = 9; println!(\"{} {}\", a[1], b[1]); }",
+             "7 9\n"),
+            ("fn main() { let a = [1, 2]; "
+             "let mut b = if true { a } else { [0, 0] }; "
+             "b[0] = 9; println!(\"{} {}\", a[0], b[0]); }",
+             "1 9\n"),
+            ("fn main() { let a = [1, 2]; "
+             "let mut b = match 1 { 1 => a, _ => [0, 0] }; "
+             "b[0] = 9; println!(\"{} {}\", a[0], b[0]); }",
+             "1 9\n"),
+            ("fn main() { let a = [1, 2]; let b = a; "
+             "let mut c = b; c[0] = 9; "
+             "println!(\"{} {} {}\", a[0], b[0], c[0]); }",
+             "1 1 9\n"),
+            ("fn main() { let mut a = [3, 1, 2]; a.sort(); "
+             "println!(\"{} {} {}\", a[0], a[1], a[2]); }",
+             "1 2 3\n")]:
+        conv = tool("convert_library",
+                    {"language": "rust", "code": code})
+        assert conv["ok"], (code, conv)
+        ran = tool("run_ache", {"code": conv["ache_code"]})
+        assert ran["rc"] == 0 and ran["stdout"] == want_out, \
+            (code, ran)
+    r = tool("convert_library", {"language": "rust", "code":
+             "fn main() { let mut a = [1, 2]; a.push(3); }"})
+    assert not r["ok"], r
+    print("PASS rust fixed-array copy")
+
     # Python arbitrary precision: provable overflow refused,
     # runtime overflow traps instead of wrapping.
     r = tool("convert_library", {"language": "python", "code":
