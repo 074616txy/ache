@@ -287,9 +287,9 @@ conditional	tests/platform-real.ache	PASS macos-arm64 ad-hoc signature verifies	
 conditional	tests/platform-real.ache	PASS platform-real execution (proc_run PATH, exit, env, redirect, timeout)	SKIP windows-x86_64 execution|SKIP platform-real: no requested target
 conditional	tests/platform-real.ache	PASS platform-real execution (arg/arg_count via proc_run round trip)	SKIP windows-x86_64 execution|SKIP platform-real: no requested target
 pass	tests/platform-real.ache	PASS tests/platform-real.ache checks
-count	tests/run.ache	394	^[[:space:]]*add_reject\(
+count	tests/run.ache	396	^[[:space:]]*add_reject\(
 count	tests/run.ache	33	^[[:space:]]*(let [a-z_]+ = |expect_rc\("[^"]*", [01], )?check_diff_source\(
-count	tests/run.ache	20	^[[:space:]]*expect_seed\(
+count	tests/run.ache	22	^[[:space:]]*expect_seed\(
 count	tests/run.ache	14	^[[:space:]]*expect_seed_cli\(
 count	tests/run.ache	4	^[[:space:]]*check_emit_one\(
 count	tests/native.ache	295	^[[:space:]]*seed_reject\(

@@ -748,6 +748,19 @@ fn check_pack_roundtrip() {
     expect_seed("info renamed module",
         ["info", scratch_path("renamed.txt")],
         "renamed.log", 0)
+    // Partial-then-full or-alternatives in one arm are legal
+    // (Some(1) | Some(_)); the packed module must load back,
+    // not be rejected as a duplicate arm by the loader.
+    let orpat = write_scratch("orpat.ache",
+        "fn f(x: Option[int]) -> int { return match x {"
+        + " Some(1) | Some(_) => 1, _ => 0 } }\n"
+        + "fn main() { print(f(Some(1))) }\n")
+    expect_seed("pack partial-then-full or-pattern",
+        ["pack", orpat, scratch_path("orpat.acheb")],
+        "orpat-pack.log", 0)
+    expect_seed("info partial-then-full or-pattern",
+        ["info", scratch_path("orpat.acheb")],
+        "orpat-info.log", 0)
     // A text file renamed .acheb is not a module.
     let fake = write_scratch("fake.acheb",
         read_rel("examples/fib.ache"))
@@ -776,9 +789,9 @@ fn check_reject_corpus() {
     // Exact size, so a dropped reject_cases group or
     // case fails here instead of shrinking the corpus.
     // Bump when adding cases.
-    if len(reject_labels) != 394 {
+    if len(reject_labels) != 396 {
         fail("FAIL reject corpus size "
-            + str(len(reject_labels)) + " want 394")
+            + str(len(reject_labels)) + " want 396")
     }
     let mut i = 0
     while i < len(reject_labels) {
@@ -1386,6 +1399,10 @@ fn reject_cases_4() {
         "struct H { xs: [string] } struct O { inner: H } fn stash(o: O) { let mut c = copy(o.inner); push(c.xs, repeat(\"A\", 8)) } fn main() { let mut h = H([\"a\"]); let m = arena_mark(); stash(O(h)); arena_reset(m); print(h.xs[1]) }", true)
     add_reject("arena field assigned older array",
         "struct H { xs: [string] } fn main() { let mut xs = [\"a\"]; let m = arena_mark(); let mut h = H([\"x\"]); h.xs = xs; push(h.xs, repeat(\"A\", 8)); arena_reset(m); print(xs[1]) }", true)
+    add_reject("arena copy store mutates older storage",
+        "struct H { xs: [string] } let mut g = H([\"a\"]) fn stash() { let mut c = copy(g); c.xs[0] = repeat(\"A\", 8) } fn main() { let m = arena_mark(); stash(); arena_reset(m); print(g.xs[0]) }", true)
+    add_reject("arena match-wrapped copy mutates older storage",
+        "struct H { xs: [string] } let mut g = H([\"a\"]) fn stash() { let mut c = match 1 { 1 => copy(g), _ => copy(g) }; push(c.xs, repeat(\"A\", 8)) } fn main() { let m = arena_mark(); stash(); arena_reset(m); print(g.xs[0]) }", true)
     add_reject("arena_mark in global initializer",
         "let g = arena_mark()\nfn main() { print(g) }", true)
     add_reject("trim_chars arity",
@@ -1894,7 +1911,13 @@ fn check_diff_defined_names() {
         "fn main() -> int { let x = 1?\n return x }\n",
         ("fn f() -> Option[int] { let x = None?\n"
             + " return Some(x) }\nfn main() { print(1) }\n"),
-        "fn main() -> string { return \"x\" }\n"]
+        "fn main() -> string { return \"x\" }\n",
+        "fn main() { let s = \"abc\"\n print(s[0]) }\n",
+        "fn main() { let xs = [1]\n print(xs[\"a\"]) }\n",
+        "fn main() { let x = 1\n print(x.y) }\n",
+        "fn main() { let xs = [1]\n"
+            + " print(match xs { _ => 1 }) }\n",
+        "fn main() { let m = map_new()\n print(!m) }\n"]
     let wants = [
         "error 1:21: builtin is not a value: 'len'",
         "error 2:21: struct is not a value: 'P'",
@@ -1910,7 +1933,12 @@ fn check_diff_defined_names() {
         "error 1:19: ! needs a bool operand, not '[int]'",
         "error 1:29: ? needs an Option or Result operand, not 'int'",
         "error 1:37: ? needs a fully known Option or Result type, not 'Option[?]'",
-        "error 1:4: main must return int or nothing, not 'string'"]
+        "error 1:4: main must return int or nothing, not 'string'",
+        "error 2:9: indexing non-array 'string'",
+        "error 2:10: array index must be int 'string'",
+        "error 2:10: field access on non-struct value: 'int'",
+        "error 2:8: cannot match on this type: '[int]'",
+        "error 2:8: ! needs a bool operand, not 'map[string,int]'"]
     let mut i = 0
     while i < len(sources) {
         expect_check_diag("defined-name diagnostic "
@@ -4756,12 +4784,11 @@ fn check_proc_corpus() {
     check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
-    if check_diff_count != 708
+    if check_diff_count != 713
     || emit_diff_count != 463 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 708/463")
-
+            + str(emit_diff_count) + " want 713/463")
     }
 }
 
