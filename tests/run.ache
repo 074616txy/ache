@@ -50,6 +50,14 @@
 //     position and diverging-body corpora that follow them
 //     in run.sh. Exit code, stdout and stderr must match
 //     exactly, and the exit code must be 0 or 1.
+//   - emit_diff differential, first portion: the
+//     self-hosted emitter (compiler/emit.ache built by
+//     the seed) against seed check on the named fixtures
+//     of the first emit blocks in run.sh, the CR fixtures,
+//     and the separator/greediness corpora (with their
+//     check_diff assertions). Exit code
+//     and stderr must match exactly, output non-empty
+//     exactly on accept, verdicts pinned.
 //
 // Extraction follows the shell originals: the function body
 // runs from the line holding the marker to the first line
@@ -2056,6 +2064,271 @@ fn check_check_diff_tail() {
     print("PASS check_diff tail corpus (proc_run)")
 }
 
+// emit_diff differential, first portion of run.sh: the
+// emitter written in Ache must agree with the seed check
+// command on exit code (0 accept / 1 reject only) and
+// stderr byte for byte, write non-empty output exactly
+// when the seed accepts, and write nothing on rejection.
+// The check_diff tail above was already ported, so this
+// ports the emit_diff gap beside it: the named fixtures
+// of the first two emit blocks in run.sh (the second
+// block repeats the first; its unique falltrap, div8,
+// shadowctor and shadowbare fixtures are included once),
+// the CR line-ending fixtures, and the separator and
+// greediness corpora, whose check_diff assertions are
+// ported with their emit_diff ones (their parse-diff
+// assertions stay shell-only for now).
+// Fixture sources are verbatim from run.sh, in shell
+// order, with the accept/reject verdict pinned where
+// run.sh pins it by building, running or rejecting the
+// fixture. The examples/compiler emit glob stays
+// unported: emitting every compiler source would add
+// several seconds to a shadow runner that already runs
+// under the suite timeout. Shell originals stay
+// authoritative; this is a shadow.
+let mut ache_emit = ""
+
+fn build_ache_emit() {
+    ache_emit = scratch + "/ache-emit"
+    let rc = seed_run("build ache-emit",
+        ["build", "compiler/emit.ache", "-o", ache_emit],
+        "build-ache-emit.log")
+    expect_rc("build compiler/emit.ache", 0, rc)
+}
+
+// Mirror of run.sh emit_diff. Returns the shared exit
+// code so callers can pin the expected verdict.
+fn emit_diff(label: string, path: string) -> int {
+    let se = seed_run("emit check " + label,
+        ["check", path], "emit-seed.log")
+    let ee = run_child([ache_emit, path],
+        scratch + "/emit-self.log",
+        scratch + "/emit-self.log.err", root)
+    if se != ee {
+        fail("FAIL emit exit differs: " + label
+            + " seed=" + str(se) + " self=" + str(ee))
+    }
+    if se < 0 || se > 1 {
+        fail("FAIL emit exit not clean: " + label
+            + " (rc=" + str(se) + ")")
+    }
+    if read_file(scratch + "/emit-seed.log.err")
+        != read_file(scratch + "/emit-self.log.err") {
+        print("FAIL emit stderr differs: " + label)
+        print("--- seed")
+        print(read_file(scratch + "/emit-seed.log.err"))
+        print("--- self")
+        print(read_file(scratch + "/emit-self.log.err"))
+        exit(1)
+    }
+    if se == 0 && len(read_file(scratch
+        + "/emit-self.log")) == 0 {
+        fail("FAIL emit wrote nothing: " + label)
+    }
+    if se == 1 && len(read_file(scratch
+        + "/emit-self.log")) != 0 {
+        fail("FAIL emit wrote partial output: " + label)
+    }
+    return se
+}
+
+// One fixture through check_diff (when run.sh does) and
+// emit_diff, verdict pinned.
+fn check_emit_one(label: string, source: string,
+    want: int, with_check: bool) {
+    let path = scratch + "/emitdiff.ache"
+    write_file(path, source)
+    if with_check {
+        let crc = check_diff(label, path)
+        expect_rc("check " + label, want, crc)
+    }
+    let erc = emit_diff(label, path)
+    expect_rc("emit " + label, want, erc)
+}
+
+fn check_emit_fixtures() {
+    let labels = [
+        "emit1",
+        "emit2",
+        "cyclic",
+        "neg50",
+        "shadowcoll1",
+        "shadowcoll2",
+        "shadowcoll3",
+        "shadow",
+        "fieldowner",
+        "enumshadow",
+        "typename",
+        "forshadow",
+        "shadowty",
+        "voidarm",
+        "boolmatch",
+        "badcallee",
+        "lambda",
+        "exprstmt",
+        "exprtrap",
+        "badesc",
+        "escapes",
+        "falltrap",
+        "div8",
+        "shadowctor",
+        "shadowbare"
+    ]
+    let sources = [
+        "fn add(a: int, b: int) -> int { return a + b }\nfn greet(name: string) -> string { return \"hi \" + name }\nfn ratio(x: float) -> float { return x / 2.0 }\nfn neg(b: bool) -> bool { return !b }\nfn main() { print(add(1_000, 010)); print(greet(\"ache\")); print(ratio(3.0)); print(neg(true)); print(\"a\" == \"a\"); print(\"a\" != \"b\"); print(7 % 3); print(1 << 4); print(256 >> 2); print(-5); print(len(\"hello\")); eprint(true); eprint(1.5); print(str(42) + chr(33)) }\n",
+        "fn f() { return print(1) } fn main() { f(); return print(2) }\n",
+        "struct Node { next: Node }\nfn main() { print(1) }\n",
+        "fn f(s: string) -> string { return s } fn main() { print(len(f(nil))) }\n",
+        "enum E { A(int), B }\nlet mut x = 100\nlet mut x_1 = 200\nfn main() { print(match E.A(7) { E.A(x) => x + x_1, E.B => 0 }) }\n",
+        "fn main() { let x_1 = 10; let x = 1; if true { let x = 2; print(x + x_1) } }\n",
+        "fn main() { let x = 1; if true { let x = 2; let x_1 = 10; print(x + x_1) } }\n",
+        "fn main() { let x = 10; if true { let x = x + 1; print(x) } }\n",
+        "struct Other { v: int } struct Inner { v: string } struct Outer { inner: Inner } fn f() -> Inner { return Inner(\"s\") } fn main() { let o = Outer(Inner(\"t\")); print(o.inner.v); print(f().v) }\n",
+        "struct P { x: int } enum E { A, B } fn main() { let E = P(7); print(E.x) }\n",
+        "enum E { A, B } fn f(E: E) -> int { return match E { E.A => 1, E.B => 2 } } fn main() { let E = E.B; print(f(E)); print(match E { E.A => 10, E.B => 20 }) }\n",
+        "enum E { A, B } fn main() { for E in 0..match E.B { E.A => 1, E.B => 2 } { print(E) } }\n",
+        "let x = 1\nfn main() { if true { let x = \"s\"; print(x + \"!\") } print(x + 1); for x in [\"a\"] { print(x + \"b\") } print(x + 2) }\n",
+        "fn main() { let mut xs = [1]; match 1 { 1 => push(xs, 42), _ => push(xs, 0) } print(xs[0]) }\n",
+        "fn main() { print(match true { true => \"yes\", false => \"no\" }); print(match false { false => \"no\", true => \"yes\" }) }\n",
+        "fn main() { print((1)(nope)) }\n",
+        "fn main() { let f = |x| x + 1; print(f(1)) }\n",
+        "struct P { x: int }\nfn main() { [1, 2]; let mut x = 1; 1; x; P(1); \"s\"; 1.5; true; match 1 { 1 => 10, _ => 20 } x = 2; print(x) }\n",
+        "fn main() { 1 / 0; print(1) }\n",
+        "fn main() { print(\"a\\qb\") }\n",
+        "fn main() { print(\"a\\tb\\rc\") }\n",
+        "struct P { x: int } enum E { A(int), B } fn p() -> P { return P(1) } fn e() -> E { return E.A(2) } fn v() { print(3) } fn f() -> int { while true { } } fn main() { print(p().x); v() }\n",
+        "fn f() -> int { while true { } } fn main() { print(f()) }\n",
+        "enum E { A(int), B } fn main() { let E = 100; print(E); print(match E.A(7) { E.A(x) => x, E.B => 0 }) }\n",
+        "enum E { A(int), B } fn main() { let E = 5; let v = E.B; print(E) }\n"
+    ]
+    let wants = [0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 1]
+    let checks = [0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 1, 1]
+    let mut i = 0
+    while i < len(labels) {
+        check_emit_one(labels[i], sources[i], wants[i],
+            checks[i] == 1)
+        i += 1
+    }
+    print("PASS emit_diff fixture corpus (proc_run)")
+}
+
+// The checker and emitter mirrors scan CR line
+// endings the same way (run.sh CR loop).
+fn check_emit_cr() {
+    let labels = [
+        "crcomment",
+        "cronly",
+        "crlf",
+        "crdiag",
+        "crstring"
+    ]
+    let sources = [
+        "// comment\r fn main() { print(42) }\r",
+        "fn main() {\r print(42)\r}\r",
+        "fn main() {\r\n print(42)\r\n}\r\n",
+        "fn main() {\r print(@)\r}\r",
+        "fn main() { print(\"a\rb\") }\r"
+    ]
+    let wants = [0, 0, 0, 1, 0]
+    let mut i = 0
+    while i < len(labels) {
+        check_emit_one(labels[i], sources[i], wants[i],
+            true)
+        i += 1
+    }
+    print("PASS emit_diff CR corpus (proc_run)")
+}
+
+// Separator discipline: check_diff and emit_diff
+// per fixture, verdict pinned to
+// the accept/reject lists in run.sh.
+fn check_emit_sep() {
+    let sources = [
+        "fn f() -> int {\n return\n 5\n}\nfn main() { print(f()) }\n",
+        "fn g() {\n return\n print(99)\n}\nfn main() { g(); print(2) }\n",
+        "fn f() -> int { return 5 }\nfn main() { print(f()) }\n",
+        "fn main() { let x = 1 let y = 2; print(x) }\n",
+        "fn main() { print(1) print(2) }\n",
+        "fn main() { print(1); print(2); }\n",
+        "fn a() {} fn main() { if true { print(1) } print(2) }\n",
+        "fn main() { if true { print(1) }; print(2) }\n",
+        "fn main() { print(1);; print(2) }\n",
+        "fn main() { if false { print(1) }; else { print(2) } }\n",
+        "fn main() {\n if false { print(1) }\n else { print(2) }\n}\n",
+        "let x = 1 fn main() { print(x) }\n",
+        "let x = 1; fn main() { print(x) }\n",
+        "fn main() { let x = match 1 { 1 => 10 2 => 20, _ => 30 }\n print(x) }\n",
+        "fn main() { let x = match 1 { 1 => 10, 2 => 20, _ => 30 }\n print(x) }\n",
+        "struct P { x: int y: int }\nfn main() { print(1) }\n",
+        "enum E { A(int) B }\nfn main() { print(1) }\n",
+        "fn main() { while true { break print(1) } }\n",
+        "fn g() {\n return\n let x = 5\n print(x)\n}\nfn main() { g() }\n",
+        "fn main() { print(1) // hi\n print(2) }\n",
+        "fn main() { return"
+    ]
+    let wants = [1, 0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 0, 1]
+    let mut i = 0
+    while i < len(sources) {
+        check_emit_one("sep" + str(i + 1),
+            sources[i], wants[i], true)
+        i += 1
+    }
+    print("PASS emit_diff sep corpus (proc_run)")
+}
+
+// Greediness guards: check_diff and emit_diff
+// per fixture, verdict pinned to
+// the accept/reject lists in run.sh.
+fn check_emit_greedy() {
+    let sources = [
+        "fn main() {\n let x = 1\n -2\n print(x)\n}\n",
+        "fn main() {\n let x = match 0 - 1 {\n  1 => 10\n  -1 => 20\n , _ => 30\n }\n print(x)\n}\n",
+        "fn main() {\n let x = match 2 {\n  1 => 10\n  (2) => 20\n , _ => 30\n }\n print(x)\n}\n",
+        "fn main() {\n let xs = [1, 2]\n let y = xs\n [0]\n print(xs[1])\n}\n",
+        "fn main() {\n let x = 1 +\n 2\n print(x)\n}\n",
+        "fn main() {\n let x = (1\n -2)\n print(x)\n}\n",
+        "fn main() {\n print(1\n -2)\n}\n",
+        "fn main() {\n if true\n  && false {\n  print(1)\n } else {\n  print(2)\n }\n}\n",
+        "fn main() {\n let x = match 1\n  + 1 {\n  2 => 20\n , _ => 30\n }\n print(x)\n}\n",
+        "fn main() {\n print(match 0 - 1 {\n  1 => 10\n  -1 => 20\n , _ => 30\n })\n}\n",
+        "fn main() {\n let x = match 1 {\n  1 => 10 +\n   5\n , _ => 30\n }\n print(x)\n}\n",
+        "fn f() -> int {\n return 1\n -2\n}\nfn main() { print(f()) }\n",
+        "fn main() {\n if false { print(1) }\n else { print(2) }\n}\n",
+        "fn main() {\n for i in 0\n  ..3 {\n  print(i)\n }\n}\n",
+        "fn main() {\n let a = 1\n (2)\n print(a)\n}\n",
+        "fn main() {\n let x = 1\n\n // hi\n -2\n print(x)\n}\n",
+        "fn main() { let x = 1 - 2; print(x) }\n",
+        "struct P { x: int }\nfn main() {\n let p = P(1)\n let y = p\n .x\n print(y)\n}\n",
+        "fn main() {\n let x = 1\n +2\n print(x)\n}\n",
+        "fn main() {\n let mut x = 1\n x\n = 2\n print(x)\n}\n",
+        "fn main() {\n let x = match 1 {\n  1 => 10\n  + 5\n , _ => 30\n }\n print(x)\n}\n",
+        "fn main() {\n let xs = 0\n ..3\n print(1)\n}\n",
+        "fn main() {\n let x = 1\n ?\n print(x)\n}\n",
+        "let x = 1\n-2\nfn main() { print(x) }\n",
+        "struct P { x: int }\nfn main() {\n let p = P(1)\n let y = p\n ?.x\n print(y)\n}\n",
+        "fn main() {\n let mut i = 0\n while i < 1\n  && true {\n  i += 1\n }\n print(i)\n}\n"
+    ]
+    let wants = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0]
+    let mut i = 0
+    while i < len(sources) {
+        check_emit_one("greedy" + str(i + 1),
+            sources[i], wants[i], true)
+        i += 1
+    }
+    print("PASS emit_diff greedy corpus (proc_run)")
+}
+
+fn check_emit_corpus() {
+    // check_check_diff_tail, run just before this, built
+    // the self-hosted checker at this path.
+    ache_check = scratch + "/ache-check"
+    build_ache_emit()
+    check_emit_fixtures()
+    check_emit_cr()
+    check_emit_sep()
+    check_emit_greedy()
+}
+
 fn check_proc_corpus() {
     if seed == "" {
         seed = join_path("bootstrap/ache-linux-x86_64")
@@ -2081,6 +2354,7 @@ fn check_proc_corpus() {
     check_reject_corpus()
     check_accept_corpus()
     check_check_diff_tail()
+    check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
 }
