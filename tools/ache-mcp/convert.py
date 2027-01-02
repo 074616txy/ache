@@ -1221,7 +1221,7 @@ class Converter:
             right = "true" if m != "lstrip" else "false"
             if not args or (isinstance(args[0], ast.Constant) and
                             args[0].value is None):
-                return "%s(%s, %s, %s)" % (
+                return "%s(%s, %s, %s, true)" % (
                     self.helper("strip"), obj, left, right)
             # trim() would silently drop the chars argument.
             return "%s(%s, %s, %s, %s)" % (
@@ -2760,12 +2760,12 @@ class Converter:
             "",
         ],
         "ws_len": [
-            "fn __py_ws_len(s: string, i: int) -> int {",
+            "fn __py_ws_len(s: string, i: int, seps: bool) -> int {",
             "    let b = byte_at(s, i)",
             # Python whitespace also includes \x1c-\x1f
             # (file/group/record/unit separators).
             "    if b == 32 || (b >= 9 && b <= 13) || "
-            "(b >= 28 && b <= 31) {",
+            "(seps && b >= 28 && b <= 31) {",
             "        return 1",
             "    }",
             "    if i + 1 < len(s) && b == 194 {",
@@ -2802,8 +2802,8 @@ class Converter:
             "    let mut out = split(\"\", \",\")",
             "    let mut i = 0",
             "    while i < len(s) {",
-            "        while i < len(s) && __py_ws_len(s, i) > 0 {",
-            "            i += __py_ws_len(s, i)",
+            "        while i < len(s) && __py_ws_len(s, i, true) > 0 {",
+            "            i += __py_ws_len(s, i, true)",
             "        }",
             "        if i >= len(s) {",
             "            break",
@@ -2813,7 +2813,7 @@ class Converter:
             "            return out",
             "        }",
             "        let start = i",
-            "        while i < len(s) && __py_ws_len(s, i) == 0 {",
+            "        while i < len(s) && __py_ws_len(s, i, true) == 0 {",
             "            i += __py_char_len(s, i)",
             "        }",
             "        push(out, slice(s, start, i))",
@@ -2829,14 +2829,14 @@ class Converter:
             "    let mut ends = []",
             "    let mut i = 0",
             "    while i < len(s) {",
-            "        while i < len(s) && __py_ws_len(s, i) > 0 {",
-            "            i += __py_ws_len(s, i)",
+            "        while i < len(s) && __py_ws_len(s, i, true) > 0 {",
+            "            i += __py_ws_len(s, i, true)",
             "        }",
             "        if i >= len(s) {",
             "            break",
             "        }",
             "        push(starts, i)",
-            "        while i < len(s) && __py_ws_len(s, i) == 0 {",
+            "        while i < len(s) && __py_ws_len(s, i, true) == 0 {",
             "            i += __py_char_len(s, i)",
             "        }",
             "        push(ends, i)",
@@ -2862,13 +2862,13 @@ class Converter:
             "",
         ],
         "strip": [
-            "fn __py_strip(s: string, left: bool, right: bool) "
-            "-> string {",
+            "fn __py_strip(s: string, left: bool, right: bool, "
+            "seps: bool) -> string {",
             "    let mut start = 0",
             "    if left {",
             "        while start < len(s) && "
-            "__py_ws_len(s, start) > 0 {",
-            "            start += __py_ws_len(s, start)",
+            "__py_ws_len(s, start, seps) > 0 {",
+            "            start += __py_ws_len(s, start, seps)",
             "        }",
             "    }",
             "    let mut end = len(s)",
@@ -2876,7 +2876,7 @@ class Converter:
             "        end = start",
             "        let mut i = start",
             "        while i < len(s) {",
-            "            let w = __py_ws_len(s, i)",
+            "            let w = __py_ws_len(s, i, seps)",
             "            if w > 0 {",
             "                i += w",
             "            } else {",
@@ -2975,7 +2975,7 @@ class Converter:
     HELPERS.update({
         "parse_int": [
             "fn __py_parse_int(s: string) -> int {",
-            "    let t = __py_strip(s, true, true)",
+            "    let t = __py_strip(s, true, true, false)",
             "    let mut out = \"\"",
             "    let mut i = 0",
             "    let mut digits = 0",
@@ -3014,7 +3014,7 @@ class Converter:
         "parse_int_base": [
             "fn __py_parse_int_base(s: string, base_in: int) "
             "-> int {",
-            "    let t = __py_strip(s, true, true)",
+            "    let t = __py_strip(s, true, true, false)",
             "    let mut base = base_in",
             "    if base != 0 && (base < 2 || base > 36) {",
             "        __py_trap(\"int() base must be >= 2 and <= 36\")",
@@ -3118,7 +3118,7 @@ class Converter:
         ],
         "parse_float": [
             "fn __py_parse_float(s: string) -> float {",
-            "    let t = __py_strip(s, true, true)",
+            "    let t = __py_strip(s, true, true, false)",
             "    let low = lower(t)",
             "    if low == \"inf\" || low == \"+inf\" || "
             "low == \"infinity\" || low == \"+infinity\" {",

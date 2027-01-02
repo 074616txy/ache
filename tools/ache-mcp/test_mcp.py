@@ -1369,6 +1369,17 @@ def main():
              "only ASCII digits are converted"),
             ("if __name__ == \"__main__\":\n"
              "    print(float(\"\\u0663.5\"))\n",
+             "only ASCII digits are converted"),
+            # \x1c-\x1f are split/strip whitespace in Python
+            # but not numeric-parse whitespace
+            ("if __name__ == \"__main__\":\n"
+             "    print(int(\"\\x1c3\"))\n",
+             "only ASCII digits are converted"),
+            ("if __name__ == \"__main__\":\n"
+             "    print(float(\"\\x1f3.5\"))\n",
+             "only ASCII digits are converted"),
+            ("if __name__ == \"__main__\":\n"
+             "    print(int(\"\\x1c10\", 16))\n",
              "only ASCII digits are converted")]:
         conv = tool("convert_library",
                     {"language": "python", "code": code})
