@@ -1736,8 +1736,8 @@ fn bitset_grow(h: int, need_words: int) {
 
 fn bitset_reserve(h: int, nbits: int) -> bool {
     bitset_check(h)
-    if nbits < 0 {
-        collections_trap("bitset_reserve: negative size")
+    if nbits < 0 || nbits > 4611686018427387904 {
+        collections_trap("bitset_reserve: size out of range")
     }
     if nbits > 0 {
         bitset_grow(h, (nbits + 63) / 64)
@@ -2033,8 +2033,8 @@ fn bitset_andnot(dst: int, a: int, b: int) -> bool {
 
 fn bitset_invert(h: int, n: int) -> bool {
     bitset_check(h)
-    if n < 0 {
-        collections_trap("bitset_invert: negative size")
+    if n < 0 || n > 4611686018427387904 {
+        collections_trap("bitset_invert: size out of range")
     }
     if n == 0 {
         return bitset_clear(h)

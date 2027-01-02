@@ -134,10 +134,15 @@ fn math_round(x: float) -> float {
     if !is_finite(x) {
         return x
     }
-    if x >= 0.0 {
-        return floor(x + 0.5)
+    let t = math_trunc(x)
+    let d = x - t
+    if d >= 0.5 {
+        return t + 1.0
     }
-    return ceil(x - 0.5)
+    if d <= -0.5 {
+        return t - 1.0
+    }
+    return t
 }
 
 fn math_degrees(x: float) -> float {
@@ -656,7 +661,7 @@ fn math_reduce_large(ax: float) -> MathReduced {
     let point = 1170 + 52 - e
     // Bit extraction is inlined: arrays cannot be parameters in
     // Ache today, so there is no limb_bit(prod, pos) helper.
-    let mut q = (prod[point / 26] >> (point % 26)) & 1 + 2 * ((prod[(point + 1) / 26] >> ((point + 1) % 26)) & 1)
+    let mut q = ((prod[point / 26] >> (point % 26)) & 1) + 2 * ((prod[(point + 1) / 26] >> ((point + 1) % 26)) & 1)
     let mut v = 0.0
     let mut pos = point - 1
     while pos >= point - 53 {
@@ -858,6 +863,7 @@ fn math_sinh(x: float) -> float {
         // Taylor: (exp(x) - exp(-x)) / 2 cancels near zero.
         let x2 = x * x
         let mut p = 1.0 / 6227020800.0
+        p = p * x2 + 1.0 / 39916800.0
         p = p * x2 + 1.0 / 362880.0
         p = p * x2 + 1.0 / 5040.0
         p = p * x2 + 1.0 / 120.0
@@ -1052,6 +1058,11 @@ fn math_erfc(x: float) -> float {
     }
     if x < 2.0 {
         return 1.0 - math_erf(x)
+    }
+    if x > 27.0 {
+        // erfc is below the smallest subnormal here, and
+        // x * x would overflow for very large x.
+        return 0.0
     }
     // Continued fraction for Q(1/2, x^2), which keeps relative
     // accuracy deep into the tail.

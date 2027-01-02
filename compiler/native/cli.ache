@@ -7,6 +7,7 @@
 //
 // Contract:
 //   ache build <file.ache> [-o <output>]
+//   ache check <file.ache>
 //   ache --version | -V
 //   ache --help | -h
 // Usage errors print the usage text to stderr and exit 2; an
@@ -39,7 +40,7 @@
 // file_readable before read_file can trap on it.
 
 fn cli_usage() -> string {
-    return "usage: ache build <file.ache> [-o <output>]\n       ache --version\n       ache --help"
+    return "usage: ache build <file.ache> [-o <output>]\n       ache check <file.ache>\n       ache --version\n       ache --help"
 }
 
 fn cli_usage_error() {
@@ -125,6 +126,33 @@ fn cli_tmp_candidate(output: string, n: int) -> string {
     return cand
 }
 
+// Read a source file under the CLI guards shared by build and
+// check: a regular, readable file of at most 2 MiB, probed
+// before read_file can trap on it. Anything else is a
+// cannot-read usage error (exit 2).
+fn cli_read_source(input: string) -> string {
+    if !is_file(input) || !file_readable(input) ||
+       file_size(input) > 2097152 {
+        eprint("ache: cannot read " + esc(input))
+        exit(2)
+    }
+    return read_file(input)
+}
+
+// Type-check only, like the seed's check command: lex, parse,
+// register and check, then print ok. No lowering, so a program
+// the checker accepts passes even when the native subset
+// cannot build it yet. Source errors keep the parser/checker
+// diagnostics and their exit code.
+fn cli_check(input: string) {
+    let src = cli_read_source(input)
+    lex_all(src)
+    let prog = parse_program()
+    register_structs(prog)
+    check_program(prog)
+    print("ok")
+}
+
 fn cli_build(input: string, output: string) {
     if cli_normalize(input) == cli_normalize(output) {
         eprint("ache: output is the input file")
@@ -140,12 +168,7 @@ fn cli_build(input: string, output: string) {
         eprint("ache: cannot write " + esc_path(output))
         exit(2)
     }
-    if !is_file(input) || !file_readable(input) ||
-       file_size(input) > 4194304 {
-        eprint("ache: cannot read " + esc_path(input))
-        exit(2)
-    }
-    let src = read_file(input)
+    let src = cli_read_source(input)
     let src_len = len(src)
     lex_all(src)
     let prog = parse_program()
@@ -213,6 +236,13 @@ fn main() {
     if cmd == "--help" || cmd == "-h" {
         if arg_count() != 2 { cli_usage_error() }
         print(cli_usage())
+        return
+    }
+    if cmd == "check" {
+        if arg_count() != 3 { cli_usage_error() }
+        let input = arg(2)
+        if cli_is_flag(input) { cli_unknown("flag", input) }
+        cli_check(input)
         return
     }
     if cmd != "build" {

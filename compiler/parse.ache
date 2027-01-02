@@ -1033,7 +1033,8 @@ fn parse_expr() -> int {
 // Anchored at the type token (the '[' for an array type).
 fn parse_type_node() -> int {
     if tkind[tp] == "IDENT" &&
-       (ttext[tp] == "Option" || ttext[tp] == "Result") {
+       (ttext[tp] == "Option" || ttext[tp] == "Result" ||
+        ttext[tp] == "map") {
         let name = ttext[tp]
         let line = tline[tp]
         let col = tcol[tp]

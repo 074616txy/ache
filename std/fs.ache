@@ -673,7 +673,7 @@ fn fs_program_name() -> string {
 }
 
 fn fs_arg_or(i: int, fallback: string) -> string {
-    if i < 0 || i + 1 >= arg_count() {
+    if i < 0 || i >= arg_count() - 1 {
         return fallback
     }
     return arg(i + 1)

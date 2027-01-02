@@ -186,6 +186,9 @@ fn path_with_ext(p: string, ext: string) -> string {
     if base == "" || base == "." || base == ".." {
         return path_trap("path_with_ext: no file name")
     }
+    if contains(ext, "/") {
+        return path_trap("path_with_ext: extension has a slash")
+    }
     let mut suffix = ext
     if suffix != "" && !starts_with(suffix, ".") {
         suffix = "." + suffix

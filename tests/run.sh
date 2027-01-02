@@ -891,7 +891,7 @@ for spec in "1 error 7:19: argument type mismatch in call to 'take'" \
             "3 error 7:18: return type mismatch in 'return'" \
             "4 error 8:7: assignment type mismatch with '='" \
             "5 error 7:28: comparing different enum types with '=='" \
-            "6 error 7:21: match arms have different types in 'match'"; do
+            "6 error 7:21: match arms have different types in 'B'"; do
     set -- $spec; n=$1; shift
     rc=0; "$SEED" check "$T/ache-tn$n.ache" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
     [ $rc -eq 1 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = "$*" ] || { echo "FAIL type-name diagnostic $n rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
@@ -2065,6 +2065,65 @@ for src in \
     expect_fail 1 "bad option program accepted: $src" "$SEED" check "$T/ache-option-bad.ache" 2>/dev/null
     check_diff "$T/ache-option-bad.ache"
     emit_diff "$T/ache-option-bad.ache"
+done
+# Match arms unify with each other before any typed boundary:
+# a leading None or [] must not spell the whole match with a
+# "?" that then fits an unrelated annotation (that printed a
+# string pointer as an int). The unified type is what the
+# annotation, return and argument checks see.
+printf 'fn pick(x: int) -> Option[string] {\n    return match x { 0 => None _ => Some("hi") }\n}\nfn res(x: int) -> Result[int,string] {\n    return match x { 0 => Err("e") _ => Ok(3) }\n}\nfn main() {\n    let xs: [string] = match 1 { 0 => [] _ => ["a"] }\n    let ys: [int] = match 1 { 0 => [1] _ => [] }\n    print(match pick(1) { Some(v) => v None => "none" })\n    print(match res(0) { Ok(v) => str(v) Err(e) => e })\n    print(len(xs) + len(ys))\n    let y = match 1 { 0 => None _ => Some(41) }\n    print(match y { Some(v) => v + 1 None => 0 })\n}\n' > "$T/ache-matcharm.ache"
+check_diff "$T/ache-matcharm.ache"
+emit_diff "$T/ache-matcharm.ache"
+"$SEED" emit-c "$T/ache-matcharm.ache" > "$T/ache-matcharm.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-matcharm" "$T/ache-matcharm.c"
+[ "$("$T/ache-matcharm")" = "hi
+e
+1
+42" ] || { echo "FAIL match arm output"; "$T/ache-matcharm"; exit 1; }
+for src in \
+  'fn main() { let r: Option[int] = match 1 { 0 => None _ => Some("s") } print(0) }' \
+  'fn main() { let r: Option[int] = match 1 { 0 => Some("s") _ => None } print(0) }' \
+  'fn main() { let r: Result[int,string] = match 1 { 0 => Err("e") _ => Ok("s") } print(0) }' \
+  'fn main() { let r = match 1 { 0 => None 1 => Some("s") _ => Some(3) } print(0) }' \
+  'fn f(x: int) -> Result[int,string] { return match x { 0 => Ok(1) 1 => Err("e") _ => Ok("s") } } fn main() { print(0) }' \
+  'fn take(o: Option[int]) -> int { return 1 } fn main() { print(take(match 1 { 0 => None _ => Some("s") })) }' \
+  'fn main() { let r: Option[int] = match 1 { 0 => match 2 { 0 => None _ => Some("s") } _ => None } print(0) }' \
+  'enum Color { Red, Blue(int) } enum Shape { Dot, Box(int) } fn main() { let c = match 1 { 0 => Color.Red _ => Shape.Dot } print(0) }' \
+  'struct P { x: int } struct Q { x: int } fn main() { let c = match 1 { 0 => P(1) _ => Q(2) } print(c.x) }' \
+  'fn main() { let c = match 1 { 0 => [1] _ => ["a"] } print(len(c)) }' \
+  'fn main() { let c = match 1 { 0 => 1 _ => "s" } print(0) }' \
+  'fn main() { let c = match 1 { 0 => true _ => 1 } print(0) }' \
+  'fn f(o: Option[int]) -> Option[string] { return match o { None => None Some(v) => Some(v) } } fn main() { print(0) }' \
+  'fn main() { print(match None { Some(x) => x None => "s" }) }' \
+  'fn main() { print(match Ok(1) { Err(e) => e Ok(x) => "s" }) }'; do
+    printf '%s\n' "$src" > "$T/ache-matcharm-bad.ache"
+    expect_fail 1 "bad match arm program accepted: $src" "$SEED" check "$T/ache-matcharm-bad.ache" 2>/dev/null
+    check_diff "$T/ache-matcharm-bad.ache"
+    emit_diff "$T/ache-matcharm-bad.ache"
+done
+# map[string,int] annotation: the one map type there is, in
+# let, parameter, return and global position. Other key/value
+# spellings are unknown types, spelled as written.
+printf 'let g: map[string,int] = map_new()\nfn take(m: map[string,int]) -> map[string,int] { return m }\nfn main() {\n    let m: map[string,int] = take(g)\n    print(map_len(m))\n    let mut n: map[string,int] = map_new()\n    map_set(n, "a", 7)\n    print(map_get(n, "a"))\n}\n' > "$T/ache-mapann.ache"
+check_diff "$T/ache-mapann.ache"
+emit_diff "$T/ache-mapann.ache"
+"$SEED" parse "$T/ache-mapann.ache" > "$T/ache-seed.ast"
+"$T/ache-parse" "$T/ache-mapann.ache" > "$T/ache-self.ast"
+diff "$T/ache-seed.ast" "$T/ache-self.ast"
+"$SEED" emit-c "$T/ache-mapann.ache" > "$T/ache-mapann.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-mapann" "$T/ache-mapann.c"
+[ "$("$T/ache-mapann")" = "0
+7" ] || { echo "FAIL map annotation output"; "$T/ache-mapann"; exit 1; }
+for src in \
+  'fn main() { let m: map[int,string] = map_new() print(0) }' \
+  'fn main() { let m: map[string,string] = map_new() print(0) }' \
+  'fn main() { let m: map[string] = map_new() print(0) }' \
+  'fn main() { let m: map[string,int] = 3 print(0) }' \
+  'fn f(m: map[int,int]) -> int { return 0 } fn main() { print(0) }'; do
+    printf '%s\n' "$src" > "$T/ache-mapann-bad.ache"
+    expect_fail 1 "bad map annotation accepted: $src" "$SEED" check "$T/ache-mapann-bad.ache" 2>/dev/null
+    check_diff "$T/ache-mapann-bad.ache"
+    emit_diff "$T/ache-mapann-bad.ache"
 done
 # ? unwraps Some/Ok and returns None/Err from the enclosing
 # function: the payload type is independent of the function's
@@ -4179,6 +4238,13 @@ printf 'fn main() { print(len(read_bytes("'"$T"'/ache-fsbytes"))) }\n' > "$T/ach
 "$SEED" emit-c "$T/ache-readbytes-dir.ache" > "$T/ache-readbytes-dir.c"
 cc -O2 -Wall -Wextra -Werror -o "$T/ache-readbytes-dir" "$T/ache-readbytes-dir.c"
 expect_fail 2 "read_bytes directory" "$T/ache-readbytes-dir" 2>/dev/null
+# the failure message escapes the path like read_file's, so a tab
+# or newline in it cannot forge extra log lines
+printf 'fn main() { print(len(read_bytes("no\\tsuch\\nfile"))) }\n' > "$T/ache-readbytes-escape.ache"
+"$SEED" emit-c "$T/ache-readbytes-escape.ache" > "$T/ache-readbytes-escape.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-readbytes-escape" "$T/ache-readbytes-escape.c"
+rc=0; "$T/ache-readbytes-escape" > "$T/ache-seed.out" 2> "$T/ache-seed.err" || rc=$?
+[ $rc -eq 2 ] && [ ! -s "$T/ache-seed.out" ] && [ "$(cat "$T/ache-seed.err")" = 'cannot open no\x09such\x0afile' ] || { echo "FAIL read_bytes escaped path rc=$rc"; cat "$T/ache-seed.out" "$T/ache-seed.err"; exit 1; }
 emit_diff "$T/ache-readbytes-missing.ache"
 reject "read_bytes type" 'fn main() { print(len(read_bytes(1))) }'
 check_diff "$T/ache-reject.ache"
@@ -15684,4 +15750,14 @@ if command -v node > /dev/null 2>&1; then
         || { echo "FAIL vscode extension.js syntax"; exit 1; }
 fi
 
+# MCP server: agents convert libraries and drive the toolchain
+# through tools/ache-mcp. The test spawns the real server over
+# stdio and differential-tests the sample libraries.
+if command -v python3 > /dev/null 2>&1 && command -v bwrap > /dev/null 2>&1; then
+    ACHE_SEED="$SEED" timeout 600 python3 tools/ache-mcp/test_mcp.py > "$T/ache-mcp-test.log" 2>&1 || { cat "$T/ache-mcp-test.log"; echo "FAIL mcp server"; exit 1; }
+    grep -Fxq 'ALL MCP TESTS PASS' "$T/ache-mcp-test.log" || { cat "$T/ache-mcp-test.log"; echo "FAIL mcp server (no PASS line)"; exit 1; }
+    echo "PASS mcp server"
+else
+    echo "SKIP mcp server (needs python3 and bubblewrap)"
+fi
 echo "ALL TESTS PASS"
