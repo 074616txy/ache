@@ -2199,6 +2199,18 @@ fn rw_is_alias(name: string) -> bool {
     return false
 }
 
+// Only a local that shadows an own declaration or an import
+// alias can change a rewrite decision, so only those enter
+// rw_locals. Recording every local made the set a
+// newline-joined string rebuilt and rescanned per binding:
+// quadratic in the size of any function in a file that
+// imports anything.
+fn rw_add_local(name: string) {
+    if mod_index(rw_names, name) > 0 || rw_is_alias(name) {
+        rw_locals += name + "\n"
+    }
+}
+
 fn rw_pattern(pat: int) {
     if pat < 0 {
         return
@@ -2218,7 +2230,7 @@ fn rw_pattern(pat: int) {
         if callee >= 0 { b = nnext[callee] }
         while b >= 0 {
             if nkind[b] == "ident" {
-                rw_locals += ntext[b] + "\n"
+                rw_add_local(ntext[b])
             }
             b = nnext[b]
         }
@@ -2301,7 +2313,7 @@ fn rw_walk(node: int) {
                 rw_walk(nchild[c])
             }
             if ntext[c] != "->" {
-                rw_locals += ntext[c] + "\n"
+                rw_add_local(ntext[c])
             }
             c = nnext[c]
         }
@@ -2322,7 +2334,7 @@ fn rw_walk(node: int) {
                     rw_walk(d)
                     d = nnext[d]
                 }
-                rw_locals += ntext[c] + "\n"
+                rw_add_local(ntext[c])
             } else {
                 rw_walk(c)
             }
@@ -2335,7 +2347,7 @@ fn rw_walk(node: int) {
         let iter = nchild[node]
         rw_walk(iter)
         let saved = rw_locals
-        rw_locals += ntext[node] + "\n"
+        rw_add_local(ntext[node])
         if iter >= 0 { rw_walk(nnext[iter]) }
         rw_locals = saved
         return
@@ -2365,7 +2377,7 @@ fn rw_walk(node: int) {
         let mut c = nchild[node]
         while c >= 0 {
             if nkind[c] == "tparam" {
-                rw_locals += ntext[c] + "\n"
+                rw_add_local(ntext[c])
             }
             c = nnext[c]
         }
@@ -2533,18 +2545,15 @@ fn expand_module(prog: int, path: string, prefix: string,
                 }
                 mod_used_prefix += myprefix + "\n"
                 push(mod_stack, resolved)
-                let mut saved_tkind = [""]
-                let mut saved_ttext = [""]
-                let mut saved_tline = [0]
-                let mut saved_tcol = [0]
-                let mut si = 1
-                while si < len(tkind) {
-                    push(saved_tkind, tkind[si])
-                    push(saved_ttext, ttext[si])
-                    push(saved_tline, tline[si])
-                    push(saved_tcol, tcol[si])
-                    si += 1
-                }
+                // Save the parent's token arrays by reference:
+                // the submodule lexes into fresh arrays below,
+                // so nothing mutates these while it runs.
+                // Copying element by element made each import
+                // cost the importing file's whole token count.
+                let mut saved_tkind = tkind
+                let mut saved_ttext = ttext
+                let mut saved_tline = tline
+                let mut saved_tcol = tcol
                 let saved_tp = tp
                 let saved_file = cur_file
                 tkind = [""]
@@ -2579,28 +2588,19 @@ fn expand_module(prog: int, path: string, prefix: string,
                 let sub = parse_program()
                 let expanded = expand_module(sub, resolved,
                                              myprefix, false)
-                tkind = [""]
-                ttext = [""]
-                tline = [0]
-                tcol = [0]
-                let mut ri = 1
-                while ri < len(saved_tkind) {
-                    push(tkind, saved_tkind[ri])
-                    push(ttext, saved_ttext[ri])
-                    push(tline, saved_tline[ri])
-                    push(tcol, saved_tcol[ri])
-                    ri += 1
-                }
+                tkind = saved_tkind
+                ttext = saved_ttext
+                tline = saved_tline
+                tcol = saved_tcol
                 tp = saved_tp
                 cur_file = saved_file
-                // Pop the import stack.
-                let mut kept = [""]
-                let mut i2 = 0
-                while i2 < len(mod_stack) - 1 {
-                    push(kept, mod_stack[i2])
-                    i2 += 1
-                }
-                mod_stack = kept
+                // Pop the import stack. truncate, not a rebuilt
+                // copy seeded with [""] and refilled from index
+                // 0: that kept the length unchanged, so the
+                // stack grew by one per import ever expanded
+                // and the 64-deep limit fired on the 64th flat
+                // import of a file, not on nesting depth.
+                truncate(mod_stack, len(mod_stack) - 1)
                 push(mod_seen_paths, resolved)
                 push(mod_prefixes, myprefix)
                 // Exports of the submodule were stashed by the
