@@ -1,0 +1,410 @@
+// Examples-gallery and docs-snippet checks, written in
+// Ache: the two python3 heredocs that used to sit side by
+// side in tests/run.sh. Mode "examples" runs the wc,
+// json-pretty and csv-sum example binaries over the same
+// fixed corpus: wc numbers still come from wc(1) in the C
+// locale (two cases pinned where GNU wc versions differ),
+// and the json-pretty / csv-sum expectations are the exact
+// outputs the python3 json/csv oracle produced for these
+// fixed inputs, pinned as literals. Mode "docs" extracts
+// the fenced snippets from the two docs files exactly as
+// the old extractor did (same scan, same tags, same
+// manifest), for the shell loop that builds and runs them.
+//
+// Usage: gallerycheck examples WC JSON_PRETTY CSV_SUM SCRATCH
+//        gallerycheck docs OUT_DIR
+// Building this file needs a current compiler (proc_run
+// postdates the stage0 seed): run.sh builds it with the
+// unified binary. Failures print FAIL lines and exit 1;
+// usage errors exit 2.
+
+let mut total = 0
+let mut fails = 0
+let mut scratch = ""
+let mut last_out = [0]
+let mut last_err = [0]
+
+fn check(label: string, cond: bool, detail: string) {
+    total += 1
+    if !cond {
+        fails += 1
+        print("FAIL examples " + label + " " + detail)
+    }
+}
+
+fn show(xs: [int]) -> string {
+    let mut out = ""
+    let mut i = 0
+    while i < len(xs) && i < 200 {
+        let b = xs[i]
+        if b >= 32 && b < 127 && b != 92 {
+            out += chr(b)
+        } else if b == 10 {
+            out += "\\n"
+        } else if b == 13 {
+            out += "\\r"
+        } else if b == 9 {
+            out += "\\t"
+        } else {
+            out += "\\x"
+            let hex = "0123456789abcdef"
+            out += slice(hex, b / 16, b / 16 + 1)
+            out += slice(hex, b % 16, b % 16 + 1)
+        }
+        i += 1
+    }
+    return out
+}
+
+fn run_child(argv: [string], data: [int],
+    env: [string]) -> int {
+    let in_path = scratch + "/gallery-in"
+    // write_bytes creates exclusively, so clear the
+    // previous case's input first (scratch is private).
+    remove_file(in_path)
+    if !write_bytes(in_path, data) {
+        print("FAIL examples cannot write " + in_path)
+        exit(1)
+    }
+    let out_path = scratch + "/gallery-out"
+    let err_path = scratch + "/gallery-err"
+    let rc = proc_run(argv, in_path, out_path, err_path, "",
+        env, 30000, 0)
+    last_out = read_bytes(out_path)
+    last_err = read_bytes(err_path)
+    return rc
+}
+
+fn parse_ints(xs: [int]) -> [int] {
+    let mut out: [int] = []
+    let mut i = 0
+    while i < len(xs) {
+        let b = xs[i]
+        if b >= 48 && b <= 57 {
+            let mut v = 0
+            while i < len(xs) && xs[i] >= 48 && xs[i] <= 57 {
+                v = v * 10 + xs[i] - 48
+                i += 1
+            }
+            push(out, v)
+        } else {
+            i += 1
+        }
+    }
+    return out
+}
+
+fn eq_ints(a: [int], b: [int]) -> bool {
+    if len(a) != len(b) {
+        return false
+    }
+    let mut i = 0
+    while i < len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn wc_case(i: int) -> [int] {
+    if i == 0 { return to_bytes("") }
+    if i == 1 { return to_bytes("\n") }
+    if i == 2 { return to_bytes("hello") }
+    if i == 3 { return to_bytes("hello\n") }
+    if i == 4 { return to_bytes("hello world\nfoo bar baz\n") }
+    if i == 5 {
+        return to_bytes("  spaced   out  \n\n\ttabs\tand\rcarriage\r\n")
+    }
+    if i == 6 {
+        return to_bytes("one" + chr(11) + "two" + chr(12) +
+            "three\n")
+    }
+    if i == 7 { return to_bytes("no trailing newline here") }
+    if i == 8 {
+        return [99, 97, 102, 195, 169, 32, 226, 130, 172, 10]
+    }
+    if i == 9 {
+        return to_bytes(repeat("a", 5000) + "\n" +
+            repeat("b ", 2000))
+    }
+    let mut xs: [int] = []
+    let mut b = 1
+    while b < 128 {
+        push(xs, b)
+        b += 1
+    }
+    return xs
+}
+
+fn check_examples(wc_bin: string, jp_bin: string,
+    cs_bin: string) {
+    // wc: numbers must match wc(1) under LC_ALL=C; column
+    // padding and the trailing name are the only allowed
+    // differences. The UTF-8 and control-byte cases pin
+    // the POSIX word definition (non-whitespace bytes)
+    // directly: GNU wc before coreutils 9.7 counted only
+    // printable ASCII runs in the C locale, so its answer
+    // for those two inputs depends on the host version.
+    let mut i = 0
+    while i < 11 {
+        let data = wc_case(i)
+        let rc = run_child([wc_bin], data, [])
+        let got = parse_ints(last_out)
+        let mine = show(last_out)
+        let ref_rc = run_child(["wc"], data, ["LC_ALL=C"])
+        let mut want = copy(parse_ints(last_out))
+        if i == 8 { want = [1, 2, 10] }
+        if i == 10 { want = [1, 3, 127] }
+        check("wc stdin " + str(i),
+            rc == 0 && ref_rc == 0 && eq_ints(got, want),
+            mine + " vs " + show(last_out))
+        i += 1
+    }
+    let path = scratch + "/ache-ex-wc-input.txt"
+    if !write_file(path, "alpha beta\ngamma\n") {
+        print("FAIL examples cannot write " + path)
+        exit(1)
+    }
+    let rc_file = run_child([wc_bin, path], [], [])
+    check("wc file", rc_file == 0 &&
+        from_bytes(last_out) == "2 3 17 " + path + "\n",
+        show(last_out))
+    let rc_usage = run_child([wc_bin, "a", "b"], [], [])
+    check("wc usage", rc_usage == 2, "rc=" + str(rc_usage))
+    let rc_nul = run_child([wc_bin], [97, 0, 98], [])
+    check("wc nul traps", rc_nul == 1, "rc=" + str(rc_nul))
+
+    // json-pretty: stdout byte-identical to the pinned
+    // indent-2, non-ASCII-preserving rendering, plus the
+    // trailing newline print adds.
+    let json_in = [
+        "null", "true", "42", "-0.0", "2.5", "1e20",
+        "\"plain\"",
+        "\"esc \\\" \\\\ \\n \\t \\u00e9\"",
+        "[]", "{}", "[1,2,3]", "{\"a\":1,\"b\":[true,null]}",
+        "{\"nested\":{\"deep\":[[[{\"x\":[]}]]]},\"empty\":{},\"list\":[[],{}]}",
+        "{\"dup\":1,\"dup\":2}",
+        "  {  \"spaced\"  :  [ 1 , 2 ] }  ",
+        "\"caf\\u00e9 \\u20ac \\ud83d\\ude00\"",
+        "[0.1, 100.0, 1.5e-7, 123456789012345678]",
+        "{\"\": \"empty key\", \"a/b\": {\"\": []}}"
+        ]
+    let json_want = [
+        "null\n", "true\n", "42\n", "-0.0\n", "2.5\n",
+        "1e+20\n", "\"plain\"\n",
+        "\"esc \\\" \\\\ \\n \\t é\"\n",
+        "[]\n", "{}\n", "[\n  1,\n  2,\n  3\n]\n",
+        "{\n  \"a\": 1,\n  \"b\": [\n    true,\n    null\n  ]\n}\n",
+        "{\n  \"nested\": {\n    \"deep\": [\n      [\n        [\n          {\n            \"x\": []\n          }\n        ]\n      ]\n    ]\n  },\n  \"empty\": {},\n  \"list\": [\n    [],\n    {}\n  ]\n}\n",
+        "{\n  \"dup\": 2\n}\n",
+        "{\n  \"spaced\": [\n    1,\n    2\n  ]\n}\n",
+        "\"café € 😀\"\n",
+        "[\n  0.1,\n  100.0,\n  1.5e-07,\n  123456789012345678\n]\n",
+        "{\n  \"\": \"empty key\",\n  \"a/b\": {\n    \"\": []\n  }\n}\n"
+        ]
+    i = 0
+    while i < len(json_in) {
+        let rc = run_child([jp_bin], to_bytes(json_in[i]), [])
+        check("json-pretty " + str(i), rc == 0 &&
+            eq_ints(last_out, to_bytes(json_want[i])),
+            show(last_out) + " vs " +
+            show(to_bytes(json_want[i])))
+        i += 1
+    }
+    let json_bad = ["{", "[1,]", "nul", "{\"a\":}", "01", ""]
+    i = 0
+    while i < len(json_bad) {
+        let rc = run_child([jp_bin], to_bytes(json_bad[i]), [])
+        check("json-pretty invalid " + str(i), rc == 1 &&
+            len(last_out) == 0 &&
+            starts_with(from_bytes(last_err), "json-pretty: "),
+            show(last_err))
+        i += 1
+    }
+    let rc_jp_usage = run_child([jp_bin, "a", "b"], [], [])
+    check("json-pretty usage", rc_jp_usage == 2,
+        "rc=" + str(rc_jp_usage))
+
+    // csv-sum: stdout is the pinned float sum of the
+    // named column; empty rows are skipped.
+    let csv_col = ["amount", "n", "x", "v", "v", "v", "v",
+        "v", "v", "v"]
+    let csv_in = [
+        "name,amount\napple,1.5\npear,2.25\nfig,3\n",
+        "n\n1\n2\n3\n",
+        "a,x,b\n1,0.1,9\n2,0.2,9\n",
+        "k,v\n\"a,b\",\"2.5\"\n\"c\nd\",1.5\n",
+        "v\r\n1.5\r\n2.5\r\n",
+        "v\n\n5\n\n7\n",
+        "v\n-1.5\n1.5\n",
+        "v\n1e3\n2.5e-2\n",
+        "v\n",
+        "v\n" + repeat("0.1\n", 10)
+        ]
+    let csv_want = ["6.75\n", "6.0\n", "0.30000000000000004\n",
+        "4.0\n", "4.0\n", "12.0\n", "0.0\n", "1000.025\n",
+        "0.0\n", "1.0\n"]
+    i = 0
+    while i < len(csv_in) {
+        let rc = run_child([cs_bin, csv_col[i]],
+            to_bytes(csv_in[i]), [])
+        check("csv-sum " + str(i), rc == 0 &&
+            from_bytes(last_out) == csv_want[i],
+            show(last_out) + " vs " +
+            show(to_bytes(csv_want[i])))
+        i += 1
+    }
+    let rc_missing = run_child([cs_bin, "nope"],
+        to_bytes("a,b\n1,2\n"), [])
+    check("csv-sum missing column", rc_missing == 2,
+        "rc=" + str(rc_missing))
+    let rc_cs_usage = run_child([cs_bin], [], [])
+    check("csv-sum usage", rc_cs_usage == 2,
+        "rc=" + str(rc_cs_usage))
+    let csv_bad = ["v\nabc\n", "v\ninf\n", "v\n\nx\n",
+        "a,v\n1\n", "v\n\"unterminated\n"]
+    i = 0
+    while i < len(csv_bad) {
+        let rc = run_child([cs_bin, "v"],
+            to_bytes(csv_bad[i]), [])
+        check("csv-sum bad " + str(i), rc == 1 &&
+            len(last_out) == 0, show(last_err))
+        i += 1
+    }
+
+    print("examples differential: " + str(total) +
+        " cases, " + str(fails) + " failures")
+    if fails > 0 {
+        exit(1)
+    }
+}
+
+// ---- docs snippet extraction ----
+
+let mut doc_tags: [string] = []
+let mut doc_bodies: [string] = []
+
+fn is_tag_char(b: int) -> bool {
+    return (b >= 97 && b <= 122) || (b >= 48 && b <= 57) ||
+        b == 45
+}
+
+// The old extractor matched ```tag, a newline, then the
+// shortest body up to the next ```, anywhere in the text,
+// resuming after the closing fence and advancing one byte
+// past anything that did not start a block. This scan is
+// that match, byte for byte.
+fn scan_doc(text: string) {
+    doc_tags = []
+    doc_bodies = []
+    let mut i = 0
+    while i < len(text) {
+        let mut matched = false
+        if i + 3 < len(text) &&
+            slice(text, i, i + 3) == "```" {
+            let mut j = i + 3
+            while j < len(text) &&
+                is_tag_char(byte_at(text, j)) {
+                j += 1
+            }
+            if j > i + 3 && j < len(text) &&
+                byte_at(text, j) == 10 {
+                let close_at = index_of_from(text, "```", j + 1)
+                if close_at >= 0 {
+                    push(doc_tags, slice(text, i + 3, j))
+                    push(doc_bodies, slice(text, j + 1, close_at))
+                    i = close_at + 3
+                    matched = true
+                }
+            }
+        }
+        if !matched {
+            i += 1
+        }
+    }
+}
+
+fn is_snippet_tag(tag: string) -> bool {
+    let allowed = ["ache", "ache-std-json", "ache-std-csv",
+        "ache-std-builder", "ache-std-test", "ache-std-args",
+        "ache-std-text", "ache-std-time", "ache-std-path",
+        "ache-std-hash", "ache-std-regex",
+        "ache-std-collections", "ache-std-encoding",
+        "ache-std-math", "ache-std-fs", "ache-std-url",
+        "ache-std-http", "sh"]
+    let mut i = 0
+    while i < len(allowed) {
+        if tag == allowed[i] {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+fn write_or_fail(path: string, content: string) {
+    if !write_file(path, content) {
+        print("FAIL docs snippet cannot write " + path)
+        exit(1)
+    }
+}
+
+fn extract_docs(out: string) {
+    let docs = ["docs/getting-started.md", "docs/language.md"]
+    let mut manifest: [string] = []
+    let mut d = 0
+    while d < len(docs) {
+        scan_doc(read_file(docs[d]))
+        let mut i = 0
+        while i < len(doc_tags) {
+            let tag = doc_tags[i]
+            if !is_snippet_tag(tag) {
+                print("FAIL docs snippet: unknown fence tag '" +
+                    tag + "' in " + docs[d])
+                exit(1)
+            }
+            if i + 1 >= len(doc_tags) ||
+                doc_tags[i + 1] != "text" {
+                print("FAIL docs snippet without expected " +
+                    "output: " + docs[d] + " block " + str(i))
+                exit(1)
+            }
+            let n = len(manifest)
+            let src = out + "/snip" + str(n) + ".src"
+            let exp = out + "/snip" + str(n) + ".expected"
+            write_or_fail(src, doc_bodies[i])
+            write_or_fail(exp, doc_bodies[i + 1])
+            push(manifest, tag + " " + src + " " + exp)
+            i += 2
+        }
+        d += 1
+    }
+    if len(manifest) != 29 {
+        print("FAIL docs snippet count " +
+            str(len(manifest)) + ", want 29")
+        exit(1)
+    }
+    write_or_fail(out + "/manifest",
+        join(manifest, "\n") + "\n")
+    print("docs snippets: " + str(len(manifest)) +
+        " extracted")
+}
+
+fn usage() {
+    eprint("usage: gallerycheck examples WC JSON_PRETTY " +
+        "CSV_SUM SCRATCH | gallerycheck docs OUT_DIR")
+    exit(2)
+}
+
+fn main() {
+    if arg_count() == 6 && arg(1) == "examples" {
+        scratch = arg(5)
+        check_examples(arg(2), arg(3), arg(4))
+    } else if arg_count() == 3 && arg(1) == "docs" {
+        extract_docs(arg(2))
+    } else {
+        usage()
+    }
+}

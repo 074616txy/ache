@@ -13,8 +13,13 @@
 // directory/byte, stdin-arity and bool/void rejection
 // groups, plus fib, float rejection, defer, join
 // empty, int literal range, string match dedupe,
-// copy/alias, array slice and split/join groups, and
-// the no-toolchain cc-shim/strace group); the
+// copy/alias, array slice and split/join groups, the
+// early file/try/kind/link/stat/write/lex-parse/
+// bitwise/deferred/register, env/cwd,
+// evaluation-order, builtin-arity, crypto,
+// env-marker, scoped-arena, arena-reuse and SIMD
+// probe groups, the no-toolchain cc-shim/strace
+// group and the closed-pipe finish group); the
 // fixed-point group also remains in shell
 // as scaffolding, and the umask and
 // trap-only groups stay shell-only. Building this file
@@ -3508,6 +3513,1120 @@ fn check_moved_probe_groups() {
     pass("PASS native general split and join (proc_run)")
 }
 
+// ---- finish semantics on closed pipes ----
+// Port of the shell pipe/epipe half of the finish
+// group (the /dev/full, closed-fd and size-limit
+// halves stay in shell): SIGPIPE is ignored by an
+// Ache program and a failed print/eprint surfaces
+// only at finish, as exit 2 plus the write-failure
+// message for stdout. proc_run flag bits 3/4 give
+// the child a closed pipe for stdout/stderr, so
+// each probe runs differentially against the seed
+// build exactly as the shell python driver ran it,
+// and the flag semantics themselves are pinned:
+// a child that does not ignore SIGPIPE dies by it
+// (141 = 128+13, the reset in the child, not the
+// parent's ignore), the parent survives, and
+// conflicting or unknown bits are a clean -1.
+fn fin_pipe_run(dir: string, bin: string,
+    mode: string) -> int {
+    remove_file(dir + "/fin-marker.txt")
+    if mode == "pipe" {
+        return proc_run([bin], "/dev/null", "",
+            dir + "/fin.err", dir, ["PATH=/none"],
+            60000, 9)
+    }
+    return proc_run([bin], "/dev/null",
+        dir + "/fin.out", "", dir, ["PATH=/none"],
+        60000, 17)
+}
+
+fn fin_pipe_case(dir: string, name: string,
+    mode: string) {
+    let ref_rc = fin_pipe_run(dir,
+        dir + "/" + name + ".ref", mode)
+    let ref_marker = file_exists(
+        dir + "/fin-marker.txt")
+    let mut ref_cap = ""
+    if mode == "pipe" {
+        ref_cap = read_file(dir + "/fin.err")
+    } else {
+        ref_cap = read_file(dir + "/fin.out")
+    }
+    let rc = fin_pipe_run(dir,
+        dir + "/" + name + ".bin", mode)
+    let marker = file_exists(dir + "/fin-marker.txt")
+    let mut cap = ""
+    if mode == "pipe" {
+        cap = read_file(dir + "/fin.err")
+    } else {
+        cap = read_file(dir + "/fin.out")
+    }
+    if rc != ref_rc || marker != ref_marker
+        || cap != ref_cap {
+        fail("FAIL native closed pipe " + name + " "
+            + mode + " rc=" + str(rc) + " ref="
+            + str(ref_rc) + " cap=[" + cap
+            + "] refcap=[" + ref_cap + "]")
+    }
+}
+
+fn check_closed_pipe() {
+    let dir = scratch + "/finpipe"
+    if!mkdir_all(dir) {
+        fail("FAIL cannot create scratch " + dir)
+    }
+    let names = ["fin-small", "fin-big", "fin-many",
+        "fin-boundary-in", "fin-boundary-over",
+        "fin-both", "fin-pep", "fin-cont",
+        "fin-econt", "fin-esmall", "fin-noprint",
+        "fin-exit0", "fin-exit256", "fin-exit3",
+        "fin-ret256", "fin-ret3"]
+    let srcs = [
+        "fn main() { print(\"hello\") }\n",
+        "fn main() {\n    let mut s = \"0123456789\"\n"
+            + "    while len(s) < 80000 { s += s }\n"
+            + "    print(s)\n}\n",
+        "fn main() {\n    let mut s = \"0123456789\"\n"
+            + "    while len(s) < 1000 { s += s }\n"
+            + "    let mut i = 0\n"
+            + "    while i < 60 { print(s); i += 1 }\n}\n",
+        "fn main() {\n    let mut s = \"x\"\n"
+            + "    while len(s) < 4095 { s += s }\n"
+            + "    print(slice(s, 0, 4095))\n}\n",
+        "fn main() {\n    let mut s = \"x\"\n"
+            + "    while len(s) < 4096 { s += s }\n"
+            + "    print(slice(s, 0, 4096))\n}\n",
+        "fn main() { print(\"hello\"); eprint(\"oops\") }\n",
+        "fn main() { print(\"hello\"); eprint(\"oops\"); print(\"again\") }\n",
+        "fn main() {\n    print(\"hello\")\n"
+            + "    let ok = write_file(\"fin-marker.txt\", \"ran\")\n"
+            + "    print(ok)\n}\n",
+        "fn main() {\n    eprint(\"oops\")\n"
+            + "    let ok = write_file(\"fin-marker.txt\", \"ran\")\n}\n",
+        "fn main() { eprint(\"oops\") }\n",
+        "fn main() { }\n",
+        "fn main() { print(\"hello\"); exit(0) }\n",
+        "fn main() { print(\"hello\"); exit(256) }\n",
+        "fn main() { print(\"hello\"); exit(3) }\n",
+        "fn main() -> int { print(\"hello\"); return 256 }\n",
+        "fn main() -> int { print(\"hello\"); return 3 }\n"]
+    let mut i = 0
+    while i < len(names) {
+        let src = dir + "/" + names[i] + ".ache"
+        write_or_fail(src, srcs[i])
+        let rc = run_child([under_test, "build", src,
+            "-o", dir + "/" + names[i] + ".bin"],
+            dir + "/build.log", dir + "/build.err",
+            dir, ["PATH=/none"], 1)
+        expect_rc("closed pipe build " + names[i],
+            0, rc)
+        let rc2 = run_child([seed, "build", src,
+            "-o", dir + "/" + names[i] + ".ref"],
+            dir + "/build.log", dir + "/build.err",
+            dir, ["PATH=/none"], 1)
+        expect_rc("closed pipe seed build "
+            + names[i], 0, rc2)
+        i += 1
+    }
+    let pipe_names = ["fin-small", "fin-big",
+        "fin-many", "fin-boundary-in",
+        "fin-boundary-over", "fin-both", "fin-pep",
+        "fin-cont", "fin-exit0", "fin-exit256",
+        "fin-exit3", "fin-ret256", "fin-ret3",
+        "fin-noprint"]
+    for name in pipe_names {
+        fin_pipe_case(dir, name, "pipe")
+    }
+    let epipe_names = ["fin-esmall", "fin-econt",
+        "fin-both", "fin-pep"]
+    for name in epipe_names {
+        fin_pipe_case(dir, name, "epipe")
+    }
+    // Exact pins the shell group carried.
+    let rc = fin_pipe_run(dir, dir + "/fin-small.bin",
+        "pipe")
+    expect_rc("closed pipe fin-small", 2, rc)
+    if read_file(dir + "/fin.err")
+        != "stdout: write failed: Broken pipe\n" {
+        fail("FAIL closed pipe fin-small stderr ["
+            + read_file(dir + "/fin.err") + "]")
+    }
+    let rc_big = fin_pipe_run(dir,
+        dir + "/fin-big.bin", "pipe")
+    expect_rc("closed pipe fin-big", 2, rc_big)
+    if read_file(dir + "/fin.err")
+        != "stdout: write failed: Input/output error\n" {
+        fail("FAIL closed pipe fin-big stderr ["
+            + read_file(dir + "/fin.err") + "]")
+    }
+    // The flag semantics: SIGPIPE reset in the child
+    // (141, not the parent's ignore), no deadlock on
+    // a writer with no reader, clean -1 conflicts,
+    // and the parent alive and able to run more.
+    expect_rc("closed pipe echo 141", 141,
+        proc_run(["/bin/echo", "hi"], "/dev/null", "",
+            dir + "/echo.err", dir, ["PATH=/none"],
+            60000, 9))
+    expect_empty("closed pipe echo stderr",
+        dir + "/echo.err")
+    expect_rc("closed pipe sh stderr 141", 141,
+        proc_run(["/bin/sh", "-c",
+            "echo o; echo e >&2"], "/dev/null",
+            dir + "/sh.out", "", dir, ["PATH=/none"],
+            60000, 17))
+    if read_file(dir + "/sh.out") != "o\n" {
+        fail("FAIL closed pipe sh stdout ["
+            + read_file(dir + "/sh.out") + "]")
+    }
+    expect_rc("closed pipe both 141", 141,
+        proc_run(["/bin/sh", "-c",
+            "echo o; echo e >&2"], "/dev/null", "",
+            "", dir, ["PATH=/none"], 60000, 25))
+    expect_rc("closed pipe true", 0,
+        proc_run(["/bin/true"], "/dev/null", "", "",
+            dir, ["PATH=/none"], 60000, 25))
+    expect_rc("closed pipe path conflict", 0 - 1,
+        proc_run(["/bin/echo", "hi"], "/dev/null",
+            dir + "/keep.txt", "", dir,
+            ["PATH=/none"], 60000, 9))
+    expect_absent("closed pipe conflict file",
+        dir + "/keep.txt")
+    expect_rc("closed pipe append conflict", 0 - 1,
+        proc_run(["/bin/echo", "hi"], "/dev/null", "",
+            "", dir, ["PATH=/none"], 60000, 11))
+    expect_rc("closed pipe err append conflict",
+        0 - 1,
+        proc_run(["/bin/echo", "hi"], "/dev/null", "",
+            "", dir, ["PATH=/none"], 60000, 21))
+    expect_rc("closed pipe unknown bit", 0 - 1,
+        proc_run(["/bin/true"], "/dev/null", "", "",
+            dir, ["PATH=/none"], 60000, 33))
+    expect_rc("closed pipe empty argv", 127,
+        proc_run([], "/dev/null", "", "", dir,
+            ["PATH=/none"], 60000, 9))
+    expect_rc("closed pipe parent alive", 0,
+        proc_run(["/bin/echo", "alive"], "/dev/null",
+            dir + "/alive.txt", "", dir,
+            ["PATH=/none"], 60000, 1))
+    if read_file(dir + "/alive.txt") != "alive\n" {
+        fail("FAIL closed pipe parent alive output")
+    }
+    pass("PASS native finish semantics on closed pipes (proc_run)")
+}
+
+// Early native probe groups moved from native.sh: the
+// file builtins, the ? epilogue, struct-kind collision,
+// is_symlink/file_mode, stat, write_bytes, lex/parse,
+// bitwise, deferred-load and register-compare groups,
+// with seed differentials kept through diff_probe or
+// paired directory runs.
+// Exact stdout, stderr and exit status are pinned for
+// every probe; paired native/seed runs in their own
+// directories must also match byte for byte, as the
+// shell originals required.
+
+fn build_native_probe(label: string, source: string) {
+    write_or_fail(scratch + "/" + label + ".ache", source)
+    let rc = bin_run(["build", label + ".ache", "-o",
+        scratch + "/" + label + ".bin"], label + ".log")
+    expect_rc("native build " + label, 0, rc)
+    expect_empty("native build " + label + " stdout",
+        scratch + "/" + label + ".log")
+    expect_empty("native build " + label + " stderr",
+        scratch + "/" + label + ".log.err")
+    expect_absent("native build " + label + " tmp",
+        scratch + "/" + label + ".bin.ache-tmp")
+}
+
+fn build_seed_probe(label: string) {
+    let rc = cli_run(seed, ["build", label + ".ache",
+        "-o", scratch + "/" + label + ".ref"],
+        label + "-seedbuild.log")
+    expect_rc("native seed build " + label, 0, rc)
+    expect_empty("native seed build " + label + " stdout",
+        scratch + "/" + label + "-seedbuild.log")
+    expect_empty("native seed build " + label + " stderr",
+        scratch + "/" + label + "-seedbuild.log.err")
+    expect_absent("native seed build " + label + " tmp",
+        scratch + "/" + label + ".ref.ache-tmp")
+}
+
+fn probe_run_dir(label: string, bin: string,
+    dir: string, want_rc: int) {
+    let out = scratch + "/" + label + ".out"
+    let rc = run_child([bin], out, out + ".err", dir,
+        ["PATH=/none"], 1)
+    expect_rc("native run " + label, want_rc, rc)
+}
+
+fn probe_run_stdin_dir(label: string, bin: string,
+    dir: string, stdin_path: string, want_rc: int) {
+    let out = scratch + "/" + label + ".out"
+    let rc = proc_run([bin], stdin_path, out,
+        out + ".err", dir, ["PATH=/none"], 60000, 1)
+    expect_rc("native run " + label, want_rc, rc)
+}
+
+fn expect_probe_same(label: string) {
+    if read_file(scratch + "/" + label + ".out")
+        != read_file(scratch + "/" + label + "-ref.out") {
+        fail("FAIL native " + label + " stdout differs")
+    }
+    if read_file(scratch + "/" + label + ".out.err")
+        != read_file(scratch + "/" + label
+            + "-ref.out.err") {
+        fail("FAIL native " + label + " stderr differs")
+    }
+}
+
+fn native_probe(label: string, source: string,
+    want_rc: int) {
+    build_native_probe(label, source)
+    probe_run_dir(label, scratch + "/" + label + ".bin",
+        scratch, want_rc)
+}
+
+fn make_probe_dir(label: string) -> string {
+    let dir = scratch + "/" + label
+    if!mkdir_all(dir) {
+        fail("FAIL cannot create scratch " + dir)
+    }
+    return dir
+}
+
+fn check_early_probe_groups() {
+    // The file builtins the CLI relies on, differentially
+    // against the stage0 compiler: probe kinds must not
+    // be swapped. Each binary runs in its own directory
+    // holding a sub directory, as in the shell original,
+    // because the probe creates, renames and removes
+    // files.
+    let fs_native = make_probe_dir("fsnative")
+    let fs_ref = make_probe_dir("fsref")
+    if!mkdir_all(fs_native + "/sub") {
+        fail("FAIL cannot create scratch fsnative/sub")
+    }
+    if!mkdir_all(fs_ref + "/sub") {
+        fail("FAIL cannot create scratch fsref/sub")
+    }
+    build_native_probe("fsprobe", "fn main() {\n" +
+        "    print(file_exists(\"nope\"))\n" +
+        "    print(is_file(\"nope\"))\n" +
+        "    print(file_size(\"nope\"))\n" +
+        "    print(remove_file(\"nope\"))\n" +
+        "    print(rename_file(\"nope\", \"x\"))\n" +
+        "    print(write_bytes(\"fs-a\", [104, 105]))\n" +
+        "    print(file_exists(\"fs-a\"))\n" +
+        "    print(is_file(\"fs-a\"))\n" +
+        "    print(file_size(\"fs-a\"))\n" +
+        "    print(file_readable(\"nope\"))\n" +
+        "    print(file_readable(\"fs-a\"))\n" +
+        "    print(file_readable(\"sub\"))\n" +
+        "    print(make_executable(\"fs-a\"))\n" +
+        "    print(file_exists(\"sub\"))\n" +
+        "    print(is_file(\"sub\"))\n" +
+        "    print(file_size(\"sub\"))\n" +
+        "    print(remove_file(\"sub\"))\n" +
+        "    print(rename_file(\"sub\", \"fs-b\"))\n" +
+        "    print(write_bytes(\"fs-b\", [120]))\n" +
+        "    print(rename_file(\"fs-a\", \"fs-b\"))\n" +
+        "    print(file_size(\"fs-b\"))\n" +
+        "    print(file_exists(\"fs-a\"))\n" +
+        "    print(remove_file(\"fs-b\"))\n" +
+        "    print(file_exists(\"fs-b\"))\n" +
+        "}\n")
+    build_seed_probe("fsprobe")
+    probe_run_dir("fsprobe", scratch + "/fsprobe.bin",
+        fs_native, 0)
+    probe_run_dir("fsprobe-ref", scratch + "/fsprobe.ref",
+        fs_ref, 0)
+    expect_probe_same("fsprobe")
+    probe_out("fsprobe", "0\n0\n-1\n0\n0\n1\n1\n1\n2\n0\n" +
+        "1\n1\n1\n1\n0\n-1\n0\n0\n1\n1\n2\n0\n1\n0\n")
+    probe_err("fsprobe", "")
+    pass("PASS native file builtins against stage0 reference (proc_run)")
+    // The ? early return must restore callee-saved
+    // registers like any return; a raw epilogue clobbered
+    // caller register locals.
+    native_probe("tryepilogue", "fn fail() -> Result[int, string] {\n" +
+        "    let x: Result[int, string] = Err(\"no\")\n" +
+        "    let y = x?\n" +
+        "    return Ok(y)\n" +
+        "}\n" +
+        "fn hot(n: int) -> int {\n" +
+        "    let mut a = n + 1\n" +
+        "    let mut b = n + 2\n" +
+        "    let mut c = n + 3\n" +
+        "    let mut d = n + 4\n" +
+        "    let mut e = n + 5\n" +
+        "    let mut f = n + 6\n" +
+        "    let mut g = n + 7\n" +
+        "    let mut h = n + 8\n" +
+        "    let mut i = 0\n" +
+        "    while i < 100 {\n" +
+        "        a += 1\n" +
+        "        b += 1\n" +
+        "        c += 1\n" +
+        "        d += 1\n" +
+        "        e += 1\n" +
+        "        f += 1\n" +
+        "        g += 1\n" +
+        "        h += 1\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    let r = fail()\n" +
+        "    print(match r { Ok(v) => v, Err(m) => 0 })\n" +
+        "    return a + b + c + d + e + f + g + h\n" +
+        "}\n" +
+        "fn main() {\n" +
+        "    print(hot(10))\n" +
+        "}\n", 0)
+    probe_out("tryepilogue", "0\n916\n")
+    probe_err("tryepilogue", "")
+    pass("PASS native try epilogue restores callee-saved registers (proc_run)")
+    // Struct kinds must not collide with Option/Result
+    // kinds: 1301 structs put the last struct kind inside
+    // the old Option/Result range, where its fields
+    // summed wrong.
+    let mut kind_parts = split("", ",")
+    let mut kind_i = 0
+    while kind_i < 1301 {
+        push(kind_parts, "struct S" + str(kind_i)
+            + " { x: int, y: int }\n")
+        kind_i += 1
+    }
+    push(kind_parts, "fn main() {\n"
+        + "    let s = S1300(3, 3)\n"
+        + "    print(s.x + s.y)\n"
+        + "    let o: Option[int] = Some(4)\n"
+        + "    print(match o { Some(v) => v, None => 0 })\n"
+        + "}\n")
+    native_probe("kindcollision", join(kind_parts, ""), 0)
+    probe_out("kindcollision", "6\n4\n")
+    probe_err("kindcollision", "")
+    pass("PASS native struct kinds do not collide with Option/Result (proc_run)")
+    // is_symlink/file_mode/set_file_mode, the newest file
+    // builtins. The symlink fixture is made with the host
+    // ln, as the CLI output groups make theirs.
+    build_native_probe("linkprobe", "fn main() {\n" +
+        "    print(is_symlink(\"link-a\"))\n" +
+        "    print(is_symlink(\"link-b\"))\n" +
+        "    print(is_symlink(\"nope\"))\n" +
+        "    print(set_file_mode(\"link-a\", 384))\n" +
+        "    print(file_mode(\"link-a\"))\n" +
+        "    print(file_mode(\"nope\"))\n" +
+        "}\n")
+    let link_dir = make_probe_dir("linknative")
+    write_or_fail(link_dir + "/link-a", "x\n")
+    let link_rc = run_child(["ln", "-s", "link-a",
+        "link-b"], scratch + "/host.log",
+        scratch + "/host.log.err", link_dir, [], 0)
+    expect_rc("native linkprobe ln", 0, link_rc)
+    probe_run_dir("linkprobe",
+        scratch + "/linkprobe.bin", link_dir, 0)
+    probe_out("linkprobe", "0\n1\n0\n1\n384\n-1\n")
+    probe_err("linkprobe", "")
+    pass("PASS native is_symlink/file_mode/set_file_mode (proc_run)")
+    // The stat probes the guard uses are native builtins
+    // now, with the C backend's contract: follow
+    // symlinks, a missing path or broken symlink is
+    // false (or -1 for size), never a trap. The fifo and
+    // symlinks are host fixtures, as in the shell.
+    write_or_fail(scratch + "/statprobe.txt", "abcde")
+    if!mkdir_all(scratch + "/statprobe.dir") {
+        fail("FAIL cannot create scratch statprobe.dir")
+    }
+    let fifo_rc = run_child(["mkfifo", "statprobe.fifo"],
+        scratch + "/host.log", scratch + "/host.log.err",
+        scratch, [], 0)
+    expect_rc("native statprobe mkfifo", 0, fifo_rc)
+    let slink_rc = run_child(["ln", "-s",
+        "statprobe.txt", "statprobe.link"],
+        scratch + "/host.log", scratch + "/host.log.err",
+        scratch, [], 0)
+    expect_rc("native statprobe ln", 0, slink_rc)
+    let blink_rc = run_child(["ln", "-s",
+        "no-such-target", "statprobe.broken"],
+        scratch + "/host.log", scratch + "/host.log.err",
+        scratch, [], 0)
+    expect_rc("native statprobe ln broken", 0, blink_rc)
+    diff_probe("statprobe", "fn main() -> int {\n" +
+        "    print(file_exists(\"statprobe.txt\"))\n" +
+        "    print(is_file(\"statprobe.txt\"))\n" +
+        "    print(is_dir(\"statprobe.txt\"))\n" +
+        "    print(file_size(\"statprobe.txt\"))\n" +
+        "    print(file_exists(\"statprobe.dir\"))\n" +
+        "    print(is_dir(\"statprobe.dir\"))\n" +
+        "    print(is_file(\"statprobe.dir\"))\n" +
+        "    print(file_size(\"statprobe.dir\"))\n" +
+        "    print(file_exists(\"statprobe.fifo\"))\n" +
+        "    print(is_file(\"statprobe.fifo\"))\n" +
+        "    print(is_dir(\"statprobe.fifo\"))\n" +
+        "    print(file_size(\"statprobe.fifo\"))\n" +
+        "    print(file_exists(\"statprobe.link\"))\n" +
+        "    print(is_file(\"statprobe.link\"))\n" +
+        "    print(file_size(\"statprobe.link\"))\n" +
+        "    print(file_exists(\"statprobe.broken\"))\n" +
+        "    print(is_file(\"statprobe.broken\"))\n" +
+        "    print(file_size(\"statprobe.broken\"))\n" +
+        "    print(file_exists(\"statprobe.missing\"))\n" +
+        "    print(file_size(\"statprobe.missing\"))\n" +
+        "    return 0\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("statprobe", "1\n1\n0\n5\n1\n1\n0\n-1\n" +
+        "1\n0\n0\n-1\n1\n1\n5\n0\n0\n-1\n0\n-1\n")
+    probe_err("statprobe", "")
+    pass("PASS native stat probes against stage0 reference (proc_run)")
+    // write_bytes and make_executable: an IO failure is
+    // false (never a trap), a byte outside 0..255 traps
+    // before the file is touched, and make_executable
+    // adds the execute bits to the current mode instead
+    // of forcing 0700. write_bytes creates a new file
+    // exclusively (mode 0600, the compiler output
+    // protection the CLI tmp file relies on) in both
+    // backends, so writing an existing path is false and
+    // leaves it untouched. Both outcomes are pinned
+    // below. Each binary runs in its own directory.
+    let wb_native = make_probe_dir("wb-native")
+    let wb_ref = make_probe_dir("wb-cref")
+    build_native_probe("writebytes", "fn main() -> int {\n" +
+        "    print(write_bytes(\"wb.bin\", [65, 66]))\n" +
+        "    print(write_bytes(\"wb.bin\", [67]))\n" +
+        "    print(write_bytes(\"no-dir/x.bin\", [65]))\n" +
+        "    print(write_bytes(\"empty.bin\", []))\n" +
+        "    print(make_executable(\"wb.bin\"))\n" +
+        "    print(make_executable(\"missing\"))\n" +
+        "    return 0\n" +
+        "}\n")
+    build_seed_probe("writebytes")
+    probe_run_dir("writebytes",
+        scratch + "/writebytes.bin", wb_native, 0)
+    probe_run_dir("writebytes-ref",
+        scratch + "/writebytes.ref", wb_ref, 0)
+    expect_probe_same("writebytes")
+    probe_out("writebytes", "1\n0\n0\n1\n1\n0\n")
+    probe_err("writebytes", "")
+    expect_content("native writebytes wb.bin",
+        wb_native + "/wb.bin", "AB")
+    expect_content("native writebytes ref wb.bin",
+        wb_ref + "/wb.bin", "AB")
+    if!is_file(wb_native + "/empty.bin") {
+        fail("FAIL native writebytes empty.bin missing")
+    }
+    if len(read_file(wb_native + "/empty.bin")) != 0 {
+        fail("FAIL native writebytes empty.bin not empty")
+    }
+    if!is_file(wb_ref + "/empty.bin") {
+        fail("FAIL native writebytes ref empty.bin missing")
+    }
+    if len(read_file(wb_ref + "/empty.bin")) != 0 {
+        fail("FAIL native writebytes ref empty.bin not empty")
+    }
+    if file_mode(wb_native + "/wb.bin") != 457 {
+        fail("FAIL native writebytes wb.bin mode")
+    }
+    build_native_probe("writebad", "fn main() -> int {\n" +
+        "    print(write_bytes(\"bad.bin\", [65, 256]))\n" +
+        "    return 0\n" +
+        "}\n")
+    build_seed_probe("writebad")
+    write_or_fail(wb_native + "/bad.bin", "keep")
+    write_or_fail(wb_ref + "/bad.bin", "keep")
+    probe_run_dir("writebad", scratch + "/writebad.bin",
+        wb_native, 1)
+    probe_run_dir("writebad-ref",
+        scratch + "/writebad.ref", wb_ref, 1)
+    expect_probe_same("writebad")
+    probe_out("writebad", "")
+    probe_err("writebad", "write_bytes: byte out of range\n")
+    expect_content("native writebad bad.bin",
+        wb_native + "/bad.bin", "keep")
+    expect_content("native writebad ref bad.bin",
+        wb_ref + "/bad.bin", "keep")
+    build_native_probe("makeexec", "fn main() -> int {\n" +
+        "    print(make_executable(\"f600\"))\n" +
+        "    print(make_executable(\"f644\"))\n" +
+        "    print(make_executable(\"f777\"))\n" +
+        "    print(make_executable(\"f444\"))\n" +
+        "    return 0\n" +
+        "}\n")
+    build_seed_probe("makeexec")
+    let mode_names = ["f600", "f644", "f777", "f444"]
+    let mode_before = [384, 420, 511, 292]
+    let mode_after = [457, 493, 511, 365]
+    let mut mode_i = 0
+    while mode_i < 4 {
+        write_or_fail(wb_native + "/" + mode_names[mode_i],
+            "x")
+        write_or_fail(wb_ref + "/" + mode_names[mode_i],
+            "x")
+        if!set_file_mode(wb_native + "/"
+            + mode_names[mode_i], mode_before[mode_i]) {
+            fail("FAIL native makeexec set mode "
+                + mode_names[mode_i])
+        }
+        if!set_file_mode(wb_ref + "/"
+            + mode_names[mode_i], mode_before[mode_i]) {
+            fail("FAIL native makeexec ref set mode "
+                + mode_names[mode_i])
+        }
+        mode_i += 1
+    }
+    probe_run_dir("makeexec", scratch + "/makeexec.bin",
+        wb_native, 0)
+    probe_run_dir("makeexec-ref",
+        scratch + "/makeexec.ref", wb_ref, 0)
+    expect_probe_same("makeexec")
+    probe_out("makeexec", "1\n1\n1\n1\n")
+    probe_err("makeexec", "")
+    mode_i = 0
+    while mode_i < 4 {
+        if file_mode(wb_native + "/" + mode_names[mode_i])
+            != mode_after[mode_i] {
+            fail("FAIL native makeexec mode "
+                + mode_names[mode_i])
+        }
+        if file_mode(wb_ref + "/" + mode_names[mode_i])
+            != mode_after[mode_i] {
+            fail("FAIL native makeexec ref mode "
+                + mode_names[mode_i])
+        }
+        mode_i += 1
+    }
+    // The standard-stream names are the streams
+    // themselves, as in the C backend: /dev/stdout and
+    // /dev/stderr write to fd 1 and 2 without reopening
+    // (a redirected file must not be truncated), and
+    // /dev/stdin is false with the input file untouched.
+    build_native_probe("writestd", "fn main() -> int {\n" +
+        "    print(\"before\")\n" +
+        "    print(write_bytes(\"/dev/stdout\", [88, 10]))\n" +
+        "    print(write_bytes(\"/dev/stderr\", [89, 10]))\n" +
+        "    print(write_bytes(\"/dev/stdin\", [90, 10]))\n" +
+        "    print(\"after\")\n" +
+        "    return 0\n" +
+        "}\n")
+    build_seed_probe("writestd")
+    write_or_fail(wb_native + "/stdin.txt", "stdin-data\n")
+    write_or_fail(wb_ref + "/stdin.txt", "stdin-data\n")
+    probe_run_stdin_dir("writestd",
+        scratch + "/writestd.bin", wb_native,
+        wb_native + "/stdin.txt", 0)
+    probe_run_stdin_dir("writestd-ref",
+        scratch + "/writestd.ref", wb_ref,
+        wb_ref + "/stdin.txt", 0)
+    expect_probe_same("writestd")
+    probe_out("writestd", "before\nX\n1\n1\n0\nafter\n")
+    probe_err("writestd", "Y\n")
+    expect_content("native writestd stdin",
+        wb_native + "/stdin.txt", "stdin-data\n")
+    expect_content("native writestd ref stdin",
+        wb_ref + "/stdin.txt", "stdin-data\n")
+    pass("PASS native write_bytes and make_executable against stage0 reference (proc_run)")
+    // Differential: native lex/parse against the seed,
+    // over the compiler sources, the assembled native
+    // compiler and the examples, staged under their
+    // shell names in their own directory so both sides
+    // see the same bare file names.
+    let lp_dir = make_probe_dir("lexparse")
+    let lp_src = ["compiler/lex.ache",
+        "compiler/parse.ache", "compiler/check.ache",
+        "compiler/emit.ache", "compiler/elf.ache",
+        "examples/arrays.ache", "examples/enums.ache",
+        "examples/fib.ache", "examples/globals.ache",
+        "examples/hello.ache", "examples/io.ache",
+        "examples/lambdas.ache", "examples/maps.ache",
+        "examples/match.ache", "examples/strings.ache",
+        "examples/structs.ache", "examples/types.ache",
+        "examples/generics.ache", "examples/traits.ache",
+        "examples/patterns.ache", "examples/interp.ache",
+        "examples/defer.ache", "examples/async.ache",
+        "examples/vision/hello.ache"]
+    let lp_names = ["lex.ache", "parse.ache",
+        "check.ache", "emit.ache", "elf.ache",
+        "arrays.ache", "enums.ache", "fib.ache",
+        "globals.ache", "hello.ache", "io.ache",
+        "lambdas.ache", "maps.ache", "match.ache",
+        "strings.ache", "structs.ache", "types.ache",
+        "generics.ache", "traits.ache", "patterns.ache",
+        "interp.ache", "defer.ache", "async.ache",
+        "vision-hello.ache"]
+    if len(lp_src) != 24 || len(lp_names) != 24 {
+        fail("FAIL native lex/parse fixture list truncated")
+    }
+    let mut lp_i = 0
+    while lp_i < 24 {
+        write_or_fail(lp_dir + "/" + lp_names[lp_i],
+            read_file(join_path(lp_src[lp_i])))
+        lp_i += 1
+    }
+    write_or_fail(lp_dir + "/native.ache",
+        read_file(fp + "/native.ache"))
+    let lp_files = ["lex.ache", "parse.ache",
+        "check.ache", "emit.ache", "elf.ache",
+        "native.ache", "arrays.ache", "enums.ache",
+        "fib.ache", "globals.ache", "hello.ache",
+        "io.ache", "lambdas.ache", "maps.ache",
+        "match.ache", "strings.ache", "structs.ache",
+        "types.ache", "generics.ache", "traits.ache",
+        "patterns.ache", "interp.ache", "defer.ache",
+        "async.ache", "vision-hello.ache"]
+    if len(lp_files) != 25 {
+        fail("FAIL native lex/parse file list truncated")
+    }
+    for op in ["lex", "parse"] {
+        let lp_brc = cli_run_dir(under_test,
+            ["build", op + ".ache", "-o", op + ".bin"],
+            "lexparse-build.log", lp_dir)
+        expect_rc("native build " + op, 0, lp_brc)
+        expect_empty("native build " + op + " stdout",
+            scratch + "/lexparse-build.log")
+        expect_empty("native build " + op + " stderr",
+            scratch + "/lexparse-build.log.err")
+        expect_absent("native build " + op + " tmp",
+            lp_dir + "/" + op + ".bin.ache-tmp")
+        for f in lp_files {
+            let lp_src_rc = run_child([seed, op, f],
+                scratch + "/lexparse-ref.out",
+                scratch + "/lexparse-ref.out.err",
+                lp_dir, ["PATH=/none"], 1)
+            expect_rc("native seed " + op + " " + f, 0,
+                lp_src_rc)
+            let lp_arc = run_child(
+                [lp_dir + "/" + op + ".bin", f],
+                scratch + "/lexparse.out",
+                scratch + "/lexparse.out.err",
+                lp_dir, ["PATH=/none"], 1)
+            expect_rc("native " + op + " " + f, 0, lp_arc)
+            if read_file(scratch + "/lexparse.out")
+                != read_file(scratch
+                    + "/lexparse-ref.out") {
+                fail("FAIL native " + op + " " + f
+                    + " stdout differs")
+            }
+            expect_empty("native " + op + " " + f
+                + " stderr",
+                scratch + "/lexparse.out.err")
+            expect_empty("native seed " + op + " " + f
+                + " stderr",
+                scratch + "/lexparse-ref.out.err")
+        }
+    }
+    pass("PASS native lex/parse differential against seed (proc_run)")
+    // Bitwise/shift compound assignment matches the C
+    // backend, including field and index targets and
+    // the shift trap.
+    diff_probe("cmpbit", "struct G { s: int }\n" +
+        "let mut g = G(29)\n" +
+        "fn main() {\n" +
+        "    let mut x = 12\n" +
+        "    x &= 10\n" +
+        "    print(x)\n" +
+        "    x |= 3\n" +
+        "    print(x)\n" +
+        "    x ^= 5\n" +
+        "    print(x)\n" +
+        "    print(x <<= 2)\n" +
+        "    x >>= 3\n" +
+        "    print(x)\n" +
+        "    let mut y = 0 - 8\n" +
+        "    y >>= 2\n" +
+        "    print(y)\n" +
+        "    g.s &= 12\n" +
+        "    print(g.s)\n" +
+        "    g.s <<= 1\n" +
+        "    print(g.s)\n" +
+        "    let mut xs = [10, 23, 30]\n" +
+        "    xs[1] &= 12\n" +
+        "    print(xs[1])\n" +
+        "    xs[0] <<= 2\n" +
+        "    print(xs[0])\n" +
+        "    xs[2] >>= 2\n" +
+        "    print(xs[2])\n" +
+        "    let mut n = 0\n" +
+        "    print(1 << n)\n" +
+        "    n = 63\n" +
+        "    print(1 << n)\n" +
+        "    print((0 - 9223372036854775807 - 1) >> n)\n" +
+        "    let mut z = 3\n" +
+        "    z <<= n\n" +
+        "    print(z)\n" +
+        "    z >>= n\n" +
+        "    print(z)\n" +
+        "}\n", 0, ["PATH=/none"])
+    probe_out("cmpbit", "8\n11\n14\n56\n7\n-2\n12\n24\n" +
+        "4\n40\n7\n1\n-9223372036854775808\n-1\n" +
+        "-9223372036854775808\n-1\n")
+    probe_err("cmpbit", "")
+    diff_probe("cmpbitshift", "fn main() {\n" +
+        "    let mut x = 1\n" +
+        "    x <<= 64\n" +
+        "    print(x)\n" +
+        "}\n", 1,
+        ["PATH=/none"])
+    probe_out("cmpbitshift", "")
+    probe_err("cmpbitshift", "shift count out of range\n")
+    pass("PASS native bitwise compound assignment differential (proc_run)")
+    // Deferred local loads, pinned exactly.
+    native_probe("deferload", "fn side() -> int { print(9); return 1 }\n" +
+        "fn main() {\n" +
+        "    let mut x = 10\n" +
+        "    print(x + side())\n" +
+        "    x += side()\n" +
+        "    print(x)\n" +
+        "    print(x + (x &= 3))\n" +
+        "    print(x)\n" +
+        "    let mut y = 5\n" +
+        "    print(y + (y <<= 1))\n" +
+        "    print(y)\n" +
+        "}\n", 0)
+    probe_out("deferload", "9\n11\n9\n11\n14\n3\n15\n10\n")
+    probe_err("deferload", "")
+    pass("PASS native deferred local loads (proc_run)")
+    // Register compare, pinned exactly.
+    native_probe("regcmp", "fn main() {\n" +
+        "    let mut i = 0\n" +
+        "    let mut n = 100000\n" +
+        "    let mut a = 0\n" +
+        "    while i < n {\n" +
+        "        a += i\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(a)\n" +
+        "    let mut x = -5\n" +
+        "    let mut y = 5\n" +
+        "    if x < y { print(1) }\n" +
+        "    if x <= y { print(2) }\n" +
+        "    if y > x { print(3) }\n" +
+        "    if y >= x { print(4) }\n" +
+        "    if x == y { print(5) } else { print(6) }\n" +
+        "    if x != y { print(7) }\n" +
+        "    while x < y {\n" +
+        "        x += 5\n" +
+        "    }\n" +
+        "    print(x)\n" +
+        "}\n", 0)
+    probe_out("regcmp", "4999950000\n1\n2\n3\n4\n6\n7\n5\n")
+    probe_err("regcmp", "")
+    pass("PASS native register compare (proc_run)")
+}
+
+// Mirror of the shell arity_reject: the native build
+// must reject with rc 1, empty stdout, no output or
+// temp file, and a stderr naming the wrong argument
+// count for the builtin.
+fn arity_reject(name: string, source: string) {
+    write_or_fail(scratch + "/arityprobe.ache", source)
+    remove_file(scratch + "/arityprobe.unsupported")
+    remove_file(scratch
+        + "/arityprobe.unsupported.ache-tmp")
+    let rc = bin_run(["build", "arityprobe.ache", "-o",
+        "arityprobe.unsupported"], "arityprobe.log")
+    expect_rc("native arity " + name, 1, rc)
+    expect_empty("native arity " + name + " stdout",
+        scratch + "/arityprobe.log")
+    expect_absent("native arity " + name + " output",
+        scratch + "/arityprobe.unsupported")
+    expect_absent("native arity " + name + " tmp",
+        scratch + "/arityprobe.unsupported.ache-tmp")
+    if!contains(read_file(scratch
+        + "/arityprobe.log.err"),
+        "wrong argument count for '" + name + "'") {
+        fail("FAIL native arity " + name + " stderr: "
+            + read_file(scratch
+                + "/arityprobe.log.err"))
+    }
+}
+
+// Late native.sh groups moved here: env mutation and
+// cwd, evaluation order, builtin arity rejections,
+// crypto/random_bytes, the env overlay marker byte,
+// scoped arena and arena reuse, and the SIMD dot
+// trap / dead-function probes. diff_probe keeps the
+// seed differential the shell run_probe had, and the
+// exact stdout/stderr pins are the shell transcripts.
+fn check_late_probe_groups() {
+    diff_probe("envproc",
+        "fn main() -> int {\n" +
+        "    print(env_get(\"ACHE_TEST_NEW\"))\n" +
+        "    print(env_set(\"ACHE_TEST_NEW\", \"one\"))\n" +
+        "    let before = env_get(\"ACHE_TEST_NEW\")\n" +
+        "    print(env_set(\"ACHE_TEST_NEW\", \"second\"))\n" +
+        "    print(before)\n" +
+        "    print(env_get(\"ACHE_TEST_NEW\"))\n" +
+        "    print(env_set(\"\", \"x\"))\n" +
+        "    print(env_set(\"A=B\", \"x\"))\n" +
+        "    print(env_unset(\"ACHE_TEST_NEW\"))\n" +
+        "    print(env_has(\"ACHE_TEST_NEW\"))\n" +
+        "    print(env_unset(\"ACHE_TEST_NEW\"))\n" +
+        "    print(pid() > 0)\n" +
+        "    print(pid() == pid())\n" +
+        "    print(len(cwd()) > 0)\n" +
+        "    print(chdir(\"/\"))\n" +
+        "    print(cwd())\n" +
+        "    print(chdir(\"/no-such-dir-xyz\"))\n" +
+        "    print(cwd())\n" +
+        "    return 0\n" +
+        "}\n",
+        0, ["PATH=/none"])
+    probe_out("envproc", "\n1\n1\none\nsecond\n0\n0\n1\n0\n1\n1\n1\n1\n1\n/\n0\n/\n")
+    probe_err("envproc", "")
+    pass("PASS native env_set/env_unset/cwd/chdir/pid (proc_run)")
+    // Evaluation order is left to right: call
+    // arguments, binary operands, array elements and
+    // index operands stage in source order,
+    // short-circuit skips the right side, compound
+    // assignment reads the old value first, and a
+    // target captured before a reseating argument
+    // keeps the old array. Plain index assignment
+    // bounds-checks after the right side (it may grow
+    // the array); compound reads the old element
+    // first and traps before the right side runs.
+    diff_probe("evalorder",
+        "let mut n = 0\n" +
+        "let mut x = 10\n" +
+        "let mut xs = [10, 20]\n" +
+        "fn next() -> int { n = n + 1; return n }\n" +
+        "fn pair(a: int, b: int) -> int { return a * 10 + b }\n" +
+        "fn bump() -> int { x = 99; return 1 }\n" +
+        "fn reseat() -> int { xs = [99, 99]; return 0 }\n" +
+        "fn main() {\n" +
+        "    print(pair(next(), next()))\n" +
+        "    let ys = [next(), next(), next()]\n" +
+        "    print(ys[0] * 100 + ys[1] * 10 + ys[2])\n" +
+        "    print(pair(x, bump()))\n" +
+        "    print(x + bump())\n" +
+        "    print(next() * 10 + next())\n" +
+        "    print(true || bump() == 1)\n" +
+        "    print(xs[reseat()])\n" +
+        "    let mut zs = [1]\n" +
+        "    push(zs, reseat())\n" +
+        "    print(len(zs))\n" +
+        "    print(zs[1])\n" +
+        "    let mut ws = [10, 20]\n" +
+        "    ws[0] += bump()\n" +
+        "    print(ws[0])\n" +
+        "    print(slice(\"abcdef\", next() - 7, next() - 4))\n" +
+        "    for i in x..x + 2 { print(i) }\n" +
+        "    print(\"out\")\n" +
+        "    eprint(\"err\")\n" +
+        "}\n",
+        0, ["PATH=/none"])
+    probe_out("evalorder", "12\n345\n101\n100\n67\n1\n10\n2\n0\n11\nbcde\n99\n100\nout\n")
+    probe_err("evalorder", "err\n")
+    diff_probe("evalgrow",
+        "let mut xs = [1]\n" +
+        "fn grow() -> int { push(xs, 2); return 7 }\n" +
+        "fn main() { xs[1] = grow(); print(xs[1]) }\n",
+        0, ["PATH=/none"])
+    probe_out("evalgrow", "7\n")
+    probe_err("evalgrow", "")
+    diff_probe("evaltrap-compound",
+        "fn t(v: int) -> int { print(v); return v }\n" +
+        "fn main() { let mut xs = [1, 2]; xs[5] += t(7); print(99) }\n",
+        1, ["PATH=/none"])
+    probe_out("evaltrap-compound", "")
+    probe_err("evaltrap-compound", "index out of bounds: 5 (len 2)\n")
+    diff_probe("evaltrap-plain",
+        "fn t(v: int) -> int { print(v); return v }\n" +
+        "fn main() { let mut xs = [1, 2]; xs[5] = t(7); print(99) }\n",
+        1, ["PATH=/none"])
+    probe_out("evaltrap-plain", "7\n")
+    probe_err("evaltrap-plain", "index out of bounds: 5 (len 2)\n")
+    pass("PASS native evaluation order (proc_run)")
+    // Wrong-arity builtin calls reject at compile
+    // time instead of staging garbage registers or
+    // dropping arguments: rc 1, empty stdout, no
+    // output or temp file, and the diagnostic names
+    // the builtin, as the shell arity_reject held.
+    arity_reject("push", "fn main() { let mut xs = [1, 2]; push(xs); print(len(xs)) }\n")
+    arity_reject("print", "fn main() { print(1, 2) }\n")
+    arity_reject("slice", "fn main() { print(slice(\"abcdef\", 1)) }\n")
+    arity_reject("arg_count", "fn main() { print(arg_count(1)) }\n")
+    arity_reject("exit", "fn main() { exit() }\n")
+    pass("PASS native builtin arity (proc_run)")
+    // std/crypto natively: RFC 8439 vector,
+    // seal/open round-trip with real randomness
+    // (properties only, so the differential stays
+    // deterministic), and random_bytes shape.
+    diff_probe("crypto",
+        read_file(join_path("std/crypto.ache")) +
+        "\n" +
+        "\n" +
+        "fn main() -> int {\n" +
+        "    let key = crypto_hex_decode(\"808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f\")\n" +
+        "    let nonce = crypto_hex_decode(\"070000004041424344454647\")\n" +
+        "    let pt = to_bytes(\"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.\")\n" +
+        "    let aad = crypto_hex_decode(\"50515253c0c1c2c3c4c5c6c7\")\n" +
+        "    print(crypto_hex_encode(crypto_chacha20poly1305_encrypt(key, nonce, pt, aad)))\n" +
+        "    let k2 = crypto_generate_key()\n" +
+        "    print(len(k2))\n" +
+        "    let blob = crypto_seal(k2, to_bytes(\"hello ache\"), to_bytes(\"ctx\"))\n" +
+        "    print(len(blob))\n" +
+        "    print(from_bytes(crypto_open(k2, blob, to_bytes(\"ctx\"))))\n" +
+        "    let xs = random_bytes(1000)\n" +
+        "    print(len(xs))\n" +
+        "    let mut bad = 0\n" +
+        "    let mut i = 0\n" +
+        "    while i < len(xs) {\n" +
+        "        if xs[i] < 0 || xs[i] > 255 {\n" +
+        "            bad += 1\n" +
+        "        }\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(bad)\n" +
+        "    print(len(random_bytes(0)))\n" +
+        "    return 0\n" +
+        "}\n",
+        0, ["PATH=/none"])
+    probe_out("crypto", "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691\n" +
+        "32\n51\nhello ache\n1000\n0\n0\n")
+    probe_err("crypto", "")
+    pass("PASS native crypto and random_bytes (proc_run)")
+    diff_probe("cryptobad",
+        "fn main() -> int {\n" +
+        "    print(len(random_bytes(-1)))\n" +
+        "    return 0\n" +
+        "}\n",
+        1, ["PATH=/none"])
+    probe_out("cryptobad", "")
+    probe_err("cryptobad", "random_bytes: length out of range\n")
+    pass("PASS native random_bytes length trap (proc_run)")
+    // A name containing the overlay marker byte must
+    // not unset (or hide) its prefix variable.
+    diff_probe("envmarker",
+        "fn main() -> int {\n" +
+        "    let weird = \"ACHE_MARK\" + chr(1) + \"B\"\n" +
+        "    print(env_set(\"ACHE_MARK\", \"real\"))\n" +
+        "    print(env_unset(weird))\n" +
+        "    print(env_has(\"ACHE_MARK\"))\n" +
+        "    print(env_get(\"ACHE_MARK\"))\n" +
+        "    print(env_set(weird, \"odd\"))\n" +
+        "    print(env_get(\"ACHE_MARK\"))\n" +
+        "    print(env_get(weird))\n" +
+        "    print(env_unset(\"ACHE_MARK\"))\n" +
+        "    print(env_get(weird))\n" +
+        "    return 0\n" +
+        "}\n",
+        0, ["PATH=/none"])
+    probe_out("envmarker", "1\n1\n1\nreal\n1\nreal\nodd\n1\nodd\n")
+    probe_err("envmarker", "")
+    pass("PASS native env overlay marker byte (proc_run)")
+    // Scoped arena: mark/reset/promote, nested marks,
+    // containers born in a region, and a promoted
+    // string surviving resets in a loop. The mark
+    // value itself is never printed.
+    diff_probe("arena",
+        "fn main() {\n" +
+        "    let mut keep = \"\"\n" +
+        "    let mut total = 0\n" +
+        "    let mut i = 0\n" +
+        "    while i < 100 {\n" +
+        "        let m = arena_mark()\n" +
+        "        let buf = repeat(\"x\", 4096)\n" +
+        "        total += byte_at(buf, 4095)\n" +
+        "        if i == 42 {\n" +
+        "            keep = arena_promote(\"kept-\" + str(i))\n" +
+        "        }\n" +
+        "        arena_reset(m)\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    print(keep)\n" +
+        "    print(total)\n" +
+        "    let outer = arena_mark()\n" +
+        "    let a = repeat(\"a\", 100)\n" +
+        "    let inner = arena_mark()\n" +
+        "    let b = repeat(\"b\", 100)\n" +
+        "    print(len(a) + len(b))\n" +
+        "    arena_reset(inner)\n" +
+        "    print(len(a))\n" +
+        "    arena_reset(outer)\n" +
+        "    let m2 = arena_mark()\n" +
+        "    let mut xs = [1, 2, 3]\n" +
+        "    push(xs, 4)\n" +
+        "    let mut mp = map_new()\n" +
+        "    map_set(mp, \"k\" + str(7), 9)\n" +
+        "    print(xs[3] + map_get(mp, \"k7\"))\n" +
+        "    arena_reset(m2)\n" +
+        "    print(\"done\")\n" +
+        "}\n",
+        0, ["PATH=/none"])
+    probe_out("arena", "kept-42\n12000\n200\n100\n13\ndone\n")
+    probe_err("arena", "")
+    pass("PASS native scoped arena (proc_run)")
+    // A map created after a reset reuses dirty arena
+    // memory; its key slots must still read as empty,
+    // and a string at a recycled address must not
+    // inherit a stale cached length or hash.
+    diff_probe("arenareuse",
+        "fn main() {\n" +
+        "    let mut i = 0\n" +
+        "    while i < 50 {\n" +
+        "        let m = arena_mark()\n" +
+        "        let s = repeat(\"y\", 100 + i)\n" +
+        "        print(len(s))\n" +
+        "        arena_reset(m)\n" +
+        "        let m2 = arena_mark()\n" +
+        "        let mut mp = map_new()\n" +
+        "        map_set(mp, \"key\" + str(i), i)\n" +
+        "        print(map_get(mp, \"key\" + str(i)) + map_len(mp))\n" +
+        "        let t = repeat(\"z\", 7)\n" +
+        "        print(len(t))\n" +
+        "        arena_reset(m2)\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "}\n",
+        0, ["PATH=/none"])
+    let mut reuse_want = ""
+    let mut ri = 0
+    while ri < 50 {
+        reuse_want += str(100 + ri) + "\n" +
+            str(ri + 1) + "\n7\n"
+        ri += 1
+    }
+    probe_out("arenareuse", reuse_want)
+    probe_err("arenareuse", "")
+    pass("PASS native arena reuse after reset (proc_run)")
+    // SIMD dot with a short second array traps exactly
+    // like the scalar loop: same index, same length,
+    // prior stdout kept.
+    diff_probe("simddottrap",
+        "fn main() -> int {\n" +
+        "    let xs = [1, 2, 3, 4, 5]\n" +
+        "    let ys = [10, 20]\n" +
+        "    let mut s = 0\n" +
+        "    print(\"before\")\n" +
+        "    for j in 0..len(xs) { s += xs[j] * ys[j] }\n" +
+        "    print(s)\n" +
+        "    return 0\n" +
+        "}\n",
+        1, ["PATH=/none"])
+    probe_out("simddottrap", "before\n")
+    probe_err("simddottrap", "index out of bounds: 2 (len 2)\n")
+    pass("PASS native simd dot short-array trap (proc_run)")
+    // A SIMD loop in a dead function must not leave the
+    // helpers half-needed, and a huge range start
+    // keeps the scalar loop.
+    diff_probe("simddead",
+        "fn dead(xs: [int]) -> int {\n" +
+        "    let mut s = 0\n" +
+        "    for j in 0..len(xs) { s += xs[j] * xs[j] }\n" +
+        "    return s\n" +
+        "}\n" +
+        "fn main() -> int {\n" +
+        "    let xs = [1, 2, 3]\n" +
+        "    let mut s = 9\n" +
+        "    for j in 4294967296..len(xs) { s += xs[j] }\n" +
+        "    print(s)\n" +
+        "    return 0\n" +
+        "}\n",
+        0, ["PATH=/none"])
+    probe_out("simddead", "9\n")
+    probe_err("simddead", "")
+    pass("PASS native simd dead function and huge start (proc_run)")
+}
+
 fn main() {
     if arg_count() > 4 {
         eprint("usage: native [repo-root] [seed] [scratch]")
@@ -3575,6 +4694,9 @@ fn main() {
     check_string_path_env_groups()
     check_seed_reject_groups()
     check_moved_probe_groups()
+    check_closed_pipe()
+    check_early_probe_groups()
+    check_late_probe_groups()
     // Exact size, so a dropped case or group fails
     // here instead of shrinking the corpus. Bump when
     // adding cases.
@@ -3582,9 +4704,9 @@ fn main() {
         fail("FAIL seed_reject corpus size "
             + str(seed_reject_count) + " want 295")
     }
-    if pass_count != 46 {
+    if pass_count != 67 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 46")
+            + " want 67")
     }
     print("PASS tests/native.ache shadow checks")
 }

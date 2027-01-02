@@ -106,7 +106,11 @@ echo "PASS native fixed point: three identical generations"
 # directory/byte, stdin-arity and bool/void rejection
 # groups, plus fib, float rejection, defer, join
 # empty, int literal range, string match dedupe,
-# copy/alias, array slice and split/join, and the
+# copy/alias, array slice and split/join, the early
+# file/try/kind/link/stat/write/lex-parse/bitwise/
+# deferred/register, env/cwd, evaluation-order,
+# builtin-arity, crypto, env-marker, scoped-arena,
+# arena-reuse and SIMD probe groups, and the
 # no-toolchain cc-shim/strace group (the shim is an
 # Ache program on PATH, strace runs through proc_run).
 # It also re-proves the fixed point, whose shell
@@ -195,133 +199,6 @@ umask "$old_umask"
 expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
 [[ $(stat -c %a mode.bin) == 711 ]]
 echo "PASS native CLI output mode under umask"
-# The file builtins the CLI relies on, differentially
-# against the stage0 compiler: probe kinds must not be swapped.
-cat >fsprobe.ache <<'EOF'
-fn main() {
-    print(file_exists("nope"))
-    print(is_file("nope"))
-    print(file_size("nope"))
-    print(remove_file("nope"))
-    print(rename_file("nope", "x"))
-    print(write_bytes("fs-a", [104, 105]))
-    print(file_exists("fs-a"))
-    print(is_file("fs-a"))
-    print(file_size("fs-a"))
-    print(file_readable("nope"))
-    print(file_readable("fs-a"))
-    print(file_readable("sub"))
-    print(make_executable("fs-a"))
-    print(file_exists("sub"))
-    print(is_file("sub"))
-    print(file_size("sub"))
-    print(remove_file("sub"))
-    print(rename_file("sub", "fs-b"))
-    print(write_bytes("fs-b", [120]))
-    print(rename_file("fs-a", "fs-b"))
-    print(file_size("fs-b"))
-    print(file_exists("fs-a"))
-    print(remove_file("fs-b"))
-    print(file_exists("fs-b"))
-}
-EOF
-run_cli build fsprobe.ache -o fsprobe.bin
-expect_cli 0 "$tmp/cli-empty.expected" "$tmp/cli-empty.expected"
-"$tmp/seed" build fsprobe.ache -o fsprobe.ref
-mkdir fsnative fsref
-cp fsprobe.bin fsnative/
-cp fsprobe.ref fsref/
-mkdir fsnative/sub fsref/sub
-(cd fsnative && timeout 30 env -i PATH=/none ./fsprobe.bin) \
-    >"$tmp/actual.out" 2>"$tmp/actual.err"
-(cd fsref && timeout 30 env -i PATH=/none ./fsprobe.ref) \
-    >"$tmp/reference.out" 2>"$tmp/reference.err"
-cmp "$tmp/reference.out" "$tmp/actual.out"
-cmp "$tmp/reference.err" "$tmp/actual.err"
-echo "PASS native file builtins against stage0 reference"
-# The ? early return must restore callee-saved registers like
-# any return; a raw epilogue clobbered caller register locals.
-cat >tryepilogue.ache <<'EOF'
-fn fail() -> Result[int, string] {
-    let x: Result[int, string] = Err("no")
-    let y = x?
-    return Ok(y)
-}
-fn hot(n: int) -> int {
-    let mut a = n + 1
-    let mut b = n + 2
-    let mut c = n + 3
-    let mut d = n + 4
-    let mut e = n + 5
-    let mut f = n + 6
-    let mut g = n + 7
-    let mut h = n + 8
-    let mut i = 0
-    while i < 100 {
-        a += 1
-        b += 1
-        c += 1
-        d += 1
-        e += 1
-        f += 1
-        g += 1
-        h += 1
-        i += 1
-    }
-    let r = fail()
-    print(match r { Ok(v) => v, Err(m) => 0 })
-    return a + b + c + d + e + f + g + h
-}
-fn main() {
-    print(hot(10))
-}
-EOF
-timeout 30 env -i PATH=/none "$w/N3" build tryepilogue.ache -o tryepilogue.bin
-printf '0\n916\n' >"$tmp/tryepilogue.expected"
-timeout 30 env -i PATH=/none ./tryepilogue.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
-cmp "$tmp/tryepilogue.expected" "$tmp/actual.out"
-[[ ! -s "$tmp/actual.err" ]]
-echo "PASS native try epilogue restores callee-saved registers"
-# Struct kinds must not collide with Option/Result kinds:
-# 1301 structs put the last struct kind inside the old
-# Option/Result range, where its fields summed wrong.
-python3 - >kindcollision.ache <<'PYEOF'
-for i in range(1301):
-    print("struct S%d { x: int, y: int }" % i)
-print("fn main() {")
-print("    let s = S1300(3, 3)")
-print("    print(s.x + s.y)")
-print("    let o: Option[int] = Some(4)")
-print("    print(match o { Some(v) => v, None => 0 })")
-print("}")
-PYEOF
-timeout 30 env -i PATH=/none "$w/N3" build kindcollision.ache -o kindcollision.bin
-printf '6\n4\n' >"$tmp/kindcollision.expected"
-timeout 30 env -i PATH=/none ./kindcollision.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
-cmp "$tmp/kindcollision.expected" "$tmp/actual.out"
-[[ ! -s "$tmp/actual.err" ]]
-echo "PASS native struct kinds do not collide with Option/Result"
-# is_symlink/file_mode/set_file_mode, the newest file builtins.
-cat >linkprobe.ache <<'EOF'
-fn main() {
-    print(is_symlink("link-a"))
-    print(is_symlink("link-b"))
-    print(is_symlink("nope"))
-    print(set_file_mode("link-a", 384))
-    print(file_mode("link-a"))
-    print(file_mode("nope"))
-}
-EOF
-timeout 30 env -i PATH=/none "$w/N3" build linkprobe.ache -o linkprobe.bin
-mkdir linknative
-printf 'x\n' >linknative/link-a
-ln -s link-a linknative/link-b
-cp linkprobe.bin linknative/
-(cd linknative && timeout 30 env -i PATH=/none ./linkprobe.bin) >"$tmp/actual.out" 2>"$tmp/actual.err"
-printf '0\n1\n0\n1\n384\n-1\n' >"$tmp/linkprobe.expected"
-cmp "$tmp/linkprobe.expected" "$tmp/actual.out"
-[[ ! -s "$tmp/actual.err" ]]
-echo "PASS native is_symlink/file_mode/set_file_mode"
 # rlimit_get/rlimit_set postdate the stage0 seed, so this
 # probe is native-only (no seed reference). It pins the
 # allowlist (cpu/fsize/nofile/as only), the -1 unlimited
@@ -410,173 +287,6 @@ seed_reject() {
         exit 1
     fi
 }
-# The stat probes the guard uses are native builtins now, with
-# the C backend's contract: follow symlinks, a missing path or
-# broken symlink is false (or -1 for size), never a trap.
-printf 'abcde' >statprobe.txt
-mkdir statprobe.dir
-mkfifo statprobe.fifo
-ln -s statprobe.txt statprobe.link
-ln -s no-such-target statprobe.broken
-cat >statprobe.ache <<'EOF'
-fn main() -> int {
-    print(file_exists("statprobe.txt"))
-    print(is_file("statprobe.txt"))
-    print(is_dir("statprobe.txt"))
-    print(file_size("statprobe.txt"))
-    print(file_exists("statprobe.dir"))
-    print(is_dir("statprobe.dir"))
-    print(is_file("statprobe.dir"))
-    print(file_size("statprobe.dir"))
-    print(file_exists("statprobe.fifo"))
-    print(is_file("statprobe.fifo"))
-    print(is_dir("statprobe.fifo"))
-    print(file_size("statprobe.fifo"))
-    print(file_exists("statprobe.link"))
-    print(is_file("statprobe.link"))
-    print(file_size("statprobe.link"))
-    print(file_exists("statprobe.broken"))
-    print(is_file("statprobe.broken"))
-    print(file_size("statprobe.broken"))
-    print(file_exists("statprobe.missing"))
-    print(file_size("statprobe.missing"))
-    return 0
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build statprobe.ache -o statprobe.bin
-"$tmp/seed" build statprobe.ache -o statprobe.ref
-timeout 30 env -i PATH=/none ./statprobe.bin >"$tmp/actual.out"
-timeout 30 env -i PATH=/none ./statprobe.ref >"$tmp/reference.out"
-cmp "$tmp/reference.out" "$tmp/actual.out"
-printf '1\n1\n0\n5\n1\n1\n0\n-1\n1\n0\n0\n-1\n1\n1\n5\n0\n0\n-1\n0\n-1\n' \
-    | cmp - "$tmp/actual.out"
-echo "PASS native stat probes against stage0 reference"
-# write_bytes and make_executable: an IO failure is false
-# (never a trap), a byte outside 0..255 traps before the file
-# is touched, and make_executable adds the execute bits to the
-# current mode instead of forcing 0700. write_bytes creates
-# a new file exclusively (mode 0600, the compiler output
-# protection the CLI tmp file relies on) in both backends,
-# so writing an existing path is false and leaves it
-# untouched. Both outcomes are pinned below.
-cat >writebytes.ache <<'EOF'
-fn main() -> int {
-    print(write_bytes("wb.bin", [65, 66]))
-    print(write_bytes("wb.bin", [67]))
-    print(write_bytes("no-dir/x.bin", [65]))
-    print(write_bytes("empty.bin", []))
-    print(make_executable("wb.bin"))
-    print(make_executable("missing"))
-    return 0
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build writebytes.ache -o writebytes.bin
-"$tmp/seed" build writebytes.ache -o writebytes.ref
-mkdir wb-native wb-cref
-(cd wb-native && timeout 30 env -i PATH=/none ../writebytes.bin \
-    >"$tmp/actual.out" 2>"$tmp/actual.err")
-(cd wb-cref && timeout 30 env -i PATH=/none ../writebytes.ref \
-    >"$tmp/reference.out" 2>"$tmp/reference.err")
-cmp "$tmp/reference.err" "$tmp/actual.err"
-printf '1\n0\n0\n1\n1\n0\n' | cmp - "$tmp/actual.out"
-printf '1\n0\n0\n1\n1\n0\n' | cmp - "$tmp/reference.out"
-printf 'AB' | cmp - wb-native/wb.bin
-printf 'AB' | cmp - wb-cref/wb.bin
-[[ ! -s wb-native/empty.bin ]]
-[[ $(stat -c %a wb-native/wb.bin) == 711 ]]
-cat >writebad.ache <<'EOF'
-fn main() -> int {
-    print(write_bytes("bad.bin", [65, 256]))
-    return 0
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build writebad.ache -o writebad.bin
-"$tmp/seed" build writebad.ache -o writebad.ref
-for d in wb-native wb-cref; do
-    printf 'keep' >"$d/bad.bin"
-done
-status=0
-(cd wb-native && timeout 30 env -i PATH=/none ../writebad.bin \
-    >"$tmp/actual.out" 2>"$tmp/actual.err") || status=$?
-[[ $status == 1 && ! -s "$tmp/actual.out" ]]
-printf 'write_bytes: byte out of range\n' | cmp - "$tmp/actual.err"
-printf 'keep' | cmp - wb-native/bad.bin
-status=0
-(cd wb-cref && timeout 30 env -i PATH=/none ../writebad.ref \
-    >"$tmp/reference.out" 2>"$tmp/reference.err") || status=$?
-[[ $status == 1 ]]
-cmp "$tmp/reference.err" "$tmp/actual.err"
-printf 'keep' | cmp - wb-cref/bad.bin
-cat >makeexec.ache <<'EOF'
-fn main() -> int {
-    print(make_executable("f600"))
-    print(make_executable("f644"))
-    print(make_executable("f777"))
-    print(make_executable("f444"))
-    return 0
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build makeexec.ache -o makeexec.bin
-"$tmp/seed" build makeexec.ache -o makeexec.ref
-for d in wb-native wb-cref; do
-    for m in 600 644 777 444; do
-        printf 'x' >"$d/f$m"
-        chmod "$m" "$d/f$m"
-    done
-done
-(cd wb-native && timeout 30 env -i PATH=/none ../makeexec.bin \
-    >"$tmp/actual.out" 2>"$tmp/actual.err")
-(cd wb-cref && timeout 30 env -i PATH=/none ../makeexec.ref \
-    >"$tmp/reference.out" 2>"$tmp/reference.err")
-cmp "$tmp/reference.out" "$tmp/actual.out"
-for m in 600 644 777 444; do
-    [[ $(stat -c %a "wb-native/f$m") == $(stat -c %a "wb-cref/f$m") ]]
-done
-[[ $(stat -c %a wb-native/f600) == 711 ]]
-[[ $(stat -c %a wb-native/f644) == 755 ]]
-[[ $(stat -c %a wb-native/f777) == 777 ]]
-[[ $(stat -c %a wb-native/f444) == 555 ]]
-# The standard-stream names are the streams themselves, as in
-# the C backend: /dev/stdout and /dev/stderr write to fd 1 and
-# 2 without reopening (a redirected file must not be truncated),
-# and /dev/stdin is false with the input file untouched.
-cat >writestd.ache <<'EOF'
-fn main() -> int {
-    print("before")
-    print(write_bytes("/dev/stdout", [88, 10]))
-    print(write_bytes("/dev/stderr", [89, 10]))
-    print(write_bytes("/dev/stdin", [90, 10]))
-    print("after")
-    return 0
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build writestd.ache -o writestd.bin
-"$tmp/seed" build writestd.ache -o writestd.ref
-printf 'stdin-data\n' >wb-native/stdin.txt
-printf 'stdin-data\n' >wb-cref/stdin.txt
-(cd wb-native && timeout 30 env -i PATH=/none ../writestd.bin \
-    <stdin.txt >"$tmp/actual.out" 2>"$tmp/actual.err")
-(cd wb-cref && timeout 30 env -i PATH=/none ../writestd.ref \
-    <stdin.txt >"$tmp/reference.out" 2>"$tmp/reference.err")
-cmp "$tmp/reference.out" "$tmp/actual.out"
-cmp "$tmp/reference.err" "$tmp/actual.err"
-printf 'before\nX\n1\n1\n0\nafter\n' | cmp - "$tmp/actual.out"
-printf 'Y\n' | cmp - "$tmp/actual.err"
-printf 'stdin-data\n' | cmp - wb-native/stdin.txt
-echo "PASS native write_bytes and make_executable against stage0 reference"
-# Differential: native lex/parse against the seed.
-for op in lex parse; do
-    timeout 30 env -i PATH=/none ./N3 build "$op.ache" -o "$op.bin"
-    for f in lex.ache parse.ache check.ache emit.ache elf.ache native.ache \
-             arrays.ache enums.ache fib.ache globals.ache hello.ache \
-             io.ache lambdas.ache maps.ache match.ache strings.ache structs.ache types.ache generics.ache \
-             traits.ache patterns.ache interp.ache defer.ache async.ache vision-hello.ache; do
-        "$tmp/seed" "$op" "$f" >"$tmp/reference.out"
-        timeout 30 env -i PATH=/none "./$op.bin" "$f" >"$tmp/actual.out"
-        cmp "$tmp/reference.out" "$tmp/actual.out"
-    done
-done
-echo "PASS native lex/parse differential against seed"
 # RX segment size (first program header p_filesz), for
 # the everything-program probe below. The selective-
 # runtime size probes themselves live in tests/native.ache.
@@ -686,121 +396,6 @@ for probe in index arg div; do
     grep -Fxq "$want" "$tmp/err"
 done
 echo "PASS native trap-only runtime paths"
-# Bitwise/shift compound assignment matches the C backend,
-# including field and index targets and the shift trap.
-cat >cmpbit.ache <<'EOF'
-struct G { s: int }
-let mut g = G(29)
-fn main() {
-    let mut x = 12
-    x &= 10
-    print(x)
-    x |= 3
-    print(x)
-    x ^= 5
-    print(x)
-    print(x <<= 2)
-    x >>= 3
-    print(x)
-    let mut y = 0 - 8
-    y >>= 2
-    print(y)
-    g.s &= 12
-    print(g.s)
-    g.s <<= 1
-    print(g.s)
-    let mut xs = [10, 23, 30]
-    xs[1] &= 12
-    print(xs[1])
-    xs[0] <<= 2
-    print(xs[0])
-    xs[2] >>= 2
-    print(xs[2])
-    let mut n = 0
-    print(1 << n)
-    n = 63
-    print(1 << n)
-    print((0 - 9223372036854775807 - 1) >> n)
-    let mut z = 3
-    z <<= n
-    print(z)
-    z >>= n
-    print(z)
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build cmpbit.ache -o cmpbit.bin
-timeout 30 env -i PATH=/none ./cmpbit.bin >"$tmp/actual.out"
-"$tmp/seed" build cmpbit.ache -o "$tmp/cmpbit.ref"
-"$tmp/cmpbit.ref" >"$tmp/reference.out"
-cmp "$tmp/reference.out" "$tmp/actual.out"
-printf '8\n11\n14\n56\n7\n-2\n12\n24\n4\n40\n7\n1\n-9223372036854775808\n-1\n-9223372036854775808\n-1\n' \
-    | cmp - "$tmp/actual.out"
-cat >cmpbitshift.ache <<'EOF'
-fn main() {
-    let mut x = 1
-    x <<= 64
-    print(x)
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build cmpbitshift.ache -o cmpbitshift.bin
-status=0
-timeout 30 env -i PATH=/none ./cmpbitshift.bin \
-    >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
-[[ $status == 1 && ! -s "$tmp/actual.out" ]]
-"$tmp/seed" build cmpbitshift.ache -o "$tmp/cmpbitshift.ref"
-status=0
-"$tmp/cmpbitshift.ref" >"$tmp/reference.out" 2>"$tmp/reference.err" \
-    || status=$?
-[[ $status == 1 ]]
-cmp "$tmp/reference.out" "$tmp/actual.out"
-cmp "$tmp/reference.err" "$tmp/actual.err"
-echo "PASS native bitwise compound assignment differential"
-cat >deferload.ache <<'EOF'
-fn side() -> int { print(9); return 1 }
-fn main() {
-    let mut x = 10
-    print(x + side())
-    x += side()
-    print(x)
-    print(x + (x &= 3))
-    print(x)
-    let mut y = 5
-    print(y + (y <<= 1))
-    print(y)
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build deferload.ache -o deferload.bin
-timeout 30 env -i PATH=/none ./deferload.bin >"$tmp/actual.out"
-printf '9\n11\n9\n11\n14\n3\n15\n10\n' | cmp - "$tmp/actual.out"
-echo "PASS native deferred local loads"
-cat >regcmp.ache <<'EOF'
-fn main() {
-    let mut i = 0
-    let mut n = 100000
-    let mut a = 0
-    while i < n {
-        a += i
-        i += 1
-    }
-    print(a)
-    let mut x = -5
-    let mut y = 5
-    if x < y { print(1) }
-    if x <= y { print(2) }
-    if y > x { print(3) }
-    if y >= x { print(4) }
-    if x == y { print(5) } else { print(6) }
-    if x != y { print(7) }
-    while x < y {
-        x += 5
-    }
-    print(x)
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build regcmp.ache -o regcmp.bin
-timeout 30 env -i PATH=/none ./regcmp.bin >"$tmp/actual.out"
-printf '4999950000\n1\n2\n3\n4\n6\n7\n5\n' | cmp - "$tmp/actual.out"
-echo "PASS native register compare"
 # Maps: the example must match its expected output, and each probe
 # below must match the seed C backend byte for byte (stdout, stderr
 # and exit status). len(map) is not in the language -- the checker
@@ -6202,31 +5797,6 @@ cmp "$tmp/reference.out" "$tmp/actual.out"
 cmp "$tmp/reference.err" "$tmp/actual.err"
 printf '11\n' | cmp - "$tmp/actual.out"
 echo "PASS native read_file matches stage0 reference"
-cat >envproc.ache <<'EOF'
-fn main() -> int {
-    print(env_get("ACHE_TEST_NEW"))
-    print(env_set("ACHE_TEST_NEW", "one"))
-    let before = env_get("ACHE_TEST_NEW")
-    print(env_set("ACHE_TEST_NEW", "second"))
-    print(before)
-    print(env_get("ACHE_TEST_NEW"))
-    print(env_set("", "x"))
-    print(env_set("A=B", "x"))
-    print(env_unset("ACHE_TEST_NEW"))
-    print(env_has("ACHE_TEST_NEW"))
-    print(env_unset("ACHE_TEST_NEW"))
-    print(pid() > 0)
-    print(pid() == pid())
-    print(len(cwd()) > 0)
-    print(chdir("/"))
-    print(cwd())
-    print(chdir("/no-such-dir-xyz"))
-    print(cwd())
-    return 0
-}
-EOF
-run_probe envproc 0
-echo "PASS native env_set/env_unset/cwd/chdir/pid"
 
 # Source budget: the native read cap matches the seed default
 # (4 MiB), endless input rejects cleanly, and env_get/env_has
@@ -6260,6 +5830,7 @@ echo "PASS native source budget and env"
 # Path escaping, native-compiled: lex.bin carries esc_path, so a
 # crafted filename in its NUL and source-budget diagnostics is
 # rendered \xNN, never raw terminal bytes.
+timeout 30 env -i PATH=/none ./N3 build lex.ache -o lex.bin
 pe_nul=$(printf 'pe-nul\033\007.ache')
 printf 'fn main() {}\0' >"$pe_nul"
 status=0
@@ -6275,91 +5846,6 @@ timeout 30 env -i PATH=/none ACHE_MAX_SOURCE_BYTES=1024 ./lex.bin "$pe_big" \
 grep -Fxq 'pe-big\x1b.ache: source too large (limit 1024 bytes)' "$tmp/err"
 rm -f "$pe_nul" "$pe_big"
 echo "PASS native path escaping"
-# Evaluation order is left to right in the native subset too:
-# call arguments, binary operands, array elements and index
-# operands stage into slots in source order, short-circuit
-# skips the right side, compound assignment reads the old
-# value before the right side, and a target captured before
-# a reseating argument keeps the old array. Plain index
-# assignment bounds-checks after the right side (it may grow
-# the array); compound reads the old element first and traps
-# before the right side runs.
-cat >evalorder.ache <<'EOF'
-let mut n = 0
-let mut x = 10
-let mut xs = [10, 20]
-fn next() -> int { n = n + 1; return n }
-fn pair(a: int, b: int) -> int { return a * 10 + b }
-fn bump() -> int { x = 99; return 1 }
-fn reseat() -> int { xs = [99, 99]; return 0 }
-fn main() {
-    print(pair(next(), next()))
-    let ys = [next(), next(), next()]
-    print(ys[0] * 100 + ys[1] * 10 + ys[2])
-    print(pair(x, bump()))
-    print(x + bump())
-    print(next() * 10 + next())
-    print(true || bump() == 1)
-    print(xs[reseat()])
-    let mut zs = [1]
-    push(zs, reseat())
-    print(len(zs))
-    print(zs[1])
-    let mut ws = [10, 20]
-    ws[0] += bump()
-    print(ws[0])
-    print(slice("abcdef", next() - 7, next() - 4))
-    for i in x..x + 2 { print(i) }
-    print("out")
-    eprint("err")
-}
-EOF
-timeout 30 env -i PATH=/none ./N3 build evalorder.ache -o evalorder.bin
-timeout 30 env -i PATH=/none ./evalorder.bin >"$tmp/actual.out" 2>"$tmp/actual.err"
-printf '12\n345\n101\n100\n67\n1\n10\n2\n0\n11\nbcde\n99\n100\nout\n' | cmp - "$tmp/actual.out"
-printf 'err\n' | cmp - "$tmp/actual.err"
-cat >evalgrow.ache <<'EOF'
-let mut xs = [1]
-fn grow() -> int { push(xs, 2); return 7 }
-fn main() { xs[1] = grow(); print(xs[1]) }
-EOF
-timeout 30 env -i PATH=/none ./N3 build evalgrow.ache -o evalgrow.bin
-timeout 30 env -i PATH=/none ./evalgrow.bin >"$tmp/actual.out"
-printf '7\n' | cmp - "$tmp/actual.out"
-cat >evaltrap.ache <<'EOF'
-fn t(v: int) -> int { print(v); return v }
-fn main() { let mut xs = [1, 2]; xs[5] += t(7); print(99) }
-EOF
-timeout 30 env -i PATH=/none ./N3 build evaltrap.ache -o evaltrap.bin
-status=0
-timeout 30 env -i PATH=/none ./evaltrap.bin >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
-[[ $status == 1 && ! -s "$tmp/actual.out" ]]
-cat >evaltrap.ache <<'EOF'
-fn t(v: int) -> int { print(v); return v }
-fn main() { let mut xs = [1, 2]; xs[5] = t(7); print(99) }
-EOF
-timeout 30 env -i PATH=/none ./N3 build evaltrap.ache -o evaltrap2.bin
-status=0
-timeout 30 env -i PATH=/none ./evaltrap2.bin >"$tmp/actual.out" 2>"$tmp/actual.err" || status=$?
-[[ $status == 1 ]]
-printf '7\n' | cmp - "$tmp/actual.out"
-echo "PASS native evaluation order"
-# Wrong-arity builtin calls reject at compile time instead of
-# staging garbage registers or dropping arguments.
-arity_reject() {
-    printf '%s\n' "$2" >arityprobe.ache
-    status=0
-    timeout 30 env -i PATH=/none ./N3 build arityprobe.ache -o arityprobe.unsupported \
-        >"$tmp/out" 2>"$tmp/err" || status=$?
-    [[ $status == 1 && ! -e arityprobe.unsupported && ! -s "$tmp/out" ]]
-    grep -q "wrong argument count for '$1'" "$tmp/err"
-}
-arity_reject push 'fn main() { let mut xs = [1, 2]; push(xs); print(len(xs)) }'
-arity_reject print 'fn main() { print(1, 2) }'
-arity_reject slice 'fn main() { print(slice("abcdef", 1)) }'
-arity_reject arg_count 'fn main() { print(arg_count(1)) }'
-arity_reject exit 'fn main() { exit() }'
-echo "PASS native builtin arity"
 # Bounded deterministic differential fuzz over generated
 # native-subset programs: native-compiled output and exit code
 # must match the seed emit-c + cc reference, trap stderr aside
@@ -6374,48 +5860,6 @@ elif [[ -n ${ACHE_REQUIRE_PYTHON3:-} ]]; then
 else
     echo "SKIP native differential fuzz: python3 not found"
 fi
-# std/crypto natively: RFC 8439 vector, seal/open round-trip
-# with real randomness (properties only, so the seed/native
-# differential stays deterministic), and random_bytes shape.
-cat "$root/std/crypto.ache" >crypto.ache
-cat >>crypto.ache <<'EOF'
-
-fn main() -> int {
-    let key = crypto_hex_decode("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
-    let nonce = crypto_hex_decode("070000004041424344454647")
-    let pt = to_bytes("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
-    let aad = crypto_hex_decode("50515253c0c1c2c3c4c5c6c7")
-    print(crypto_hex_encode(crypto_chacha20poly1305_encrypt(key, nonce, pt, aad)))
-    let k2 = crypto_generate_key()
-    print(len(k2))
-    let blob = crypto_seal(k2, to_bytes("hello ache"), to_bytes("ctx"))
-    print(len(blob))
-    print(from_bytes(crypto_open(k2, blob, to_bytes("ctx"))))
-    let xs = random_bytes(1000)
-    print(len(xs))
-    let mut bad = 0
-    let mut i = 0
-    while i < len(xs) {
-        if xs[i] < 0 || xs[i] > 255 {
-            bad += 1
-        }
-        i += 1
-    }
-    print(bad)
-    print(len(random_bytes(0)))
-    return 0
-}
-EOF
-run_probe crypto 0
-echo "PASS native crypto and random_bytes"
-cat >cryptobad.ache <<'EOF'
-fn main() -> int {
-    print(len(random_bytes(-1)))
-    return 0
-}
-EOF
-run_probe cryptobad 1
-echo "PASS native random_bytes length trap"
 # peak_rss_bytes/cpu_time_ms: postdate the stage0 seed, so no
 # seed reference; properties only, since both readings are
 # process state. The peak is a high-water mark in whole KiB
@@ -6468,92 +5912,6 @@ for src in 'fn main() { print(peak_rss_bytes(1)) }' \
     [[ $status == 1 && ! -e resource-reject.bin ]]
 done
 echo "PASS native peak_rss_bytes and cpu_time_ms"
-# A name containing the overlay's \x01 unset marker byte must
-# not unset (or hide) its prefix variable.
-cat >envmarker.ache <<'PROBE_EOF'
-fn main() -> int {
-    let weird = "ACHE_MARK" + chr(1) + "B"
-    print(env_set("ACHE_MARK", "real"))
-    print(env_unset(weird))
-    print(env_has("ACHE_MARK"))
-    print(env_get("ACHE_MARK"))
-    print(env_set(weird, "odd"))
-    print(env_get("ACHE_MARK"))
-    print(env_get(weird))
-    print(env_unset("ACHE_MARK"))
-    print(env_get(weird))
-    return 0
-}
-PROBE_EOF
-run_probe envmarker 0
-echo "PASS native env overlay marker byte"
-# Scoped arena differentially: mark/reset/promote, nested
-# marks, containers born in a region, and a promoted string
-# surviving resets in a loop. The mark value itself is never
-# printed: it is a bump pointer here and a registry count in
-# the C backend.
-cat >arena.ache <<'EOF'
-fn main() {
-    let mut keep = ""
-    let mut total = 0
-    let mut i = 0
-    while i < 100 {
-        let m = arena_mark()
-        let buf = repeat("x", 4096)
-        total += byte_at(buf, 4095)
-        if i == 42 {
-            keep = arena_promote("kept-" + str(i))
-        }
-        arena_reset(m)
-        i += 1
-    }
-    print(keep)
-    print(total)
-    let outer = arena_mark()
-    let a = repeat("a", 100)
-    let inner = arena_mark()
-    let b = repeat("b", 100)
-    print(len(a) + len(b))
-    arena_reset(inner)
-    print(len(a))
-    arena_reset(outer)
-    let m2 = arena_mark()
-    let mut xs = [1, 2, 3]
-    push(xs, 4)
-    let mut mp = map_new()
-    map_set(mp, "k" + str(7), 9)
-    print(xs[3] + map_get(mp, "k7"))
-    arena_reset(m2)
-    print("done")
-}
-EOF
-run_probe arena 0
-echo "PASS native scoped arena"
-# A map created after a reset reuses dirty arena memory; its
-# key slots must still read as empty, and a string allocated
-# at a recycled address must not inherit a stale cached
-# length or hash.
-cat >arenareuse.ache <<'EOF'
-fn main() {
-    let mut i = 0
-    while i < 50 {
-        let m = arena_mark()
-        let s = repeat("y", 100 + i)
-        print(len(s))
-        arena_reset(m)
-        let m2 = arena_mark()
-        let mut mp = map_new()
-        map_set(mp, "key" + str(i), i)
-        print(map_get(mp, "key" + str(i)) + map_len(mp))
-        let t = repeat("z", 7)
-        print(len(t))
-        arena_reset(m2)
-        i += 1
-    }
-}
-EOF
-run_probe arenareuse 0
-echo "PASS native arena reuse after reset"
 # The stdin reader state lives in permanent storage: buffered
 # input survives a reset between read_line calls.
 cat >arenastdin.ache <<'EOF'
@@ -6590,8 +5948,10 @@ echo "PASS native arena reset keeps stdin state"
 # plus "stdout: write failed: <strerror>" for stdout (silent
 # for stderr), while a nonzero low byte is kept as-is with no
 # message. Each probe runs differentially against stage0 with
-# stdout or stderr on /dev/full, closed, a pipe with no reader,
-# and a file under a 1024-byte size limit.
+# stdout or stderr on /dev/full or closed, and stdout on a
+# file under a 1024-byte size limit. The closed-pipe half
+# (stdout/stderr on a pipe with no reader) lives in
+# tests/native.ache, through proc_run flag bits 3/4.
 fin_build() {
     timeout 30 env -i PATH=/none ./N3 build "$1.ache" -o "$1.bin"
     "$tmp/seed" build "$1.ache" -o "$1.ref"
@@ -6704,7 +6064,7 @@ fin_run() {
             >"$tmp/fin.out" 2>&- || fin_status=$?
         : >"$tmp/fin.err"
         ;;
-    pipe|epipe|fsize)
+    fsize)
         timeout 30 env -i PATH=/none "$fin_python" \
             "$tmp/fin-drive.py" "$bin" "$mode" \
             "$tmp/fin.out" "$tmp/fin.err" "$tmp/fin.limited" \
@@ -6764,92 +6124,24 @@ echo "PASS native finish semantics on /dev/full and closed fds"
 if command -v python3 >/dev/null; then
     fin_python=$(command -v python3)
     cat >"$tmp/fin-drive.py" <<'PYEOF'
-import os, resource, subprocess, sys
+import resource, subprocess, sys
 prog, mode, out_path, err_path, limited_path = sys.argv[1:6]
-if mode == "fsize":
-    def limit():
-        resource.setrlimit(resource.RLIMIT_FSIZE, (1024, 1024))
-    with open(limited_path, "wb") as sink, \
-            open(err_path, "wb") as err:
-        p = subprocess.run([prog], stdin=subprocess.DEVNULL,
-                           stdout=sink, stderr=err,
-                           preexec_fn=limit)
-    open(out_path, "wb").close()
-else:
-    stream = "stdout" if mode == "pipe" else "stderr"
-    read_end, write_end = os.pipe()
-    os.close(read_end)
-    kw = {stream: write_end,
-          "stdin": subprocess.DEVNULL}
-    kw["stderr" if stream == "stdout" else "stdout"] = \
-        subprocess.PIPE
-    p = subprocess.run([prog], **kw)
-    os.close(write_end)
-    captured = p.stderr if stream == "stdout" else p.stdout
-    with open(err_path if stream == "stdout" else out_path,
-              "wb") as f:
-        f.write(captured or b"")
-    open(out_path if stream == "stdout" else err_path,
-         "wb").close()
+def limit():
+    resource.setrlimit(resource.RLIMIT_FSIZE, (1024, 1024))
+with open(limited_path, "wb") as sink, \
+        open(err_path, "wb") as err:
+    p = subprocess.run([prog], stdin=subprocess.DEVNULL,
+                       stdout=sink, stderr=err,
+                       preexec_fn=limit)
+open(out_path, "wb").close()
 sys.exit(128 - p.returncode if p.returncode < 0
          else p.returncode)
 PYEOF
-    for name in fin-small fin-big fin-many fin-boundary-in \
-                fin-boundary-over fin-both fin-pep fin-cont \
-                fin-exit0 fin-exit256 fin-exit3 fin-ret256 \
-                fin-ret3 fin-noprint; do
-        fin_case "$name" pipe
-    done
-    for name in fin-esmall fin-econt fin-both fin-pep; do
-        fin_case "$name" epipe
-    done
     for name in fin-small fin-big fin-many fin-cont; do
         fin_case "$name" fsize
     done
-    fin_run ./fin-small.bin pipe
-    [[ $fin_status == 2 ]]
-    printf 'stdout: write failed: Broken pipe\n' \
-        | cmp - "$tmp/fin.err"
-    fin_run ./fin-big.bin pipe
-    [[ $fin_status == 2 ]]
-    printf 'stdout: write failed: Input/output error\n' \
-        | cmp - "$tmp/fin.err"
-    echo "PASS native finish semantics on closed pipes and size limit"
+    echo "PASS native finish semantics on size limit"
 fi
-# SIMD dot with a short second array traps exactly like the
-# scalar loop: same index, same length, prior stdout kept.
-cat >simddottrap.ache <<'PROBE_EOF'
-fn main() -> int {
-    let xs = [1, 2, 3, 4, 5]
-    let ys = [10, 20]
-    let mut s = 0
-    print("before")
-    for j in 0..len(xs) { s += xs[j] * ys[j] }
-    print(s)
-    return 0
-}
-PROBE_EOF
-run_probe simddottrap 1
-echo "PASS native simd dot short-array trap"
-# A SIMD loop in a dead function must not leave the helpers
-# half-needed, and a huge range start keeps the scalar loop
-# instead of truncating into the imm32/disp32 forms.
-cat >simddead.ache <<'PROBE_EOF'
-fn dead(xs: [int]) -> int {
-    let mut s = 0
-    for j in 0..len(xs) { s += xs[j] * xs[j] }
-    return s
-}
-fn main() -> int {
-    let xs = [1, 2, 3]
-    let mut s = 9
-    for j in 4294967296..len(xs) { s += xs[j] }
-    print(s)
-    return 0
-}
-PROBE_EOF
-run_probe simddead 0
-echo "PASS native simd dead function and huge start"
 # A for-range loop past the register scan budget must not
 # take a callee-saved limit register: no push placeholder was
 # reserved for this frame, so patching one in would overwrite

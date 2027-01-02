@@ -135,19 +135,25 @@ binary is a standalone PIE for shell-style contexts
 (adb shell, Termux), not an
 app-embeddable artifact.
 
-`tests/platform-real.sh` is the real-hardware harness
-for `macos-arm64`, `windows-x86_64`, and
-`linux-arm64`: run it on a machine that actually is
-the target and it builds probe programs (recursion,
-arrays, maps, stderr, non-ASCII output, deep
-recursion, closed pipe, plus struct/enum/match/float
-and a large-stack-frame probe on Windows and macOS,
-a six-argument call, a large stack frame, and ad-hoc
-signature verification), runs them, and checks
-stdout, stderr, and exit codes exactly. Targets that do not match the
-host are reported as `SKIP`, never as `PASS`; naming
-a target explicitly makes a host mismatch a failure,
-so a real-machine CI leg cannot silently skip.
+`tests/platform-real.ache` is the real-hardware
+harness for `macos-arm64` and `windows-x86_64`, and
+`tests/platform-real.sh` is only a thin launcher that
+builds and runs it: run the launcher on a machine
+that actually is the target and the Ache suite builds
+probe programs (recursion, arrays, maps, stderr,
+non-ASCII output, deep recursion, closed pipe, plus
+struct/enum/match/float and a large-stack-frame probe
+on Windows and macOS, a six-argument call, the
+`proc_run` corpora, the Windows arg round trip, and
+ad-hoc signature verification on macOS), runs them,
+and checks stdout, stderr, and exit codes exactly.
+Targets that do not match the host are reported as
+`SKIP`, never as `PASS`; naming a target explicitly
+makes a host mismatch a failure, so a real-machine CI
+leg cannot silently skip. On a Linux arm64 host the
+launcher fails loudly instead: the suite cannot build
+for `linux-arm64` yet (below), so real arm64
+execution is uncovered rather than skipped.
 
 Every target except `linux-x86_64` compiles a subset
 of the language (see each driver header under
@@ -162,9 +168,10 @@ written.
 Three shell suites remain: `tests/run.sh`,
 `tests/native.sh`, and `tests/platform-real.sh`.
 Each of the first two also builds and runs an Ache
-shadow of part of itself, in addition to the shell
-originals, which stay authoritative; no shell block
-has been deleted on a shadow's say-so yet. (The
+shadow of part of itself. The third is only a thin
+launcher: `tests/platform-real.ache` is authoritative
+there and the shell original's checks are deleted.
+(The
 bootstrap suite is the exception: it is already
 `tests/bootstrap.ache` only, with no shell version.
 See the bootstrap contract below.)
@@ -205,28 +212,32 @@ See the bootstrap contract below.)
   variants and the trap-only runtime paths stay
   shell-only. The builtin-by-builtin native corpus
   is still shell only.
-- `tests/platform-real.ache` shadows
-  `tests/platform-real.sh`'s host detection (including
+- `tests/platform-real.ache` is authoritative for
+  the platform-real suite: host detection (including
   the Rosetta check), target selection, compiler
-  validation, probe generation, and probe execution:
-  non-matching hosts report `SKIP`, naming a target
-  explicitly makes a host mismatch fail, and the four
-  generic probes (recursion/arrays/maps, stderr with
-  non-ASCII output, deep recursion, trap) cross-build
-  for `macos-arm64`, `windows-x86_64`, and
-  `linux-arm64`, as do the per-target probes for
-  their targets (macOS aggregate, arena exhaustion
-  and large stack frame; Windows aggregate, large
-  stack frame, deep recursion and arg trap). On a
-  host matching a requested target it also executes
-  those probes through `proc_run`, checking stdout,
-  stderr, and the exit code exactly; that path is
-  live on macOS arm64, where the driver dispatches
-  everything the shadow uses. The remaining probe set
-  (closed pipe, the `proc_run` corpora, the Windows
-  arg round trip, codesign) and execution on a Linux
-  arm64 host stay with `tests/platform-real.sh`, as
-  described above, so no shell block is deleted yet.
+  validation, probe generation, and probe execution
+  all live there, and `tests/platform-real.sh` only
+  builds and launches it (or reports `SKIP` on a host
+  matching no target, without needing a compiler).
+  Non-matching hosts report `SKIP`, naming a target
+  explicitly makes a host mismatch fail, and every
+  probe cross-builds for its target on any host with
+  a unified compiler: the generic probes
+  (recursion/arrays/maps, stderr with non-ASCII
+  output, deep recursion, trap, closed pipe) for
+  `macos-arm64`, `windows-x86_64`, and `linux-arm64`,
+  and the per-target probes for their targets (macOS
+  aggregate, arena exhaustion, large stack frame,
+  `proc_run` corpus and codesign; Windows aggregate,
+  large stack frame, deep recursion, arg trap,
+  `proc_run` corpus and arg round trip). On a host
+  matching a requested target it also executes those
+  probes through `proc_run`, checking stdout, stderr,
+  and the exit code exactly; that path is live on
+  macOS arm64, where the driver dispatches everything
+  the suite uses. Execution on a Linux arm64 host is
+  the one residual: the suite cannot build for that
+  target yet, so the launcher fails loudly there.
 
 The shadows drive child processes through the
 `proc_run` builtin, dispatched on five targets:
@@ -253,13 +264,14 @@ are dispatched on `macos-arm64`, so
 On `windows-x86_64`, `env_get`, `arg`/`arg_count`,
 `read_file`/`write_file`, and `is_file`/`file_size`
 are dispatched but `pid`, `mkdir_all`, `clear`, and
-array parameters are not; the shadow avoids those
+array parameters are not; the suite avoids those
 four, so it cross-builds for Windows too, though
-running it on real Windows hardware is still
-unproven. None of the host builtins are dispatched
-on the Linux arm64 subset driver, so the shadow
-cannot yet run on that host `platform-real.sh`
-targets.
+running the Ache suite itself on real Windows
+hardware is still unproven (the probe set it carries
+passed there in its shell form, above). None of the
+host builtins are dispatched on the Linux arm64
+subset driver, so the suite cannot yet build for
+that host, and the launcher fails loudly there.
 `proc_run` also postdates the stage0 seed, so the
 shadows are built with a current compiler --
 `run.ache` and `platform-real.ache` with the unified

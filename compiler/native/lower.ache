@@ -12738,7 +12738,14 @@ fn native_arena() {
 // materialized over envp, start failures reported over a
 // close-on-exec pipe so exit 127 is not a missing program,
 // timeout in its own session with TERM/grace/KILL to the
-// process group. Frame slots: -8..-64 arguments, -72 argc,
+// process group. Flag bits 3/4 put stdout/stderr on the
+// write end of a pipe whose read end the parent closes
+// before the fork, so the child's first write meets
+// SIGPIPE (reset to default in the child, as below) or
+// EPIPE with no reader to deadlock against; combining a
+// closed-pipe bit with a path or append bit for the same
+// stream, or any bit past 4, is a clean -1 with no child
+// started and nothing opened. Frame slots: -8..-64 arguments, -72 argc,
 // -80 argv pointer array, -88 env_out array, -96 candidate
 // array, -104 i, -112 j, -120 tmp, -128 tmp2, -136 bytes,
 // -144 fd_in, -152 fd_out, -160 fd_err, -168 pipe_r,
@@ -12822,6 +12829,7 @@ fn native_proc() {
     let sig_dfl_l = label_new()
     let close_slot_l = label_new()
     let norm_fd_l = label_new()
+    let closed_pipe_l = label_new()
     let reap_l = label_new()
     let decode_l = label_new()
     emit_prologue(60)
@@ -12831,6 +12839,40 @@ fn native_proc() {
     pr_set(-144, -1); pr_set(-152, -1); pr_set(-160, -1)
     pr_set(-168, -1); pr_set(-176, -1); pr_set(-200, -1)
     pr_zero(-232)
+    // Unsupported or conflicting flag bits fail clean
+    // before anything is opened or started.
+    pr_ld(rax, -64)
+    emit_alu_imm32(4, rax, -32)
+    emit_test_rr(rax, rax)
+    emit_jcc(5, fail)
+    pr_ld(rax, -64)
+    emit_alu_imm32(4, rax, 8)
+    emit_test_rr(rax, rax)
+    let no_out_pipe = label_new()
+    emit_jcc(4, no_out_pipe)
+    pr_ld(rax, -64)
+    emit_alu_imm32(4, rax, 2)
+    emit_test_rr(rax, rax)
+    emit_jcc(5, fail)
+    pr_ld(rax, -24)
+    emit_movzx_byte_mem(rax, rax, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(5, fail)
+    label_define(no_out_pipe)
+    pr_ld(rax, -64)
+    emit_alu_imm32(4, rax, 16)
+    emit_test_rr(rax, rax)
+    let no_err_pipe = label_new()
+    emit_jcc(4, no_err_pipe)
+    pr_ld(rax, -64)
+    emit_alu_imm32(4, rax, 4)
+    emit_test_rr(rax, rax)
+    emit_jcc(5, fail)
+    pr_ld(rax, -32)
+    emit_movzx_byte_mem(rax, rax, 0)
+    emit_test_rr(rax, rax)
+    emit_jcc(5, fail)
+    label_define(no_err_pipe)
     pr_arr_len(-8)
     pr_st(-72, rax)
     pr_cmp_imm(-72, 0)
@@ -13188,7 +13230,8 @@ fn native_proc() {
     emit_movzx_byte_mem(rax, rax, 0)
     emit_test_rr(rax, rax)
     let stdout_done = label_new()
-    emit_jcc(4, stdout_done)
+    let stdout_pipe = label_new()
+    emit_jcc(4, stdout_pipe)
     pr_imm(rax, 524353)
     pr_st(-120, rax)
     pr_ld(rax, -64)
@@ -13232,12 +13275,30 @@ fn native_proc() {
     emit_test_rr(rax, rax)
     emit_jcc(12, fail)
     pr_st(-152, rax)
+    emit_jmp(stdout_done)
+    label_define(stdout_pipe)
+    pr_ld(rax, -64)
+    emit_alu_imm32(4, rax, 8)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, stdout_done)
+    emit_call(closed_pipe_l)
+    emit_test_rr(rax, rax)
+    let stdout_pipe_ok = label_new()
+    emit_jcc(13, stdout_pipe_ok)
+    emit_neg_rr(rax)
+    emit_mov_rr(rdi, rax)
+    emit_call(map_errno_l)
+    pr_st(-200, rax)
+    emit_jmp(done)
+    label_define(stdout_pipe_ok)
+    pr_st(-152, rax)
     label_define(stdout_done)
     pr_ld(rax, -32)
     emit_movzx_byte_mem(rax, rax, 0)
     emit_test_rr(rax, rax)
     let stderr_done = label_new()
-    emit_jcc(4, stderr_done)
+    let stderr_pipe = label_new()
+    emit_jcc(4, stderr_pipe)
     pr_cmp_imm(-232, 0)
     emit_jcc(5, stderr_done)
     pr_imm(rax, 524353)
@@ -13274,6 +13335,23 @@ fn native_proc() {
     emit_call(norm_fd_l)
     emit_test_rr(rax, rax)
     emit_jcc(12, fail)
+    pr_st(-160, rax)
+    emit_jmp(stderr_done)
+    label_define(stderr_pipe)
+    pr_ld(rax, -64)
+    emit_alu_imm32(4, rax, 16)
+    emit_test_rr(rax, rax)
+    emit_jcc(4, stderr_done)
+    emit_call(closed_pipe_l)
+    emit_test_rr(rax, rax)
+    let stderr_pipe_ok = label_new()
+    emit_jcc(13, stderr_pipe_ok)
+    emit_neg_rr(rax)
+    emit_mov_rr(rdi, rax)
+    emit_call(map_errno_l)
+    pr_st(-200, rax)
+    emit_jmp(done)
+    label_define(stderr_pipe_ok)
     pr_st(-160, rax)
     label_define(stderr_done)
     // Error pipe, close-on-exec on both ends.
@@ -13842,6 +13920,31 @@ fn native_proc() {
     emit_ret()
     label_define(nf_keep)
     emit_mov_rr(rax, rdi)
+    emit_ret()
+    // closed_pipe() -> write end (above 2, cloexec) of a
+    // pipe whose read end is already closed, or a
+    // negative errno. Closing the read end in the parent,
+    // before the fork, means no process ever holds it:
+    // the child's writes fail at once instead of filling
+    // a pipe nobody drains.
+    label_define(closed_pipe_l)
+    emit_lea_rbp(rdi, -296)
+    pr_imm(rsi, 524288)
+    pr_sys(293)
+    emit_test_rr(rax, rax)
+    let cp_ok = label_new()
+    emit_jcc(13, cp_ok)
+    emit_ret()
+    label_define(cp_ok)
+    pr_ld(rax, -296)
+    emit_mov_imm(rcx, 4294967295)
+    emit_and_rr(rax, rcx)
+    emit_mov_rr(rdi, rax)
+    pr_sys(3)
+    pr_ld(rax, -296)
+    emit_shift_imm8(5, rax, 32)
+    emit_mov_rr(rdi, rax)
+    emit_call(norm_fd_l)
     emit_ret()
     // reap() -> 0 with status stored, -1 on failure.
     label_define(reap_l)
