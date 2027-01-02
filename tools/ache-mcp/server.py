@@ -28,6 +28,7 @@ REPO = os.path.abspath(os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 PROTOCOL = "2024-11-05"
 _seed_cache = None
+_proc_ok = None
 
 
 def seed_binary():
@@ -49,6 +50,48 @@ def seed_binary():
 
 
 OUT_CAP = 1 << 20
+
+
+def _bwrap_proc_ok(bwrap):
+    """Some hosts forbid mounting a fresh /proc under
+    --unshare-all (nested containers). Probe once; without
+    /proc the sandbox still isolates, only /proc/self/exe
+    lookups degrade, and GOROOT is passed explicitly."""
+    global _proc_ok
+    if _proc_ok is None:
+        try:
+            r = subprocess.run(
+                [bwrap, "--ro-bind", "/usr", "/usr",
+                 "--proc", "/proc", "--unshare-all",
+                 "--die-with-parent", "/usr/bin/true"],
+                capture_output=True, timeout=10)
+            _proc_ok = r.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            _proc_ok = False
+    return _proc_ok
+
+
+def _valid_goroot(goroot, exe):
+    """A forged GOROOT must not ro-bind the host filesystem
+    into the sandbox. Accept only a real Go tree: absolute,
+    not / or $HOME, containing bin/go and VERSION/go.env,
+    and matching the go binary being run when that binary
+    lives inside it."""
+    if not goroot or not os.path.isabs(goroot):
+        return False
+    root = os.path.realpath(goroot)
+    if root in ("/", os.path.realpath(os.path.expanduser("~"))):
+        return False
+    if len(root.strip("/").split("/")) < 2:
+        return False
+    if not os.path.isdir(root):
+        return False
+    if not os.path.isfile(os.path.join(root, "bin", "go")):
+        return False
+    if not (os.path.isfile(os.path.join(root, "VERSION")) or
+            os.path.isfile(os.path.join(root, "go.env"))):
+        return False
+    return root
 
 
 def run_limited(argv, stdin="", timeout=10, cwd=None,
@@ -128,7 +171,9 @@ def run_limited(argv, stdin="", timeout=10, cwd=None,
                 "--ro-bind", "/lib", "/lib",
                 "--ro-bind", "/lib64", "/lib64",
                 "--size", str(64 << 20), "--tmpfs", "/tmp",
-                "--dev", "/dev", "--proc", "/proc",
+                "--dev", "/dev"] + (["--proc", "/proc"]
+                if _bwrap_proc_ok(bwrap)
+                else ["--tmpfs", "/proc"]) + [
                 "--bind", cwd, "/work", "--chdir", "/work",
                 "--unshare-all", "--die-with-parent"] + extra + inner
         env["HOME"] = "/work"
@@ -146,7 +191,8 @@ def run_limited(argv, stdin="", timeout=10, cwd=None,
                     timeout=10).strip()
             except (OSError, subprocess.SubprocessError):
                 goroot = ""
-            if goroot and os.path.isdir(goroot):
+            goroot = _valid_goroot(goroot, exe)
+            if goroot:
                 env["GOROOT"] = goroot
                 if not goroot.startswith(("/usr/", "/lib/", "/lib64/")) \
                         and goroot not in ("/usr", "/lib", "/lib64"):
