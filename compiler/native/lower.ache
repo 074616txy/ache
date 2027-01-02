@@ -2648,7 +2648,6 @@ fn call_native(i: int, stmt_pos: int) -> int {
     let mut nargs = 0
     let mut q = p
     while q >= 0 { nargs += 1; q = nnext[q] }
-    if nargs > 6 { fail_native("more than six arguments") }
     let want = native_arity(name)
     if want >= 0 && want != nargs { fail_native("arity " + name) }
     // Arguments before the last are snapshotted in slots, since
@@ -2661,20 +2660,26 @@ fn call_native(i: int, stmt_pos: int) -> int {
     // Two dispatches still read the snapshot slots after calls
     // have clobbered the registers -- copy reloads its source
     // array each element, float clamp reloads its bounds -- so
-    // those keep the last argument's slot as well.
+    // those keep the last argument's slot as well. A call with
+    // more than six arguments keeps every slot too: the first
+    // six reload into registers below, the rest are pushed
+    // onto the stack at the user-call dispatch, and the last
+    // argument has no register to move straight into.
     let snapshot = name == "copy" || name == "clamp"
     let first = next_slot
-    if snapshot { next_slot += nargs }
+    if nargs > 6 { next_slot += nargs }
+    else if snapshot { next_slot += nargs }
     else if nargs > 0 { next_slot += nargs - 1 }
     if next_slot > frame_slots { frame_slots = next_slot }
     let mut j = 0
     let mut kinds = [0, 0, 0, 0, 0, 0]
+    while len(kinds) < nargs { push(kinds, 0) }
     while p >= 0 {
         kinds[j] = expr_native(p)
         // Copy a struct/enum argument now, before later
         // arguments run and can mutate the source object.
         emit_copy_value(kinds[j])
-        if j == nargs - 1 && !snapshot {
+        if j == nargs - 1 && j < 6 && !snapshot {
             emit_mov_rr(arg_reg(j), rax)
         } else {
             emit_mov_store_rbp(slot_disp(first + j), rax)
@@ -2684,7 +2689,8 @@ fn call_native(i: int, stmt_pos: int) -> int {
     }
     let k = kinds[0]
     let mut loadn = nargs - 1
-    if snapshot { loadn = nargs }
+    if nargs > 6 { loadn = 6 }
+    else if snapshot { loadn = nargs }
     j = 0
     while j < loadn {
         emit_mov_load_rbp(arg_reg(j), slot_disp(first + j))
@@ -3626,7 +3632,31 @@ fn call_native(i: int, stmt_pos: int) -> int {
             j += 1
             argn = nnext[argn]
         }
-        emit_call(fn_labels[id])
+        if nargs > 6 {
+            // Arguments past the sixth travel on the stack,
+            // pushed right to left so the seventh sits at
+            // [rbp + 16] in the callee. A pad keeps the stack
+            // alignment the call would have had, and both are
+            // cleaned up after the call. Every argument was
+            // already evaluated left to right into its slot
+            // (struct/enum arguments copied there), so pushing
+            // now cannot reorder side effects.
+            let mut pad = 0
+            if (nargs - 6) % 2 == 1 {
+                pad = 8
+                emit_sub_rsp(8)
+            }
+            j = nargs - 1
+            while j >= 6 {
+                emit_mov_load_rbp(rax, slot_disp(first + j))
+                emit_push(rax)
+                j -= 1
+            }
+            emit_call(fn_labels[id])
+            emit_add_rsp(8 * (nargs - 6) + pad)
+        } else {
+            emit_call(fn_labels[id])
+        }
         return fn_types[id]
     }
     return 1
@@ -9434,7 +9464,6 @@ fn collect_native(prog: int) {
                 }
                 p = nnext[p]
             }
-            if ar > 6 { fail_native("more than six parameters") }
             push(fn_types, ret)
             push(fn_counts, ar)
             push(fn_param_at, len(param_kinds) - ar)
@@ -9605,6 +9634,15 @@ fn lower_fn_body(i: int) {
     label_define(fn_labels[id])
     let patch = reserve_frame()
     emit_spill_args(fn_counts[id])
+    // Parameters past the sixth arrived on the stack; move
+    // each into the home slot its local binding below takes
+    // (slots are handed out in parameter order).
+    let mut argi = 6
+    while argi < fn_counts[id] {
+        emit_mov_load_rbp(rax, stack_arg_disp(argi))
+        emit_mov_store_rbp(slot_disp(argi), rax)
+        argi += 1
+    }
     let mut p = nchild[i]
     while p >= 0 && nkind[p] == "param" {
         if ntext[p] != "->" {

@@ -7218,20 +7218,108 @@ timeout 30 env -i PATH=/none ./N3 build optbad.ache -o optbad.unsupported \
 [[ $status == 1 && ! -e optbad.unsupported && ! -s "$tmp/out" ]]
 grep -Fxq "error 1:29: ? needs an Option or Result operand, not '?'" "$tmp/err"
 echo "PASS native option result rejection"
-# Legal programs outside the lowered subset: the checker accepts
-# them, so the lowerer must refuse by name instead of miscompiling.
-while IFS='|' read -r want src; do
-    printf '%s\n' "$src" >subset.ache
-    "$tmp/seed" check subset.ache >/dev/null
-    status=0
-    timeout 30 env -i PATH=/none ./N3 build subset.ache -o subset.unsupported \
-        >"$tmp/out" 2>"$tmp/err" || status=$?
-    [[ $status == 1 && ! -e subset.unsupported && ! -s "$tmp/out" ]]
-    printf 'native subset: %s\n' "$want" | cmp - "$tmp/err"
-done <<'EOF'
-more than six parameters|fn f(a: int, b: int, c: int, d: int, e: int, g: int, h: int) -> int { return a } fn main() { print(f(1, 2, 3, 4, 5, 6, 7)) }
+# More than six parameters: arguments past the sixth travel on
+# the stack (pushed right to left, one pad slot when their count
+# is odd), the callee moves them into their home slots, and a
+# dead seven-parameter function is discarded like any other.
+# Seven, eight, nine and twelve parameters, mixed int, string,
+# float, bool, struct and enum stack arguments, recursion and
+# nesting of wide calls, a wide call from a global initializer,
+# left-to-right side effects, and the struct/enum snapshot copy
+# taken before a later argument mutates the source -- all
+# against the C reference.
+cat >stackparams.ache <<'EOF'
+struct P { x: float }
+enum E { A(float), B }
+fn f7(a: float, b: float, c: float, d: float, e: float,
+      g: float, h: float) -> float {
+    return a + b * 2.0 + c * 3.0 + d * 4.0 + e * 5.0 +
+           g * 6.0 + h * 7.0
+}
+let gsum = f7(7.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+fn show7(a: int, b: int, c: int, d: int, e: int, g: int,
+         h: int) { print(a + b + c + d + e + g + h) }
+fn f8(a: int, b: string, c: float, d: bool, e: int,
+      g: string, h: P, i: E) -> string {
+    let ev = match i { E.A(v) => v, E.B => -1.0 }
+    let flag = match d { true => "T", false => "F" }
+    return b + g + str(a + e) + str_float(c + h.x + ev) + flag
+}
+fn f12(a: int, b: string, c: float, d: int, e: string,
+       g: float, h: P, i: E, j: int, k: float, l: string,
+       m: int) -> string {
+    let ev = match i { E.A(v) => v, E.B => -1.0 }
+    return b + e + l + str(a + d + j + m) +
+           str_float(c + g + h.x + ev + k)
+}
+fn rec(n: int, a: float, b: float, c: float, d: float,
+       e: float, g: float, h: float) -> float {
+    if n == 0 { return a + b + c + d + e + g + h }
+    return rec(n - 1, b, c, d, e, g, h, a + 1.0)
+}
+let mut counter = 0
+fn side(v: float) -> float {
+    counter += 1
+    return v + counter
+}
+struct Q { x: int }
+enum F { A(int), B }
+let mut shared = Q(10)
+let mut shared_e = F.A(20)
+fn mutate(v: int) -> int {
+    shared.x = 99
+    shared_e = F.A(99)
+    return v
+}
+fn snap(a: int, b: int, c: int, d: int, e: int, g: int,
+        h: Q, i: F, j: int) -> int {
+    let ev = match i { F.A(q) => q, F.B => -1 }
+    return a + b + c + d + e + g + h.x + ev + j
+}
+fn dead(a: int, b: int, c: int, d: int, e: int, f: int,
+        g: int) -> int { return a + g }
+fn main() {
+    print(gsum)
+    show7(1, 2, 3, 4, 5, 6, 7)
+    print(f7(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0))
+    print(f8(1, "a", 1.5, true, 2, "b", P(3.5), E.A(4.5)))
+    print(f8(1, "a", 1.5, false, 2, "b", P(3.5), E.B))
+    print(f12(1, "a", 1.5, 2, "b", 2.5, P(3.5), E.A(4.5),
+              3, 4.5, "c", 4))
+    print(rec(5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0))
+    print(f7(side(0.0), side(0.0), side(0.0), side(0.0),
+             side(0.0), side(0.0), side(0.0)))
+    print(counter)
+    print(f7(f7(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+             2.0, 3.0, 4.0, 5.0, 6.0,
+             f7(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)))
+    print(snap(1, 2, 3, 4, 5, 6, shared, shared_e,
+               mutate(7)))
+    print(shared.x)
+}
 EOF
-echo "PASS native subset rejections"
+run_probe stackparams
+echo "PASS native stack parameters against C reference"
+# A wrong kind past the sixth argument and a builtin called
+# with more than six arguments reject with the checker's own
+# diagnostic, exactly as the seed reports them.
+cat >stackbad-type7.ache <<'EOF'
+fn f(a: int, b: int, c: int, d: int, e: int, g: int,
+     h: int) -> int { return a + h }
+fn main() { print(f(1, 2, 3, 4, 5, 6, "seven")) }
+EOF
+seed_reject stackbad-type7.ache
+cat >stackbad-type8.ache <<'EOF'
+struct P { x: int }
+fn f(a: int, b: int, c: int, d: int, e: int, g: int,
+     h: P, i: int) -> int { return a + h.x + i }
+fn main() { print(f(1, 2, 3, 4, 5, 6, P(7), "eight")) }
+EOF
+seed_reject stackbad-type8.ache
+printf 'fn main() { print(len("a", "b", "c", "d", "e", "f", "g")) }\n' \
+    >stackbad-builtin.ache
+seed_reject stackbad-builtin.ache
+echo "PASS native stack parameter rejections"
 # Global initializers may call user functions: the checker
 # proves the callee cannot touch an uninitialized global, so
 # lowering just runs the call in the init routine, in source
@@ -7568,7 +7656,7 @@ echo "PASS native global initializers stay roots"
 # ill-typed, or undeclared code past the compiler by never
 # calling it. The checker runs before lowering, so most faults
 # carry its message; the subset limits only the lowerer knows
-# (more than six parameters, Option and [bool]/[float] types)
+# (Option and [bool]/[float] types)
 # still reject from collect, dead or not. Declaration-level
 # faults reject whether the function is dead or not, a global
 # initializer may not read a global whose initializer has not
@@ -7603,7 +7691,6 @@ deadfn-rej-dup-main|error 1:27: duplicate function 'main'|fn main() { print(1) }
 deadfn-rej-main-params|error 1:4: main takes no arguments 'main'|fn main(x: int) { print(x) }
 deadfn-rej-main-type|error 1:4: main must return int or nothing, not 'main'|fn main() -> string { return "x" }
 # Subset limits in a dead body (lowerer, after the checker).
-deadfn-rej-many-params|native subset: more than six parameters|fn dead(a: int, b: int, c: int, d: int, e: int, f: int, g: int) -> int { return a } fn main() { print(1) }
 deadfn-rej-option|native subset: type Option|fn dead() -> Option[int] { return Some(1) } fn main() { print(1) }
 deadfn-rej-bool-array|native subset: type [bool]|fn dead(xs: [bool]) -> int { return len(xs) } fn main() { print(1) }
 deadfn-rej-float-array|native subset: type [float]|fn dead(xs: [float]) -> int { return len(xs) } fn main() { print(1) }
