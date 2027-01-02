@@ -9547,6 +9547,7 @@ if ((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_alt)), "c
 if ((((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_pf)), "field") != 0) || (strcmp(((const char*)(uintptr_t)({ AcheArray* _a0 = ache_v_nkind; int64_t _a1 = ache_arr_get(ache_v_nchild, ache_v_pf); ache_arr_get(_a0, _a1); })), "ident") != 0)) || (!ache_u_is_enum(((const char*)(uintptr_t)({ AcheArray* _a0 = ache_v_ntext; int64_t _a1 = ache_arr_get(ache_v_nchild, ache_v_pf); ache_arr_get(_a0, _a1); })))))) {
 (void)(ache_u_check_die("enum match pattern must be a variant:", "match"));
 }
+(void)(({ int64_t _v = ache_v_pf; ache_v_check_node = _v; _v; }));
 int64_t ache_v_base = ache_arr_get(ache_v_nchild, ache_v_pf); (void)ache_v_base;
 if (((strcmp(ache_v_en, "") != 0) && ({ const char* _a0 = ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_base)); const char* _a1 = ache_v_en; (strcmp(_a0, _a1) != 0); }))) {
 (void)(ache_u_check_die("pattern is a variant of a different enum:", ((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_pf))));

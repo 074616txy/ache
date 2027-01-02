@@ -7150,6 +7150,7 @@ fn check_expr_inner(idx: int) {
                        !is_enum(ntext[nchild[pf]]) {
                         check_die("enum match pattern must be a variant:", "match")
                     }
+                    check_node = pf
                     let base = nchild[pf]
                     if en != "" && ntext[base] != en {
                         check_die("pattern is a variant of a different enum:",

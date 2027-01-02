@@ -5382,6 +5382,7 @@ static void check_expr(int idx) {
                                      nodes[nodes[pf].child].n))
                             check_die("enum match pattern must be a variant:",
                                       "match", 5);
+                        check_node = pf;
                         int base = nodes[pf].child;
                         if (en && (nodes[base].n != enn ||
                                    strncmp(nodes[base].s, en, enn)))
