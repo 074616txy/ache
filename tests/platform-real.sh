@@ -23,12 +23,25 @@
 # a host mismatch a failure, so CI on a real machine
 # cannot silently skip the check it was asked to run.
 #
-# The unified compiler is taken from $ACHE_BIN when set;
-# otherwise it is assembled and built here from the seed,
-# which needs python3 and a C compiler on the host. On a
+# The unified compiler is taken from $ACHE_BUILD_BIN
+# when set (ACHE_BIN elsewhere in this repo means the
+# seed/checker binary, which has no --target); otherwise
+# it is assembled and built here from the seed, which
+# needs python3 and a C compiler on the host. On a
 # target machine without those, build the compiler
-# elsewhere, copy it over, and set ACHE_BIN.
+# elsewhere, copy it over, and set ACHE_BUILD_BIN.
+# Run it as ./tests/platform-real.sh or with bash; it is
+# not sh-portable (pipefail, PIPESTATUS).
 set -eo pipefail
+
+# Pin a relative TMPDIR against the caller's cwd before
+# changing directory, and refuse a Windows-style value
+# inherited into MSYS/Git Bash, which mktemp cannot use.
+case "${TMPDIR:-}" in
+    ''|/*) ;;
+    *\\*|?:*) echo "FAIL TMPDIR is not a POSIX path: $TMPDIR"; exit 1 ;;
+    *) TMPDIR="$PWD/$TMPDIR" ;;
+esac
 
 cd "$(dirname "$0")/.." || exit 1
 
@@ -45,17 +58,36 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# A hang is a failure, not a slow pass. timeout is GNU
-# coreutils; where it is absent (stock macOS, MSYS2
-# without coreutils) the checks run unwrapped.
+# A hang is a failure, not a slow pass. Only a verified
+# GNU/BusyBox timeout is trusted: stock macOS has none
+# (Homebrew installs gtimeout), and on Windows the
+# System32 timeout.exe waits instead of running its
+# arguments, so existence alone proves nothing. Where
+# no trusted timeout exists the checks run unwrapped
+# and say so.
 TO=""
-command -v timeout > /dev/null 2>&1 && TO="timeout 30"
+for cand in timeout gtimeout; do
+    if command -v "$cand" > /dev/null 2>&1 && \
+       "$cand" --version 2>&1 | grep -qi 'GNU coreutils\|BusyBox'; then
+        TO="$cand 30"
+        break
+    fi
+done
+[ -n "$TO" ] || echo "note: no trusted timeout found; checks run unwrapped"
 
 host_os=$(uname -s 2>/dev/null || echo unknown)
 host_arch=$(uname -m 2>/dev/null || echo unknown)
 host_target=""
 case "$host_os/$host_arch" in
     Darwin/arm64) host_target="macos-arm64" ;;
+    Darwin/x86_64)
+        # A Rosetta shell on Apple Silicon still execs
+        # arm64 binaries natively.
+        if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = "1" ]; then
+            host_target="macos-arm64"
+            echo "note: Rosetta shell on Apple Silicon hardware"
+        fi
+        ;;
     Linux/aarch64|Linux/arm64) host_target="linux-arm64" ;;
     MINGW*/x86_64|MSYS*/x86_64|CYGWIN*/x86_64)
         host_target="windows-x86_64" ;;
@@ -92,14 +124,14 @@ if [ -z "$will_run" ]; then
     exit 0
 fi
 
-ACHE=${ACHE_BIN:-}
+ACHE=${ACHE_BUILD_BIN:-}
 if [ -z "$ACHE" ]; then
     command -v python3 > /dev/null 2>&1 || {
-        echo "FAIL python3 needed to assemble the compiler (or set ACHE_BIN)"
+        echo "FAIL python3 needed to assemble the compiler (or set ACHE_BUILD_BIN)"
         exit 1
     }
     command -v cc > /dev/null 2>&1 || {
-        echo "FAIL cc needed to build the compiler (or set ACHE_BIN)"
+        echo "FAIL cc needed to build the compiler (or set ACHE_BUILD_BIN)"
         exit 1
     }
     cc -O2 -o "$T/seed" seed/ache.c seed/native_build.c
@@ -109,7 +141,9 @@ if [ -z "$ACHE" ]; then
     cc -O1 -o "$T/ache" "$T/ache-build.c"
     ACHE="$T/ache"
 fi
-[ -x "$ACHE" ] || { echo "FAIL ACHE_BIN $ACHE is not executable"; exit 1; }
+[ -x "$ACHE" ] || { echo "FAIL ACHE_BUILD_BIN $ACHE is not executable"; exit 1; }
+"$ACHE" build --help 2>/dev/null | grep -q '^usage: ache build --target <target>' || {
+    echo "FAIL $ACHE is not a unified ache build --target binary"; exit 1; }
 
 # Probe 1: recursion, arrays, maps, stdout and a nonzero
 # exit code, inside the smallest target subset
@@ -154,7 +188,19 @@ fn main() -> int {
 }
 EOF
 
-# Probe 4: many lines for the closed-pipe check.
+# Probe 4: a runtime trap keeps prior stdout, reports
+# on stderr and exits 1 -- distinct from a crash.
+cat > "$T/probe-trap.ache" <<'EOF'
+fn main() -> int {
+    print("before")
+    let mut xs = [1, 2, 3]
+    print(xs[5])
+    print("after")
+    return 0
+}
+EOF
+
+# Probe 5: many lines for the closed-pipe check.
 cat > "$T/probe-pipe.ache" <<'EOF'
 fn main() -> int {
     let mut i = 0
@@ -170,7 +216,7 @@ check_run() {
     # $1 label, $2 binary, $3 want rc, $4 want stdout file,
     # $5 want stderr file
     rc=0
-    $TO "$2" > "$T/got.out" 2> "$T/got.err" || rc=$?
+    $TO "$2" < /dev/null > "$T/got.out" 2> "$T/got.err" || rc=$?
     [ "$rc" -eq "$3" ] || {
         echo "FAIL $1 rc=$rc want $3"; exit 1; }
     cmp "$4" "$T/got.out" || {
@@ -184,6 +230,8 @@ printf '610\nhi 4\n' > "$T/want.out"
 printf 'héllo\n' > "$T/want-io.out"
 printf 'to stderr\n' > "$T/want-io.err"
 printf '5000\n' > "$T/want-deep.out"
+printf 'before\n' > "$T/want-trap.out"
+printf 'index out of bounds: 5 (len 3)\n' > "$T/want-trap.err"
 
 for t in $will_run; do
     ext=""
@@ -207,6 +255,12 @@ for t in $will_run; do
         "$T/want-deep.out" "$T/want.err"
     echo "PASS $t execution (deep recursion)"
 
+    $TO "$ACHE" build --target "$t" "$T/probe-trap.ache" \
+        -o "$T/probe-trap$ext"
+    check_run "$t probe-trap" "$T/probe-trap$ext" 1 \
+        "$T/want-trap.out" "$T/want-trap.err"
+    echo "PASS $t execution (trap keeps stdout, exits 1)"
+
     # Closed pipe: the reader takes one line and leaves.
     # The producer must not hang, and must end as a clean
     # finish, a write-failure exit (2), or SIGPIPE death
@@ -215,11 +269,15 @@ for t in $will_run; do
     # not pinned to one value.
     $TO "$ACHE" build --target "$t" "$T/probe-pipe.ache" \
         -o "$T/probe-pipe$ext"
+    # PIPESTATUS must be read from the pipeline itself,
+    # not from inside a command substitution, where it
+    # describes the assignment and is always 0.
     set +o pipefail
-    first=$($TO "$T/probe-pipe$ext" 2> "$T/pipe.err" \
-        | head -n 1)
+    $TO "$T/probe-pipe$ext" < /dev/null 2> "$T/pipe.err" \
+        | head -n 1 > "$T/first.txt"
     pipe_rc=${PIPESTATUS[0]}
     set -o pipefail
+    first=$(cat "$T/first.txt")
     [ "$first" = "0" ] || {
         echo "FAIL $t closed pipe first line [$first]"; exit 1; }
     case "$pipe_rc" in
@@ -239,41 +297,53 @@ for t in $will_run; do
                 echo "FAIL macos-arm64 codesign verify"; exit 1; }
             echo "PASS macos-arm64 ad-hoc signature verifies"
         else
-            echo "SKIP macos-arm64 codesign verify (no codesign)"
+            echo "FAIL macos-arm64 codesign verify (codesign missing on Darwin)"
+            exit 1
         fi
     fi
 
     if [ "$t" = "windows-x86_64" ]; then
-        # A frame larger than one page: the Windows x64
-        # ABI requires stack probing for fixed frames
-        # over a page, and only a real loader/kernel
-        # proves the probe and unwind data are accepted.
+        # A frame larger than one page whose first touch
+        # is at the frame bottom: the lets sit in a
+        # never-taken branch, so they are counted into
+        # the frame but never stored, and the marker
+        # store lands below the guard page. Sequential
+        # lets would touch each page in order and mask a
+        # missing stack probe. The Windows x64 ABI
+        # requires probing for fixed frames over a page;
+        # until that lands this is a strict XFAIL: a
+        # crash is reported, an unexpected pass fails so
+        # the gate gets promoted instead of going stale.
         {
-            echo 'fn wide() -> int {'
+            echo 'fn wide(n: int) -> int {'
+            echo '    if n == 999999 {'
             i=0
-            while [ "$i" -lt 300 ]; do
-                echo "    let v$i = $i"
+            while [ "$i" -lt 2048 ]; do
+                echo "        let a$i = 0"
                 i=$((i + 1))
             done
-            printf '    return v0'
-            i=1
-            while [ "$i" -lt 300 ]; do
-                printf ' + v%s' "$i"
-                i=$((i + 1))
-            done
-            echo ''
+            echo '    }'
+            echo '    let marker = 12345'
+            echo '    print(marker)'
+            echo '    return 7'
             echo '}'
             echo 'fn main() -> int {'
-            echo '    print(wide())'
-            echo '    return 0'
+            echo '    print("before")'
+            echo '    print(wide(0))'
+            echo '    return 7'
             echo '}'
         } > "$T/probe-wide.ache"
-        printf '44850\n' > "$T/want-wide.out"
         $TO "$ACHE" build --target "$t" \
             "$T/probe-wide.ache" -o "$T/probe-wide$ext"
-        check_run "$t probe-wide" "$T/probe-wide$ext" 0 \
-            "$T/want-wide.out" "$T/want.err"
-        echo "PASS $t execution (large stack frame)"
+        rc=0
+        $TO "$T/probe-wide$ext" < /dev/null \
+            > "$T/wide.out" 2> "$T/wide.err" || rc=$?
+        if [ "$rc" -eq 7 ] && \
+           printf 'before\n12345\n7\n' | cmp -s - "$T/wide.out"; then
+            echo "FAIL $t large stack frame XPASS (promote XFAIL to PASS)"
+            exit 1
+        fi
+        echo "XFAIL $t large stack frame (rc=$rc, stack probing not yet landed)"
     fi
 done
 
