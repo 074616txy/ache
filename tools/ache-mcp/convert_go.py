@@ -2456,8 +2456,11 @@ class Converter:
             return None
         return Fraction(v), (neg_zero and v == 0)
 
-    def _typed_exact(self, exact, ty):
-        """exact converted to typed const ty, or invalid."""
+    def _typed_exact(self, exact, ty, truncate=False):
+        """exact converted to typed const ty, or invalid.
+        Assignment/operand conversion rejects a fractional
+        constant; an explicit conversion truncates toward
+        zero, as Go does (int(-0.5) == 0)."""
         frac, kind, typed, neg_zero = exact
         if ty == "float":
             got = self._round_float(frac, neg_zero)
@@ -2469,9 +2472,11 @@ class Converter:
         if ty in INTLIKE:
             lo, hi = self._INT_RANGES[ty]
             if frac.denominator != 1:
-                return self._exact_invalid(
-                    "type-mismatch",
-                    "constant is truncated to integer")
+                if not truncate:
+                    return self._exact_invalid(
+                        "type-mismatch",
+                        "constant is truncated to integer")
+                frac = Fraction(int(frac))
             if not lo <= frac <= hi:
                 return self._exact_invalid(
                     "const-overflow",
@@ -2615,7 +2620,7 @@ class Converter:
                 return x
             want = {"int64": "int", "float64": "float"}.get(
                 name, name)
-            return self._typed_exact(x, want)
+            return self._typed_exact(x, want, truncate=True)
         if k == "binary":
             return self._binary_exact(e, env)
         return None
@@ -4879,12 +4884,14 @@ class Converter:
             self.diag(e["line"], exact[1], exact[2])
         if name in ("int", "int64", "byte", "rune",
                     "float64") and self._exact_ok(exact):
-            # Constant conversion must fit exactly, as in Go:
-            # byte(300) and int(3.5) are compile errors, and
-            # float64(1<<70) rounds the exact value.
+            # Constant conversion must fit after truncation,
+            # as in Go: byte(300) is a compile error,
+            # int(-0.5) truncates to 0, and float64(1<<70)
+            # rounds the exact value.
             want = {"int64": "int",
                     "float64": "float"}.get(name, name)
-            typed = self._typed_exact(exact, want)
+            typed = self._typed_exact(exact, want,
+                                      truncate=True)
             if not self._exact_ok(typed):
                 self.diag(e["line"], typed[1], typed[2])
             return self._materialize_exact(typed)
@@ -4912,13 +4919,16 @@ class Converter:
                       % ty)
         if name == "string":
             if self._exact_ok(exact):
-                if exact[2] == "float" or \
-                        exact[0].denominator != 1:
+                if exact[2] == "float":
                     self.diag(e["line"], "type-mismatch",
-                              "constant is truncated to "
-                              "integer")
-                code = self._check_const_int(
-                    arg, code, ty, env, e["line"])
+                              "cannot convert float64 constant "
+                              "to string")
+                if -9223372036854775808 <= exact[0] \
+                        <= 9223372036854775807:
+                    code = self._int_code(int(exact[0]))
+                else:
+                    code = self._check_const_int(
+                        arg, code, ty, env, e["line"])
                 self.helpers.add("go_rune_str")
                 return "go_rune_str(%s)" % code, "string"
             if ty in INTLIKE:
