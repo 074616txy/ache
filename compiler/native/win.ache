@@ -6805,7 +6805,7 @@ fn collect_types_win(prog: int) {
             while fi < struct_nfield[cur] {
                 let fk = field_kinds[
                     struct_field_at[cur] + fi]
-                if fk >= 100 && fk < 200 {
+                if fk >= 100 && fk < 100000 {
                     if fk - 100 == sid {
                         fail_win("cyclic struct " +
                             struct_names[sid])
