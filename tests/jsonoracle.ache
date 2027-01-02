@@ -1,0 +1,276 @@
+// Oracle for the std/json.ache differential, written in
+// Ache: run the json driver (std/json.ache plus the small
+// stdin main in tests/run.sh) once per case and compare
+// exit code, stdout and stderr exactly. This replaces the
+// python3 heredoc that used to diff the driver against the
+// json module live.
+//
+// The expectations below are pinned vectors frozen at
+// port time from that Python oracle: valid inputs pin the
+// exact stringify bytes Python's json.dumps produced for
+// the parsed value (compact, non-ASCII raw), which is
+// stricter than the heredoc's semantic comparison and
+// also pins float spelling; the documented divergences
+// (inputs Python accepts and Ache rejects, integers past
+// int64 falling back to float) and the invalid-input byte
+// offsets stay pinned as the heredoc had them. The oracle
+// never calls std/json itself, so it cannot agree with
+// the library by construction; a behavior change in the
+// library fails here until the pin is updated on purpose.
+//
+// Usage: jsonoracle DRIVER SCRATCH-DIR
+// Prints "json differential: N cases, M failures" and
+// exits 1 when M is nonzero. Usage errors exit 2.
+// proc_run postdates the stage0 seed, so run.sh builds
+// this with the unified compiler, like tests/run.ache.
+
+let mut driver = ""
+let mut scratch = ""
+let mut total = 0
+let mut fails = 0
+let mut last_rc = 0
+let mut last_err = ""
+
+fn vis(s: string) -> string {
+    let mut out = replace(s, "\n", "\\n")
+    out = replace(out, "\r", "\\r")
+    out = replace(out, "\t", "\\t")
+    if len(out) > 160 {
+        out = slice(out, 0, 160) + "...(" + str(len(s)) +
+            " bytes)"
+    }
+    return out
+}
+
+fn run_driver(input: string) -> string {
+    let in_path = scratch + "/jsonoracle.in"
+    remove_file(in_path)
+    if !write_file(in_path, input) {
+        print("FAIL json cannot write " + in_path)
+        exit(1)
+    }
+    last_rc = proc_run([driver], in_path,
+        scratch + "/jsonoracle.out",
+        scratch + "/jsonoracle.err", "", [], 30000, 0)
+    last_err = read_file(scratch + "/jsonoracle.err")
+    return read_file(scratch + "/jsonoracle.out")
+}
+
+fn fail(kind: string, input: string, want: string,
+    got: string) {
+    fails += 1
+    print("FAIL json " + kind + " [" + vis(input) +
+        "] rc=" + str(last_rc) + " want [" + vis(want) +
+        "] got [" + vis(got) + "] err [" + vis(last_err) +
+        "]")
+}
+
+// Valid input: the driver prints stringify(parse(input))
+// plus print's newline, and feeding that output back in
+// must reproduce it exactly (idempotence), as the old
+// heredoc checked. want is the pinned Python value,
+// without the trailing newline.
+fn valid(input: string, want: string) {
+    total += 1
+    let got = run_driver(input)
+    if last_rc != 0 || len(last_err) != 0 ||
+        got != want + "\n" {
+        fail("valid", input, want + "\n", got)
+        return
+    }
+    let again = run_driver(want)
+    if last_rc != 0 || len(last_err) != 0 ||
+        again != want + "\n" {
+        fail("not idempotent", want, want + "\n", again)
+    }
+}
+
+// Rejected input: only the "ERR <offset> " prefix is
+// pinned, exactly as the heredoc pinned it; the message
+// text after it is the library's own wording.
+fn reject(input: string, offset: int) {
+    total += 1
+    let got = run_driver(input)
+    let want = "ERR " + str(offset) + " "
+    if last_rc != 0 || len(last_err) != 0 ||
+        !starts_with(got, want) {
+        fail("reject", input, want, got)
+    }
+}
+
+// Generated corpus shapes, built the same way the
+// heredoc built them in Python.
+fn range_array(n: int) -> string {
+    let mut out = "["
+    let mut i = 0
+    while i < n {
+        if i > 0 {
+            out += ","
+        }
+        out += str(i)
+        i += 1
+    }
+    return out + "]"
+}
+
+fn key_object(n: int) -> string {
+    let mut out = "{"
+    let mut i = 0
+    while i < n {
+        if i > 0 {
+            out += ","
+        }
+        out += "\"k" + str(i) + "\":" + str(i)
+        i += 1
+    }
+    return out + "}"
+}
+
+fn main() {
+    if arg_count() != 3 {
+        eprint("usage: jsonoracle DRIVER SCRATCH-DIR")
+        exit(2)
+    }
+    driver = arg(1)
+    scratch = arg(2)
+    // Valid inputs: want is Python
+    // json.dumps(json.loads(input),
+    // ensure_ascii=False, compact separators),
+    // frozen at port time. That pins the exact
+    // stringify bytes (float spelling included),
+    // where the heredoc compared parsed values.
+    valid("null", "null")
+    valid("true", "true")
+    valid("false", "false")
+    valid("0", "0")
+    valid("-0", "0")
+    valid("1", "1")
+    valid("-1", "-1")
+    valid("123456789", "123456789")
+    valid("9223372036854775807", "9223372036854775807")
+    valid("-9223372036854775808", "-9223372036854775808")
+    valid("0.0", "0.0")
+    valid("-0.0", "-0.0")
+    valid("1.5", "1.5")
+    valid("-2.25", "-2.25")
+    valid("0.1", "0.1")
+    valid("3.141592653589793", "3.141592653589793")
+    valid("1e2", "100.0")
+    valid("1E2", "100.0")
+    valid("1e+2", "100.0")
+    valid("1e-2", "0.01")
+    valid("1.5e300", "1.5e+300")
+    valid("5e-324", "5e-324")
+    valid("2.2250738585072014e-308", "2.2250738585072014e-308")
+    valid("1.7976931348623157e308", "1.7976931348623157e+308")
+    valid("123456789.123456789", "123456789.12345679")
+    valid("1e15", "1000000000000000.0")
+    valid("1e16", "1e+16")
+    valid("1e20", "1e+20")
+    valid("1e21", "1e+21")
+    valid("1e-4", "0.0001")
+    valid("1e-5", "1e-05")
+    valid("1e-7", "1e-07")
+    valid("0.30000000000000004", "0.30000000000000004")
+    valid("\"\"", "\"\"")
+    valid("\"hello\"", "\"hello\"")
+    valid("\"a\\nb\\tc\\rd\\be\\ff\"", "\"a\\nb\\tc\\rd\\be\\ff\"")
+    valid("\"\\\"\\\\\\/\"", "\"\\\"\\\\/\"")
+    valid("\"\\u0041\\u00e9\\u4e2d\\u6587\"", "\"Aé中文\"")
+    valid("\"\\ud83d\\ude00\"", "\"😀\"")
+    valid("\"é中文😀\"", "\"é中文😀\"")
+    valid("\"\\u001f\\u007f\"", "\"\\u001f" + chr(127) + "\"")
+    valid("[]", "[]")
+    valid("{}", "{}")
+    valid("[1,2,3]", "[1,2,3]")
+    valid("{\"a\":1,\"b\":[true,null]}", "{\"a\":1,\"b\":[true,null]}")
+    valid("[[[[[[[[[[1]]]]]]]]]]", "[[[[[[[[[[1]]]]]]]]]]")
+    valid("{\"nested\":{\"deep\":{\"list\":[1,[2,[3,[4]]]]}}}",
+        "{\"nested\":{\"deep\":{\"list\":[1,[2,[3,[4]]]]}}}")
+    valid("  [ 1 ,\t2\r\n]  ", "[1,2]")
+    valid("\n\t {\"k\" : \"v\"} \r\n", "{\"k\":\"v\"}")
+    valid("{\"dup\":1,\"dup\":2}", "{\"dup\":2}")
+    valid("{\"a\":1,\"b\":2,\"a\":3}", "{\"a\":3,\"b\":2}")
+    valid("[\"\",0,false,null,[],{}]", "[\"\",0,false,null,[],{}]")
+    valid("{\"\":\"empty key\",\" \":\"space key\"}",
+        "{\"\":\"empty key\",\" \":\"space key\"}")
+    valid(range_array(200), range_array(200))
+    valid(key_object(100), key_object(100))
+    valid(repeat("[", 100) + "1" + repeat("]", 100),
+        repeat("[", 100) + "1" + repeat("]", 100))
+    valid("\"" + repeat("x", 5000) + "\"", "\"" + repeat("x", 5000) + "\"")
+    valid("\"\\ud83d\\ude00\\ud83c\\udf89\"", "\"😀🎉\"")
+    // Valid for Python, rejected by Ache by
+    // documented design (NaN/Infinity, lone
+    // surrogates, NUL escape, float overflow,
+    // nesting past 512): pinned byte offset.
+    reject("NaN", 0)
+    reject("Infinity", 0)
+    reject("-Infinity", 1)
+    reject("\"\\ud800\"", 1)
+    reject("\"\\udc00\"", 1)
+    reject("\"\\u0000\"", 1)
+    reject("\"\\ud83dX\"", 1)
+    reject("\"\\ud83d\\u0041\"", 1)
+    reject("1e400", 0)
+    reject("-1e400", 0)
+    reject(repeat("[", 600) + "1" + repeat("]", 600), 512)
+    // Integer beyond int64: parses as float
+    // (documented lossy); want is Python's
+    // json.dumps(float(input)).
+    valid("9223372036854775808", "9.223372036854776e+18")
+    valid("-9223372036854775809", "-9.223372036854776e+18")
+    valid("123456789012345678901234567890", "1.2345678901234568e+29")
+    // Invalid inputs, which Python json.loads
+    // also rejects: pinned byte offset.
+    reject("", 0)
+    reject("   ", 3)
+    reject("{} x", 3)
+    reject("[1,]", 3)
+    reject("{\"a\":1,}", 7)
+    reject("{'a':1}", 1)
+    reject("{\"a\" 1}", 5)
+    reject("[1 2]", 3)
+    reject("[1,2", 4)
+    reject("{\"a\":}", 5)
+    reject("\"abc", 4)
+    reject("\"\\x\"", 2)
+    reject("\"\\u12G4\"", 5)
+    reject("\"a" + chr(1) + "b\"", 2)
+    reject("01", 1)
+    reject("+1", 0)
+    reject("1.", 2)
+    reject("[1e+]", 4)
+    reject("-", 1)
+    reject("tru", 3)
+    reject("nulL", 3)
+    reject("truex", 4)
+    reject(".5", 0)
+    reject("[1,,2]", 3)
+    reject("{\"a\":1 \"b\":2}", 7)
+    reject("{\"a\"}", 4)
+    reject("[}", 1)
+    reject("{]", 1)
+    reject("nul", 3)
+    reject("fals", 4)
+    reject("1e", 2)
+    reject("1e+", 3)
+    reject("--1", 1)
+    reject("\"\\u12\"", 6)
+    reject("[\"é\",]", 6)
+    reject(chr(239) + chr(187) + chr(191) + "{}", 0)
+    reject("-01", 2)
+    reject("0x10", 1)
+    reject("1_000", 1)
+    reject("\"a\tb\"", 2)
+    reject("\"a\nb\"", 2)
+    reject(chr(11) + "[]", 0)
+    reject(chr(12) + "[]", 0)
+    reject("[,1]", 1)
+    reject("{a:1}", 1)
+    print("json differential: " + str(total) +
+        " cases, " + str(fails) + " failures")
+    if fails != 0 {
+        exit(1)
+    }
+}
