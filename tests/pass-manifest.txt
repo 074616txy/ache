@@ -59,6 +59,7 @@ conditional	tests/run.sh	PASS freebsd execution	SKIP freebsd execution
 pass	tests/run.sh	PASS freebsd-x86_64 target driver
 pass	tests/run.sh	PASS android-arm64 target driver
 pass	tests/run.sh	PASS unified build dispatch
+pass	tests/run.sh	PASS accumulator recursion
 pass	tests/run.sh	PASS path escaping in diagnostics
 pass	tests/run.sh	PASS echo escaping in diagnostics and traps
 pass	tests/run.sh	PASS standard stream aliases keep program order
