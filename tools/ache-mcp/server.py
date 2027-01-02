@@ -270,7 +270,7 @@ def build(code, d, src):
     r = run_limited([seed_binary(), "emit-c", src], timeout=60)
     if r["rc"] != 0 or r.get("output_truncated"):
         return None, {"ok": False, "stage": "emit-c",
-                      "backend": "native",
+                      "backend": "c-fallback",
                       "native_error": native_err, **r}
     with open(cfile, "w") as f:
         f.write(r["stdout"])

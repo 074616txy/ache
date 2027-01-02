@@ -176,6 +176,8 @@ class Converter:
             b = self.const_eval_int(node.right)
             if a is None or b is None:
                 return None
+            if a.bit_length() > 127 or b.bit_length() > 127:
+                return None
             try:
                 if isinstance(node.op, ast.Add):
                     return a + b
@@ -187,9 +189,9 @@ class Converter:
                     return a // b
                 if isinstance(node.op, ast.Mod) and b:
                     return a % b
-                if isinstance(node.op, ast.Pow) and 0 <= b <= 4096:
+                if isinstance(node.op, ast.Pow) and 0 <= b <= 128:
                     return a ** b
-                if isinstance(node.op, ast.LShift) and 0 <= b <= 4096:
+                if isinstance(node.op, ast.LShift) and 0 <= b <= 128:
                     return a << b
                 if isinstance(node.op, ast.RShift) and b >= 0:
                     return a >> b
@@ -662,7 +664,10 @@ class Converter:
                 if isinstance(op, ast.LShift):
                     return "%s(%s, %s)" % (
                         self.helper("lshift"), ln, rn)
-                sym = {ast.RShift: ">>", ast.BitAnd: "&",
+                if isinstance(op, ast.RShift):
+                    return "%s(%s, %s)" % (
+                        self.helper("rshift"), ln, rn)
+                sym = {ast.BitAnd: "&",
                        ast.BitOr: "|", ast.BitXor: "^"}[type(op)]
                 return "(%s %s %s)" % (ln, sym, rn)
             self.diag(node, "type-mismatch",
@@ -676,6 +681,9 @@ class Converter:
         t = self.type_hint(node.operand, env)
         if isinstance(node.op, ast.Not):
             return "(!%s)" % self.truthy(node.operand, env)
+        if isinstance(node.op, ast.USub) and \
+                self.const_int(node) == -2**63:
+            return "(0 - 9223372036854775807 - 1)"
         v = self.expr(node.operand, env)
         if isinstance(node.op, ast.USub):
             if t == "float":
@@ -2272,14 +2280,14 @@ class Converter:
             "    if (a == 0) || (b == 0) {",
             "        return 0",
             "    }",
-            "    let r = a * b",
-            "    if r / a != b {",
-            "        __py_trap(\"integer overflow\")",
-            "    }",
             "    if (a == (0 - 9223372036854775807 - 1)) && (b == (0 - 1)) {",
             "        __py_trap(\"integer overflow\")",
             "    }",
             "    if (b == (0 - 9223372036854775807 - 1)) && (a == (0 - 1)) {",
+            "        __py_trap(\"integer overflow\")",
+            "    }",
+            "    let r = a * b",
+            "    if r / a != b {",
             "        __py_trap(\"integer overflow\")",
             "    }",
             "    return r",
@@ -2323,6 +2331,21 @@ class Converter:
             "        __py_trap(\"integer overflow\")",
             "    }",
             "    return r",
+            "}",
+            "",
+        ],
+        "rshift": [
+            "fn __py_rshift(a: int, b: int) -> int {",
+            "    if b < 0 {",
+            "        __py_trap(\"negative shift count\")",
+            "    }",
+            "    if b >= 63 {",
+            "        if a < 0 {",
+            "            return 0 - 1",
+            "        }",
+            "        return 0",
+            "    }",
+            "    return a >> b",
             "}",
             "",
         ],
@@ -3227,7 +3250,7 @@ class Converter:
         "pow_int": ["trap", "mul"],
         "add": ["trap"], "sub": ["trap"], "mul": ["trap"],
         "neg": ["trap"], "abs_int": ["trap"],
-        "lshift": ["trap"], "floordiv": ["trap"],
+        "lshift": ["trap"], "rshift": ["trap"], "floordiv": ["trap"],
         "add": ["trap"],
         "div": ["trap"],
         "ord": ["trap", "char_len"],
