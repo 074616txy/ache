@@ -8666,6 +8666,33 @@ static void validate_match_arms(int idx) {
                 corrupt_ctx("duplicate match arm");
             continue;
         }
+        /* A constructor pattern is None or Some/Ok/Err(binder). */
+        if (nodes[pat].kind == N_IDENT &&
+            is_ctor_name(nodes[pat].s, nodes[pat].n, "None")) {
+            if (idset_add(&seen_variants, nodes[pat].s, nodes[pat].s))
+                corrupt_ctx("duplicate match arm");
+            continue;
+        }
+        if (nodes[pat].kind == N_CALL &&
+            nodes[nodes[pat].child].kind == N_IDENT &&
+            (is_ctor_name(nodes[nodes[pat].child].s,
+                          nodes[nodes[pat].child].n, "Some") ||
+             is_ctor_name(nodes[nodes[pat].child].s,
+                          nodes[nodes[pat].child].n, "Ok") ||
+             is_ctor_name(nodes[nodes[pat].child].s,
+                          nodes[nodes[pat].child].n, "Err"))) {
+            int bind = nodes[nodes[pat].child].next;
+            if (bind < 0 || nodes[bind].next >= 0 ||
+                nodes[bind].kind != N_IDENT)
+                corrupt_ctx("bad match pattern");
+            if (!(nodes[bind].n == 1 && nodes[bind].s[0] == '_') &&
+                is_builtin_name(nodes[bind].s, nodes[bind].n))
+                corrupt_ctx("reserved builtin name");
+            if (idset_add(&seen_variants, nodes[nodes[pat].child].s,
+                          nodes[nodes[pat].child].s))
+                corrupt_ctx("duplicate match arm");
+            continue;
+        }
         /* A variant pattern is E.A or E.A(binder), one binder. */
         int pf = nodes[pat].kind == N_CALL ? nodes[pat].child : pat;
         if (nodes[pf].kind != N_FIELD ||
