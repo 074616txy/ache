@@ -1572,6 +1572,30 @@ fn rw_walk(node: int) {
 
 fn expand_module(prog: int, path: string, prefix: string,
                  is_entry: bool) -> int {
+    // Fast path: an entry program with no imports needs no
+    // renaming, only pub flags stripped. Building the export
+    // sets below is quadratic string growth on huge programs.
+    if is_entry {
+        let mut scan = nchild[prog]
+        let mut any_use = false
+        while scan >= 0 {
+            if nkind[scan] == "use" && nchild[scan] >= 0 &&
+               nkind[nchild[scan]] == "string" {
+                any_use = true
+            }
+            scan = nnext[scan]
+        }
+        if !any_use {
+            let mut d = nchild[prog]
+            while d >= 0 {
+                if nflag[d] >= 2 {
+                    nflag[d] -= 2
+                }
+                d = nnext[d]
+            }
+            return prog
+        }
+    }
     // Own declarations and their canonical names.
     let mut own_names = [""]
     let mut exports = "\n"

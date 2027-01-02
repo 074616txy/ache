@@ -10589,6 +10589,17 @@ static void rw_walk(int node) {
 }
 static int expand_module(int prog, const char *path,
                          const char *prefix, int is_entry) {
+    if (is_entry) {
+        int any_use = 0;
+        for (int c = nodes[prog].child; c >= 0; c = nodes[c].next)
+            if (nodes[c].kind == N_USE && nodes[c].child >= 0 &&
+                nodes[nodes[c].child].kind == N_STRING) any_use = 1;
+        if (!any_use) {
+            for (int c = nodes[prog].child; c >= 0; c = nodes[c].next)
+                if (nodes[c].flag >= 2) nodes[c].flag -= 2;
+            return prog;
+        }
+    }
     char **own_names = 0; int nown = 0, own_cap = 0;
     char *exports = mod_dup("\n"), *privates = mod_dup("\n");
     for (int c = nodes[prog].child; c >= 0; c = nodes[c].next) {

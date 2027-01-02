@@ -2132,7 +2132,7 @@ cc -O2 -Wall -Wextra -Werror -o "$T/ache-modtest/main" "$T/ache-modtest/main.c"
 printf '45\n12\n7\nhi\n5\n1\n1\n' > "$T/ache-modtest/expected.txt"
 "$T/ache-modtest/main" | diff - "$T/ache-modtest/expected.txt"
 # resolution is relative to the importing file, not the cwd
-(cd / && "$OLDPWD/seed/ache" check tmp/ache-modtest/main.ache > /dev/null) || { echo "FAIL module resolution from foreign cwd"; exit 1; }
+(cd / && "$SEED" check "$T/ache-modtest/main.ache" > /dev/null) || { echo "FAIL module resolution from foreign cwd"; exit 1; }
 # default alias is the file stem
 printf 'use "math.ache"\nfn main() { print(math.base) }\n' > "$T/ache-modtest/default.ache"
 check_diff "$T/ache-modtest/default.ache"

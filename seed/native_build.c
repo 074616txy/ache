@@ -8644,6 +8644,26 @@ int64_t ache_v_nxt = ache_arr_get(ache_v_nnext, ache_v_c); (void)ache_v_nxt;
 }
 }
 int64_t ache_u_expand_module(__attribute__((unused)) int64_t ache_v_prog, __attribute__((unused)) const char* ache_v_path, __attribute__((unused)) const char* ache_v_prefix, __attribute__((unused)) bool ache_v_is_entry) {
+if (ache_v_is_entry) {
+int64_t ache_v_scan = ache_arr_get(ache_v_nchild, ache_v_prog); (void)ache_v_scan;
+bool ache_v_any_use = false; (void)ache_v_any_use;
+while ((ache_v_scan >= 0LL)) {
+if ((((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_scan)), "use") == 0) && (ache_arr_get(ache_v_nchild, ache_v_scan) >= 0LL)) && (strcmp(((const char*)(uintptr_t)({ AcheArray* _a0 = ache_v_nkind; int64_t _a1 = ache_arr_get(ache_v_nchild, ache_v_scan); ache_arr_get(_a0, _a1); })), "string") == 0))) {
+(void)((ache_v_any_use = true));
+}
+(void)((ache_v_scan = ache_arr_get(ache_v_nnext, ache_v_scan)));
+}
+if ((!ache_v_any_use)) {
+int64_t ache_v_d = ache_arr_get(ache_v_nchild, ache_v_prog); (void)ache_v_d;
+while ((ache_v_d >= 0LL)) {
+if ((ache_arr_get(ache_v_nflag, ache_v_d) >= 2LL)) {
+(void)(({ AcheArray* _a = ache_v_nflag; int64_t _i = ache_v_d; int64_t _o = ache_arr_get(_a, _i); int64_t _v = (int64_t)((uint64_t)(_o) - (uint64_t)(2LL)); ache_arr_set(_a, _i, _v); _v; }));
+}
+(void)((ache_v_d = ache_arr_get(ache_v_nnext, ache_v_d)));
+}
+return ache_v_prog;
+}
+}
 AcheArray* ache_v_own_names = ache_arr_of(1, (int64_t)(uintptr_t)("")); (void)ache_v_own_names;
 const char* ache_v_exports = "\n"; (void)ache_v_exports;
 const char* ache_v_privates = "\n"; (void)ache_v_privates;
