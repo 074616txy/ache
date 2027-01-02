@@ -1459,6 +1459,19 @@ for mode in c C j J p; do
     rc=0; $TO "$T/ache-ovf-harness" $mode > "$T/ache-ovf.out" 2> "$T/ache-ovf.err" || rc=$?
     [ $rc -eq 1 ] && [ ! -s "$T/ache-ovf.out" ] && grep -qx "$want" "$T/ache-ovf.err" || { echo "FAIL ovf mode $mode rc=$rc err=$(cat "$T/ache-ovf.err")"; exit 1; }
 done
+# strcat/concat measure through the length cache, not strlen:
+# the cache comment promises a s += x builder loop does not
+# rescan the growing prefix, and the fake-strlen harness above
+# still reaches the overflow guard because a cache miss is the
+# one place strlen runs.
+grep -qxF '  size_t la = (size_t)ache_str_len(a), lb = (size_t)ache_str_len(b);' "$T/ache-ovf.c" || { echo "FAIL strcat length cache"; exit 1; }
+grep -qxF '    lens[i] = (size_t)ache_str_len(parts[i]);' "$T/ache-ovf.c" || { echo "FAIL concat length cache"; exit 1; }
+printf 'fn main() {\n    let mut s = ""\n    let mut i = 0\n    while i < 20000 { s += "ab"; i += 1 }\n    print(len(s))\n    print(slice(s, 39996, 40000))\n    print("" + "x" + "")\n    print("a" + "b" + "c" + slice(s, 0, 2))\n}\n' > "$T/ache-strcat-build.ache"
+"$SEED" emit-c "$T/ache-strcat-build.ache" > "$T/ache-strcat-build.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-strcat-build" "$T/ache-strcat-build.c"
+out=$("$T/ache-strcat-build") || { echo "FAIL strcat builder (rc=$?)"; exit 1; }
+[ "$out" = "$(printf '40000\nabab\nx\nabcab')" ] || { echo "FAIL strcat builder: $out"; exit 1; }
+emit_diff "$T/ache-strcat-build.ache"
 # read_file loops instead of fseek/ftell: pipes and /proc work,
 # a directory is an error, not an empty string
 printf 'fn main() { print(read_file("/dev/stdin")) }\n' > "$T/ache-rfpipe.ache"

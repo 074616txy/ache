@@ -2312,9 +2312,12 @@ static __attribute__((unused)) int64_t ache_pow_int(int64_t base, int64_t exp) {
   return r;
 }
 static __attribute__((unused)) const char* ache_strcat(const char* a, const char* b) {
-  size_t la = strlen(a), lb = strlen(b);
-  if (!la) return b;
-  if (!lb) return a;
+  /* Empty first: sharing beats copying, and measuring ""
+     through the cache lets the C compiler inline the
+     lookup and misprove the memcpy bounds below. */
+  if (!a[0]) return b;
+  if (!b[0]) return a;
+  size_t la = (size_t)ache_str_len(a), lb = (size_t)ache_str_len(b);
   if (lb >= SIZE_MAX - la) { fflush(stdout); fprintf(stderr, "strcat: result too large\n"); exit(1); }
   char* r = malloc(la + lb + 1);
   memcpy(r, a, la); memcpy(r + la, b, lb + 1);
@@ -2332,7 +2335,7 @@ static __attribute__((unused)) const char* ache_concat(int n, const char** parts
   if (n > 16) lens = malloc(sizeof(size_t) * (size_t)n);
   size_t total = 0;
   for (int i = 0; i < n; i++) {
-    lens[i] = strlen(parts[i]);
+    lens[i] = (size_t)ache_str_len(parts[i]);
     if (lens[i] >= SIZE_MAX - total) { fprintf(stderr, "strcat: result too large\n"); exit(1); }
     total += lens[i];
   }
