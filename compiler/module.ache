@@ -4,6 +4,7 @@
 
 let mut mod_buf = [0]
 let mut mod_strs = [""]
+let mut mod_intern_idx = map_new()
 let mut mod_r = [0]
 let mut mod_at = 0
 let mut mod_nseen = 0
@@ -25,6 +26,7 @@ let mut mod_pat_canon = [""]
 fn mod_clear() {
     mod_buf = []
     mod_strs = [""]
+    mod_intern_idx = map_new()
 }
 
 fn mod_u8(v: int) {
@@ -191,13 +193,13 @@ fn mod_kind_name(id: int) -> string {
 }
 
 fn mod_intern(s: string) -> int {
-    let mut i = 1
-    while i < len(mod_strs) {
-        if mod_strs[i] == s { return i }
-        i += 1
+    if map_has(mod_intern_idx, s) {
+        return map_get(mod_intern_idx, s)
     }
     push(mod_strs, s)
-    return len(mod_strs) - 1
+    let id = len(mod_strs) - 1
+    map_set(mod_intern_idx, s, id)
+    return id
 }
 
 fn mod_collect(idx: int) {
@@ -274,6 +276,7 @@ fn mod_pack(prog: int, src: string, out_path: string) -> int {
         return 1
     }
     mod_strs = [""]
+    mod_intern_idx = map_new()
     mod_collect(prog)
     if len(mod_strs) - 1 > 1000000 {
         eprint("pack: too many strings for .acheb (limit 1000000)")
@@ -296,6 +299,7 @@ fn mod_pack(prog: int, src: string, out_path: string) -> int {
     // AST section: intern again from a fresh table so ids match
     // first-appearance order, same walk as collect.
     mod_strs = [""]
+    mod_intern_idx = map_new()
     mod_buf = []
     mod_write_ast(prog)
     let ast = mod_buf
@@ -383,7 +387,7 @@ fn mod_pack(prog: int, src: string, out_path: string) -> int {
 }
 
 fn mod_need(n: int) {
-    if mod_at + n > len(mod_r) {
+    if n < 0 || mod_at < 0 || n > len(mod_r) - mod_at {
         mod_fail("corrupt .acheb: truncated")
     }
 }
@@ -404,7 +408,7 @@ fn mod_read_varint() -> int {
         }
         let c = mod_r[mod_at]
         mod_at += 1
-        if shift == 63 && (c & 127) > 1 {
+        if shift == 63 && (c & 127) != 0 {
             mod_fail("corrupt .acheb: varint overflow")
         }
         v = v | ((c & 127) << shift)
@@ -1346,6 +1350,14 @@ fn mod_load(path: string, dump_ast: bool) -> int {
         eprint(esc(path) + ": No such file or directory")
         return 2
     }
+    if !is_file(path) {
+        eprint(esc(path) + ": not a regular file")
+        return 2
+    }
+    if file_size(path) > 16777216 {
+        eprint(esc(path) + ": module too large (limit 16777216 bytes)")
+        return 2
+    }
     mod_r = read_bytes(path)
     let sz = len(mod_r)
     if sz > 16777216 {
@@ -1416,6 +1428,7 @@ fn mod_load(path: string, dump_ast: bool) -> int {
         mod_fail("corrupt .acheb: string table too short for its count")
     }
     mod_strs = [""]
+    mod_intern_idx = map_new()
     i = 0
     while i < nstr {
         let n = mod_read_varint()
@@ -1432,12 +1445,11 @@ fn mod_load(path: string, dump_ast: bool) -> int {
         }
         let s = from_bytes(sb)
         mod_at += n
-        let mut k = 1
-        while k < len(mod_strs) {
-            if mod_strs[k] == s { mod_fail("corrupt .acheb: duplicate string in table") }
-            k += 1
+        if map_has(mod_intern_idx, s) {
+            mod_fail("corrupt .acheb: duplicate string in table")
         }
         push(mod_strs, s)
+        map_set(mod_intern_idx, s, len(mod_strs) - 1)
         i += 1
     }
     if mod_at != offs[1] + lens[1] {

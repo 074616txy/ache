@@ -57,8 +57,21 @@ fn cli_read(path: string) -> string {
         eprint(esc(path) + ": No such file or directory")
         exit(2)
     }
-    let bs = read_bytes(path)
     let cap = cli_source_cap()
+    // Reject oversize regular files before reading them, and
+    // device paths outright: read_bytes would otherwise pull
+    // its whole 16 MiB cap through an int array first. A fifo
+    // still reads by looping, as before.
+    if len(path) > 5 && slice(path, 0, 5) == "/dev/" &&
+       path != "/dev/stdin" {
+        eprint(esc_path(path) + ": not a regular file")
+        exit(2)
+    }
+    if is_file(path) && file_size(path) > cap {
+        eprint(esc_path(path) + ": source too large (limit " + str(cap) + " bytes)")
+        exit(2)
+    }
+    let bs = read_bytes(path)
     if len(bs) > cap {
         eprint(esc_path(path) + ": source too large (limit " + str(cap) + " bytes)")
         exit(2)
@@ -348,11 +361,20 @@ fn cli_pack(input: string, output: string) {
         eprint("pack: " + esc(output) + " is a symlink; refusing to replace it")
         exit(2)
     }
-    if is_dir(output) {
+    if file_exists(output) && !is_file(output) {
         eprint("pack: " + esc(output) + " is not a regular file")
         exit(2)
     }
     let src = cli_read(input)
+    // An existing output whose bytes are exactly the source
+    // is treated as the input: this catches sub/../, hardlink
+    // and dir-symlink aliases the spelling check misses. An
+    // identical copy is a false positive, accepted.
+    if is_file(output) && file_readable(output) &&
+       file_size(output) == len(src) && read_file(output) == src {
+        eprint("pack: output " + esc(output) + " is the input file")
+        exit(2)
+    }
     src_name = input
     lex_all(src)
     let prog = expand_imports(parse_program(), input)
