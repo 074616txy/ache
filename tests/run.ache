@@ -53,9 +53,11 @@
 //     Exit code, stdout and stderr must match exactly, and
 //     the exit code must be 0 or 1.
 //     position and diverging-body corpora that follow them
-//     in run.sh, and a middle slice (the map_keys /
+//     in run.sh, a middle slice (the map_keys /
 //     map_values / map_remove through equality-condition
-//     fixtures). Exit code, stdout and stderr must match
+//     fixtures), the lambda-bad reject list, and the
+//     initializer/assignment/pattern/trim fixtures after
+//     it. Exit code, stdout and stderr must match
 //     exactly, and the exit code must be 0 or 1.
 //   - emit_diff differential: the self-hosted emitter
 //     (compiler/emit.ache built by the seed) against seed
@@ -2182,7 +2184,9 @@ fn check_diff_minint_neg() {
 // reject-file check_diff sites inside this range
 // (map_values and map_remove rejects) are already
 // ported by the reject corpus above with diff=true,
-// so they are not duplicated here.
+// so they are not duplicated here. The shell
+    // check_diff lines for this slice are deleted; this
+// corpus and the reject corpus own them now.
 fn check_diff_map_eval() {
     let labels = [
         "mapkeys", "mapkeysty", "mapkeysarity", "mapvalues",
@@ -2371,6 +2375,7 @@ fn check_check_diff_corpus() {
     check_diff_named_early()
     check_diff_named_types()
     check_emit_lambda_bad()
+    check_diff_init_assign()
     check_diff_generics()
     check_diff_named_traits()
     check_diff_patterns()
@@ -2874,9 +2879,9 @@ fn check_diff_named_types() {
 
 fn check_emit_lambda_bad() {
     // The lambda-bad reject list from run.sh, in shell
-    // order. Only its emit_diff line moves here; the
-    // expect_fail and check_diff lines stay in the
-    // shell, and the reject verdict is pinned.
+    // order. Its check_diff and emit_diff lines move
+    // here; the expect_fail line stays in the shell,
+    // and the reject verdict is pinned.
     let bad = [
         "fn main() { let f = |x| x + 1 print(f(1)) }\n",
         "fn main() { let f = |x: int, x: int| -> int { return x } print(f(1, 2)) }\n",
@@ -2903,10 +2908,100 @@ fn check_emit_lambda_bad() {
     while i < len(bad) {
         let label = "lambda-bad " + str(i + 1)
         expect_rc(label, 1,
+            check_diff_source(label, bad[i]))
+        expect_rc(label, 1,
             emit_diff_source(label, bad[i]))
         i += 1
     }
     pass("PASS emit_diff lambda-bad corpus (proc_run)")
+}
+
+fn check_diff_init_assign() {
+    // Initializer-frame, temporary-mutation, try-operator,
+    // compound-modulo, assignment-expression, negative and
+    // duplicate match-pattern, big-match and trim fixtures
+    // from run.sh, in shell order. Their build/run, parse
+    // and exact-diagnostic assertions stay in the shell;
+    // the check_diff lines move here, verdicts pinned as
+    // the shell pins them. The long call chain, the
+    // initializer-cubic and big-match fixtures are
+    // generated exactly as the shell generates them.
+    let labels = ["initframe1", "initframe2", "initlambda", "initfwd", "initfwdassign", "pushtemp", "pushsplit", "mapsettemp", "tryop", "optchain", "cmpmod", "cmpmodfloat", "cmpmodstr", "assigntype", "assignidx", "assignenum", "negpat", "trim", "trimty", "trimarity"]
+    let sources = [
+        "fn f() -> int { let q = 2; return q }\nfn g(later: int) -> int { let t = f(); return later + t }\nlet a = g(5)\nlet later = 10\nfn main() { print(a) }\n",
+        "fn f() -> int { let later = 2; return later }\nfn g(p: int) -> int { let t = f(); return later + t + p }\nlet a = g(1)\nlet later = 10\nfn main() { print(a) }\n",
+        "fn g() -> int { let f = |later: int| -> int { return later + 1 } return f(5) }\nlet a = g()\nlet later = 10\nfn main() { print(a) }\n",
+        "let a = b + 1\nlet b = 2\nfn main() { print(a) }\n",
+        "let mut a = (b = 5)\nlet mut b = 2\nfn main() { print(a) }\n",
+        "fn main() { push([1, 2], 3) }\n",
+        "fn main() { push(split(\"a,b\", \",\"), \"c\") }\n",
+        "fn main() { map_set(map_new(), \"k\", 1) }\n",
+        "fn f() -> int { return 1 }\nfn main() { print(f()?) }\n",
+        "struct P { x: int }\nfn main() { let p = P(1); print(p?.x) }\n",
+        "struct G { s: int }\nlet mut g = G(29)\nlet mut n = 0\nfn idx() -> int { n = n + 1; return n }\nfn main() { let mut x = 17; x %= 5; print(x); print(x %= 1); let mut y = 0 - 17; y %= 5; print(y); g.s %= 7; print(g.s); let mut xs = [10, 23, 30]; xs[idx()] %= 6; print(xs[0]); print(xs[1]); print(xs[2]); print(n); let mut m = 0 - 9223372036854775807 - 1; m %= 0 - 1; print(m) }\n",
+        "fn main() { let mut f = 5.5; f %= 2.0; print(f) }\n",
+        "fn main() { let mut s = \"a\"; s %= \"b\" }\n",
+        "enum E { A(string), B }\nfn main() { let mut s = \"a\"; print(s = \"b\"); print(s += \"c\"); let mut f = 1.5; print(f = 2.5); let mut b = true; print(b = false); let mut xs = [1, 2]; print(xs[1] += 10); let e = E.A(s = \"z\"); print(match e { E.A(v) => v, E.B => \"x\" }) }\n",
+        "fn main() { let mut xs = [1, 2]; print(xs[0] = 9); print((xs[1] = 8) + 1); let mut ss = [\"a\"]; print(ss[0] = \"z\"); print((ss[0] = \"y\") + \"!\"); print(xs[0]); print(ss[0]) }\n",
+        "enum E { A, B } fn main() { let mut e = E.A; print(e = E.B) }\n",
+        "fn main() { let x = 0 - 2; print(match x { -2 => \"neg2\", -1 => \"neg1\", 0 => \"zero\", _ => \"other\" }); let f = 0.0 - 1.5; print(match f { -1.5 => \"negf\", 1.5 => \"posf\", _ => \"other\" }); print(match 3 { 01 => \"a\", 2 => \"b\", _ => \"c\" }) }\n",
+        "fn main() { print(\"[\" + trim(\"  hi there \\t\\n\") + \"]\"); print(\"[\" + trim(\"\\r\\n\\t \") + \"]\"); print(\"[\" + trim(\"x\") + \"]\"); print(len(trim(\"  a b  \"))) }\n",
+        "fn main() { print(trim(1)) }\n",
+        "fn main() { print(trim(\"a\", \"b\")) }\n"]
+    let wants = [0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0, 0, 1, 0, 0, 1, 1]
+    if len(labels) != len(sources)
+    || len(labels) != len(wants) {
+        fail("FAIL check_diff init/assign length drift")
+    }
+    let mut i = 0
+    while i < len(labels) {
+        let rc = check_diff_source("init/assign "
+            + labels[i], sources[i])
+        expect_rc("init/assign " + labels[i],
+            wants[i], rc)
+        i += 1
+    }
+    let mut chain = ""
+    for j in 0..199 {
+        chain = chain + "fn f" + str(j) + "() -> int { return f" + str(j + 1) + "() }\n"
+    }
+    chain = chain + "fn f199() -> int { return 42 }\nlet a = f0()\nfn main() { print(a) }\n"
+    expect_rc("chain", 0,
+        check_diff_source("chain", chain))
+    let mut cubic = ""
+    for j in 0..299 {
+        cubic = cubic + "fn g" + str(j) + "() -> int { return g" + str(j + 1) + "() }\n"
+    }
+    cubic = cubic + "fn g299() -> int { return 42 }\n"
+    for j in 0..300 {
+        cubic = cubic + "let v" + str(j) + " = g0()\n"
+    }
+    cubic = cubic + "fn main() { print(v0) }\n"
+    expect_rc("initcubic", 0,
+        check_diff_source("initcubic", cubic))
+    let dups = [
+        "fn main() { print(match 1 { 01 => \"a\", 1 => \"b\", _ => \"c\" }) }\n",
+        "fn main() { print(match 10 { 1_0 => \"a\", 10 => \"b\", _ => \"c\" }) }\n",
+        "fn main() { print(match 0 { -0 => \"a\", 0 => \"b\", _ => \"c\" }) }\n",
+        "fn main() { print(match 1.5 { 1.50 => \"a\", 1.5 => \"b\", _ => \"c\" }) }\n",
+        "fn main() { print(match 0 - 1 { -1 => \"a\", -01 => \"b\", _ => \"c\" }) }\n"]
+    let mut d = 0
+    while d < len(dups) {
+        expect_rc("duppat " + str(d + 1), 1,
+            check_diff_source("duppat " + str(d + 1), dups[d]))
+        d += 1
+    }
+    let mut big = "fn main() { print(match 1 { "
+    for j in 0..8000 {
+        big = big + str(j) + " => " + str(j) + ", "
+    }
+    expect_rc("bigmatch", 0,
+        check_diff_source("bigmatch",
+            big + "_ => 0 }) }\n"))
+    expect_rc("bigmatchdup", 1,
+        check_diff_source("bigmatchdup",
+            big + "42 => 0, _ => 0 }) }\n"))
+    pass("PASS check_diff init/assign corpus (proc_run)")
 }
 
 fn check_diff_generics() {
@@ -4267,11 +4362,11 @@ fn check_proc_corpus() {
     check_emit_corpus()
     check_cli_contract()
     check_check_diff_corpus()
-    if check_diff_count != 579
+    if check_diff_count != 628
     || emit_diff_count != 293 {
         fail("FAIL differential corpus sizes check="
             + str(check_diff_count) + " emit="
-            + str(emit_diff_count) + " want 579/293")
+            + str(emit_diff_count) + " want 628/293")
     }
 }
 
@@ -4315,9 +4410,9 @@ fn main() {
     check_vscode()
     check_no_c_sources()
     check_proc_corpus()
-    if pass_count != 37 {
+    if pass_count != 38 {
         fail("FAIL PASS count " + str(pass_count)
-            + " want 37")
+            + " want 38")
     }
     print("PASS tests/run.ache shadow checks")
 }

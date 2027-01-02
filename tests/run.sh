@@ -1972,7 +1972,6 @@ for src in \
   'struct S { x: int } fn main() { let f = |x: int| -> S { return S(x) } print(f(1).x) }'; do
     printf '%s\n' "$src" > "$T/ache-lambda-bad.ache"
     expect_fail 1 "bad lambda program accepted: $src" "$SEED" check "$T/ache-lambda-bad.ache" 2>/dev/null
-    check_diff "$T/ache-lambda-bad.ache"
 done
 for f in "$T/ache-diag-wordfn.ache" "$T/ache-diag-wordstruct.ache" \
          "$T/ache-diag-wordenum.ache" "$T/ache-diag-wordfield.ache" \
@@ -2876,7 +2875,6 @@ done
 # a long call chain from a global initializer is not deep nesting
 { i=0; while [ $i -lt 199 ]; do echo "fn f$i() -> int { return f$((i+1))() }"; i=$((i+1)); done
   echo 'fn f199() -> int { return 42 }'; echo 'let a = f0()'; echo 'fn main() { print(a) }'; } > "$T/ache-chain.ache"
-check_diff "$T/ache-chain.ache"
 emit_diff "$T/ache-chain.ache"
 # the initializer walk stacks scopes per call frame: a callee's locals
 # must not overwrite the caller's, or a parameter shadowing a later
@@ -2884,11 +2882,9 @@ emit_diff "$T/ache-chain.ache"
 # later global hides a real use-before-initialization (missed error)
 printf 'fn f() -> int { let q = 2; return q }\nfn g(later: int) -> int { let t = f(); return later + t }\nlet a = g(5)\nlet later = 10\nfn main() { print(a) }\n' > "$T/ache-initframe1.ache"
 "$SEED" check "$T/ache-initframe1.ache" > /dev/null || { echo "FAIL init frame shadow"; exit 1; }
-check_diff "$T/ache-initframe1.ache"
 emit_diff "$T/ache-initframe1.ache"
 printf 'fn f() -> int { let later = 2; return later }\nfn g(p: int) -> int { let t = f(); return later + t + p }\nlet a = g(1)\nlet later = 10\nfn main() { print(a) }\n' > "$T/ache-initframe2.ache"
 expect_fail 1 "init frame hides uninitialized global" "$SEED" check "$T/ache-initframe2.ache" 2>/dev/null
-check_diff "$T/ache-initframe2.ache"
 emit_diff "$T/ache-initframe2.ache"
 # a lambda reachable from a global initializer is rejected as
 # supported, and not misreported by the initializer walk: its
@@ -2897,19 +2893,16 @@ emit_diff "$T/ache-initframe2.ache"
 printf 'fn g() -> int { let f = |later: int| -> int { return later + 1 } return f(5) }\nlet a = g()\nlet later = 10\nfn main() { print(a) }\n' > "$T/ache-initlambda.ache"
 rc=0; "$SEED" check "$T/ache-initlambda.ache" 2> "$T/ache-initlambda.err" || rc=$?
 [ $rc -eq 0 ] || { echo "FAIL init lambda diagnostic rc=$rc"; cat "$T/ache-initlambda.err"; exit 1; }
-check_diff "$T/ache-initlambda.ache"
 emit_diff "$T/ache-initlambda.ache"
 # a direct forward or self reference names the real problem, not
 # "undefined name": the global exists, it is just not initialized yet
 printf 'let a = b + 1\nlet b = 2\nfn main() { print(a) }\n' > $T/ache-initfwd.ache
 rc=0; "$SEED" check $T/ache-initfwd.ache 2> $T/ache-initfwd.err || rc=$?
 [ $rc -eq 1 ] && grep -q "global used before initialization 'b'" $T/ache-initfwd.err || { echo "FAIL init forward diagnostic rc=$rc"; cat $T/ache-initfwd.err; exit 1; }
-check_diff $T/ache-initfwd.ache
 emit_diff $T/ache-initfwd.ache
 printf 'let mut a = (b = 5)\nlet mut b = 2\nfn main() { print(a) }\n' > $T/ache-initfwdassign.ache
 rc=0; "$SEED" check $T/ache-initfwdassign.ache 2> $T/ache-initfwdassign.err || rc=$?
 [ $rc -eq 1 ] && grep -q "global used before initialization 'b'" $T/ache-initfwdassign.err || { echo "FAIL init forward assign diagnostic rc=$rc"; cat $T/ache-initfwdassign.err; exit 1; }
-check_diff $T/ache-initfwdassign.ache
 emit_diff $T/ache-initfwdassign.ache
 # the initializer reachability walk must not be cubic: many globals
 # calling into one long call chain re-walked every function body per
@@ -2919,7 +2912,6 @@ emit_diff $T/ache-initfwdassign.ache
   i=0; while [ $i -lt 300 ]; do echo "let v$i = g0()"; i=$((i+1)); done
   echo 'fn main() { print(v0) }'; } > $T/ache-initcubic.ache
 $TO "$SEED" check $T/ache-initcubic.ache > /dev/null || { echo "FAIL init walk cubic"; exit 1; }
-check_diff $T/ache-initcubic.ache
 # pack must not write a module the reader calls corrupt: a left-deep
 # chain in the window past the reader's AST depth limit (but under
 # the checker's) is refused, and an existing output is left alone
@@ -2953,22 +2945,18 @@ emit_diff "$T/ache-rangeorder.ache"
 # would silently discard the mutation, so it is an error
 printf 'fn main() { push([1, 2], 3) }\n' > "$T/ache-pushtemp.ache"
 expect_fail 1 "push to temporary accepted" "$SEED" check "$T/ache-pushtemp.ache" 2>/dev/null
-check_diff "$T/ache-pushtemp.ache"
 emit_diff "$T/ache-pushtemp.ache"
 printf 'fn main() { push(split("a,b", ","), "c") }\n' > "$T/ache-pushsplit.ache"
 expect_fail 1 "push to call result accepted" "$SEED" check "$T/ache-pushsplit.ache" 2>/dev/null
-check_diff "$T/ache-pushsplit.ache"
 emit_diff "$T/ache-pushsplit.ache"
 printf 'fn main() { map_set(map_new(), "k", 1) }\n' > "$T/ache-mapsettemp.ache"
 expect_fail 1 "map_set on temporary accepted" "$SEED" check "$T/ache-mapsettemp.ache" 2>/dev/null
-check_diff "$T/ache-mapsettemp.ache"
 emit_diff "$T/ache-mapsettemp.ache"
 # ? and ?. parse (so the tokens keep their meaning reserved) but
 # Option/Result are not in yet: check rejects them with a directed
 # message instead of passing and dying in codegen
 printf 'fn f() -> int { return 1 }\nfn main() { print(f()?) }\n' > "$T/ache-tryop.ache"
 expect_fail 1 "? accepted by check" "$SEED" check "$T/ache-tryop.ache" 2>/dev/null
-check_diff "$T/ache-tryop.ache"
 emit_diff "$T/ache-tryop.ache"
 printf 'struct P { x: int }\nfn main() { let p = P(1); print(p?.x) }\n' > "$T/ache-optchain.ache"
 "$SEED" parse "$T/ache-optchain.ache" > "$T/ache-seed.ast"
@@ -2976,7 +2964,6 @@ printf 'struct P { x: int }\nfn main() { let p = P(1); print(p?.x) }\n' > "$T/ac
 diff "$T/ache-seed.ast" "$T/ache-self.ast"
 grep -qF '(try ?.' "$T/ache-seed.ast" || { echo "FAIL ?. not kept on try node"; exit 1; }
 expect_fail 1 "?. accepted by check" "$SEED" check "$T/ache-optchain.ache" 2>/dev/null
-check_diff "$T/ache-optchain.ache"
 emit_diff "$T/ache-optchain.ache"
 # compound assignment evaluates its target exactly once, before the
 # right side: the index function runs once and the element it named
@@ -3020,7 +3007,6 @@ out=$("$T/ache-cmpmod") || { echo "FAIL compound modulo assignment (rc=$?)"; exi
 30
 1
 0" ] || { echo "FAIL compound modulo assignment"; exit 1; }
-check_diff "$T/ache-cmpmod.ache"
 emit_diff "$T/ache-cmpmod.ache"
 printf 'fn main() { let mut x = 5; x %%= 0; print(x) }\n' > "$T/ache-cmpmod0.ache"
 "$SEED" build "$T/ache-cmpmod0.ache" -o "$T/ache-cmpmod0"
@@ -3029,10 +3015,8 @@ rc=0; "$T/ache-cmpmod0" > "$T/ache-cmpmod0.out" 2> "$T/ache-cmpmod0.err" || rc=$
 printf 'fn main() { let mut f = 5.5; f %%= 2.0; print(f) }\n' > "$T/ache-cmpmodfloat.ache"
 rc=0; "$SEED" check "$T/ache-cmpmodfloat.ache" 2> "$T/ache-cmpmodfloat.err" || rc=$?
 [ $rc -eq 1 ] && grep -qF "operator needs int operands: '%='" "$T/ache-cmpmodfloat.err" || { echo "FAIL float compound modulo rc=$rc"; exit 1; }
-check_diff "$T/ache-cmpmodfloat.ache"
 emit_diff "$T/ache-cmpmodfloat.ache"
 printf 'fn main() { let mut s = "a"; s %%= "b" }\n' > "$T/ache-cmpmodstr.ache"
-check_diff "$T/ache-cmpmodstr.ache"
 emit_diff "$T/ache-cmpmodstr.ache"
 # an assignment expression has the type of its target, not always int
 printf 'enum E { A(string), B }\nfn main() { let mut s = "a"; print(s = "b"); print(s += "c"); let mut f = 1.5; print(f = 2.5); let mut b = true; print(b = false); let mut xs = [1, 2]; print(xs[1] += 10); let e = E.A(s = "z"); print(match e { E.A(v) => v, E.B => "x" }) }\n' > "$T/ache-assigntype.ache"
@@ -3044,7 +3028,6 @@ bc
 0
 12
 z" ] || { echo "FAIL assignment expression type"; exit 1; }
-check_diff "$T/ache-assigntype.ache"
 emit_diff "$T/ache-assigntype.ache"
 # plain indexed assignment is an expression too: it yields the stored
 # value (int and string), it is not a void statement
@@ -3057,11 +3040,9 @@ z
 y!
 9
 y" ] || { echo "FAIL indexed assignment expression value"; exit 1; }
-check_diff "$T/ache-assignidx.ache"
 emit_diff "$T/ache-assignidx.ache"
 printf 'enum E { A, B } fn main() { let mut e = E.A; print(e = E.B) }\n' > "$T/ache-assignenum.ache"
 expect_fail 1 "print enum assignment accepted" "$SEED" check "$T/ache-assignenum.ache" 2>/dev/null
-check_diff "$T/ache-assignenum.ache"
 # negative literal patterns work, and duplicate arms are caught by
 # value, not spelling: 01 is 1, 1_0 is 10, -0 is 0, 1.50 is 1.5
 printf 'fn main() { let x = 0 - 2; print(match x { -2 => "neg2", -1 => "neg1", 0 => "zero", _ => "other" }); let f = 0.0 - 1.5; print(match f { -1.5 => "negf", 1.5 => "posf", _ => "other" }); print(match 3 { 01 => "a", 2 => "b", _ => "c" }) }\n' > "$T/ache-negpat.ache"
@@ -3073,7 +3054,6 @@ c" ] || { echo "FAIL negative match pattern"; exit 1; }
 "$SEED" parse "$T/ache-negpat.ache" > "$T/ache-seed.ast"
 "$T/ache-parse" "$T/ache-negpat.ache" > "$T/ache-self.ast"
 diff "$T/ache-seed.ast" "$T/ache-self.ast"
-check_diff "$T/ache-negpat.ache"
 emit_diff "$T/ache-negpat.ache"
 for dup in 'match 1 { 01 => "a", 1 => "b", _ => "c" }' \
            'match 10 { 1_0 => "a", 10 => "b", _ => "c" }' \
@@ -3082,16 +3062,13 @@ for dup in 'match 1 { 01 => "a", 1 => "b", _ => "c" }' \
            'match 0 - 1 { -1 => "a", -01 => "b", _ => "c" }'; do
     printf 'fn main() { print(%s) }\n' "$dup" > "$T/ache-duppat.ache"
     expect_fail 1 "duplicate pattern accepted: $dup" "$SEED" check "$T/ache-duppat.ache" 2>/dev/null
-    check_diff "$T/ache-duppat.ache"
     emit_diff "$T/ache-duppat.ache"
 done
 # duplicate-arm checking is a hash set, not a scan of previous arms:
 # 8000 arms check in milliseconds, and a duplicate at the very end
 # is still caught, seed and Ache alike
 awk 'BEGIN { printf "fn main() { print(match 1 { "; for (i = 0; i < 8000; i++) printf "%d => %d, ", i, i; printf "_ => 0 }) }\n" }' > "$T/ache-bigmatch.ache"
-check_diff "$T/ache-bigmatch.ache"
 awk 'BEGIN { printf "fn main() { print(match 1 { "; for (i = 0; i < 8000; i++) printf "%d => %d, ", i, i; printf "42 => 0, _ => 0 }) }\n" }' > "$T/ache-bigmatchdup.ache"
-check_diff "$T/ache-bigmatchdup.ache"
 emit_diff "$T/ache-bigmatchdup.ache"
 # trim builtin: strips space, tab, newline and carriage return
 printf 'fn main() { print("[" + trim("  hi there \\t\\n") + "]"); print("[" + trim("\\r\\n\\t ") + "]"); print("[" + trim("x") + "]"); print(len(trim("  a b  "))) }\n' > "$T/ache-trim.ache"
@@ -3101,14 +3078,11 @@ out=$("$T/ache-trim") || { echo "FAIL trim builtin (rc=$?)"; exit 1; }
 []
 [x]
 3" ] || { echo "FAIL trim builtin"; exit 1; }
-check_diff "$T/ache-trim.ache"
 emit_diff "$T/ache-trim.ache"
 printf 'fn main() { print(trim(1)) }\n' > "$T/ache-trimty.ache"
 expect_fail 1 "trim(int) accepted" "$SEED" check "$T/ache-trimty.ache" 2>/dev/null
-check_diff "$T/ache-trimty.ache"
 printf 'fn main() { print(trim("a", "b")) }\n' > "$T/ache-trimarity.ache"
 expect_fail 1 "trim arity accepted" "$SEED" check "$T/ache-trimarity.ache" 2>/dev/null
-check_diff "$T/ache-trimarity.ache"
 # CLI validation comes before any file access: an unknown command is
 # reported as such even when the named file would not lex, a known
 # command with the wrong arity is a usage error, and IO failures are
@@ -3205,14 +3179,11 @@ out2=$(ACHE_HASH_SEED=999999 "$T/ache-mapkeys") || { echo "FAIL map behavior dep
 out=$("$T/ache-mapkeys") || { echo "FAIL map behavior unstable across runs (rc=$?)"; exit 1; }
 out2=$("$T/ache-mapkeys") || { echo "FAIL map behavior unstable across runs (rc=$?)"; exit 1; }
 [ "$out" = "$out2" ] || { echo "FAIL map behavior unstable across runs"; exit 1; }
-check_diff "$T/ache-mapkeys.ache"
 emit_diff "$T/ache-mapkeys.ache"
 printf 'fn main() { print(map_keys(1)) }\n' > "$T/ache-mapkeysty.ache"
 expect_fail 1 "map_keys(int) accepted" "$SEED" check "$T/ache-mapkeysty.ache" 2>/dev/null
-check_diff "$T/ache-mapkeysty.ache"
 printf 'fn main() { let mut m = map_new(); print(map_keys(m, m)) }\n' > "$T/ache-mapkeysarity.ache"
 expect_fail 1 "map_keys arity accepted" "$SEED" check "$T/ache-mapkeysarity.ache" 2>/dev/null
-check_diff "$T/ache-mapkeysarity.ache"
 # map_values builtin: the values in map_keys (sorted-key) order,
 # so keys[i] and values[i] are one entry; empty map, zero and
 # negative values, and a snapshot later map_set cannot reach
@@ -3230,16 +3201,11 @@ cherry=1
 99
 3" ] || { echo "FAIL map_values builtin"; exit 1; }
 [ "$(ACHE_HASH_SEED=1 "$T/ache-mapvalues")" = "$(ACHE_HASH_SEED=999999 "$T/ache-mapvalues")" ] || { echo "FAIL map_values depends on hash seed"; exit 1; }
-check_diff "$T/ache-mapvalues.ache"
 emit_diff "$T/ache-mapvalues.ache"
 reject "map_values type" 'fn main() { print(len(map_values(1))) }'
-check_diff "$T/ache-reject.ache"
 reject "map_values arity" 'fn main() { let mut m = map_new(); print(len(map_values(m, m))) }'
-check_diff "$T/ache-reject.ache"
 reject "map_values redefinition" 'fn map_values(m: int) -> int { return m } fn main() { print(1) }'
-check_diff "$T/ache-reject.ache"
 reject "let shadows map_values" 'fn main() { let map_values = 1; print(map_values) }'
-check_diff "$T/ache-reject.ache"
 # map growth across many doublings, then updating every existing key:
 # updates must not lose entries or grow the map, and the old tables
 # are freed on grow (the sum pins the values, map_len pins the count)
@@ -3263,7 +3229,6 @@ printf 'fn main() { let mut m = map_new(); let k = repeat("k", 1000); map_set(m,
 1999000
 2001
 2001" ] || { echo "FAIL map long keys"; exit 1; }
-check_diff "$T/ache-maplongkey.ache"
 emit_diff "$T/ache-maplongkey.ache"
 printf 'fn main() { let mut m = map_new(); map_set(m, "alpha", 1); map_set(m, "beta", 2); let mut c = copy(m); print(map_get(c, "alp" + "ha")); print(map_has(c, "be" + "ta")); map_set(c, "alp" + "ha", 10); print(map_get(c, "alpha")); print(map_get(m, "alpha")); for i in 0..2000 { map_set(c, "k" + str(i), i) } let mut sum = 0; for i in 0..2000 { sum = sum + map_get(c, "k" + str(i)) } print(sum); print(map_len(c)); print(len(map_keys(c))); print(map_len(m)) }\n' > "$T/ache-mapcopy.ache"
 # word-at-a-time map hash: long keys sharing a prefix (hash tail
@@ -3274,7 +3239,6 @@ printf 'fn k(i: int) -> string { return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 [ "$(ACHE_HASH_SEED=3 "$T/ache-wordhash")" = "1999000
 0
 2000" ] || { echo "FAIL word hash"; "$T/ache-wordhash"; exit 1; }
-check_diff "$T/ache-wordhash.ache"
 emit_diff "$T/ache-wordhash.ache"
 printf 'fn main() { let mut m = map_new(); map_set(m, "alpha", 1); map_set(m, "beta", 2); let mut c = copy(m); print(map_get(c, "alp" + "ha")); print(map_has(c, "be" + "ta")); map_set(c, "alp" + "ha", 10); print(map_get(c, "alpha")); print(map_get(m, "alpha")); for i in 0..2000 { map_set(c, "k" + str(i), i) } let mut sum = 0; for i in 0..2000 { sum = sum + map_get(c, "k" + str(i)) } print(sum); print(map_len(c)); print(len(map_keys(c))); print(map_len(m)) }\n' > "$T/ache-mapcopy.ache"
 "$SEED" build "$T/ache-mapcopy.ache" -o "$T/ache-mapcopy"
@@ -3286,7 +3250,6 @@ printf 'fn main() { let mut m = map_new(); map_set(m, "alpha", 1); map_set(m, "b
 2002
 2002
 2" ] || { echo "FAIL map copy hashes"; "$T/ache-mapcopy"; exit 1; }
-check_diff "$T/ache-mapcopy.ache"
 emit_diff "$T/ache-mapcopy.ache"
 # map_remove deletes a key and reports whether it was present;
 # the table has no tombstones, so deletion backward-shifts the
@@ -3320,16 +3283,11 @@ printf 'fn main() { let mut m = map_new(); map_set(m, "a", 1); map_set(m, "b", 2
 10
 0
 0" ] || { echo "FAIL map_remove"; "$T/ache-mapremove"; exit 1; }
-check_diff "$T/ache-mapremove.ache"
 emit_diff "$T/ache-mapremove.ache"
 reject "map_remove immutable" 'fn main() { let m = map_new(); print(map_remove(m, "k")) }'
-check_diff "$T/ache-reject.ache"
 reject "map_remove key type" 'fn main() { let mut m = map_new(); print(map_remove(m, 1)) }'
-check_diff "$T/ache-reject.ache"
 reject "map_remove arity" 'fn main() { let mut m = map_new(); print(map_remove(m)) }'
-check_diff "$T/ache-reject.ache"
 reject "map_remove redefinition" 'fn map_remove(m: int, k: string) -> bool { return true } fn main() { }'
-check_diff "$T/ache-reject.ache"
 # match arms may return arrays and maps, not only scalars
 printf 'fn main() { let x = 2; let ys = match x { 1 => [10, 20], _ => [30, 40, 50] } print(len(ys)); print(ys[2]); let ss = match x { 2 => ["a", "b"], _ => ["c"] } print(join(ss, "-")); let mut m = match x { 2 => map_new(), _ => map_new() } map_set(m, "k", 9); print(map_get(m, "k")) }\n' > "$T/ache-matcharr.ache"
 "$SEED" build "$T/ache-matcharr.ache" -o "$T/ache-matcharr"
@@ -3338,7 +3296,6 @@ out=$("$T/ache-matcharr") || { echo "FAIL match array/map result (rc=$?)"; exit 
 50
 a-b
 9" ] || { echo "FAIL match array/map result"; exit 1; }
-check_diff "$T/ache-matcharr.ache"
 emit_diff "$T/ache-matcharr.ache"
 # join copies at an offset, never rescans the accumulated string
 printf 'fn main() { let mut parts = split("", ","); for i in 0..1000 { push(parts, "ab") } let s = join(parts, "-"); print(len(s)); print(slice(s, 0, 8)); print(slice(s, len(s) - 5, len(s))); print(join(split("", ","), "-") == "") }\n' > "$T/ache-join.ache"
@@ -3348,7 +3305,6 @@ out=$("$T/ache-join") || { echo "FAIL join builtin (rc=$?)"; exit 1; }
 ab-ab-ab
 ab-ab
 1" ] || { echo "FAIL join builtin"; exit 1; }
-check_diff "$T/ache-join.ache"
 emit_diff "$T/ache-join.ache"
 # arguments, array elements and index operands evaluate left to
 # right, never in the C compiler's order: a read before a side
@@ -3367,7 +3323,6 @@ out=$("$T/ache-argorder") || { echo "FAIL argument evaluation order (rc=$?)"; ex
 k11
 12
 abcd" ] || { echo "FAIL argument evaluation order"; exit 1; }
-check_diff "$T/ache-argorder.ache"
 emit_diff "$T/ache-argorder.ache"
 # binary operands evaluate left to right too; && and || still
 # short-circuit, so the right side of a decided || never runs
@@ -3382,7 +3337,6 @@ out=$("$T/ache-binorder") || { echo "FAIL binary operand evaluation order (rc=$?
 0
 1
 99" ] || { echo "FAIL binary operand evaluation order"; exit 1; }
-check_diff "$T/ache-binorder.ache"
 emit_diff "$T/ache-binorder.ache"
 # a string + chain joins in one ache_concat allocation; the
 # leaves still evaluate left to right, compound assignment and
@@ -3398,14 +3352,12 @@ p6q7r
 xyx
 ab
 20" ] || { echo "FAIL concat chain"; "$T/ache-concatchain"; exit 1; }
-check_diff "$T/ache-concatchain.ache"
 emit_diff "$T/ache-concatchain.ache"
 printf 'let mut n = 0\nfn word() -> string { n = n + 1; return str(n) }\nfn main() { let a = "a"; print(a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a); print("-" + word() + "-" + word()); let mut ws = ["x", "y"]; ws[0] += word() + "-" + word(); print(ws[0]) }\n' > "$T/ache-concatmany.ache"
 "$SEED" build "$T/ache-concatmany.ache" -o "$T/ache-concatmany"
 [ "$("$T/ache-concatmany")" = "aaaaaaaaaaaaaaaaaa
 -1-2
 x3-4" ] || { echo "FAIL concat many parts"; "$T/ache-concatmany"; exit 1; }
-check_diff "$T/ache-concatmany.ache"
 emit_diff "$T/ache-concatmany.ache"
 # a literal xor must compile under -Werror: bare 2LL ^ 1LL in the
 # generated C trips gcc -Wxor-used-as-pow
@@ -3417,7 +3369,6 @@ out=$("$T/ache-xorlit") || { echo "FAIL literal xor (rc=$?)"; exit 1; }
 3
 -8
 3" ] || { echo "FAIL literal xor"; exit 1; }
-check_diff "$T/ache-xorlit.ache"
 emit_diff "$T/ache-xorlit.ache"
 # legal Ache that looks like a C bug must still compile under
 # -Werror: self-comparisons, a self-assignment and a baseless
@@ -3432,7 +3383,6 @@ out=$("$T/ache-selfcmp") || { echo "FAIL self-comparison (rc=$?)"; exit 1; }
 1
 5
 1" ] || { echo "FAIL self-comparison"; exit 1; }
-check_diff "$T/ache-selfcmp.ache"
 emit_diff "$T/ache-selfcmp.ache"
 # an equality condition is emitted parenthesised like every other
 # operator -- if ((x == 1)) -- which clang reads as a mistyped
@@ -3447,7 +3397,6 @@ out=$("$T/ache-eqcond") || { echo "FAIL equality condition (rc=$?)"; exit 1; }
 1.5
 1" ] || { echo "FAIL equality condition"; exit 1; }
 # C seed and generated-C clang/C11 rebuilds are gone with the C backend.
-check_diff "$T/ache-eqcond.ache"
 emit_diff "$T/ache-eqcond.ache"
 # a constant out-of-bounds byte_at/slice is a runtime trap, not
 # a compile error: inlined into main, the C compiler can prove
