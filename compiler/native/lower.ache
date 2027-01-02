@@ -193,6 +193,23 @@ let mut defer_live = [0]
 let mut ndefers = 0
 let mut loop_defer_base = 0
 let mut defer_expand_depth = 0
+// Bounded recursive inlining state (see inline_call below):
+// the current expansion nesting depth, the end label each
+// nesting level's returns jump to, and the expansion-node
+// budget left for the function being lowered. The scope
+// arrays are validator scratch, rebuilt per candidate.
+let mut inl_depth = 0
+let mut inl_ends = [0]
+let mut inl_budget = 900
+let mut inl_scope_names = [""]
+let mut inl_scope_kinds = [0]
+let mut inl_scope_muts = [0]
+let mut inl_scope_n = 0
+let mut inl_nodes = 0
+let mut inl_self_calls = 0
+let mut inl_tail_calls = 0
+let mut inl_self_name = ""
+let mut inl_self_arity = 0
 
 fn fail_native(msg: string) {
     eprint("native subset: " + esc_path(msg))
@@ -4319,17 +4336,49 @@ fn emit_gcd_loop() {
     label_define(done)
 }
 
-// Small leaf inlining: a user function whose whole body is
-// one return of a small pure int expression over its int
-// parameters (no calls, no globals, no indexing) expands at
-// the call site. Arguments evaluate left to right into fresh
-// slots exactly as a call would snapshot them, parameters
-// bind only after every argument ran (so an argument naming
-// a caller local the parameter shadows still reads the
-// caller binding), and the body expression then lowers with
-// the ordinary machinery, traps included. Anything outside
-// the shape returns -1 before emitting a byte and the call
-// proceeds as before.
+// Small-function inlining, two shapes. A leaf function whose
+// whole body is one return of a small pure int expression
+// over its int parameters (no calls, no globals, no
+// indexing) expands at the call site. A small self-recursive
+// int function expands too, but only a bounded number of
+// levels deep: each expansion's self calls may expand again
+// until the depth cap, where they become ordinary calls, so
+// the recursion itself is never unrolled without limit and
+// the deepest frame is the real function. A per-function
+// expansion budget (in body nodes, reset by reserve_frame)
+// caps the total growth one enclosing function can take on,
+// however many call sites it has, and a body-node cap keeps
+// any single candidate small. Arguments evaluate left to
+// right into fresh slots exactly as a call would snapshot
+// them, parameters bind only after every argument ran (so
+// an argument naming a caller local the parameter shadows
+// still reads the caller binding), and the body then lowers
+// with the ordinary machinery, traps and evaluation order
+// included. Anything outside the shapes returns -1 before
+// emitting a byte and the call proceeds as before.
+//
+// The recursive shape is deliberately narrow so that
+// lowering the body in place cannot change semantics:
+// int parameters and return, int/bool locals, if/else,
+// let, assignment to a mutable local, and return; int and
+// bool expressions over parameters and locals, with the
+// only calls being self calls. No loops, defer, match, ?,
+// globals, indexing, or other calls: a body using any of
+// those is simply not inlined, which preserves their
+// semantics exactly. The body must return on every path,
+// so an expansion never falls through with a stale rax.
+// Returns inside an expansion jump to that expansion's end
+// label (see stmt_native): they run no defers (the body
+// has none, and the caller's belong to the caller's own
+// return) and never take the tail-call jump. A self call
+// in tail position of the real function is not inlined at
+// all, so tail recursion keeps its constant stack; inside
+// an expansion the depth cap ends in an ordinary call to
+// the real function, whose own tail calls then jump as
+// before. A purely tail-recursive function (every self
+// call is the whole returned expression) is not inlined
+// anywhere: its real body already jumps, and an expansion
+// would only move one iteration's work into the caller.
 fn inline_expr_ok(node: int, names: [string], budget: int) -> int {
     if budget <= 0 {
         return 0 }
@@ -4361,7 +4410,204 @@ fn inline_expr_ok(node: int, names: [string], budget: int) -> int {
     return 0
 }
 
-fn inline_leaf(i: int, name: string, nargs: int) -> int {
+// Validator scope lookup, innermost first; 0 when absent.
+fn inl_scope_find(name: string) -> int {
+    let mut j = inl_scope_n
+    while j >= 1 {
+        if inl_scope_names[j] == name {
+            return j }
+        j -= 1
+    }
+    return 0
+}
+
+fn inl_scope_push(name: string, kind: int, mut_flag: int) {
+    inl_scope_n += 1
+    if inl_scope_n == len(inl_scope_names) {
+        push(inl_scope_names, name)
+        push(inl_scope_kinds, kind)
+        push(inl_scope_muts, mut_flag)
+    } else {
+        inl_scope_names[inl_scope_n] = name
+        inl_scope_kinds[inl_scope_n] = kind
+        inl_scope_muts[inl_scope_n] = mut_flag
+    }
+}
+
+// Kind of an expression in the recursive shape (1 int,
+// 6 bool), or 0 when the expression is outside it. Every
+// node charges the body-node cap, so validation itself is
+// bounded however the body is written.
+fn inl_expr_kind(node: int) -> int {
+    inl_nodes += 1
+    if inl_nodes > 64 || node < 0 {
+        return 0 }
+    let k = nkind[node]
+    let a = nchild[node]
+    if k == "int" {
+        return 1 }
+    if k == "bool" {
+        return 6 }
+    if k == "ident" {
+        let at = inl_scope_find(ntext[node])
+        if at == 0 {
+            return 0 }
+        return inl_scope_kinds[at]
+    }
+    if k == "un" {
+        let t = inl_expr_kind(a)
+        if ntext[node] == "!" && t == 6 {
+            return 6 }
+        if (ntext[node] == "-" || ntext[node] == "~") && t == 1 {
+            return 1 }
+        return 0
+    }
+    if k == "call" {
+        if a < 0 || nkind[a] != "ident" ||
+           ntext[a] != inl_self_name ||
+           inl_scope_find(inl_self_name) != 0 {
+            return 0 }
+        let mut seen_args = 0
+        let mut argn = nnext[a]
+        while argn >= 0 {
+            if inl_expr_kind(argn) != 1 {
+                return 0 }
+            seen_args += 1
+            argn = nnext[argn]
+        }
+        if seen_args != inl_self_arity {
+            return 0 }
+        inl_self_calls += 1
+        return 1
+    }
+    if k == "bin" {
+        let op = ntext[node]
+        let b = nnext[a]
+        if op == "=" || op == "+=" || op == "-=" || op == "*=" ||
+           op == "/=" || op == "%=" || op == "&=" || op == "|=" ||
+           op == "^=" || op == "<<=" || op == ">>=" {
+            if nkind[a] != "ident" {
+                return 0 }
+            let at = inl_scope_find(ntext[a])
+            if at == 0 || inl_scope_muts[at] == 0 {
+                return 0 }
+            let want = inl_scope_kinds[at]
+            if op != "=" && want != 1 {
+                return 0 }
+            if inl_expr_kind(b) != want {
+                return 0 }
+            return want
+        }
+        let lk = inl_expr_kind(a)
+        if lk == 0 {
+            return 0 }
+        let rk = inl_expr_kind(b)
+        if rk == 0 {
+            return 0 }
+        if op == "&&" || op == "||" {
+            if lk == 6 && rk == 6 {
+                return 6 }
+            return 0
+        }
+        if op == "==" || op == "!=" {
+            if lk == rk {
+                return 6 }
+            return 0
+        }
+        if op == "<" || op == "<=" || op == ">" || op == ">=" {
+            if lk == 1 && rk == 1 {
+                return 6 }
+            return 0
+        }
+        if op == "+" || op == "-" || op == "*" || op == "/" ||
+           op == "%" || op == "<<" || op == ">>" || op == "&" ||
+           op == "|" || op == "^" {
+            if lk == 1 && rk == 1 {
+                return 1 }
+            return 0
+        }
+        return 0
+    }
+    return 0
+}
+
+// Whether a statement is in the recursive shape and always
+// returns: 1 always returns, 0 may fall through, -1 outside
+// the shape.
+fn inl_stmt_ok(node: int) -> int {
+    inl_nodes += 1
+    if inl_nodes > 64 || node < 0 {
+        return -1 }
+    let k = nkind[node]
+    let a = nchild[node]
+    if k == "block" {
+        let saved = inl_scope_n
+        let mut returns = 0
+        let mut c = a
+        while c >= 0 {
+            let r = inl_stmt_ok(c)
+            if r < 0 {
+                inl_scope_n = saved
+                return -1 }
+            returns = r
+            c = nnext[c]
+        }
+        inl_scope_n = saved
+        return returns
+    }
+    if k == "return" {
+        if a >= 0 && nkind[a] == "call" && nchild[a] >= 0 &&
+           nkind[nchild[a]] == "ident" &&
+           ntext[nchild[a]] == inl_self_name {
+            inl_tail_calls += 1
+        }
+        if a < 0 || inl_expr_kind(a) != 1 {
+            return -1 }
+        return 1
+    }
+    if k == "if" {
+        if inl_expr_kind(a) != 6 {
+            return -1 }
+        let then_r = inl_stmt_ok(nnext[a])
+        if then_r < 0 {
+            return -1 }
+        let else_node = nnext[nnext[a]]
+        if else_node < 0 {
+            return 0 }
+        let else_r = inl_stmt_ok(else_node)
+        if else_r < 0 {
+            return -1 }
+        if then_r == 1 && else_r == 1 {
+            return 1 }
+        return 0
+    }
+    if k == "let" {
+        let t = inl_expr_kind(a)
+        if t != 1 && t != 6 {
+            return -1 }
+        let annot = nnext[a]
+        if annot >= 0 {
+            if nkind[annot] != "ident" {
+                return -1 }
+            if ntext[annot] == "int" && t != 1 {
+                return -1 }
+            if ntext[annot] == "bool" && t != 6 {
+                return -1 }
+            if ntext[annot] != "int" && ntext[annot] != "bool" {
+                return -1 }
+        }
+        inl_scope_push(ntext[node], t, nflag[node])
+        return 0
+    }
+    if k == "expr" {
+        if inl_expr_kind(a) == 0 {
+            return -1 }
+        return 0
+    }
+    return -1
+}
+
+fn inline_call(i: int, name: string, nargs: int, tail: int) -> int {
     if nargs < 1 || nargs > 3 || name_is_var(name) {
         return -1 }
     let mut id = 0
@@ -4385,14 +4631,48 @@ fn inline_leaf(i: int, name: string, nargs: int) -> int {
         if ntext[p] != "->" { push(names, ntext[p]) }
         p = nnext[p]
     }
-    if p < 0 || nkind[p] != "block" {
+    if p < 0 || nkind[p] != "block" || len(names) != nargs {
         return -1 }
     let stmt = nchild[p]
-    if stmt < 0 || nnext[stmt] >= 0 || nkind[stmt] != "return" {
-        return -1 }
-    let body = nchild[stmt]
-    if body < 0 || inline_expr_ok(body, names, 21) == 0 {
-        return -1 }
+    let mut leaf_body = -1
+    if stmt >= 0 && nnext[stmt] < 0 && nkind[stmt] == "return" {
+        let body = nchild[stmt]
+        if body >= 0 && inline_expr_ok(body, names, 21) == 1 {
+            leaf_body = body
+        }
+    }
+    if leaf_body < 0 {
+        // Recursive shape: no tail position (the tail jump
+        // is worth more than the expansion), a depth cap,
+        // and enough of this function's budget left for the
+        // whole body. Validation runs before any byte is
+        // emitted, so a rejection leaves the call untouched.
+        // The cap is three levels for a small body and two
+        // for a larger one: the expansion tree grows with
+        // body size times branching, and past roughly
+        // twenty nodes the third level's code and register
+        // pressure cost more than the calls it saves.
+        if tail == 1 || inl_depth >= 3 {
+            return -1 }
+        inl_scope_n = 0
+        j = 0
+        while j < nargs {
+            inl_scope_push(names[j], 1, 0)
+            j += 1
+        }
+        inl_nodes = 0
+        inl_self_calls = 0
+        inl_tail_calls = 0
+        inl_self_name = name
+        inl_self_arity = nargs
+        if inl_stmt_ok(p) != 1 || inl_self_calls == 0 ||
+           inl_self_calls == inl_tail_calls ||
+           inl_nodes > inl_budget {
+            return -1 }
+        if inl_nodes > 20 && inl_depth >= 2 {
+            return -1 }
+        inl_budget -= inl_nodes
+    }
     let saved_live = live
     let saved_slot = next_slot
     let mut slots: [int] = []
@@ -4405,14 +4685,52 @@ fn inline_leaf(i: int, name: string, nargs: int) -> int {
     }
     j = 0
     while j < nargs {
-        native_local(names[j], 1, slots[j], 0)
+        // A recursive expansion's parameters take a free
+        // callee-saved register when the frame reserved
+        // placeholders for them: the body reads its
+        // parameters several times and they must survive
+        // the ordinary calls at the depth cap, which a
+        // callee-saved register does without a spill. The
+        // allocator only hands out registers no live
+        // binding holds, so nested expansions spill to
+        // their slots once the five are taken. Inside a
+        // defer expansion the caller's locals are
+        // temporarily unbound while their registers still
+        // hold live values, so parameters stay in slots
+        // there.
+        let mut reg = 0
+        if leaf_body < 0 && defer_expand_depth == 0 {
+            reg = alloc_free_reg_except(0)
+        }
+        if reg != 0 {
+            emit_mov_load_rbp(reg, slots[j])
+            native_local(names[j], 1, 0, 0)
+            local_regs[live] = reg
+        } else {
+            native_local(names[j], 1, slots[j], 0)
+        }
         j += 1
     }
-    let k = expr_native(body)
+    if leaf_body >= 0 {
+        let k = expr_native(leaf_body)
+        locals_truncate_native(saved_live)
+        next_slot = saved_slot
+        if k != 1 {
+            fail_native("return type " + name) }
+        return 1
+    }
+    let end = label_new()
+    inl_depth += 1
+    if inl_depth == len(inl_ends) {
+        push(inl_ends, end)
+    } else {
+        inl_ends[inl_depth] = end
+    }
+    stmt_native(p)
+    label_define(end)
+    inl_depth -= 1
     locals_truncate_native(saved_live)
     next_slot = saved_slot
-    if k != 1 {
-        fail_native("return type " + name) }
     return 1
 }
 
@@ -4541,7 +4859,7 @@ fn call_native(i: int, stmt_pos: int, tail: int) -> int {
     if nargs > 64 { fail_native("more than 64 arguments") }
     let want = native_arity(name)
     if want >= 0 && want != nargs { fail_native("arity " + name) }
-    let inl = inline_leaf(i, name, nargs)
+    let inl = inline_call(i, name, nargs, tail)
     if inl >= 0 {
         return inl }
     // Arguments that are not plain loads are snapshotted in
@@ -7721,6 +8039,26 @@ fn stmt_native(i: int) {
         ndefers += 1
     }
     else if k == "return" {
+        if inl_depth > 0 {
+            // A return inside an inlined recursive body: the
+            // value stays in rax and control jumps to the
+            // expansion's end. No defers run (the inlined
+            // body has none; the caller's belong to its own
+            // return), no tail jump, no epilogue, and the
+            // kind is the inlined function's int, never the
+            // enclosing function's cur_ret. This is checked
+            // before the defer rule: an expansion inside a
+            // defer body returns to its own end label, not
+            // out of the defer.
+            if a < 0 {
+                fail_native("return type") }
+            void_ok = 0
+            tail_ok = 0
+            if expr_native(a) != 1 {
+                fail_native("return type") }
+            emit_jmp(inl_ends[inl_depth])
+            return
+        }
         if defer_expand_depth > 0 {
             fail_native("return in defer")
         }
@@ -16014,6 +16352,8 @@ fn reserve_frame() -> int {
         ndefers = 0
         loop_defer_base = 0
         defer_expand_depth = 0
+        inl_depth = 0
+        inl_budget = 900
     emit_prologue(1)
     let pos = len(code) - 4
     frame_hot = cur_hot
