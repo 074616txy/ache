@@ -2,7 +2,8 @@
 // A PE32+ writer for x86-64 Windows: DOS header and stub, COFF
 // and optional headers, a read+execute .text section holding
 // the encoded code and the import directory for kernel32.dll
-// (GetStdHandle, WriteFile, ExitProcess), a read+write .data
+// (GetStdHandle, WriteFile, ExitProcess, plus the
+// proc_run set when the driver asks for it), a read+write .data
 // section holding the IAT, handle slots, strings and globals,
 // and an empty base-relocation block. When the driver records
 // unwind entries (win.ache does; the demo does not), a
@@ -614,15 +615,24 @@ let mut iat_off = 0
 let mut reloc_off = 0
 let mut iat_label = -1
 
-// Reserve the IAT at the start of .data: four qwords (three
-// imports plus the null terminator), backfilled by
+// The kernel32 imports, in IAT slot order. The first
+// three are unconditional; a driver that lowers a
+// builtin needing more (win.ache's proc_run) appends
+// its names before reserve_iat, so programs that do
+// not use the builtin keep the exact three-import
+// image they had before.
+let mut import_names = ["GetStdHandle", "WriteFile",
+    "ExitProcess"]
+
+// Reserve the IAT at the start of .data: one qword per
+// import plus the null terminator, backfilled by
 // emit_imports and overwritten by the loader.
 fn reserve_iat() {
     data_align(8)
     iat_label = dlabel_new()
     dlabel_define(iat_label)
     iat_off = len(data)
-    data_zeros(32)
+    data_zeros(8 * (len(import_names) + 1))
 }
 
 fn emit_hint_name(name: string) {
@@ -651,16 +661,18 @@ fn emit_imports() {
     }
     ilt_off = len(code)
     i = 0
-    while i < 32 {
+    while i < 8 * (len(import_names) + 1) {
         emit_u8(0)
         i += 1
     }
-    let name0 = len(code)
-    emit_hint_name("GetStdHandle")
-    let name1 = len(code)
-    emit_hint_name("WriteFile")
-    let name2 = len(code)
-    emit_hint_name("ExitProcess")
+    let mut names = [0]
+    truncate(names, 0)
+    i = 0
+    while i < len(import_names) {
+        push(names, len(code))
+        emit_hint_name(import_names[i])
+        i += 1
+    }
     dll_off = len(code)
     let dll = "kernel32.dll"
     i = 0
@@ -682,9 +694,8 @@ fn emit_imports() {
     emit_u16(0)
     // Backfill both thunk tables. ILT and IAT start identical;
     // the loader overwrites the IAT.
-    let names = [name0, name1, name2]
     i = 0
-    while i < 3 {
+    while i < len(names) {
         let rva = text_rva + names[i]
         let mut j = 0
         while j < 8 {
@@ -1121,7 +1132,8 @@ fn build() -> bool {
     push_dir(0, 0)
     push_dir(0, 0)
     push_dir(0, 0)
-    push_dir(data_rva + iat_off, 32)
+    push_dir(data_rva + iat_off,
+        8 * (len(import_names) + 1))
     push_dir(0, 0)
     push_dir(0, 0)
     push_dir(0, 0)
