@@ -7260,7 +7260,7 @@ while IFS='|' read -r name src; do
 done <<'EOF'
 guard|fn main() -> int { return match 1 { 1 if true => 1, _ => 0 } }
 or|fn main() -> int { return match 1 { 1 | 2 => 1, _ => 0 } }
-nested|fn main() -> int { return match Some(1) { Some(0) => 0, Some(_) => 1, None => 2 } }
+nested|enum E { A(int), B } fn main() -> int { return match E.A(1) { E.A(0) => 0, E.A(_) => 1, E.B => 2 } }
 EOF
 echo "PASS native patterns rejections"
 cat >intmin.ache <<'EOF'
