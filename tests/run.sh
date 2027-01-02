@@ -16982,6 +16982,47 @@ for t in windows-x86_64 macos-arm64 linux-x86_64 linux-arm64 \
     [ $rc -ne 0 ] || {
         echo "FAIL unified $t accepted reserved let"; exit 1; }
 done
+# join of an empty array literal fits [string] on every
+# target, as it does in the checker, the C emitter, and
+# the linux-x86_64 lowerer; an int array still rejects
+# everywhere. A match whose arms are all empty fits too
+# on the targets with expression match.
+printf '%s\n' 'fn main() { print(join([], ",")); print("done") }' \
+    > "$T/ache-uni-joinempty.ache"
+for t in windows-x86_64 macos-arm64 linux-x86_64 linux-arm64 \
+         wasm32-wasi linux-riscv64 freebsd-x86_64 \
+         android-arm64; do
+    $TO "$T/ache" build --target "$t" \
+        "$T/ache-uni-joinempty.ache" \
+        -o "$T/ache-uni-joinempty.out" --force || {
+        echo "FAIL unified $t join empty literal"; exit 1; }
+done
+"$T/ache" build --target linux-x86_64 \
+    "$T/ache-uni-joinempty.ache" \
+    -o "$T/ache-uni-joinempty-x64" --force
+[ "$("$T/ache-uni-joinempty-x64")" = "$(printf '\ndone')" ] || {
+    echo "FAIL unified join empty output"; exit 1; }
+printf '%s\n' \
+    'fn main() { print(join(match 1 { 1 => [], _ => [] }, ",")) }' \
+    > "$T/ache-uni-joinmatch.ache"
+for t in windows-x86_64 macos-arm64 linux-x86_64; do
+    $TO "$T/ache" build --target "$t" \
+        "$T/ache-uni-joinmatch.ache" \
+        -o "$T/ache-uni-joinmatch.out" --force || {
+        echo "FAIL unified $t join empty match"; exit 1; }
+done
+printf '%s\n' 'fn main() { print(join([1], ",")) }' \
+    > "$T/ache-uni-joinint.ache"
+for t in windows-x86_64 macos-arm64 linux-x86_64 linux-arm64 \
+         wasm32-wasi linux-riscv64 freebsd-x86_64 \
+         android-arm64; do
+    rc=0; $TO "$T/ache" build --target "$t" \
+        "$T/ache-uni-joinint.ache" \
+        -o "$T/ache-uni-joinint.out" --force \
+        > /dev/null 2> "$T/ache-cli.err" || rc=$?
+    [ $rc -eq 1 ] || {
+        echo "FAIL unified $t join int array rc=$rc"; exit 1; }
+done
 # Float compound assignment promotes an int right side
 # on windows/macOS too, locals and struct fields alike.
 cat > "$T/ache-uni-fcompound.ache" <<'EOF'

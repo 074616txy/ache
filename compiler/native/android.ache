@@ -3622,6 +3622,31 @@ fn bin_android(i: int) -> int {
     return 1
 }
 
+// An empty array literal has no element kind of its own
+// (it lowers as kind 3 here); it fits [string] at a typed
+// boundary like join, as in the checker, the C emitter,
+// and the linux-x86_64 lowerer. A match whose arms are
+// all empty fits the same way.
+fn expr_empty_array_android(expr: int) -> bool {
+    if nkind[expr] == "array" {
+        return nchild[expr] < 0
+    }
+    if nkind[expr] != "match" {
+        return false
+    }
+    let mut arm = nnext[nchild[expr]]
+    if arm < 0 {
+        return false
+    }
+    while arm >= 0 {
+        if !expr_empty_array_android(nnext[nchild[arm]]) {
+            return false
+        }
+        arm = nnext[arm]
+    }
+    return true
+}
+
 fn call_android(i: int, stmt_pos: bool) -> int {
     let f = nchild[i]
     if nkind[f] == "typeapp" && ntext[f] == "chan" {
@@ -3753,7 +3778,8 @@ fn call_android(i: int, stmt_pos: bool) -> int {
             emit_bl(rt_split_label)
             return 4
         }
-        if t != 4 || t2 != 2 {
+        if (t != 4 && !expr_empty_array_android(first_arg)) ||
+           t2 != 2 {
             fail_android("argument type join")
         }
         emit_mov_rr(1, 0)
