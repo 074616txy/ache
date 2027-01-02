@@ -1,0 +1,153 @@
+// Runtime benchmark shapes. Usage: bench <shape> <n> <seed>
+// Prints one checksum line; bench.c prints the same line for the
+// same arguments, and run.sh refuses to time a shape whose
+// checksums disagree. n and seed come from argv so neither
+// compiler can constant-fold the work away. Data shapes fill
+// from the same 64-bit LCG as bench.c.
+
+fn lcg(x: int) -> int {
+    return x * 6364136223846793005 + 1442695040888963407
+}
+
+fn fib(n: int) -> int {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn leaf_a(x: int, i: int) -> int {
+    return x * 3 + i
+}
+
+fn leaf_b(x: int) -> int {
+    return x ^ (x >> 7)
+}
+
+fn leaf_c(x: int, i: int) -> int {
+    return x + (i & 255) * 5
+}
+
+fn leaf_d(x: int) -> int {
+    return (x << 3) ^ (x >> 11)
+}
+
+fn main() {
+    let shape = arg(1)
+    let n = parse_int(arg(2))
+    let seed = parse_int(arg(3))
+    let mut acc = seed
+    if shape == "fib" {
+        acc = fib(n) + (seed & 1)
+    } else if shape == "loopsum" {
+        let k = seed & 255
+        let mut i = 0
+        acc = 0
+        while i < n {
+            acc += i ^ k
+            i += 1
+        }
+    } else if shape == "muladd" {
+        let mut i = 0
+        while i < n {
+            acc = (acc * 33 + i) & 1073741823
+            i += 1
+        }
+    } else if shape == "arraysum" {
+        let size = 1048576
+        let mut xs = [0]
+        clear(xs)
+        let mut x = seed
+        let mut i = 0
+        while i < size {
+            x = lcg(x)
+            push(xs, (x >> 33) & 1023)
+            i += 1
+        }
+        acc = 0
+        let mut pass = 0
+        while pass < n {
+            let mut j = 0
+            while j < size {
+                acc += xs[j]
+                j += 1
+            }
+            pass += 1
+        }
+    } else if shape == "dot" {
+        let size = 1048576
+        let mut a = [0]
+        let mut b = [0]
+        clear(a)
+        clear(b)
+        let mut x = seed
+        let mut i = 0
+        while i < size {
+            x = lcg(x)
+            push(a, (x >> 33) & 63)
+            x = lcg(x)
+            push(b, (x >> 33) & 63)
+            i += 1
+        }
+        acc = 0
+        let mut pass = 0
+        while pass < n {
+            let mut j = 0
+            while j < size {
+                acc += a[j] * b[j]
+                j += 1
+            }
+            pass += 1
+        }
+    } else if shape == "leafcall" {
+        let mut i = 0
+        while i < n {
+            acc = leaf_a(acc, i)
+            acc = leaf_b(acc)
+            acc = leaf_c(acc, i)
+            acc = leaf_d(acc) & 1073741823
+            i += 1
+        }
+    } else if shape == "splitjoin" {
+        let unit = "alpha,beta,gamma,delta,epsilon,zeta,eta,theta,"
+        let mut text = unit
+        let mut r = 0
+        while r < 8 {
+            text = text + text
+            r += 1
+        }
+        acc = seed & 255
+        let mut i = 0
+        while i < n {
+            let parts = split(text, ",")
+            let joined = join(parts, ";")
+            acc += len(parts) + len(joined) + byte_at(joined, acc & 4095)
+            i += 1
+        }
+    } else if shape == "mapkey" {
+        let keys_count = 8192
+        let pad = "0123456789abcdef0123456789abcdef01234567"
+        let mut keys = [""]
+        clear(keys)
+        let mut m = map_new()
+        let mut i = 0
+        while i < keys_count {
+            let key = "key-" + pad + "-" + str(i)
+            push(keys, key)
+            map_set(m, key, i * 7 + 1)
+            i += 1
+        }
+        let mut x = seed
+        acc = 0
+        let mut j = 0
+        while j < n {
+            x = lcg(x)
+            acc += map_get(m, keys[(x >> 33) & 8191])
+            j += 1
+        }
+    } else {
+        eprint("unknown shape: " + shape)
+        exit(2)
+    }
+    print(acc)
+}
