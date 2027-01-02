@@ -2406,7 +2406,7 @@ printf 'pub fn main() { print(1) }\n' > "$T/ache-modtest/withmain.ache"
 printf 'use "withmain.ache" as w\nfn main() { print(1) }\n' > "$T/ache-modtest/bad-main.ache"
 printf 'pub use "math.ache" as math\nfn main() { print(math.base) }\n' > "$T/ache-modtest/bad-pubuse.ache"
 printf 'use "math.ache" as Option\nfn main() { print(1) }\n' > "$T/ache-modtest/bad-alias.ache"
-printf 'use "math.ache" as math\nfn main() { let math = 3 print(math) }\n' > "$T/ache-modtest/shadow.ache"
+printf 'use "math.ache" as math\nfn main() { let math = 3; print(math) }\n' > "$T/ache-modtest/shadow.ache"
 for f in bad-private bad-unknown bad-hidden a self bad-dupalias \
          bad-collide bad-main bad-pubuse bad-alias shadow; do
     check_diff "$T/ache-modtest/$f.ache"
