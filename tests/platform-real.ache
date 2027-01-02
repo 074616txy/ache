@@ -250,7 +250,7 @@ fn write_probes() {
     // Many lines for the closed-pipe check: the
     // reader takes one line and leaves, and 100000
     // lines cannot fit the pipe buffer.
-    write_file(scratch + "/probe-pipe.ache",
+    write_or_fail(scratch + "/probe-pipe.ache",
         "fn main() -> int {\n" +
         "    let mut i = 0\n" +
         "    while i < 100000 {\n" +
@@ -265,7 +265,7 @@ fn write_probes() {
     // start-failure codes and a timeout kill. One
     // return code per case; redirected files are
     // checked byte-exact afterwards.
-    write_file(scratch + "/probe-proc.ache",
+    write_or_fail(scratch + "/probe-proc.ache",
         "fn main() -> int {\n" +
         "    print(proc_run([\"/bin/echo\", \"hello-proc\"], \"\",\n" +
         "        \"proc-out.txt\", \"\", \"\", [], 0, 0))\n" +
@@ -310,7 +310,7 @@ fn write_probes() {
     // retry, exit codes, not-found, env override and
     // empty base, stdout redirect read back through a
     // second child, and a timeout returning 124.
-    write_file(scratch + "/probe-win-proc.ache",
+    write_or_fail(scratch + "/probe-win-proc.ache",
         "fn main() -> int {\n" +
         "    print(proc_run([\"cmd\", \"/c\", \"echo hi-from-child\"],\n" +
         "        \"\", \"\", \"\", \"\", [], 0, 0))\n" +
@@ -337,7 +337,7 @@ fn write_probes() {
     // proc_run: the parent launches the child with
     // arguments proc_run must quote and the child's
     // command-line parse must return byte-identical.
-    write_file(scratch + "/probe-win-args-child.ache",
+    write_or_fail(scratch + "/probe-win-args-child.ache",
         "fn main() -> int {\n" +
         "    print(len(arg(0)) > 0)\n" +
         "    print(arg_count())\n" +
@@ -348,7 +348,7 @@ fn write_probes() {
         "    }\n" +
         "    return 5\n" +
         "}\n")
-    write_file(scratch + "/probe-win-args.ache",
+    write_or_fail(scratch + "/probe-win-args.ache",
         "fn main() -> int {\n" +
         "    print(arg_count())\n" +
         "    print(arg(1))\n" +
@@ -468,7 +468,7 @@ fn check_probe_run(target: string, probe: string,
 // a stale copy from an earlier run in the same
 // scratch dir can never satisfy the check.
 fn sentinel(name: string) {
-    write_file(scratch + "/" + name, "sentinel\n")
+    write_or_fail(scratch + "/" + name, "sentinel\n")
 }
 
 fn check_file(target: string, name: string,
@@ -532,7 +532,7 @@ fn check_closed_pipe(target: string) {
 // unset cases are distinguishable.
 fn check_mac_proc(target: string) {
     let bin = scratch + "/probe-proc-" + target
-    write_file(scratch + "/proc-in.txt", "stdin-data\n")
+    write_or_fail(scratch + "/proc-in.txt", "stdin-data\n")
     sentinel("proc-out.txt")
     sentinel("proc-path.txt")
     sentinel("proc-cat.txt")
