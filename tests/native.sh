@@ -6620,9 +6620,9 @@ for spec in \
     'fn side() -> int { print(111); return 5 } fn main() { print(side() + (-9223372036854775808 / -1)) }' \
     'fn main() { print(111); print(0 * (1 / 0)) }' \
     'fn main() { print(111); print(true && (1 / 0 == 0)) }' \
-    'fn main() { print(111) let mut x = 5 x /= 0 print(x) }' \
-    'fn main() { print(111) let mut x = 5 x <<= 64 print(x) }' \
-    'fn main() { print(111) let mut x = -9223372036854775808 x /= -1 print(x) }'; do
+    'fn main() { print(111); let mut x = 5; x /= 0; print(x) }' \
+    'fn main() { print(111); let mut x = 5; x <<= 64; print(x) }' \
+    'fn main() { print(111); let mut x = -9223372036854775808; x /= -1; print(x) }'; do
     printf '%s\n' "$spec" >foldtrap.ache
     run_probe foldtrap 1
 done
