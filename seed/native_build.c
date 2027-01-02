@@ -10715,7 +10715,7 @@ while ((ache_v_picked < 5LL)) {
 int64_t ache_v_best = 0LL; (void)ache_v_best;
 int64_t ache_v_i = 1LL; (void)ache_v_i;
 while (({ int64_t _a0 = ache_v_i; int64_t _a1 = (ache_v_hot_names)->len; (_a0 < _a1); })) {
-if ((((ache_arr_get(ache_v_hot_regs, ache_v_i) == 0LL) && (ache_arr_get(ache_v_hot_scores, ache_v_i) >= 8LL)) && ((ache_v_best == 0LL) || ({ int64_t _a0 = ache_arr_get(ache_v_hot_scores, ache_v_i); int64_t _a1 = ache_arr_get(ache_v_hot_scores, ache_v_best); (_a0 > _a1); })))) {
+if ((((ache_arr_get(ache_v_hot_regs, ache_v_i) == 0LL) && (ache_arr_get(ache_v_hot_scores, ache_v_i) >= 4LL)) && ((ache_v_best == 0LL) || ({ int64_t _a0 = ache_arr_get(ache_v_hot_scores, ache_v_i); int64_t _a1 = ache_arr_get(ache_v_hot_scores, ache_v_best); (_a0 > _a1); })))) {
 (void)(({ int64_t _v = ache_v_i; ache_v_best = _v; _v; }));
 }
 (void)(({ int64_t _v = ache_v_i; _v = (int64_t)((uint64_t)(_v) + (uint64_t)(1LL)); ache_v_i = _v; _v; }));
@@ -10731,7 +10731,7 @@ if ((ache_v_picked > 0LL)) {
 }
 }
 int64_t ache_u_alloc_reg(__attribute__((unused)) const char* ache_v_name, __attribute__((unused)) int64_t ache_v_k) {
-if (((ache_v_cur_hot == 0LL) || (ache_v_k != 1LL))) {
+if (((((ache_v_cur_hot == 0LL) || (ache_v_k <= 0LL)) || (ache_v_k >= 100LL)) || (ache_v_k == 7LL))) {
 return 0LL;
 }
 int64_t ache_v_i = 1LL; (void)ache_v_i;
@@ -15520,7 +15520,7 @@ return;
 }
 if (((((strcmp(((const char*)(uintptr_t)ache_arr_get(ache_v_nkind, ache_v_a)), "ident") == 0) && ache_u_name_is_var(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_a)))) && (ache_u_const_kind(ache_v_b) == 1LL)) && (ache_u_fits_imm32(ache_u_const_value(ache_v_b)) == 1LL))) {
 int64_t ache_v_cid = ache_u_native_find(((const char*)(uintptr_t)ache_arr_get(ache_v_ntext, ache_v_a))); (void)ache_v_cid;
-if (((ache_v_cid > 0LL) && (ache_arr_get(ache_v_local_regs, ache_v_cid) != 0LL))) {
+if ((((ache_v_cid > 0LL) && (ache_arr_get(ache_v_local_regs, ache_v_cid) != 0LL)) && (ache_u_ident_kind(ache_v_cid) == 1LL))) {
 int64_t ache_v_v = ache_u_const_value(ache_v_b); (void)ache_v_v;
 if (((ache_v_v >= -128LL) && (ache_v_v <= 127LL))) {
 (void)(({ int64_t _a0 = ache_arr_get(ache_v_local_regs, ache_v_cid); int64_t _a1 = ache_v_v; ache_u_emit_cmp_imm8(_a0, _a1); }));

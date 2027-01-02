@@ -398,13 +398,16 @@ fn native_local(name: string, k: int, slot: int, mut_flag: int) {
 }
 
 
-// Register allocation, first slice: the hottest int/bool locals
-// of a function live in callee-saved registers (rbx, r12-r15)
+// Register allocation: the hottest single-word locals of a
+// function live in callee-saved registers (rbx, r12-r15)
 // instead of frame slots, so they survive calls without a spill
 // and reload. A pre-scan scores identifier references by loop
 // depth and reserves registers for the top five names; the
 // reservation is only a profitability hint. Safety comes from
-// the binding-time check in alloc_reg: kind 1 only, and no other
+// the binding-time check in alloc_reg: single-word kinds only
+// (int, string, arrays, map, bool, float bits -- every local
+// access goes through the register-aware load/store_ident),
+// and no other
 // live binding may already hold the register, so shadowing a
 // hot name spills the inner binding instead of aliasing the
 // outer one, and sibling scopes reuse the register once the
@@ -507,7 +510,7 @@ fn prepare_regs(fnode: int) {
         let mut best = 0
         let mut i = 1
         while i < len(hot_names) {
-            if hot_regs[i] == 0 && hot_scores[i] >= 8 &&
+            if hot_regs[i] == 0 && hot_scores[i] >= 4 &&
                (best == 0 || hot_scores[i] > hot_scores[best]) {
                 best = i
             }
@@ -521,7 +524,7 @@ fn prepare_regs(fnode: int) {
 }
 
 fn alloc_reg(name: string, k: int) -> int {
-    if cur_hot == 0 || k != 1 {
+    if cur_hot == 0 || k <= 0 || k >= 100 || k == 7 {
         return 0 }
     let mut i = 1
     let mut reg = 0
@@ -4959,7 +4962,8 @@ fn cond_native(i: int, label: int, sense: int, err: string) {
                const_kind(b) == 1 &&
                fits_imm32(const_value(b)) == 1 {
                 let cid = native_find(ntext[a])
-                if cid > 0 && local_regs[cid] != 0 {
+                if cid > 0 && local_regs[cid] != 0 &&
+                   ident_kind(cid) == 1 {
                     let v = const_value(b)
                     if v >= -128 && v <= 127 {
                         emit_cmp_imm8(local_regs[cid], v)
