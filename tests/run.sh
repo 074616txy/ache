@@ -2210,6 +2210,54 @@ hi ache" ] || { echo "FAIL lambda output"; $TO "$T/ache-lambda-ok"; exit 1; }
 diff "$T/ache-seed.ast" "$T/ache-lambda-ok.dump"
 grep -qF '(lambda' "$T/ache-lambda-ok.dump" || { echo "FAIL lambda node lost in pack"; exit 1; }
 grep -qF '(fntype' "$T/ache-lambda-ok.dump" || { echo "FAIL fntype node lost in pack"; exit 1; }
+# a fn-typed struct field is called through the field, exactly
+# as if bound to a local first: direct, chained through a
+# returned fn, nested, generic instance, and from a global
+# initializer. Method and field names cannot collide, so the
+# field fallback never shadows a method. The stage0 seed
+# still rejects this form, so these run the self-hosted
+# checker/emitter directly instead of check_diff/emit_diff.
+printf '%s\n' 'struct S { f: fn(int) -> int, g: fn(int) -> fn(int) -> int, n: int }' \
+  'struct Inner { f: fn(int) -> int }' \
+  'struct Outer { inner: Inner }' \
+  'struct Box[T] { f: fn(T) -> T }' \
+  'fn make() -> Outer { return Outer(Inner(|x: int| -> int { return x + 1 })) }' \
+  'let gs = S(|x: int| -> int { return x + 1 }, |x: int| -> fn(int) -> int { return |y: int| -> int { return x + y } }, 7)' \
+  'let gv = gs.f(41)' \
+  'fn main() {' \
+  '    print(gs.f(41))' \
+  '    print(gs.g(10)(5))' \
+  '    let h = gs.g(1)' \
+  '    print(h(2))' \
+  '    print(make().inner.f(1))' \
+  '    let b = Box[int](|x: int| -> int { return x + 1 })' \
+  '    print(b.f(1))' \
+  '    print(gv)' \
+  '    print(gs.n)' \
+  '}' > "$T/ache-fnfield-ok.ache"
+"$T/ache-check" "$T/ache-fnfield-ok.ache" > /dev/null
+"$T/ache-emit" "$T/ache-fnfield-ok.ache" > "$T/ache-fnfield-ok.c"
+cc -O2 -Wall -Wextra -Werror -o "$T/ache-fnfield-ok" "$T/ache-fnfield-ok.c"
+[ "$($TO "$T/ache-fnfield-ok")" = "42
+15
+3
+2
+2
+42
+7" ] || { echo "FAIL fn field call output"; $TO "$T/ache-fnfield-ok"; exit 1; }
+for spec in \
+  "unknown method in 'S': 'n'|struct S { n: int } fn main() { let s = S(3); print(s.n(1)) }" \
+  "argument type mismatch in call to 'f'|struct S { f: fn(int) -> int } fn main() { let s = S(|x: int| -> int { return x }); print(s.f(\"hi\")) }" \
+  "wrong argument count for 'f'|struct S { f: fn(int) -> int } fn main() { let s = S(|x: int| -> int { return x }); print(s.f(1, 2)) }" \
+  "unknown method in 'S': 'nope'|struct S { f: fn(int) -> int } fn main() { let s = S(|x: int| -> int { return x }); print(s.nope(1)) }"; do
+    printf '%s\n' "${spec#*|}" > "$T/ache-fnfield-bad.ache"
+    expect_fail 1 "bad fn field call accepted: $spec" "$T/ache-check" "$T/ache-fnfield-bad.ache" 2> "$T/ache-fnfield-bad.err"
+    grep -qF "${spec%%|*}" "$T/ache-fnfield-bad.err" \
+        || { echo "FAIL fn field call diagnostic: $spec"; cat "$T/ache-fnfield-bad.err"; exit 1; }
+    expect_fail 1 "bad fn field call emitted: $spec" "$T/ache-emit" "$T/ache-fnfield-bad.ache" > "$T/ache-fnfield-bad.c" 2> /dev/null
+    [ ! -s "$T/ache-fnfield-bad.c" ] \
+        || { echo "FAIL fn field call partial emit: $spec"; exit 1; }
+done
 for src in \
   'fn main() { let f = |x| x + 1 print(f(1)) }' \
   'fn main() { let f = |x: int, x: int| -> int { return x } print(f(1, 2)) }' \

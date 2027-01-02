@@ -2744,7 +2744,8 @@ fn expr_aliases_immutable(idx: int, shadow: string) -> bool {
         if (nkind[f] == "ident" && is_struct(ntext[f])) ||
            (call_inst_of(idx) != "" &&
             is_struct(call_inst_of(idx))) ||
-           (nkind[f] == "field" && call_inst_of(idx) == "") {
+           (nkind[f] == "field" && call_inst_of(idx) == "" &&
+            infer(f) != 16) {
             let mut a = nnext[f]
             while a >= 0 {
                 if expr_aliases_immutable(a, shadow) {
@@ -5034,6 +5035,12 @@ fn expr_type_name_compute(idx: int) -> string {
             }
             return "chan[" + pn + "]"
         }
+        if nkind[f] == "field" && infer(f) == 16 {
+            // A call through a fn-typed field: the result type
+            // is the field type's return spelling, not the
+            // variant-constructor owner below.
+            return fn_spelling_part(expr_type_name(f), -1)
+        }
         if nkind[f] == "field" {
             let base = nchild[f]
             if nkind[base] == "ident" {
@@ -6244,6 +6251,36 @@ fn check_call(idx: int) {
             synth = method_synth(owner, ntext[f])
         }
         if synth == "" {
+            // No method by that name: a struct field holding a
+            // function is called through the field, exactly as
+            // if it had been bound to a local first. A method
+            // name cannot collide with a field name (impl
+            // registration rejects it), so the fallback never
+            // shadows a method.
+            if owner != "" && infer(f) == 16 {
+                let sp = expr_type_name(f)
+                if fn_spelling_arity(sp) != nargs {
+                    check_die("wrong argument count for", ntext[f])
+                }
+                let mut ai = 0
+                a = nnext[f]
+                while a >= 0 {
+                    let pt = fn_spelling_ty(sp, ai)
+                    if !type_accepts(pt, a) {
+                        check_die("argument type mismatch in call to",
+                                  ntext[f])
+                    }
+                    if pt == 16 {
+                        check_same_type_name(a,
+                            fn_spelling_part(sp, ai),
+                            "argument type mismatch in call to",
+                            ntext[f])
+                    }
+                    ai += 1
+                    a = nnext[a]
+                }
+                return
+            }
             if nkind[base] == "ident" && is_enum(ntext[base]) &&
                lookup_mutable(ntext[base]) < 0 {
                 check_die("unknown variant", ntext[f])
@@ -8766,7 +8803,8 @@ fn init_walk(idx: int) {
         }
     } else if kind == "call" {
         let f = nchild[idx]
-        if nkind[f] == "field" && call_inst_of(idx) != "" {
+        if nkind[f] == "field" &&
+           (call_inst_of(idx) != "" || infer(f) == 16) {
             init_walk(nchild[f])
         }
         let mut a = nnext[f]
@@ -11734,7 +11772,10 @@ fn gen_call(idx: int) {
         }
         return
     }
-    if nkind[f] == "field" {
+    if nkind[f] == "field" && infer(f) != 16 {
+        // A field callee with no method instance is a variant
+        // constructor, unless the field holds a function: that
+        // call goes through the closure branch below.
         let owner = ntext[nchild[f]]
         let vi = var_find(owner, ntext[f])
         let pt = var_ty[vi]
