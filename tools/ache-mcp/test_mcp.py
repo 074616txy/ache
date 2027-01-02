@@ -415,6 +415,30 @@ def main():
          "}\n",
          "0.3333333333333333 true 3 true\n-Inf\n-Inf\n"
          "true\ntrue\n"),
+        # Simultaneous assignment of containers: the temps
+        # must bind mutably in Ache without copy() breaking
+        # Go's backing-array/map aliasing.
+        ("multi-container-swap",
+         "package main\nimport (\"fmt\"; \"strings\")\n"
+         "var g, h = []int{5}, []int{6}\n"
+         "func main() {\n"
+         " a := []int{1}; b := []int{2}; c := b\n"
+         " a, b = b, a\n"
+         " a[0] = 9\n"
+         " fmt.Println(c[0], b[0], len(a), g[0], h[0])\n"
+         " m := map[string]int{\"x\": 1}\n"
+         " n := map[string]int{\"x\": 2}\n"
+         " m, n = n, m\n"
+         " m[\"x\"] = 7\n"
+         " fmt.Println(m[\"x\"], n[\"x\"])\n"
+         " p, q := strings.Split(\"x,y\", \",\"),"
+         " []string{\"z\"}\n"
+         " fmt.Println(p[1], q[0])\n"
+         " var r, s = []string{\"r\"}, []string{\"s\"}\n"
+         " r, s = s, r\n"
+         " fmt.Println(r[0], s[0])\n"
+         "}\n",
+         "9 1 1 5 6\n7 1\ny z\ns r\n"),
     ]
     for name, src, want_out in go_regressions:
         conv = tool("convert_library",

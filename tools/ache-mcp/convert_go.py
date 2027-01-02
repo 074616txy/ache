@@ -1961,13 +1961,9 @@ class Converter:
                 e, decl["type"], env) for e in exprs] \
                 if d["kind"] == "constdecl" else []
             if len(names) > 1:
-                temps = []
-                for code, ty in codes:
-                    tmp = self.fresh()
-                    temps.append(tmp)
-                    lines.append("let %s = %s" % (tmp, code))
-                codes = [(t, ty) for t, (_, ty)
-                         in zip(temps, codes)]
+                temp_lines, codes = self._multi_temps(
+                    codes, exprs, "")
+                lines += temp_lines
             alias_pairs = []
             for idx, name in enumerate(names):
                 ty = decl["type"]
@@ -2924,6 +2920,31 @@ class Converter:
             return "copy(%s)" % code
         return code
 
+    def _multi_temps(self, codes, exprs, pad):
+        """Capture simultaneous-assignment RHS values into
+        temps. A container temp must be mutable or Ache
+        rejects binding/assigning it to a mutable variable
+        (let t = b; a = t). Making it mutable keeps Go's
+        aliasing: a, b = b, a still shares backing arrays,
+        so element writes stay visible through other
+        aliases; copy() would silently break that. A call
+        result stays immutable here because bind_code
+        copy()s it at the binding, as for a single
+        assignment."""
+        lines = []
+        temps = []
+        for (code, ty), expr in zip(codes, exprs):
+            tmp = self.fresh()
+            temps.append(tmp)
+            kw = "let"
+            if ty is not None and (ty.startswith("[]")
+                                   or ty.startswith("map[")) \
+                    and expr["kind"] != "call":
+                kw = "let mut"
+            lines.append("%s%s %s = %s" % (pad, kw, tmp, code))
+        return lines, [(t, ty) for t, (_, ty)
+                       in zip(temps, codes)]
+
     def contains_call(self, e):
         if isinstance(e, list):
             return any(self.contains_call(x) for x in e)
@@ -2961,13 +2982,9 @@ class Converter:
         exacts = [self._decl_const_exact(e, decl["type"], env)
                   for e in exprs] if const else []
         if len(names) > 1:
-            temps = []
-            for code, ty in codes:
-                tmp = self.fresh()
-                temps.append(tmp)
-                lines.append("%slet %s = %s" % (pad, tmp, code))
-            codes = [(t, ty) for t, (_, ty)
-                     in zip(temps, codes)]
+            temp_lines, codes = self._multi_temps(
+                codes, exprs, pad)
+            lines += temp_lines
         alias_pairs = []
         if not const:
             for idx, name in enumerate(names):
@@ -3078,13 +3095,9 @@ class Converter:
         lines = [pad + h for h in self.hoist]
         self.hoist = None
         if len(lhs) > 1:
-            temps = []
-            for code, ty in codes:
-                tmp = self.fresh()
-                temps.append(tmp)
-                lines.append("%slet %s = %s" % (pad, tmp, code))
-            codes = [(t, ty) for t, (_, ty)
-                     in zip(temps, codes)]
+            temp_lines, codes = self._multi_temps(
+                codes, rhs, pad)
+            lines += temp_lines
         alias_pairs = []
         for target, expr, (code, ty) in zip(lhs, rhs, codes):
             name = target["name"]
@@ -3310,13 +3323,9 @@ class Converter:
         lines += [pad + h for h in self.hoist]
         self.hoist = None
         if len(lhs) > 1 or lhs[0]["kind"] != "ident":
-            temps = []
-            for code, ty in codes:
-                tmp = self.fresh()
-                temps.append(tmp)
-                lines.append("%slet %s = %s" % (pad, tmp, code))
-            codes = [(t, ty) for t, (_, ty)
-                     in zip(temps, codes)]
+            temp_lines, codes = self._multi_temps(
+                codes, rhs, pad)
+            lines += temp_lines
         for target, expr, (code, ty), plan in zip(
                 lhs, rhs, codes, plans):
             if target["kind"] == "ident" \
